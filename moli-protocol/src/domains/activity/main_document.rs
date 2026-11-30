@@ -459,27 +459,29 @@ impl MainDocumentNavigationActivity {
         &mut self,
         binding: Option<&CommittedRendererDocumentBinding>,
         conn: &mut CdpConnection,
+        page_owner: &CommandOwnerScope,
         out: &mut BackgroundProtocolEventBuffer,
-    ) {
+    ) -> Option<moli_core::RendererOutputCursor> {
         let mut body_complete_events = Vec::new();
         self.flush_body_complete_activity_background_events(&mut body_complete_events);
-        out.extend_background_events(body_complete_events);
-
-        // The Document's admitted lifecycle facts authorize this output.
-        // Drain the network prefix before releasing the frozen load tail;
-        // navigation waiters never participate in this publication boundary.
-        let accepted_events = conn
-            .release_renderer_document_load_visibility_barrier_for_owner(
-                &self.state.owner,
-                &self.state.loader_id,
-            )
+        let (accepted_events, prefix) = conn
+            .release_renderer_document_load_visibility_for_owner(page_owner, &self.state.loader_id)
             .unwrap_or_default();
+        let source = if let Some(prefix) = prefix {
+            // Load is already projected in its original publication. Supply
+            // only the prerequisite that the navigation still owned.
+            prefix.reservation.resolve(body_complete_events);
+            Some(prefix.cursor)
+        } else {
+            out.extend_background_events(body_complete_events);
+            None
+        };
         let mut renderer_lifecycle_events = Vec::new();
         if let Some(binding) = binding {
             page::emit_bound_renderer_document_lifecycle_background_events(
                 conn,
                 &mut renderer_lifecycle_events,
-                &self.state.owner,
+                page_owner,
                 binding,
                 &accepted_events,
             );
@@ -492,6 +494,7 @@ impl MainDocumentNavigationActivity {
             output.drain_progress();
         }
         out.extend_background_events(renderer_lifecycle_events);
+        source
     }
 
     fn flush_body_complete_activity_background_events(
@@ -544,9 +547,15 @@ impl MainDocumentLoadPublication {
         }
     }
 
-    pub(crate) fn state(&self, conn: &CdpConnection) -> LoadPublicationState {
+    pub(crate) fn state(
+        &self,
+        conn: &CdpConnection,
+        page_owner: &CommandOwnerScope,
+    ) -> LoadPublicationState {
+        // The publication resides on the exact Page. The initiating session
+        // can detach while the same Document still owns a pending Load.
         conn.main_document_load_publication_state_for_owner(
-            self.navigation_activity.owner_scope(),
+            page_owner,
             self.renderer_document_binding.as_ref(),
         )
     }
@@ -554,12 +563,14 @@ impl MainDocumentLoadPublication {
     pub(crate) fn publish(
         mut self,
         conn: &mut CdpConnection,
+        page_owner: &CommandOwnerScope,
         run_post_load: bool,
         out: &mut BackgroundProtocolEventBuffer,
     ) {
-        self.navigation_activity.emit_renderer_load_boundary_facts(
+        let source = self.navigation_activity.emit_renderer_load_boundary_facts(
             self.renderer_document_binding.as_ref(),
             conn,
+            page_owner,
             out,
         );
         if !run_post_load {
@@ -569,7 +580,12 @@ impl MainDocumentLoadPublication {
         // the frame is finite even when no owner action needs a live Page.
         let state = self.navigation_activity.state();
         if let Some(binding) = self.renderer_document_binding.as_ref() {
-            out.extend_background_events(conn.finish_root_load_observations(&state.owner, binding));
+            let events = conn.finish_root_load_observations(page_owner, binding);
+            out.extend_background_events(conn.publish_output_after_renderer_delivery(
+                events,
+                source,
+                Some(state.frame_id.clone()),
+            ));
         }
         let renderer_document = self
             .renderer_document_binding
@@ -1341,6 +1357,7 @@ mod tests {
             conn,
             &CommandOwnerScope::for_session("SID-nav"),
             events,
+            None,
         )
     }
 
@@ -1527,6 +1544,57 @@ mod tests {
             0
         );
         assert!(conn.take_published_protocol_work().is_empty());
+    }
+
+    #[test]
+    fn late_navigation_prefix_releases_load_in_its_original_publication() {
+        let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
+        enable_page_events(&mut conn);
+        let owner = CommandOwnerScope::for_session("SID-nav");
+        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
+        let context = crate::automation::AutomationContext {
+            protocol: FrontendProtocol::Cdp,
+            session_id: Some("SID-nav".into()),
+            target_id: None,
+            browser_context_id: None,
+        };
+        let wait = conn
+            .capture_devtools_document_lifecycle_wait_key(
+                &context,
+                "LID-1",
+                RendererDocumentLifecycleMilestone::Load,
+            )
+            .expect("external lifecycle wait");
+
+        let source = moli_core::RendererOutputCursor::new_for_test(
+            moli_core::RendererOutputStreamIdentity::new_page_for_protocol_test(
+                started.frame.page_id,
+            ),
+            2,
+        );
+        let mut output = page::project_renderer_document_lifecycle_background_events(
+            &mut conn,
+            &owner,
+            vec![renderer_load_event_for_test(started)],
+            Some(source),
+        );
+        assert!(BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output).is_empty());
+        assert_eq!(
+            conn.devtools_document_lifecycle_output_predecessor(&context, &wait),
+            Some(source)
+        );
+
+        assert_eq!(
+            load_count(enqueue_load_publication_for_test(&mut conn, binding)),
+            0
+        );
+        let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
+        assert_eq!(load_count(ready), 1);
+        assert!(output.is_empty());
+        assert_eq!(
+            load_count(conn.publish_ready_main_document_load_output(&owner)),
+            0
+        );
     }
 
     #[test]

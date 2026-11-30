@@ -1796,6 +1796,7 @@ mod tests {
                 CONTEXT.to_owned(),
                 TARGET.to_owned(),
                 ResourceInterceptionEvent::Network(Box::new(item)),
+                None,
             )
             .expect("Worker target stays live");
             events

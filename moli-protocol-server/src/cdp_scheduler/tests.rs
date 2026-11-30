@@ -2920,6 +2920,55 @@ async fn attachment_churn_needs_no_browser_readiness_waiter_and_reclaims_native_
 }
 
 #[test]
+fn renderer_delivery_waits_for_load_prefix_without_blocking_another_stream() {
+    let (mut scheduler, _completions) = CdpScheduler::new(CdpConnection::new());
+    let first = publication_cursor(&renderer_publication(PageId::new_for_testing(71), 1));
+    let second = RendererOutputCursor::new_for_test(first.stream(), first.sequence() + 1);
+    let peer = publication_cursor(&renderer_publication(PageId::new_for_testing(72), 1));
+    let (body, finish_body) = moli_protocol::test_support::reserve_renderer_output_for_test();
+    let event =
+        |method| BackgroundProtocolEvent::inspector_message(json!({"method": method}), None);
+    let output = |event| ProtocolOutputSequence::from_background_event(event);
+    scheduler.queues.enqueue_renderer_output_publication(
+        first,
+        ProtocolOutputSequence::from_background_events(vec![
+            event("Page.domContentEventFired"),
+            body,
+            event("Page.loadEventFired"),
+            event("Page.frameStoppedLoading"),
+        ]),
+    );
+    assert_eq!(
+        scheduler
+            .deliver_renderer_output_through(first)
+            .into_messages(),
+        [json!({"method":"Page.domContentEventFired"})]
+    );
+    scheduler
+        .queues
+        .enqueue_renderer_output_publication(second, output(event("Runtime.consoleAPICalled")));
+    assert!(scheduler.deliver_renderer_output_through(second).is_empty());
+    scheduler
+        .queues
+        .enqueue_renderer_output_publication(peer, output(event("Debugger.scriptParsed")));
+    assert_eq!(
+        scheduler.try_advance_ready_turn().unwrap().into_messages(),
+        [json!({"method":"Debugger.scriptParsed"})]
+    );
+    finish_body(vec![event("Network.loadingFinished")]);
+    assert_eq!(
+        scheduler
+            .deliver_renderer_output_through(second)
+            .into_messages(),
+        [
+            json!({"method":"Network.loadingFinished"}),
+            json!({"method":"Page.loadEventFired"}),
+            json!({"method":"Page.frameStoppedLoading"}),
+            json!({"method":"Runtime.consoleAPICalled"}),
+        ]
+    );
+}
+#[test]
 fn ready_stream_heads_rotate_and_close_a_gap_without_reordering_output() {
     let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
     let a = publication_cursor(&renderer_publication(PageId::new_for_testing(71), 1));

@@ -343,3 +343,12 @@ pub fn revocable_command_wait_lifetime() -> (crate::CommandWaitLifetime, impl Fn
     let owner = crate::conn::CommandWaitLifetimeOwner::default();
     (owner.lifetime(), move || owner.revoke())
 }
+
+/// Hold one concrete position while the owner's Network prefix is outstanding.
+pub fn reserve_renderer_output_for_test() -> (
+    crate::BackgroundProtocolEvent,
+    impl FnOnce(Vec<crate::BackgroundProtocolEvent>),
+) {
+    let (reservation, event) = crate::BackgroundProtocolEvent::reserve_renderer_output();
+    (event, move |events| reservation.resolve(events))
+}

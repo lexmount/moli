@@ -2100,6 +2100,21 @@ impl CdpConnection {
         Option<CommittedRendererDocumentBinding>,
         Vec<moli_core::page::RendererDocumentLifecycleEvent>,
     ) {
+        let (binding, events, _) =
+            self.ingest_renderer_document_lifecycle_at_source(owner, events, None);
+        (binding, events)
+    }
+
+    pub(crate) fn ingest_renderer_document_lifecycle_at_source(
+        &mut self,
+        owner: &CommandOwnerScope,
+        events: Vec<moli_core::page::RendererDocumentLifecycleEvent>,
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> (
+        Option<CommittedRendererDocumentBinding>,
+        Vec<moli_core::page::RendererDocumentLifecycleEvent>,
+        Option<(usize, BackgroundProtocolEvent)>,
+    ) {
         if let Some(start) = events.first().filter(|event| {
             matches!(
                 event.kind,
@@ -2108,17 +2123,23 @@ impl CdpConnection {
         }) {
             self.bind_initial_document_journal_start(owner, *start);
         }
-        let (binding, events, document_scope_changed, document_input_stream_opened) = {
+        let (
+            binding,
+            events,
+            reserved_prefix,
+            document_scope_changed,
+            document_input_stream_opened,
+        ) = {
             let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) else {
-                return (None, Vec::new());
+                return (None, Vec::new(), None);
             };
             let previous_document_scope = slot
                 .page_slot()
                 .renderer_document_lifecycle_binding()
                 .map(CommittedRendererDocumentBinding::renderer_document_identity);
-            let events = slot
+            let (events, reserved_prefix) = slot
                 .page_slot_mut()
-                .ingest_renderer_document_lifecycle_events(events);
+                .ingest_renderer_document_lifecycle_at_source(events, source);
             let binding = slot
                 .page_slot()
                 .renderer_document_lifecycle_binding()
@@ -2132,6 +2153,7 @@ impl CdpConnection {
             (
                 binding,
                 events,
+                reserved_prefix,
                 current_document_scope != previous_document_scope,
                 document_input_stream_opened,
             )
@@ -2149,7 +2171,7 @@ impl CdpConnection {
                 owner_state.mark_initial_empty_document_exited()
             });
         }
-        (binding, events)
+        (binding, events, reserved_prefix)
     }
 
     fn retire_javascript_dialogs_for_owner(&mut self, owner: &CommandOwnerScope) {
@@ -2171,6 +2193,7 @@ impl CdpConnection {
             })
     }
 
+    #[cfg(test)]
     pub(crate) fn release_renderer_document_load_visibility_barrier_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
@@ -2179,6 +2202,19 @@ impl CdpConnection {
         self.runtime_session_owner_slot_mut_for_owner(owner)?
             .page_slot_mut()
             .release_renderer_document_load_visibility_barrier(loader_id)
+    }
+
+    pub(crate) fn release_renderer_document_load_visibility_for_owner(
+        &mut self,
+        owner: &CommandOwnerScope,
+        loader_id: &str,
+    ) -> Option<(
+        Vec<moli_core::page::RendererDocumentLifecycleEvent>,
+        Option<state::RendererDocumentLoadPrefix>,
+    )> {
+        self.runtime_session_owner_slot_mut_for_owner(owner)?
+            .page_slot_mut()
+            .release_renderer_document_load_visibility(loader_id)
     }
 
     pub(crate) fn cancel_renderer_document_load_visibility_barrier_for_owner(
@@ -2417,6 +2453,29 @@ impl CdpConnection {
             })
     }
 
+    pub(crate) fn devtools_document_lifecycle_output_predecessor(
+        &mut self,
+        context: &AutomationContext,
+        key: &DevToolsDocumentLifecycleWaitKey,
+    ) -> Option<moli_core::RendererOutputCursor> {
+        if key.milestone != moli_core::page::RendererDocumentLifecycleMilestone::Load {
+            return None;
+        }
+        let owner = self.command_owner_scope_for_devtools_context(context)?;
+        let page = self
+            .runtime_session_owner_slot_for_owner(&owner)?
+            .page_slot();
+        let binding = page.renderer_document_lifecycle_binding()?;
+        if binding.renderer_document == key.renderer_document
+            && binding.renderer_epoch == key.renderer_epoch
+            && binding.frame_id == key.frame_id
+            && binding.loader_id == key.loader_id
+        {
+            return page.renderer_document_load_output_cursor();
+        }
+        None
+    }
+
     pub fn release_devtools_document_lifecycle_wait_key(
         &mut self,
         context: &AutomationContext,
@@ -2627,7 +2686,7 @@ impl CdpConnection {
         let publications = slot.page_slot_mut().take_main_document_load_publications();
         let mut output = crate::domains::command_output::BackgroundProtocolEventBuffer::default();
         for publication in publications {
-            let run_post_load = match publication.state(self) {
+            let run_post_load = match publication.state(self, owner) {
                 LoadPublicationState::Stale => continue,
                 LoadPublicationState::Pending => {
                     if let Some(slot) = self.runtime_session_owner_slot_mut_for_owner(owner) {
@@ -2639,7 +2698,7 @@ impl CdpConnection {
                 LoadPublicationState::Reached => true,
                 LoadPublicationState::Interrupted => false,
             };
-            publication.publish(self, run_post_load, &mut output);
+            publication.publish(self, owner, run_post_load, &mut output);
         }
         output.into_events()
     }

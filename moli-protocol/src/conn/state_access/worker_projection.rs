@@ -47,7 +47,7 @@ impl ProtocolWorkflowState<'_> {
         outputs: crate::domains::target::WorkerTargetOutputProjection,
         context: &mut crate::conn::CommandWorkflowContext,
     ) -> Vec<Vec<crate::domains::target::WorkerRetirementWork>> {
-        outputs.admit(self.connection, context)
+        outputs.admit(self.connection, context, None)
     }
 
     pub(crate) fn commit_context_worker_shutdown(

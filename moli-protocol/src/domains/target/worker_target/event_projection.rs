@@ -31,7 +31,7 @@ impl WorkerTargetOutputProjection {
         source: Option<moli_core::RendererOutputCursor>,
     ) {
         let (mut context, _) = CommandWorkflowContext::take_from(command, None, None);
-        let work = self.admit(conn, &mut context);
+        let work = self.admit(conn, &mut context, source);
         for retirement in work {
             WorkerRetirementWork::publish(retirement, conn, source);
         }
@@ -42,6 +42,7 @@ impl WorkerTargetOutputProjection {
         self,
         conn: &mut CdpConnection,
         context: &mut CommandWorkflowContext,
+        source: Option<moli_core::RendererOutputCursor>,
     ) -> Vec<Vec<WorkerRetirementWork>> {
         let mut work = indexmap::IndexMap::<String, Vec<WorkerRetirementWork>>::new();
         for event in self.events {
@@ -64,7 +65,7 @@ impl WorkerTargetOutputProjection {
                 retirement.push(WorkerRetirementWork::Terminal(Box::new(event)));
                 continue;
             }
-            match Self::project_event(conn, context, event) {
+            match Self::project_event(conn, context, event, source) {
                 Ok(Some(retirement)) => {
                     work.entry(retirement.target_id().to_owned())
                         .or_default()
@@ -81,6 +82,7 @@ impl WorkerTargetOutputProjection {
         conn: &mut CdpConnection,
         context: &mut CommandWorkflowContext,
         event: WorkerTargetLifecycleOutput,
+        source: Option<moli_core::RendererOutputCursor>,
     ) -> Result<Option<WorkerRetirementWork>> {
         match event {
             WorkerTargetLifecycleOutput::Resource {
@@ -88,9 +90,13 @@ impl WorkerTargetOutputProjection {
                 target_id,
                 event,
             } => {
-                if let Some(events) =
-                    super::prepare_worker_resource(conn, browser_context_id, target_id, event)
-                {
+                if let Some(events) = super::prepare_worker_resource(
+                    conn,
+                    browser_context_id,
+                    target_id,
+                    event,
+                    source,
+                ) {
                     retain_events(context, events);
                 }
             }

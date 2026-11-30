@@ -315,6 +315,18 @@ impl ProtocolOutputSequence {
         })
     }
 
+    fn renderer_output_has_ready_prefix(&self) -> bool {
+        self.events
+            .first()
+            .is_none_or(BackgroundProtocolEvent::renderer_output_is_ready)
+    }
+
+    fn take_ready_renderer_output_prefix(&mut self) -> Self {
+        Self::from_background_events(BackgroundProtocolEvent::take_ready_renderer_output_prefix(
+            &mut self.events,
+        ))
+    }
+
     pub(crate) fn append(&mut self, mut other: Self) {
         self.events.append(&mut other.events);
     }
@@ -1172,10 +1184,7 @@ impl CdpScheduler {
         context: &moli_protocol::automation::AutomationContext,
         key: &moli_protocol::DevToolsDocumentLifecycleWaitKey,
     ) -> Option<Result<(), DevToolsError>> {
-        let state = self
-            .state
-            .with_state(|state| state.devtools_document_lifecycle_wait_state(context, key))
-            .expect("live protocol actor state");
+        let (state, pending_delivery) = self.navigation_lifecycle_progress(context, key);
         let dialog = self
             .state
             .with_state(|state| state.has_pending_javascript_dialog_for_devtools_context(context))
@@ -1183,10 +1192,35 @@ impl CdpScheduler {
         if dialog {
             return Some(Ok(()));
         }
-        if state == moli_protocol::DevToolsDocumentLifecycleWaitState::Pending {
+        if state == moli_protocol::DevToolsDocumentLifecycleWaitState::Pending
+            || pending_delivery.is_some()
+        {
             return None;
         }
         Some(devtools_document_lifecycle_wait_error(state, key.milestone()).map_or(Ok(()), Err))
+    }
+
+    fn navigation_lifecycle_progress(
+        &mut self,
+        context: &moli_protocol::automation::AutomationContext,
+        key: &moli_protocol::DevToolsDocumentLifecycleWaitKey,
+    ) -> (
+        moli_protocol::DevToolsDocumentLifecycleWaitState,
+        Option<moli_core::RendererOutputCursor>,
+    ) {
+        let (state, source) = self
+            .state
+            .with_state(|state| {
+                state.devtools_document_lifecycle_wait_state_with_output(context, key)
+            })
+            .expect("live protocol actor state");
+        // A milestone can be observed while its source still waits for the
+        // main-document Network prefix. Its navigation response follows the
+        // delivery of that exact source.
+        (
+            state,
+            source.filter(|source| self.queues.renderer_output(*source).is_some()),
+        )
     }
 
     pub(crate) fn release_navigation_completion(
@@ -1555,32 +1589,10 @@ impl CdpScheduler {
         key: &moli_protocol::DevToolsDocumentLifecycleWaitKey,
     ) -> Result<ProtocolOutputSequence, RendererOutputTransportFailure> {
         let mut out = ProtocolOutputSequence::empty();
-        while self
-            .state
-            .with_state(|state| state.devtools_document_lifecycle_wait_state(context, key))
-            .expect("live protocol actor state")
-            == moli_protocol::DevToolsDocumentLifecycleWaitState::Pending
-            && !self
-                .state
-                .with_state(|state| {
-                    state.has_pending_javascript_dialog_for_devtools_context(context)
-                })
-                .expect("live protocol actor state")
-        {
-            // Waiting observes the journal; it must still let ready owner
-            // actions (including a script-requested navigation) progress.
-            // These actions no longer run beside a load-waiting workflow.
-            let ready = self.complete_ready_protocol_residences_for_external_load_wait();
-            let made_output = !ready.is_empty();
-            out.append(ready);
-            if made_output
-                || self
-                    .state
-                    .with_state(|state| {
-                        state.devtools_document_lifecycle_wait_state(context, key)
-                            != moli_protocol::DevToolsDocumentLifecycleWaitState::Pending
-                    })
-                    .expect("live protocol actor state")
+        loop {
+            let (observation, pending_delivery) = self.navigation_lifecycle_progress(context, key);
+            if (observation != moli_protocol::DevToolsDocumentLifecycleWaitState::Pending
+                && pending_delivery.is_none())
                 || self
                     .state
                     .with_state(|state| {
@@ -1588,6 +1600,26 @@ impl CdpScheduler {
                     })
                     .expect("live protocol actor state")
             {
+                return Ok(out);
+            }
+            // Waiting observes the journal; it must still let ready owner
+            // actions (including a script-requested navigation) progress.
+            // These actions no longer run beside a load-waiting workflow.
+            let ready = self.complete_ready_protocol_residences_for_external_load_wait();
+            let made_output = !ready.is_empty();
+            out.append(ready);
+            if let Some(source) = pending_delivery {
+                let ready = self.deliver_renderer_output_through(source);
+                if !ready.is_empty() || self.queues.renderer_output(source).is_none() {
+                    out.append(ready);
+                    continue;
+                }
+                if let Some(output) = self.try_advance_ready_turn() {
+                    out.append(output);
+                    continue;
+                }
+            }
+            if made_output || self.poll_navigation_completion(context, key).is_some() {
                 continue;
             }
             let Some(input) = receivers.recv_interleaved_input().await else {
@@ -1604,7 +1636,6 @@ impl CdpScheduler {
                     .await?,
             );
         }
-        Ok(out)
     }
 
     /// Waits for one exact target's current Document to reach `milestone`.
@@ -2514,7 +2545,6 @@ impl CdpScheduler {
                 let events = self
                     .queues
                     .take_renderer_output(cursor)
-                    .output
                     .into_background_events();
                 self.route_current_protocol_output(events)
             }

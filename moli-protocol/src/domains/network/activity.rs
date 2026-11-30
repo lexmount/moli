@@ -63,6 +63,7 @@ impl NetworkPreparedOutputs {
         mut self,
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
+        source: Option<moli_core::RendererOutputCursor>,
     ) -> Vec<crate::conn::BackgroundProtocolEvent> {
         let mut events = Vec::new();
         super::backlog::emit_prepared_renderer_network_live_background_events(
@@ -79,7 +80,7 @@ impl NetworkPreparedOutputs {
             &sessions,
             std::mem::take(&mut self.subresource_fetch_pauses),
         );
-        self.publish_subresource_continuations(conn, owner, &mut events, None);
+        self.publish_subresource_continuations(conn, owner, &mut events, source);
         events
     }
 

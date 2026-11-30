@@ -557,6 +557,7 @@ pub(in crate::domains) fn project_page_output_finite(
                     conn,
                     &owner,
                     renderer_events,
+                    context.renderer_source,
                 );
                 context.command.protocol_events_mut().extend(output);
             }

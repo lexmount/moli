@@ -6,6 +6,7 @@ pub(crate) fn prepare(
     browser_context_id: String,
     target_id: String,
     event: ResourceInterceptionEvent,
+    source: Option<moli_core::RendererOutputCursor>,
 ) -> Option<Vec<BackgroundProtocolEvent>> {
     conn.browser_context_by_id(&browser_context_id)?
         .worker_resource_target(&target_id)?;
@@ -48,5 +49,5 @@ pub(crate) fn prepare(
             network::NetworkPreparedOutputs::from_worker_continue(action)
         }
     };
-    Some(outputs.project_worker(conn, &owner))
+    Some(outputs.project_worker(conn, &owner, source))
 }
