@@ -443,7 +443,7 @@ fn explicitly_seeking_an_inactive_timeline_establishes_a_paused_hold() {
 }
 
 #[test]
-fn synchronous_finish_events_survive_settlement_invalidation_but_pending_finishes_do_not() {
+fn finish_notification_can_commit_once_per_finished_state() {
     for synchronous in [false, true] {
         let now = Instant::now();
         let mut state = effect(now);
@@ -469,13 +469,16 @@ fn synchronous_finish_events_survive_settlement_invalidation_but_pending_finishe
                 _ => None,
             })
             .unwrap();
-        assert_eq!(notification.event_is_queued(), synchronous);
+        assert!(state.finish_notification_is_pending(now));
+        assert!(state.commit_finish_notification(now));
+        assert!(!state.commit_finish_notification(now));
         let _ = state.command(AnimationCommand::Pause, now).unwrap();
         state.advance(now, AdvanceMode::Observe);
         let _ = state.command(AnimationCommand::Seek(0.1), now).unwrap();
         state.advance(now, AdvanceMode::Observe);
         assert!(!state.accepts(notification));
-        assert_eq!(notification.event_is_queued(), synchronous);
+        assert!(!state.commit_finish_notification(now));
+        assert!(!state.finish_notification_committed());
     }
 }
 

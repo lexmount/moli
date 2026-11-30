@@ -2,7 +2,8 @@ use moli_animation::{AnimationPhase, CssTime, FillMode, SamplingMode};
 use std::time::{Duration, Instant};
 
 use crate::animation_model::{
-    Animation, AnimationInstance, AnimationKind, CssLifecycleEvent, Easing,
+    Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent, Easing,
+    PlaybackEvent, PlaybackEventKind,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::native_bridge::context_host::RunningTransition;
@@ -246,21 +247,19 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
     };
     let rendered = style.css_lifecycle_is_rendered();
     let before_samples = capture_transition_animation_snapshot(runtime, handle, now);
-    let events = scan_element_animations(runtime, style, rendered, handle, now, changed_at, owner)
-        .into_iter()
-        .chain(scan_element_transitions(
-            runtime,
-            style,
-            rendered,
-            handle,
-            now,
-            owner,
-            &before_samples,
-        ))
-        .map(|event| (handle, event))
-        .collect::<Vec<_>>();
+    let mut updates =
+        scan_element_animations(runtime, style, rendered, handle, now, changed_at, owner);
+    updates.append(scan_element_transitions(
+        runtime,
+        style,
+        rendered,
+        handle,
+        now,
+        owner,
+        &before_samples,
+    ));
     let mut document = runtime.animation_transition_state().document_mut(owner);
-    document.pending_events.extend(events);
+    document.pending_updates.append(updates);
     document.reconciling_style = false;
     let effects = document
         .elements
@@ -274,11 +273,9 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         })
         .unwrap_or_default();
     for effect in effects {
-        document.pending_events.extend(
-            observe_animation_phase(&effect, now)
-                .into_iter()
-                .map(|event| (handle, event)),
-        );
+        document
+            .pending_updates
+            .append(observe_animation_phase(&effect, handle, now));
         if effect.borrow().playback.needs_timeline_service(now) {
             document.activate(&effect);
         }
@@ -287,7 +284,7 @@ pub(crate) fn observe_animation_style(runtime: &PageScriptHost, style: &Computed
         .elements
         .get(&handle)
         .and_then(|element| element.next_deadline(now));
-    let needs_work = !document.pending_events.is_empty() || previous_deadline != deadline;
+    let needs_work = !document.pending_updates.is_empty() || previous_deadline != deadline;
     document.finish_observed_style_sample();
     drop(document);
     if needs_work {
@@ -573,7 +570,7 @@ pub(crate) fn dispatch_animation_transition_scan(
     let handles = document_elements_in_tree_order(runtime, document_handle);
     let now = runtime.animation_time();
     let _sample = runtime.common.animations.enter_script_time(now);
-    let mut events = Vec::new();
+    let mut updates = AnimationUpdates::default();
 
     // Cancellation is observable even after removal. Take the records before
     // releasing them, then publish their events with the rest of this batch.
@@ -591,19 +588,12 @@ pub(crate) fn dispatch_animation_transition_scan(
             )
         };
         for (handle, state) in removed {
-            events.extend(
-                state
-                    .animations
-                    .iter()
-                    .flat_map(|animation| cancel_css_animation(animation, now))
-                    .map(|event| (handle, event)),
-            );
-            for transition in state.running_transitions {
-                events.extend(
-                    cancel_css_animation(&transition.animation, now)
-                        .into_iter()
-                        .map(|event| (handle, event)),
-                );
+            for animation in state
+                .animations
+                .into_iter()
+                .chain(state.running_transitions.into_iter().map(|t| t.animation))
+            {
+                updates.append(cancel_css_animation(&animation, handle, now));
             }
         }
         changed_at
@@ -617,20 +607,18 @@ pub(crate) fn dispatch_animation_transition_scan(
         let style = ComputedStyleRead::new(runtime, handle);
         let rendered = style.css_lifecycle_is_rendered();
         let before_samples = capture_transition_animation_snapshot(runtime, handle, now);
-        events.extend(
-            scan_element_animations(runtime, &style, rendered, handle, now, changed_at, owner)
-                .into_iter()
-                .chain(scan_element_transitions(
-                    runtime,
-                    &style,
-                    rendered,
-                    handle,
-                    now,
-                    owner,
-                    &before_samples,
-                ))
-                .map(|event| (handle, event)),
-        );
+        updates.append(scan_element_animations(
+            runtime, &style, rendered, handle, now, changed_at, owner,
+        ));
+        updates.append(scan_element_transitions(
+            runtime,
+            &style,
+            rendered,
+            handle,
+            now,
+            owner,
+            &before_samples,
+        ));
     }
     {
         let mut document = unsafe { &*runtime_ptr }
@@ -638,7 +626,7 @@ pub(crate) fn dispatch_animation_transition_scan(
             .document_mut(owner);
         document.reconciling_style = false;
         document.engine.prune();
-        events.append(&mut document.pending_events);
+        updates.append(std::mem::take(&mut document.pending_updates));
         let effects = handles
             .iter()
             .filter_map(|handle| document.elements.get(handle))
@@ -659,14 +647,14 @@ pub(crate) fn dispatch_animation_transition_scan(
             }
         }
     }
-    events.extend(advance_active_animations(
+    updates.append(advance_active_animations(
         unsafe { &*runtime_ptr },
         owner,
         now,
     ));
     // Complete the whole style-change event before invoking any script. An
     // earlier element's callback must not change another element's old phase.
-    let dispatched = dispatch_lifecycle_events(scope, runtime_ptr, document_handle, owner, events);
+    let dispatched = dispatch_lifecycle_events(scope, runtime_ptr, document_handle, owner, updates);
     unsafe { &*runtime_ptr }
         .animation_transition_state()
         .finish_style_sample(owner);
@@ -745,7 +733,7 @@ fn scan_element_animations(
     now: Instant,
     changed_at: Instant,
     owner: WindowDocumentOwner,
-) -> Vec<CssLifecycleEvent> {
+) -> AnimationUpdates {
     let mut declarations = if rendered {
         style
             .style_snapshot()
@@ -758,7 +746,7 @@ fn scan_element_animations(
     };
     let mut document = runtime.animation_transition_state().document_mut(owner);
     if declarations.is_empty() && !document.elements.contains_key(&handle) {
-        return Vec::new();
+        return AnimationUpdates::default();
     }
     let mut previous = std::mem::take(&mut document.element_mut(handle).animations);
     drop(document);
@@ -835,14 +823,11 @@ fn scan_element_animations(
     current.reverse();
     let mut document = runtime.animation_transition_state().document_mut(owner);
     document.element_mut(handle).animations = current;
-    let mut events = Vec::new();
-    events.extend(
-        previous
-            .iter()
-            .flat_map(|animation| cancel_css_animation(animation, now)),
-    );
-
-    events
+    let mut updates = AnimationUpdates::default();
+    for animation in previous {
+        updates.append(cancel_css_animation(&animation, handle, now));
+    }
+    updates
 }
 
 fn animation_event_target(
@@ -866,103 +851,113 @@ pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance
     let Some((owner, target)) = animation_event_target(runtime, instance) else {
         return;
     };
-    let events = observe_animation_phase(instance, runtime.animation_time());
+    let updates = observe_animation_phase(instance, target, runtime.animation_time());
     runtime
         .animation_transition_state()
         .document_mut(owner.owner())
-        .pending_events
-        .extend(events.into_iter().map(|event| (target, event)));
+        .pending_updates
+        .append(updates);
 }
 
-pub(crate) fn queue_animation_finish_event(
-    runtime: &PageScriptHost,
-    instance: &Animation,
-    now: Instant,
-) {
-    let Some((owner, target)) = animation_event_target(runtime, instance) else {
+pub(crate) fn queue_animation_finish_event(runtime: &PageScriptHost, event: PlaybackEvent) {
+    let Some((owner, target)) = animation_event_target(runtime, &event.animation) else {
         return;
     };
-    let event = CssLifecycleEvent::queued_finish(instance.clone(), now);
     runtime
         .animation_transition_state()
         .document_mut(owner.owner())
-        .pending_events
-        .push((target, event));
+        .pending_updates
+        .events
+        .push((target, CssLifecycleEvent::Playback(event)));
     runtime.queue_animation_timeline_tick_for_owner(owner);
 }
 
-/// The core has already committed phase and notification history. This adapter
-/// only maps plain engine records to the browser's CSS/WAAPI event envelopes.
-fn browser_animation_events(
-    handle: &Animation,
+/// Adapt core updates to Document events and promise notification work.
+fn browser_animation_updates(
+    animation: &Animation,
+    target: DomHandle,
     records: Vec<moli_animation::AnimationEvent>,
     now: Instant,
-) -> Vec<CssLifecycleEvent> {
-    use moli_animation::{AnimationEvent, PhaseEvent};
-    let animation = handle.borrow();
-    records
-        .into_iter()
-        .filter_map(|record| match record {
-            AnimationEvent::Run { elapsed } => (animation.owned_by_css
-                && animation.kind == AnimationKind::CssTransition)
-                .then(|| {
-                    CssLifecycleEvent::Transition("transitionrun", animation.name.clone(), elapsed)
-                }),
-            AnimationEvent::Iteration { elapsed } => (animation.owned_by_css
-                && animation.kind == AnimationKind::CssAnimation)
-                .then(|| {
-                    CssLifecycleEvent::Animation(
-                        "animationiteration",
-                        animation.name.clone(),
-                        elapsed,
-                    )
-                }),
-            AnimationEvent::Playback(notification) => Some(CssLifecycleEvent::playback(
-                handle.clone(),
-                notification,
-                now,
-            )),
-            AnimationEvent::Phase { kind, elapsed } if animation.owned_by_css => {
-                match animation.kind {
-                    AnimationKind::CssAnimation => Some(CssLifecycleEvent::Animation(
+) -> AnimationUpdates {
+    use moli_animation::{AnimationEvent, PhaseEvent, PlaybackNotificationKind};
+    let mut updates = AnimationUpdates::default();
+    let instance = animation.borrow();
+    for record in records {
+        let event = match record {
+            AnimationEvent::Run { elapsed }
+                if instance.owned_by_css && instance.kind == AnimationKind::CssTransition =>
+            {
+                CssLifecycleEvent::Transition("transitionrun", instance.name.clone(), elapsed)
+            }
+            AnimationEvent::Iteration { elapsed }
+                if instance.owned_by_css && instance.kind == AnimationKind::CssAnimation =>
+            {
+                CssLifecycleEvent::Animation("animationiteration", instance.name.clone(), elapsed)
+            }
+            AnimationEvent::Playback(notification) => {
+                updates
+                    .notifications
+                    .push((animation.clone(), notification));
+                if notification.kind != PlaybackNotificationKind::Cancel {
+                    continue;
+                }
+                CssLifecycleEvent::Playback(PlaybackEvent::capture(
+                    animation.clone(),
+                    PlaybackEventKind::Cancel,
+                    now,
+                ))
+            }
+            AnimationEvent::Phase { kind, elapsed } if instance.owned_by_css => {
+                match instance.kind {
+                    AnimationKind::CssAnimation => CssLifecycleEvent::Animation(
                         match kind {
                             PhaseEvent::Start => "animationstart",
                             PhaseEvent::End => "animationend",
                             PhaseEvent::Cancel => "animationcancel",
                         },
-                        animation.name.clone(),
+                        instance.name.clone(),
                         elapsed,
-                    )),
-                    AnimationKind::CssTransition => Some(CssLifecycleEvent::Transition(
+                    ),
+                    AnimationKind::CssTransition => CssLifecycleEvent::Transition(
                         match kind {
                             PhaseEvent::Start => "transitionstart",
                             PhaseEvent::End => "transitionend",
                             PhaseEvent::Cancel => "transitioncancel",
                         },
-                        animation.name.clone(),
+                        instance.name.clone(),
                         elapsed,
-                    )),
-                    AnimationKind::Script => None,
+                    ),
+                    AnimationKind::Script => continue,
                 }
             }
-            AnimationEvent::Phase { .. } => None,
-        })
-        .collect()
+            _ => continue,
+        };
+        updates.events.push((target, event));
+    }
+    updates
 }
 
-fn observe_animation_phase(animation: &Animation, now: Instant) -> Vec<CssLifecycleEvent> {
+fn observe_animation_phase(
+    animation: &Animation,
+    target: DomHandle,
+    now: Instant,
+) -> AnimationUpdates {
     let records = animation
         .borrow_mut()
         .playback
         .advance(now, moli_animation::AdvanceMode::Observe);
-    browser_animation_events(animation, records, now)
+    browser_animation_updates(animation, target, records, now)
 }
 
-fn cancel_css_animation(animation: &Animation, now: Instant) -> Vec<CssLifecycleEvent> {
+fn cancel_css_animation(
+    animation: &Animation,
+    target: DomHandle,
+    now: Instant,
+) -> AnimationUpdates {
     animation.borrow_mut().cancel(now);
-    let events = observe_animation_phase(animation, now);
+    let updates = observe_animation_phase(animation, target, now);
     animation.borrow_mut().disassociate_css();
-    events
+    updates
 }
 
 /// Only start/end boundaries need a wake; a running infinite animation does
@@ -1078,7 +1073,7 @@ fn advance_active_animations(
     runtime: &PageScriptHost,
     owner: WindowDocumentOwner,
     now: Instant,
-) -> Vec<(DomHandle, CssLifecycleEvent)> {
+) -> AnimationUpdates {
     let active = runtime
         .animation_transition_state()
         .document(owner)
@@ -1101,7 +1096,7 @@ fn advance_active_animations(
     if !batch.updates.is_empty() {
         runtime.invalidate_animation_layout();
     }
-    let mut events = Vec::new();
+    let mut updates = AnimationUpdates::default();
     for update in batch.updates {
         let animation = update.animation;
         if !animation
@@ -1136,11 +1131,12 @@ fn advance_active_animations(
                 .running_transitions
                 .retain(|t| t.animation.borrow().playback.id() != id);
         }
-        events.extend(
-            browser_animation_events(&animation, update.events, now)
-                .into_iter()
-                .map(|event| (target, event)),
-        );
+        updates.append(browser_animation_updates(
+            &animation,
+            target,
+            update.events,
+            now,
+        ));
         let stale = {
             let mut state = animation.borrow_mut();
             if !state.playback.is_relevant(now) {
@@ -1156,20 +1152,14 @@ fn advance_active_animations(
             runtime
                 .animation_transition_state()
                 .remove_script_reference(target, id);
-            events.push((
-                target,
-                CssLifecycleEvent::playback(
-                    animation.clone(),
-                    animation
-                        .borrow()
-                        .playback
-                        .notification(moli_animation::PlaybackNotificationKind::Release),
-                    now,
-                ),
-            ));
+            let notification = animation
+                .borrow()
+                .playback
+                .notification(moli_animation::PlaybackNotificationKind::Release);
+            updates.notifications.push((animation, notification));
         }
     }
-    events
+    updates
 }
 
 pub(crate) fn dispatch_animation_timeline_tick(
@@ -1183,21 +1173,18 @@ pub(crate) fn dispatch_animation_timeline_tick(
         .common
         .animations
         .enter_script_time(now);
-    let events = {
+    let mut updates = {
         let mut state = unsafe { &*runtime_ptr }
             .animation_transition_state()
             .document_mut(owner);
-        std::mem::take(&mut state.pending_events)
+        std::mem::take(&mut state.pending_updates)
     };
-    let events = events
-        .into_iter()
-        .chain(advance_active_animations(
-            unsafe { &*runtime_ptr },
-            owner,
-            now,
-        ))
-        .collect();
-    dispatch_lifecycle_events(scope, runtime_ptr, document, owner, events)
+    updates.append(advance_active_animations(
+        unsafe { &*runtime_ptr },
+        owner,
+        now,
+    ));
+    dispatch_lifecycle_events(scope, runtime_ptr, document, owner, updates)
 }
 
 fn scan_element_transitions(
@@ -1208,18 +1195,18 @@ fn scan_element_transitions(
     now: Instant,
     owner: WindowDocumentOwner,
     before_samples: &TransitionAnimationSnapshot,
-) -> Vec<CssLifecycleEvent> {
+) -> AnimationUpdates {
     if !rendered {
         let mut document = runtime.animation_transition_state().document_mut(owner);
         document.before_styles.remove(&handle);
         let Some(state) = document.elements.get_mut(&handle) else {
-            return Vec::new();
+            return AnimationUpdates::default();
         };
-        let mut events = Vec::new();
+        let mut updates = AnimationUpdates::default();
         for transition in state.running_transitions.drain(..) {
-            events.extend(cancel_css_animation(&transition.animation, now));
+            updates.append(cancel_css_animation(&transition.animation, handle, now));
         }
-        return events;
+        return updates;
     }
     let current_style = style.style_snapshot();
     let (before_style, has_running) = {
@@ -1235,7 +1222,7 @@ fn scan_element_transitions(
         (before_style, has_running)
     };
     let Some(canonical) = current_style else {
-        return Vec::new();
+        return AnimationUpdates::default();
     };
     // A layout pass may be holding its geometry state while it reads styles.
     // Transition reconciliation only needs the canonical cascade.
@@ -1253,7 +1240,7 @@ fn scan_element_transitions(
         || delays.iter().any(|delay| delay.is_positive());
     // Timing changes affect new transitions, not the lifetime of existing ones.
     if !has_timing && !has_running {
-        return Vec::new();
+        return AnimationUpdates::default();
     }
     // Compare before/after animation-origin values at one instant. Transitions
     // sit above those effects and are sampled separately when interrupted.
@@ -1278,7 +1265,7 @@ fn scan_element_transitions(
         let state = t.animation.borrow();
         !state.playback.is_idle() && state.playback.committed_phase() != AnimationPhase::After
     });
-    let mut events = Vec::new();
+    let mut updates = AnimationUpdates::default();
     running.retain(|transition| {
         if declarations
             .binary_search_by(|declaration| {
@@ -1291,7 +1278,7 @@ fn scan_element_transitions(
         {
             true
         } else {
-            events.extend(cancel_css_animation(&transition.animation, now));
+            updates.append(cancel_css_animation(&transition.animation, handle, now));
             false
         }
     });
@@ -1373,7 +1360,7 @@ fn scan_element_transitions(
             } else {
                 adjusted = from.clone();
             }
-            events.extend(cancel_css_animation(&old.animation, now));
+            updates.append(cancel_css_animation(&old.animation, handle, now));
         }
         if from == value || !delay.add_duration(duration).is_positive() {
             continue;
@@ -1436,7 +1423,7 @@ fn scan_element_transitions(
         .document_mut(owner)
         .element_mut(handle)
         .running_transitions = running;
-    events
+    updates
 }
 
 fn parse_css_seconds(value: &str) -> Option<f64> {
@@ -1458,26 +1445,29 @@ fn dispatch_lifecycle_events(
     runtime_ptr: *mut PageScriptHost,
     document_handle: DomHandle,
     owner: WindowDocumentOwner,
-    mut events: Vec<(DomHandle, CssLifecycleEvent)>,
+    mut updates: AnimationUpdates,
 ) -> bool {
-    // Promise reactions observe the entire committed batch. Playback events
-    // retain their own cycle token, so a reaction starting a new run cannot
-    // resolve its new finished/ready promise with an old notification.
-    let mut published = false;
-    for (_, event) in &mut events {
+    let published = !updates.notifications.is_empty();
+    for (animation, notification) in updates.notifications {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
             return false;
         }
-        if let CssLifecycleEvent::Playback(playback) = event {
-            crate::context_bootstrap::publish_animation_playback(scope, playback);
-            published = true;
+        if let Some(event) = crate::context_bootstrap::publish_animation_playback(
+            scope,
+            unsafe { &*runtime_ptr },
+            &animation,
+            notification,
+        ) {
+            updates
+                .events
+                .push((document_handle, CssLifecycleEvent::Playback(event)));
         }
     }
     if published {
         crate::script_execution::perform_animation_microtask_checkpoint(scope);
     }
     let mut dispatched = false;
-    for (handle, event) in events {
+    for (handle, event) in updates.events {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
             break;
         }
