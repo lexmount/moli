@@ -1,27 +1,23 @@
 use moli_webidl_callback::WebIdlCallbackFunction;
 
 use crate::{
-    content_security_policy::ContentSecurityPolicyViolationEventFields,
     context_bootstrap::{
         EncryptedMediaRequestTask, LegacyStorageQuotaCallbackOutcome,
         LegacyStorageQuotaCallbackTask, LegacyStorageQuotaCallbackTaskEffect,
         MediaTrackConstraintsTask,
     },
-    document_runtime::{
-        DocumentContentSecurityPolicyViolation, DomHandle, EventTargetHandle,
-        create_content_security_policy_violation_event,
-    },
+    document_runtime::{DocumentContentSecurityPolicyViolation, DomHandle},
     page_task_queue::{
         PageMiscPlatformApiTargetEffect, RendererPageMiscPlatformApiTarget,
         RendererPageMiscPlatformApiTaskId, RendererPageMiscPlatformApiTaskKind,
     },
 };
 
-use super::window_document_tasks::{PendingWindowTask, WindowTaskLedger};
+use super::window_document_tasks::WindowTaskLedger;
 use super::{
-    OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget,
-    WindowExecutionContextBinding,
+    OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
 };
+use crate::pending_ledger::PendingEntry;
 
 pub(super) type MiscPlatformApiTaskState = WindowTaskLedger<
     RendererPageMiscPlatformApiTaskId,
@@ -281,7 +277,7 @@ impl PageScriptHost {
     ) -> Option<MiscPlatformApiTask> {
         self.misc_platform_api_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingWindowTask::into_payload)
+            .map(PendingEntry::into_payload)
     }
 
     pub(crate) fn discard_pending_misc_platform_api_task(

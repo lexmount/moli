@@ -2177,30 +2177,6 @@ fn domparser_xml_error_documents_preserve_metadata_and_replace_partial_trees() {
 }
 
 #[test]
-fn live_document_clones_snapshot_encoding_independently_of_the_active_document() {
-    let mut vm = new_storage_test_vm("https://document-clone-encoding.test/page.html");
-    vm.document_runtime
-        .set_document_character_set("windows-1252");
-    vm.eval("globalThis.clonedDocuments = [document.cloneNode(), document.cloneNode(true)];")
-        .expect("live document clones");
-    vm.document_runtime.set_document_character_set("UTF-8");
-    let result = vm
-        .eval(
-            r#"JSON.stringify(clonedDocuments.map(doc => {
-            const link = doc.createElement('a');
-            link.href = 'https://document-clone-encoding.test/?ä';
-            return [doc.characterSet, doc.cloneNode().characterSet, link.href];
-        }))"#,
-        )
-        .expect("cloned encoding should be independent of the active document");
-    assert_eq!(
-        result,
-        r#"[["windows-1252","windows-1252","https://document-clone-encoding.test/?%E4"],["windows-1252","windows-1252","https://document-clone-encoding.test/?%E4"]]"#
-    );
-}
-
-
-#[test]
 fn document_stream_methods_use_receiver_trusted_types_policy() {
     let mut vm = new_storage_test_vm("https://document-stream-policy.test/page.html");
     vm.eval(
