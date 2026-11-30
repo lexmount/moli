@@ -72,7 +72,7 @@ navigator.serviceWorker.ready.then(registration => {
         .vm()
         .service_worker_lifecycle_watcher_for_test(
             crate::native_bridge::OwnerDispatchScope::Top,
-            &scope_url,
+            registration.registration_id(),
         )
         .expect("ready registration should install one exact lifecycle watcher");
     anyhow::ensure!(

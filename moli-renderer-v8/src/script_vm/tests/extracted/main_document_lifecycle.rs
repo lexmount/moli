@@ -778,7 +778,10 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
         .borrow()
         .service_worker_registration_watchers_for_test()
         .into_iter()
-        .find(|(owner, _, _)| owner.document_owner() == Some(current_owner))
+        .find(|(owner, registration_id, _)| {
+            owner.document_owner() == Some(current_owner)
+                && *registration_id == registration_snapshot.registration_id()
+        })
         .expect("same-Window registration watcher must rebind to the replacement document");
 
     vm.current_service_worker_task_sender_for_test()

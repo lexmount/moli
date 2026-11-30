@@ -594,7 +594,10 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .borrow()
         .service_worker_registration_watchers_for_test()
         .into_iter()
-        .find(|(owner, _, _)| owner.document_owner() == Some(child_owner))
+        .find(|(owner, registration_id, _)| {
+            owner.document_owner() == Some(child_owner)
+                && *registration_id == registration_snapshot.registration_id()
+        })
         .expect("registration lifecycle watcher must retain the child document owner");
     vm.eval(
         r#"

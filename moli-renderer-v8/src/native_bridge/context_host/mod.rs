@@ -1003,10 +1003,6 @@ pub(crate) struct PageScriptHost {
         HashMap<u64, service_workers::PendingServiceWorkerUnregister>,
     pending_service_worker_ready: HashMap<u64, service_workers::PendingServiceWorkerReady>,
     service_worker_registration_watchers: Vec<service_workers::ServiceWorkerRegistrationWatcher>,
-    service_worker_lifecycle_watched_registrations: HashSet<(
-        crate::service_worker_runtime::ServiceWorkerRegistrationId,
-        WindowDocumentOwner,
-    )>,
     service_worker_popup_clients: HashMap<u64, ServiceWorkerClientId>,
     pending_service_worker_clients_open_window_popups:
         HashMap<u64, service_workers::PendingServiceWorkerClientsOpenWindowPopup>,
