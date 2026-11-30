@@ -384,8 +384,7 @@ where
             .iter()
             .filter_map(|id| self.fragment(*id))
             .filter_map(|fragment| {
-                fragment
-                    .box_model
+                self.fragment_box_model(fragment)
                     .map(|model| (fragment.coordinate_space, model))
             })
             .collect::<Vec<_>>();
@@ -395,15 +394,7 @@ where
 
         let box_id = output.principal_box?;
         let geometry = self.box_geometry(box_id)?;
-        self.project_local_box_model(
-            geometry.coordinate_space,
-            LayoutFragmentBoxModel {
-                content: geometry.content_box,
-                padding: geometry.padding_box,
-                border: geometry.border_box,
-                margin: geometry.margin_box,
-            },
-        )
+        self.project_local_box_model(geometry.coordinate_space, geometry.into())
     }
 
     pub fn client_rects_for_source(&self, source: N) -> Vec<LayoutQuad> {
@@ -467,10 +458,9 @@ where
             })
             .filter_map(|fragment| {
                 // Chromium's content quads are border-box quads.
-                let rect = fragment
-                    .box_model
-                    .map(|model| model.border)
-                    .unwrap_or(fragment.rect);
+                let rect = self
+                    .fragment_box_model(fragment)
+                    .map_or(fragment.rect, |model| model.border);
                 self.coordinate_space(fragment.coordinate_space)
                     .map(|space| space.local_to_viewport.map_rect(rect))
             })
@@ -771,7 +761,7 @@ where
             if fragment_box != box_id {
                 continue;
             }
-            let Some(box_model) = fragment.box_model else {
+            let Some(box_model) = self.fragment_box_model(fragment) else {
                 continue;
             };
             let Some(fragment_space) = self.coordinate_space(fragment.coordinate_space) else {
@@ -950,7 +940,7 @@ mod tests {
         let coordinate_space = LayoutCoordinateSpaceId::from_index(1);
         let skipped_fragment = LayoutFragmentId::from_index(0);
         let valid_fragment = LayoutFragmentId::from_index(1);
-        let fragment = |id, box_model| LayoutFragment {
+        let fragment = |id, inline_box_model| LayoutFragment {
             id,
             kind: LayoutFragmentKind::InlineBox {
                 box_id,
@@ -959,7 +949,7 @@ mod tests {
                 has_end_edge: true,
             },
             rect: LayoutRect::ZERO,
-            box_model,
+            inline_box_model,
             coordinate_space,
             clip_chain: None,
             paint_order: None,
@@ -1030,8 +1020,9 @@ mod tests {
             }],
             vec![
                 fragment(skipped_fragment, None),
-                fragment(valid_fragment, Some(valid_box_model)),
+                fragment(valid_fragment, std::num::NonZeroU32::new(1)),
             ],
+            vec![valid_box_model],
             Vec::new(),
             identity_space(None),
             Vec::new(),

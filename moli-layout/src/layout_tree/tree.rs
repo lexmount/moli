@@ -11,8 +11,9 @@ use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
 
 use super::model::{
     FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode, LayoutCoordinateSpaceId,
-    LayoutFragment, LayoutFragmentId, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect,
-    LayoutScrollExtent, LayoutSize, LayoutTransform2D, LayoutViewport,
+    LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId, LayoutFragmentKind,
+    LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect, LayoutScrollExtent, LayoutSize,
+    LayoutTransform2D, LayoutViewport,
 };
 
 pub(super) fn frame_viewport_transform(
@@ -219,6 +220,7 @@ where
     /// use these indices, while tree relationships and fragment order are explicit.
     pub boxes: Vec<FrozenLayoutBox<N>>,
     pub fragments: Vec<LayoutFragment>,
+    inline_box_models: Vec<LayoutFragmentBoxModel>,
     /// Geometry for a split inline can span more than one physical box.
     /// Only those sources need an explicit order for their CSSOM fragments.
     pub(crate) split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
@@ -483,6 +485,9 @@ where
                     bytes.saturating_add(allocation::<LayoutOutputBoxId>(boxes.capacity()))
                 },
             ))
+            .saturating_add(allocation::<LayoutFragmentBoxModel>(
+                self.inline_box_models.capacity(),
+            ))
             .saturating_add(allocation::<LayoutObjectGeometry<N>>(
                 self.object_geometry.capacity(),
             ))
@@ -600,6 +605,18 @@ where
         self.fragments.get(id.index())
     }
 
+    /// Local physical boxes for a box or inline fragment in this snapshot.
+    pub fn fragment_box_model(&self, fragment: &LayoutFragment) -> Option<LayoutFragmentBoxModel> {
+        match fragment.kind {
+            LayoutFragmentKind::Box { box_id } => self.box_geometry(box_id).map(Into::into),
+            LayoutFragmentKind::InlineBox { .. } => {
+                let index = (fragment.inline_box_model?.get() - 1) as usize;
+                self.inline_box_models.get(index).copied()
+            }
+            LayoutFragmentKind::Line { .. } | LayoutFragmentKind::Text { .. } => None,
+        }
+    }
+
     pub fn coordinate_space(&self, id: LayoutCoordinateSpaceId) -> Option<FrozenCoordinateSpace> {
         let Some(index) = id.index().checked_sub(1) else {
             return Some(self.viewport_coordinate_space);
@@ -711,6 +728,7 @@ where
         root_box: LayoutOutputBoxId,
         boxes: Vec<FrozenLayoutBox<N>>,
         fragments: Vec<LayoutFragment>,
+        inline_box_models: Vec<LayoutFragmentBoxModel>,
         scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
         viewport_coordinate_space: FrozenCoordinateSpace,
         clip_chain: Vec<LayoutClipNode>,
@@ -724,6 +742,7 @@ where
             root_box,
             boxes,
             fragments,
+            inline_box_models,
             split_inline_boxes: HashMap::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),

@@ -489,7 +489,7 @@ where
         }
         let local_content_box = self
             .fragment(entry.fragment)
-            .and_then(|fragment| fragment.box_model.map(|model| model.content))
+            .and_then(|fragment| self.fragment_box_model(fragment).map(|model| model.content))
             .or_else(|| {
                 let box_id = self.fragment_box_id(entry.fragment)?;
                 let geometry = self.box_geometry(box_id)?;
@@ -611,6 +611,7 @@ mod tests {
             LayoutPoint::ZERO,
             LayoutSize::new(100.0, 100.0),
             LayoutOutputBoxId::from_index(0),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),

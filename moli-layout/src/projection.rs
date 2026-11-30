@@ -29,6 +29,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt::Debug,
     hash::Hash,
+    num::NonZeroU32,
     time::Instant,
 };
 
@@ -694,6 +695,7 @@ where
     principal_sources: Vec<Option<N>>,
     hit_sources: Vec<Option<N>>,
     pub(crate) fragments: Vec<LayoutFragment>,
+    inline_box_models: Vec<LayoutFragmentBoxModel>,
     scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
     pub(crate) scroll_extents: Vec<LayoutScrollExtent>,
     pub(crate) coordinate_spaces: Vec<ProjectedCoordinateSpace>,
@@ -737,6 +739,7 @@ where
             principal_sources,
             hit_sources: Vec::with_capacity(count),
             fragments: Vec::new(),
+            inline_box_models: Vec::new(),
             scroll_proxy_links,
             scroll_extents: Vec::with_capacity(count),
             coordinate_spaces: Vec::new(),
@@ -1134,12 +1137,7 @@ where
                     id: LayoutFragmentId::from_index(0),
                     kind: LayoutFragmentKind::Box { box_id: output_box },
                     rect: self.boxes[index].border_box,
-                    box_model: Some(LayoutFragmentBoxModel {
-                        content: self.boxes[index].content_box,
-                        padding: self.boxes[index].padding_box,
-                        border: self.boxes[index].border_box,
-                        margin: self.boxes[index].margin_box,
-                    }),
+                    inline_box_model: None,
                     coordinate_space,
                     clip_chain: None,
                     paint_order: None,
@@ -1181,7 +1179,7 @@ where
                         line_index: line.line_index,
                     },
                     rect: offset_rect(line.rect, content_origin),
-                    box_model: None,
+                    inline_box_model: None,
                     coordinate_space,
                     clip_chain: None,
                     paint_order: None,
@@ -1192,6 +1190,11 @@ where
             for inline in &context.fragments.boxes {
                 let target = self.world.boxes.index_of(inline.box_id);
                 let box_model = inline_fragment_box_model(self.world, index, inline);
+                self.inline_box_models.push(box_model);
+                let inline_box_model = NonZeroU32::new(
+                    u32::try_from(self.inline_box_models.len())
+                        .expect("one frozen layout tree exceeded the u32 id limit"),
+                );
                 let fragment = self.push_fragment(LayoutFragment {
                     id: LayoutFragmentId::from_index(0),
                     kind: LayoutFragmentKind::InlineBox {
@@ -1201,7 +1204,7 @@ where
                         has_end_edge: inline.has_end_edge,
                     },
                     rect: box_model.border,
-                    box_model: Some(box_model),
+                    inline_box_model,
                     coordinate_space,
                     clip_chain: None,
                     paint_order: None,
@@ -1219,7 +1222,7 @@ where
                         rtl: text.rtl,
                     },
                     rect: offset_rect(text.rect, content_origin),
-                    box_model: None,
+                    inline_box_model: None,
                     coordinate_space,
                     clip_chain: None,
                     paint_order: None,
@@ -1629,6 +1632,7 @@ where
             root_box,
             boxes,
             self.fragments,
+            self.inline_box_models,
             self.scroll_proxy_links,
             viewport_coordinate_space,
             self.clip_chain,
