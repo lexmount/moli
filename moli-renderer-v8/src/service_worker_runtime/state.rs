@@ -1,6 +1,6 @@
-#[cfg(feature = "devtools")]
 use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
 
+#[cfg(feature = "devtools")]
 use std::sync::atomic::AtomicBool;
 use std::{
     collections::{HashMap, HashSet},
