@@ -26,6 +26,7 @@ pub enum SamplingMode {
 pub struct EffectProgress {
     pub fraction: f64,
     pub before: bool,
+    pub iteration: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -86,7 +87,7 @@ impl Default for EffectTiming {
             duration: EffectDuration::Auto,
             iterations: 1.0,
             iteration_start: 0.0,
-            fill: FillMode::None,
+            fill: FillMode::Auto,
             direction: "normal".to_owned(),
         }
     }
@@ -170,6 +171,7 @@ impl EffectTiming {
             fraction: progress,
             before: (phase == AnimationPhase::Before && !reverse)
                 || (phase == AnimationPhase::After && reverse),
+            iteration: index,
         })
     }
 
@@ -178,34 +180,51 @@ impl EffectTiming {
         phase: AnimationPhase,
         elapsed: Duration,
     ) -> (f64, f64) {
-        let elapsed = elapsed.as_secs_f64();
         let duration = self.duration.seconds();
-        let iterations = self.iteration_start
+        let at_end = phase != AnimationPhase::Before && self.active_duration() == Some(elapsed);
+        let overall = self.iteration_start
             + if duration == 0.0 {
                 if phase == AnimationPhase::Before {
                     0.0
                 } else {
                     self.iterations
                 }
+            } else if at_end {
+                // Use the authored count at the resolved end. Dividing two
+                // rounded times can put an exact endpoint in the next loop.
+                self.iterations
             } else {
-                elapsed / duration
+                elapsed.as_secs_f64() / duration
             };
-        let iterations = if iterations.is_finite() {
-            iterations
+        let nearest = overall.round();
+        let overall =
+            if !at_end && !elapsed.is_zero() && self.iteration_elapsed(nearest) == Some(elapsed) {
+                nearest
+            } else {
+                overall
+            };
+        let mut progress = if overall.is_infinite() {
+            self.iteration_start.fract()
         } else {
-            self.iteration_start
+            overall.fract()
         };
-        if phase != AnimationPhase::Before
-            && self
-                .active_duration()
-                .is_some_and(|active| compare_time(elapsed, active.as_secs_f64()).is_eq())
-            && iterations > 0.0
-            && iterations.fract() == 0.0
-        {
-            (iterations - 1.0, 1.0)
-        } else {
-            (iterations.floor(), iterations.fract())
+        if at_end && self.iterations != 0.0 && progress == 0.0 {
+            progress = 1.0;
         }
+        let iteration = if phase == AnimationPhase::After && self.iterations.is_infinite() {
+            f64::INFINITY
+        } else if progress == 1.0 {
+            overall.floor() - 1.0
+        } else {
+            overall.floor()
+        };
+        (iteration, progress)
+    }
+
+    pub(crate) fn iteration_elapsed(&self, iteration: f64) -> Option<Duration> {
+        let duration = self.duration.finite()?;
+        Duration::try_from_secs_f64((iteration - self.iteration_start) * duration.as_secs_f64())
+            .ok()
     }
 }
 
@@ -240,6 +259,7 @@ pub(crate) fn compare_time(left: f64, right: f64) -> std::cmp::Ordering {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FillMode {
     #[default]
+    Auto,
     None,
     Backwards,
     Forwards,
@@ -249,6 +269,7 @@ pub enum FillMode {
 impl FillMode {
     pub fn parse(value: &str) -> Self {
         match value {
+            "auto" => Self::Auto,
             "backwards" => Self::Backwards,
             "forwards" => Self::Forwards,
             "both" => Self::Both,
@@ -257,10 +278,18 @@ impl FillMode {
     }
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::None => "none",
             Self::Backwards => "backwards",
             Self::Forwards => "forwards",
             Self::Both => "both",
+        }
+    }
+
+    pub fn resolved(self) -> Self {
+        match self {
+            Self::Auto => Self::None,
+            fill => fill,
         }
     }
 }
