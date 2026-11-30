@@ -198,8 +198,8 @@ impl AnimationInstance {
         self.playback.set_iteration_events(false);
     }
 
-    pub(crate) fn follows_css_timeline(&self) -> bool {
-        self.owned_by_css && self.kind == AnimationKind::CssAnimation && !self.ignore_css_timeline
+    pub(crate) fn uses_css_timeline_binding(&self) -> bool {
+        self.kind == AnimationKind::CssAnimation && !self.ignore_css_timeline
     }
     pub(crate) fn cancel(&mut self, now: Instant) {
         self.ignore_css_play_state = true;
@@ -274,6 +274,11 @@ impl AnimationInstance {
         }
         if !self.ignore_css_play_state && self.css_paused != Some(next.paused) {
             self.playback.set_css_paused(next.paused, changed_at);
+            if self.css_paused.is_none() {
+                // An admitted CSS animation starts with its initial play
+                // state. Later CSS changes complete at the timeline tick.
+                self.playback.commit_pending(changed_at);
+            }
         }
         self.css_paused = Some(next.paused);
     }
