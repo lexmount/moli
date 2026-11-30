@@ -605,6 +605,7 @@ impl PageScriptHost {
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
             css_animation_events: Default::default(),
             expect_links: super::render_blocking_expect::ExpectLinkState::default(),
+            script_animation_frames: Default::default(),
             svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),

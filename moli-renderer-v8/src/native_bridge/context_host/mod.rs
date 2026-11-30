@@ -76,6 +76,7 @@ mod child_frame_runtime;
 mod child_runtime_script_order;
 mod decode_budget;
 mod document_parser_owner;
+pub(crate) mod script_animation_frames;
 pub(crate) mod svg_smil;
 pub(crate) use child_frame_runtime::install_child_window_proxy_access_check_handlers;
 pub(crate) use child_frame_runtime::{
@@ -1269,6 +1270,7 @@ pub(crate) struct PageScriptHost {
     rendering_updates: rendering_updates::RenderingUpdateState,
     css_animation_events: css_animations::CssAnimationEvents,
     expect_links: render_blocking_expect::ExpectLinkState,
+    script_animation_frames: script_animation_frames::ScriptAnimationFrames,
     svg_smil: RefCell<svg_smil::SvgSmilState>,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
     view_transition_updates: view_transition_updates::ViewTransitionUpdateState,

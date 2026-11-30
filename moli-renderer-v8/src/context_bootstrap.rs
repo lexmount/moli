@@ -2,11 +2,12 @@ pub(crate) use moli_webapi::abort_signal_values as abort_signal;
 pub(crate) mod abort_signal_events;
 mod animation_runtime;
 pub(crate) use animation_runtime::{
-    animation_playback_rate, animation_start_time, construct_css_animation_event,
-    css_animation_clock_is_running, css_animation_event_timing, css_animation_sample_at_frame,
-    css_timing, publish_document_timeline_sample, read_animation_current_time,
-    request_css_animation_sample, synchronize_css_animations, take_css_animation_cancellation,
-    take_css_animation_seek_time,
+    animation_playback_document, animation_playback_rate, animation_start_time,
+    construct_css_animation_event, css_animation_clock_is_running, css_animation_event_timing,
+    css_animation_sample_at_frame, css_timing, publish_document_timeline_sample,
+    read_animation_current_time, request_css_animation_sample,
+    resume_pending_animations_after_adoption, sample_script_animation_frame,
+    synchronize_css_animations, take_css_animation_cancellation, take_css_animation_seek_time,
 };
 mod assets;
 mod bar_prop;

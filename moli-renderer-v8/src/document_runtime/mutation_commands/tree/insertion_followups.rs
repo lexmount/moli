@@ -68,11 +68,7 @@ impl DocumentRuntime {
             host_ptr,
             insertion_plan,
         );
-        self.sync_shadow_root_adopted_style_sheets_after_insertion_adoption(
-            scope,
-            host_ptr,
-            insertion_plan,
-        );
+        self.sync_insertion_adoption_context(scope, host_ptr, insertion_plan);
         self.dispatch_tree_insertion_custom_element_reactions(
             scope,
             host_ptr,

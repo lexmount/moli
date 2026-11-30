@@ -12,6 +12,33 @@ fn realtime_page(loader: &crate::network::ResourceRequestClient) -> PageVm {
 }
 
 #[test]
+fn realtime_document_frame_request_survives_the_current_layout_phase() {
+    run_page_vm_large_stack_async_test("realtime-document-frame", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.done = false;
+                document.body.animate({opacity: [0, 1]}, {duration: 1})
+                    .finished.then(() => { done = true; });
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("String(done)").unwrap(), "false");
+        assert!(page.vm().next_timeout_deadline().is_none());
+        let next = page
+            .next_rendering_opportunity_deadline_for_test()
+            .expect("playback requested a follow-up frame during the first sample");
+        tokio::time::sleep_until(next.into()).await;
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("String(done)").unwrap(), "true");
+    });
+}
+
+#[test]
 fn realtime_raf_batches_callbacks_and_checkpoints_without_timer_or_extra_layout() {
     run_page_vm_large_stack_async_test("realtime-raf-batch", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

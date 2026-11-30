@@ -204,7 +204,9 @@ impl ScriptVm {
                 break;
             }
             let handles = unsafe { &*host_ptr }.animation_frame_handles(target);
-            if handles.is_empty() {
+            if handles.is_empty()
+                && !unsafe { &*host_ptr }.has_pending_script_animation_frame(target)
+            {
                 continue;
             }
             let binding = {
@@ -229,6 +231,8 @@ impl ScriptVm {
                 .ok_or_else(|| anyhow!("animation frame target has no native time origin"))?;
             let timestamp = moli_time::relative_dom_time_millis(epoch_ms, origin);
 
+            invoked |= unsafe { &mut *host_ptr }
+                .sample_animations_for_frame(scope, host_ptr, target, epoch_ms);
             for handle in handles {
                 if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                     break;

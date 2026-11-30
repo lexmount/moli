@@ -560,6 +560,7 @@ impl PageScriptHost {
         self.retire_font_face_loads_for_execution_context_owner(owner);
         self.retire_media_query_owner(owner);
         self.retire_animation_frame_owner(owner);
+        self.script_animation_frames.retire_owner(owner);
         self.video_frame_callbacks.retire_owner(owner);
         self.storage_event_recipients.remove(&owner);
         self.retire_event_callbacks_for_execution_context(owner);
@@ -607,6 +608,7 @@ impl PageScriptHost {
         for owner in owners {
             self.web_storage_areas.remove(&owner);
             self.retire_animation_frame_owner(owner);
+            self.script_animation_frames.retire_owner(owner);
             crate::observer_runtime::retire_realtime_resize_observer_controller(self, owner);
             self.video_frame_callbacks.retire_owner(owner);
             self.storage_event_recipients.remove(&owner);

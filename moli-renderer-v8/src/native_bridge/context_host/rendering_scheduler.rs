@@ -203,6 +203,10 @@ impl FrameState {
 
     fn clear_source_requests(&mut self) {
         self.document_requested = false;
+        self.clear_layout_requests();
+    }
+
+    fn clear_layout_requests(&mut self) {
         self.source_requested = false;
         self.video_frame_requested = false;
     }
@@ -674,7 +678,9 @@ impl PageScriptHost {
         // This phase consumes all source changes preceding it, including
         // writes in rAF and its microtasks. Synchronous getters did not consume
         // lifecycle demand, but their geometry can satisfy this phase.
-        self.rendering.frame.borrow_mut().clear_source_requests();
+        // Frame admission consumed the previous Document request. Preserve
+        // follow-up frames requested by callbacks during this opportunity.
+        self.rendering.frame.borrow_mut().clear_layout_requests();
         // The shared freshness gate also publishes an empty result when the
         // root was removed, retiring the previous geometry and computation.
         self.ensure_current_screen_layout(LayoutFlushReason::RenderingOpportunity)?;
