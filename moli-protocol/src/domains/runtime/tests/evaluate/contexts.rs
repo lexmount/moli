@@ -1703,10 +1703,10 @@ async fn document_replacement_does_not_reuse_stale_body_wrapper_for_new_input_ha
                     typeof __moliHostResolveNodeById,
                     typeof __moliHostResolveNodeIdForObject,
                     __moliHostResolveBackendNodeIdForObject(rawNodeId) === null,
-                    __moliHostQuerySelector(rawNodeId, '#chooser') === null,
-                    __moliHostQuerySelectorAll(rawNodeId, '*').length,
-                    __moliHostMatches(rawNodeId, 'html'),
-                    __moliHostClosest(rawNodeId, 'html') === null,
+                    typeof __moliHostQuerySelector,
+                    typeof __moliHostQuerySelectorAll,
+                    typeof __moliHostMatches,
+                    typeof __moliHostClosest,
                     input instanceof HTMLInputElement,
                     input && input.constructor && input.constructor.name,
                     typeof input?.type,
@@ -1720,7 +1720,9 @@ async fn document_replacement_does_not_reuse_stale_body_wrapper_for_new_input_ha
     let utility_surface = take_response_by_id(&mut ctx, 158);
     assert_eq!(
         utility_surface["result"]["result"]["value"],
-        json!("undefined|undefined|true|true|0|false|true|true|HTMLInputElement|string|file|true")
+        json!(
+            "undefined|undefined|true|undefined|undefined|undefined|undefined|true|HTMLInputElement|string|file|true"
+        )
     );
 
     ctx.process_async(json!({

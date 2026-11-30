@@ -478,19 +478,19 @@ struct WindowBootstrapGlobalSlotsDeclaration<'scope> {
     console: v8::Local<'scope, v8::Object>,
     #[webapi(slot = WINDOW_EVENT_SLOT, init = "undefined")]
     event: (),
-    #[webapi(data_property = WINDOW_ONERROR_SLOT, init = "null")]
+    #[webapi(slot = WINDOW_ONERROR_SLOT, init = "null")]
     on_error: (),
-    #[webapi(data_property = WINDOW_ONUNHANDLEDREJECTION_SLOT, init = "null")]
+    #[webapi(slot = WINDOW_ONUNHANDLEDREJECTION_SLOT, init = "null")]
     on_unhandled_rejection: (),
-    #[webapi(data_property = WINDOW_ONREJECTIONHANDLED_SLOT, init = "null")]
+    #[webapi(slot = WINDOW_ONREJECTIONHANDLED_SLOT, init = "null")]
     on_rejection_handled: (),
-    #[webapi(data_property = WINDOW_SELF_SLOT)]
+    #[webapi(slot = WINDOW_SELF_SLOT)]
     self_value: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property = WINDOW_PARENT_SLOT)]
+    #[webapi(slot = WINDOW_PARENT_SLOT)]
     parent: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property = WINDOW_TOP_SLOT)]
+    #[webapi(slot = WINDOW_TOP_SLOT)]
     top: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property = WINDOW_FRAMES_SLOT)]
+    #[webapi(slot = WINDOW_FRAMES_SLOT)]
     frames: v8::Local<'scope, v8::Object>,
     #[webapi(data_property = "isSecureContext", readonly)]
     is_secure_context: bool,
@@ -500,7 +500,7 @@ struct WindowBootstrapGlobalSlotsDeclaration<'scope> {
     persistent: u32,
     #[webapi(data_property = "webkitStorageInfo")]
     webkit_storage_info: v8::Local<'scope, v8::Object>,
-    #[webapi(data_property = WINDOW_NAME_SLOT)]
+    #[webapi(slot = WINDOW_NAME_SLOT)]
     window_name: &'static str,
     #[webapi(data_property = "console")]
     public_console: v8::Local<'scope, v8::Object>,
@@ -566,7 +566,7 @@ fn legacy_unforgeable_window_slot_value<'s>(
     }
     let context = scope.get_current_context();
     let value =
-        object_hidden_value(scope, receiver, slot).unwrap_or_else(|| context.global(scope).into());
+        get_private_value(scope, receiver, slot).unwrap_or_else(|| context.global(scope).into());
     Some(
         v8::Local::<v8::Object>::try_from(value)
             .ok()
@@ -919,7 +919,7 @@ fn window_name_runtime_getter<'s>(
         rv.set(v8::String::new(scope, &name).unwrap().into());
         return;
     }
-    let value = object_hidden_value(scope, receiver, WINDOW_NAME_SLOT)
+    let value = get_private_value(scope, receiver, WINDOW_NAME_SLOT)
         .unwrap_or_else(|| v8::String::empty(scope).into());
     rv.set(value);
 }
@@ -950,7 +950,9 @@ fn window_name_runtime_setter<'s>(
             host.browsing_context_name().set(next.clone());
         }
     }
-    define_non_enumerable_string_property(scope, receiver, WINDOW_NAME_SLOT, &next);
+    if let Some(value) = v8_string(scope, &next) {
+        set_private_value(scope, receiver, WINDOW_NAME_SLOT, value.into());
+    }
 }
 
 fn window_status_runtime_getter<'s>(

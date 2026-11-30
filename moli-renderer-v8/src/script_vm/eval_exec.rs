@@ -701,6 +701,31 @@ impl ScriptVm {
         self.eval_string_in_context_ptr_runtime_turn(context_ptr, source, false)
     }
 
+    #[cfg(test)]
+    pub(super) fn eval_with_native_bridge_for_test(&mut self, expression: &str) -> Result<String> {
+        self.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let bridge = crate::util::global_bridge_object(scope)
+                .ok_or_else(|| anyhow!("test realm is missing its native bridge"))?;
+            let source = v8_string(scope, &format!("(bridge) => ({expression})"))
+                .ok_or_else(|| anyhow!("failed to allocate native bridge test expression"))?;
+            let function = v8::Script::compile(scope, source, None)
+                .and_then(|script| crate::script_execution::execute_compiled_script(scope, script))
+                .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+                .ok_or_else(|| anyhow!("failed to compile native bridge test expression"))?;
+            let value = crate::script_execution::call_function(
+                scope,
+                function,
+                v8::undefined(scope).into(),
+                &[bridge.into()],
+            )
+            .ok_or_else(|| anyhow!("native bridge test expression threw"))?;
+            value
+                .to_string(scope)
+                .map(|value| value.to_rust_string_lossy(scope))
+                .ok_or_else(|| anyhow!("failed to convert native bridge test result"))
+        })
+    }
+
     pub(crate) fn eval_javascript_url_runtime_turn(
         &mut self,
         source: &str,

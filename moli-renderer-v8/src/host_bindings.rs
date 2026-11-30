@@ -1,7 +1,6 @@
 use std::{convert::TryFrom, ffi::c_void};
 
 use anyhow::anyhow;
-use tracing::error;
 
 use crate::dom::NodeId;
 use anyhow::Result;
@@ -10,7 +9,7 @@ use moli_webapi_declare::WebApiObject;
 use super::{
     document_runtime::DomHandle,
     native_bridge::PageScriptHost,
-    util::{callback_arg_string, serialize_v8_array, v8_string, v8str},
+    util::{v8_string, v8str},
 };
 use crate::{context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT, util::get_private_value};
 
@@ -19,48 +18,6 @@ use crate::{context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT, util::get_pri
 struct HostBindingsDeclaration<'scope> {
     external: v8::Local<'scope, v8::External>,
 
-    #[webapi(
-        method = "__moliHostPrepareScriptStart",
-        callback = host_prepare_script_start_callback,
-        data = self.external
-    )]
-    prepare_script_start: (),
-    #[webapi(
-        method = "__moliHostDispatchDocumentEvent",
-        callback = host_dispatch_document_event_callback,
-        data = self.external
-    )]
-    dispatch_document_event: (),
-    #[webapi(
-        method = "__moliHostQuerySelector",
-        callback = host_query_selector_callback,
-        data = self.external
-    )]
-    query_selector: (),
-    #[webapi(
-        method = "__moliHostQuerySelectorAll",
-        callback = host_query_selector_all_callback,
-        data = self.external
-    )]
-    query_selector_all: (),
-    #[webapi(
-        method = "__moliHostMatches",
-        callback = host_matches_callback,
-        data = self.external
-    )]
-    matches: (),
-    #[webapi(
-        method = "__moliHostClosest",
-        callback = host_closest_callback,
-        data = self.external
-    )]
-    closest: (),
-    #[webapi(
-        method = "__moliHostSelectorDebugStats",
-        callback = host_selector_debug_stats_callback,
-        data = self.external
-    )]
-    selector_debug_stats: (),
     #[webapi(
         method = "__moliHostResolveInternalNodeReference",
         callback = host_resolve_internal_node_reference_callback,
@@ -83,12 +40,6 @@ struct HostBindingsDeclaration<'scope> {
         data = self.external
     )]
     resolve_backend_node_id_for_object: (),
-    #[webapi(
-        method = "__moliHostResolveChildWindowByHandle",
-        callback = host_resolve_child_window_by_handle_callback,
-        data = self.external
-    )]
-    resolve_child_window_by_handle: (),
     #[webapi(
         method = "__moliHostChildFrameOwnerBackendNodeIdForWindow",
         callback = host_child_frame_owner_backend_node_id_for_window_callback,
@@ -153,42 +104,6 @@ fn callback_value_internal_node_reference_token(
     Some(number as u64)
 }
 
-fn callback_value_dom_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    value: v8::Local<'_, v8::Value>,
-    host: &PageScriptHost,
-    default_document: bool,
-) -> Option<DomHandle> {
-    if value.is_null_or_undefined() {
-        return default_document.then(|| host.document_handle());
-    }
-
-    let handle = crate::native_bridge::callback_value_dom_handle(scope, value)?;
-    host.dom_host().node(handle).map(|_| handle)
-}
-
-fn callback_arg_dom_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-    index: i32,
-    host: &PageScriptHost,
-    default_document: bool,
-) -> Option<DomHandle> {
-    callback_value_dom_handle(scope, args.get(index), host, default_document)
-}
-
-fn callback_arg_usize(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: &v8::FunctionCallbackArguments<'_>,
-    index: i32,
-) -> Option<usize> {
-    let number = args.get(index).number_value(scope)?;
-    if !number.is_finite() || number < 0.0 || number.fract() != 0.0 {
-        return None;
-    }
-    Some(number as usize)
-}
-
 fn set_wrapped_handle_or_null(
     scope: &mut v8::PinScope<'_, '_>,
     rv: &mut v8::ReturnValue<'_, v8::Value>,
@@ -207,56 +122,6 @@ fn set_wrapped_handle_or_null(
         Some(node) => rv.set(node.into()),
         None => rv.set_null(),
     }
-}
-
-fn set_wrapped_handle_array(
-    scope: &mut v8::PinScope<'_, '_>,
-    rv: &mut v8::ReturnValue<'_, v8::Value>,
-    host_ptr: *mut PageScriptHost,
-    handles: &[DomHandle],
-) {
-    let mut values = Vec::with_capacity(handles.len());
-    for handle in handles.iter().copied() {
-        let host = unsafe { &mut *host_ptr };
-        let Some(node) = host
-            .native_bridge_mut()
-            .wrap_handle(scope, host_ptr, handle)
-        else {
-            rv.set_null();
-            return;
-        };
-        values.push(v8::Local::<v8::Value>::from(node));
-    }
-    let result =
-        serialize_v8_array(scope, values.as_slice()).unwrap_or_else(|| v8::Array::new(scope, 0));
-    rv.set(result.into());
-}
-
-fn host_resolve_child_window_by_handle_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let Some(handle_index) = callback_arg_usize(scope, &args, 0) else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let handle = DomHandle::new(handle_index);
-    let window =
-        if let Some(window) = host.existing_child_browsing_context_window_wrapper(scope, handle) {
-            window
-        } else if let Some(window) = host.child_browsing_context_window_wrapper(scope, handle) {
-            window
-        } else {
-            rv.set_null();
-            return;
-        };
-    rv.set(window.into());
 }
 
 fn host_child_frame_owner_backend_node_id_for_window_callback<'s>(
@@ -426,7 +291,7 @@ fn host_resolve_backend_node_id_for_object_callback(
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let Some(handle) = callback_arg_dom_handle(scope, &args, 0, host, false) else {
+    let Some(handle) = crate::native_bridge::callback_value_dom_handle(scope, args.get(0)) else {
         rv.set_null();
         return;
     };
@@ -435,217 +300,4 @@ fn host_resolve_backend_node_id_for_object_callback(
         return;
     };
     rv.set(v8::Number::new(scope, backend_node_id as f64).into());
-}
-
-fn host_prepare_script_start_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_undefined();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(node) = callback_arg_dom_handle(scope, &args, 0, host, false) else {
-        rv.set_undefined();
-        return;
-    };
-    let Some(host_script_handle) = callback_arg_string(scope, &args, 1) else {
-        rv.set_undefined();
-        return;
-    };
-    match host.plan_and_commit_current_main_runtime_script_start(scope, node, &host_script_handle) {
-        Ok(Some(committed)) => {
-            let (_, _, source) = committed.into_parts();
-            if let Some(source) = v8_string(scope, &source) {
-                rv.set(source.into());
-            } else {
-                rv.set_undefined();
-            }
-        }
-        Ok(None) => rv.set_undefined(),
-        Err(message) => {
-            if let Some(message) = v8_string(scope, &message) {
-                let exception = v8::Exception::error(scope, message);
-                scope.throw_exception(exception);
-            }
-        }
-    }
-}
-
-fn host_dispatch_document_event_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(event_type) = callback_arg_string(scope, &args, 0) else {
-        return;
-    };
-    if let Err(message) = host.dispatch_document_event(scope, host_ptr, &event_type) {
-        // Host event dispatch paths already do local exception reporting around
-        // JS handlers/listeners. Re-throwing here would turn the same failure into
-        // a second uncaught V8 exception and duplicate stderr reporting.
-        if !message.starts_with("event handler `") {
-            error!(
-                event_type,
-                message = message.as_str(),
-                "host dispatch document event failed"
-            );
-        }
-    }
-}
-
-fn host_query_selector_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(selector) = callback_arg_string(scope, &args, 1) else {
-        rv.set_null();
-        return;
-    };
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(root) = callback_arg_dom_handle(scope, &args, 0, host, true) else {
-        rv.set_null();
-        return;
-    };
-
-    match host.query_selector(Some(root), &selector) {
-        Ok(handle) => set_wrapped_handle_or_null(scope, &mut rv, host_ptr, handle),
-        Err(error) => throw_selector_error(scope, &error),
-    }
-}
-
-fn host_query_selector_all_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(selector) = callback_arg_string(scope, &args, 1) else {
-        rv.set(v8::Array::new(scope, 0).into());
-        return;
-    };
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set(v8::Array::new(scope, 0).into());
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(root) = callback_arg_dom_handle(scope, &args, 0, host, true) else {
-        rv.set(v8::Array::new(scope, 0).into());
-        return;
-    };
-
-    match host.query_selector_all(Some(root), &selector) {
-        Ok(handles) => set_wrapped_handle_array(scope, &mut rv, host_ptr, &handles),
-        Err(error) => throw_selector_error(scope, &error),
-    }
-}
-
-fn host_matches_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_bool(false);
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(node) = callback_arg_dom_handle(scope, &args, 0, host, false) else {
-        rv.set_bool(false);
-        return;
-    };
-    let Some(selector) = callback_arg_string(scope, &args, 1) else {
-        rv.set_bool(false);
-        return;
-    };
-
-    match host.matches(node, &selector) {
-        Ok(is_match) => rv.set_bool(is_match),
-        Err(error) => throw_selector_error(scope, &error),
-    }
-}
-
-fn host_closest_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let host = &mut *unsafe { &mut *host_ptr };
-    let Some(node) = callback_arg_dom_handle(scope, &args, 0, host, false) else {
-        rv.set_null();
-        return;
-    };
-    let Some(selector) = callback_arg_string(scope, &args, 1) else {
-        rv.set_null();
-        return;
-    };
-
-    match host.closest(node, &selector) {
-        Ok(handle) => set_wrapped_handle_or_null(scope, &mut rv, host_ptr, handle),
-        Err(error) => throw_selector_error(scope, &error),
-    }
-}
-
-fn host_selector_debug_stats_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let snapshot = unsafe { &*host_ptr }.selector_debug_snapshot();
-    let result = SelectorDebugStatsDeclaration {
-        query_selector: snapshot.query_selector,
-        query_selector_all: snapshot.query_selector_all,
-        matches: snapshot.matches,
-        closest: snapshot.closest,
-    }
-    .bind(scope)
-    .map(v8::Local::<v8::Value>::from)
-    .unwrap_or_else(|_| v8::null(scope).into());
-    rv.set(result);
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain, data_properties, enumerable)]
-struct SelectorDebugStatsDeclaration {
-    query_selector: u32,
-    query_selector_all: u32,
-    matches: u32,
-    closest: u32,
-}
-
-fn throw_selector_error(scope: &mut v8::PinScope<'_, '_>, error: &crate::selector::SelectorError) {
-    let Some(message) = v8_string(scope, error.message()) else {
-        return;
-    };
-    let exception = v8::Exception::error(scope, message);
-    if let Some(object) = exception.to_object(scope) {
-        let name_key = v8str(scope, "name");
-        let name_value = v8str(scope, "SyntaxError");
-        let code_key = v8str(scope, "code");
-        let _ = object.set(scope, name_key.into(), name_value.into());
-        let _ = object.set(
-            scope,
-            code_key.into(),
-            v8::Number::new(scope, f64::from(error.code())).into(),
-        );
-    }
-    scope.throw_exception(exception);
 }

@@ -4,7 +4,6 @@
     <div id="root"><span id="alpha">alpha</span><span id="beta">beta</span></div>
     <script>
       try {
-        const bridge = globalThis.__moliNativeBridge;
         const root = document.getElementById("root");
         const beta = document.getElementById("beta");
 
@@ -29,13 +28,13 @@
         window.rustDomMutationSyncError = null;
         window.rustDomMutationSyncExecuted = window.rustDomMutationSyncExecuted ?? 0;
         window.rustDomMutationSyncScriptConnected =
-          bridge.describeNode(script)?.connected === true;
+          script.isConnected === true;
         window.rustDomMutationSyncScriptParent = script.parentNode === root;
         window.rustDomMutationSyncGammaParent = gamma.parentNode === root;
         window.rustDomMutationSyncRemovedIdentity = removed === beta;
         window.rustDomMutationSyncRemovedParent = beta.parentNode === null;
         window.rustDomMutationSyncRemovedConnected =
-          bridge.describeNode(beta)?.connected === false;
+          beta.isConnected === false;
         window.rustDomMutationSyncChildOrder = Array.from(root.childNodes, (node) =>
           node.id || node.nodeName,
         ).join("|");

@@ -4,7 +4,6 @@
     <div id="old">old</div>
     <script>
       try {
-        const bridge = globalThis.__moliNativeBridge;
         const oldNode = document.getElementById("old");
         const oldBody = document.body;
         oldBody.__moliChildNodes = [];
@@ -15,7 +14,7 @@
             window.rustDomDocumentOpenSyncOldParentPreserved =
               oldNode.parentNode === oldBody;
             window.rustDomDocumentOpenSyncOldConnected =
-              bridge.describeNode(oldNode)?.connected === false;
+              oldNode.isConnected === false;
             window.rustDomDocumentOpenSyncShellReady =
               document.documentElement === null &&
               document.head === null &&

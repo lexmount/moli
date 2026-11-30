@@ -177,12 +177,9 @@ fn native_bridge_helper_template_preserves_declared_descriptors() {
     let mut vm = new_storage_test_vm("https://native-bridge-template.test/");
 
     let result = vm
-        .eval(
+        .eval_with_native_bridge_for_test(
             r#"
             (() => {
-              const globalDescriptor =
-                Object.getOwnPropertyDescriptor(window, "__moliNativeBridge");
-              const bridge = globalDescriptor.value;
               const describe = name => {
                 const descriptor = Object.getOwnPropertyDescriptor(bridge, name);
                 return [
@@ -199,11 +196,7 @@ fn native_bridge_helper_template_preserves_declared_descriptors() {
                 ].join(":");
               };
               return JSON.stringify({
-                globalDescriptor: [
-                  globalDescriptor.enumerable,
-                  globalDescriptor.writable,
-                  globalDescriptor.configurable
-                ],
+                exposed: '__moliNativeBridge' in window,
                 keys: [
                   Object.keys(bridge).includes("window"),
                   Object.keys(bridge).includes("document"),
@@ -235,7 +228,7 @@ fn native_bridge_helper_template_preserves_declared_descriptors() {
 
     assert_eq!(
         result,
-        r#"{"globalDescriptor":[false,true,true],"keys":[true,true,true,true,true,true,true,false],"rawResolver":["undefined",true],"descriptors":["window:true:undefined:undefined:object::0:true:true:true","document:true:undefined:undefined:object:::true:true:true","getElementById:true:undefined:undefined:function:getElementById:0:true:true:true","__detachedGetElementById:true:undefined:undefined:function:__detachedGetElementById:0:true:true:true","__detachedNodeType:true:undefined:undefined:function:__detachedNodeType:0:true:true:true","__detachedAppend:true:undefined:undefined:function:__detachedAppend:0:true:true:true","ownerDocument:true:undefined:undefined:function:ownerDocument:0:true:true:true"]}"#
+        r#"{"exposed":false,"keys":[true,true,true,true,true,true,true,false],"rawResolver":["undefined",true],"descriptors":["window:true:undefined:undefined:object::0:true:true:true","document:true:undefined:undefined:object:::true:true:true","getElementById:true:undefined:undefined:function:getElementById:0:true:true:true","__detachedGetElementById:true:undefined:undefined:function:__detachedGetElementById:0:true:true:true","__detachedNodeType:true:undefined:undefined:function:__detachedNodeType:0:true:true:true","__detachedAppend:true:undefined:undefined:function:__detachedAppend:0:true:true:true","ownerDocument:true:undefined:undefined:function:ownerDocument:0:true:true:true"]}"#
     );
 }
 #[test]
@@ -1911,5 +1904,37 @@ fn dom_point_from_point_has_a_webidl_operation_descriptor() {
         )
         .unwrap(),
         "function|true|true|true|0|12|34"
+    );
+}
+
+#[test]
+fn window_bridge_and_bookkeeping_are_private_across_realms() {
+    let mut vm = new_storage_test_vm("https://private-window-state.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+              const frame = document.createElement('iframe');
+              (document.body || document.documentElement || document).appendChild(frame);
+              const names = [
+                '__moliNativeBridge', '__moliHostPrepareScriptStart',
+                '__moliHostDispatchDocumentEvent', '__moliHostQuerySelector',
+                '__moliHostQuerySelectorAll', '__moliHostMatches', '__moliHostClosest',
+                '__moliHostSelectorDebugStats', '__moliHostResolveChildWindowByHandle',
+                '__moliWindowSelf', '__moliWindowParent', '__moliWindowTop',
+                '__moliWindowFrames', '__moliWindowName', '__moliWindowOnError',
+                '__moliWindowOnUnhandledRejection', '__moliWindowOnRejectionHandled'
+              ];
+              for (const realm of [window, frame.contentWindow]) {
+                realm.name = 'private';
+                realm.onerror = () => true;
+                const keys = Reflect.ownKeys(realm);
+                if (names.some(name => keys.includes(name) || name in realm)) return 'exposed';
+                if (realm.name !== 'private' || realm.self !== realm || typeof realm.onerror !== 'function') return 'bad state';
+              }
+              return 'ok';
+            })()"#,
+        )
+        .unwrap(),
+        "ok"
     );
 }

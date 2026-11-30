@@ -1219,29 +1219,13 @@ async fn routes_live_dom_selectors_through_rust_after_dom_mutation() -> Result<(
         diagnostic_global(&page, "selectorHostDynamicGetElementById"),
         Some(&JsValueSnapshot::String("dynamic".to_owned()))
     );
-    assert_eq!(
-        diagnostic_global(&page, "selectorHostUsedQuerySelector"),
-        Some(&JsValueSnapshot::Number(3.0))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "selectorHostUsedQuerySelectorAll"),
-        Some(&JsValueSnapshot::Number(1.0))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "selectorHostUsedMatches"),
-        Some(&JsValueSnapshot::Number(1.0))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "selectorHostUsedClosest"),
-        Some(&JsValueSnapshot::Number(1.0))
-    );
 
     server.shutdown().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn exposes_hidden_native_bridge_host_objects() -> Result<()> {
+async fn exposes_native_window_and_dom_objects_with_a_private_bridge() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
 
@@ -1252,11 +1236,7 @@ async fn exposes_hidden_native_bridge_host_objects() -> Result<()> {
         Some(&JsValueSnapshot::Null)
     );
     assert_eq!(
-        diagnostic_global(&page, "nativeBridgeHasBridge"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "nativeBridgeHasWindow"),
+        diagnostic_global(&page, "nativeBridgeIsPrivate"),
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
@@ -1272,27 +1252,7 @@ async fn exposes_hidden_native_bridge_host_objects() -> Result<()> {
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
-        diagnostic_global(&page, "nativeBridgeWindowIdentity"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
         diagnostic_global(&page, "nativeBridgePublicWindowIdentity"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "nativeBridgeBridgeWindowResolvesToPublicWindow"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "nativeBridgeBridgeSelfResolvesToPublicWindow"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "nativeBridgeWindowDocumentIdentity"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "nativeBridgeDocumentIdentity"),
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
@@ -1374,7 +1334,7 @@ async fn bridges_event_target_and_public_collections() -> Result<()> {
     browser
         .wait_for_script_truthy(
             &mut page,
-            "window.windowTimeoutCalls === 'window|bridge'",
+            "window.windowTimeoutCalls === 'window|defaultView'",
             Duration::from_secs(1),
         )
         .await?;
@@ -1412,30 +1372,6 @@ async fn bridges_event_target_and_public_collections() -> Result<()> {
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
-        diagnostic_global(&page, "bridgeWindowIsEventTarget"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeWindowIsWindow"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeWindowDocumentIdentity"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeWindowResolvesToPublicWindow"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeSelfResolvesToPublicWindow"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeWindowSetTimeoutIdentity"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
         diagnostic_global(&page, "documentDefaultViewIdentity"),
         Some(&JsValueSnapshot::Bool(true))
     );
@@ -1454,15 +1390,7 @@ async fn bridges_event_target_and_public_collections() -> Result<()> {
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
-        diagnostic_global(&page, "bridgeWindowEventInside"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
         diagnostic_global(&page, "windowEventOutsideUndefined"),
-        Some(&JsValueSnapshot::Bool(true))
-    );
-    assert_eq!(
-        diagnostic_global(&page, "bridgeWindowEventOutsideUndefined"),
         Some(&JsValueSnapshot::Bool(true))
     );
     assert_eq!(
@@ -1479,7 +1407,7 @@ async fn bridges_event_target_and_public_collections() -> Result<()> {
     );
     assert_eq!(
         diagnostic_global(&page, "windowTimeoutCalls"),
-        Some(&JsValueSnapshot::String("window|bridge".to_owned()))
+        Some(&JsValueSnapshot::String("window|defaultView".to_owned()))
     );
     assert_eq!(
         diagnostic_global(&page, "windowConsoleCalls"),

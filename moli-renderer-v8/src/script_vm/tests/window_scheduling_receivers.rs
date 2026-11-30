@@ -16,10 +16,10 @@ fn assert_native_bridge_scheduling_receivers(policy: LayoutPolicy) {
     let mut vm = new_storage_test_vm("https://window-scheduling-receivers.test/");
     vm.set_layout_policy(policy);
     assert_eq!(
-        vm.eval(
+        vm.eval_with_native_bridge_for_test(
             r#"
 (() => {
-  const native = __moliNativeBridge.window;
+  const native = bridge.window;
   const cancellations = {setTimeout:'clearTimeout', setInterval:'clearInterval',
     requestAnimationFrame:'cancelAnimationFrame', requestIdleCallback:'cancelIdleCallback'};
   let traps = 0, conversions = 0;
@@ -29,7 +29,7 @@ fn assert_native_bridge_scheduling_receivers(policy: LayoutPolicy) {
   for (const name of [...Object.keys(cancellations), ...Object.values(cancellations), 'queueMicrotask']) {
     const args = cancellations[name] || name === 'queueMicrotask' ?
       [() => { __nativeSchedulingCallbacks++; }, number] : [number];
-    for (const receiver of [proxy, Object.create(native), {__moliNativeBridge}]) {
+    for (const receiver of [proxy, Object.create(native), {__moliNativeBridge: bridge}]) {
       try {
         window[name].apply(receiver, args);
         return name + ' accepted forged receiver';

@@ -23,15 +23,7 @@ pub(super) fn window_hidden_value<'s>(
 }
 
 fn window_slot_uses_legacy_hidden_fallback(slot: &str) -> bool {
-    matches!(
-        slot,
-        WINDOW_SELF_SLOT
-            | WINDOW_PARENT_SLOT
-            | WINDOW_TOP_SLOT
-            | WINDOW_FRAMES_SLOT
-            | WINDOW_CUSTOM_ELEMENTS_SLOT
-            | WINDOW_PERFORMANCE_SLOT
-    )
+    matches!(slot, WINDOW_CUSTOM_ELEMENTS_SLOT | WINDOW_PERFORMANCE_SLOT)
 }
 
 pub(in crate::context_bootstrap) fn window_child_context_handle<'s>(

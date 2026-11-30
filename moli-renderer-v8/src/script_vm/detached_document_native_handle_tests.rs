@@ -3586,8 +3586,9 @@ fn detached_mutation_values_use_native_node_type_after_property_tamper() {
 
 #[test]
 fn detached_node_name_bridge_uses_native_metadata_after_property_tamper() {
-    let status = eval(
-        r#"
+    let status = new_vm()
+        .eval_with_native_bridge_for_test(
+            r#"
         (() => {
             const d = document.implementation.createHTMLDocument('');
             const element = d.createElement('span');
@@ -3601,20 +3602,22 @@ fn detached_node_name_bridge_uses_native_metadata_after_property_tamper() {
                 });
             }
             return [
-                globalThis.__moliNativeBridge.__detachedNodeName(element),
-                globalThis.__moliNativeBridge.__detachedNodeName(text),
-                globalThis.__moliNativeBridge.__detachedNodeName(comment)
+                bridge.__detachedNodeName(element),
+                bridge.__detachedNodeName(text),
+                bridge.__detachedNodeName(comment)
             ].join('|');
         })()
         "#,
-    );
+        )
+        .unwrap();
     assert_eq!(status, "SPAN|#text|#comment");
 }
 
 #[test]
 fn detached_misc_node_metadata_bridge_uses_native_values_after_property_tamper() {
-    let status = eval(
-        r#"
+    let status = new_vm()
+        .eval_with_native_bridge_for_test(
+            r#"
         (() => {
             const d = document.implementation.createDocument('urn:test', 'root');
             const doctype = document.implementation.createDocumentType('html', 'pub', 'sys');
@@ -3630,7 +3633,6 @@ fn detached_misc_node_metadata_bridge_uses_native_values_after_property_tamper()
                     });
                 }
             }
-            const bridge = globalThis.__moliNativeBridge;
             return [
                 bridge.__detachedDoctypeName(doctype),
                 bridge.__detachedDoctypePublicId(doctype),
@@ -3639,7 +3641,8 @@ fn detached_misc_node_metadata_bridge_uses_native_values_after_property_tamper()
             ].join('|');
         })()
         "#,
-    );
+        )
+        .unwrap();
     assert_eq!(status, "html|pub|sys|xml-stylesheet");
 }
 

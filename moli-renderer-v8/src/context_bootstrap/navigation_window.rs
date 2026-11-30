@@ -62,7 +62,7 @@ pub(super) fn runtime_top_window_owner<'s>(
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
-    object_own_hidden_value(scope, window, WINDOW_TOP_SLOT)
+    get_private_value(scope, window, WINDOW_TOP_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
         .unwrap_or_else(|| runtime_window_owner(scope, window))
 }

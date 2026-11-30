@@ -751,8 +751,6 @@ pub(super) fn build_callback_context<'s>(
                         add: w ? typeof w.addEventListener : "missing",
                         remove: w ? typeof w.removeEventListener : "missing",
                         dispatch: w ? typeof w.dispatchEvent : "missing",
-                        bridgeEq: typeof __moliNativeBridge !== "undefined"
-                            && w === __moliNativeBridge.window,
                         globalPropEq: globalThis.window === globalThis,
                         docEq: !!w && w.document === document,
                         bridgeGetElementById: w ? typeof w.getElementById : "missing",
