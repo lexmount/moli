@@ -9,18 +9,21 @@ pub(super) use moli_webapi::animation::{
 };
 use moli_webapi::animation::{
     ANIMATION_PENDING_TASK_SLOT, AnimationPromise, animation_creation_order,
-    animation_timeline_getter, set_animation_timeline_value,
+    animation_timeline_getter, effect_timing::EffectTiming, set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
-use crate::style_engine::{CssAnimationPhase, CssAnimationSample, CssAnimationTiming};
+use crate::style_engine::{
+    CssAnimationMetadata, CssAnimationPhase, CssAnimationSample, CssAnimationTiming,
+};
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
 mod css_registry;
 pub(crate) mod css_timing;
+mod effect_timing;
 mod element_registry;
 pub(crate) use element_registry::resume_pending_animations_after_adoption;
 mod playback;
@@ -158,6 +161,11 @@ pub(super) fn install_animation_template_bindings<'s>(
             moli_webapi::animation::install_animation_value_template_bindings(scope, prototype);
             AnimationPrototypeMethodsDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "AnimationEffect" => {
+            effect_timing::AnimationEffectPrototypeDeclaration::initialize_prototype_template(
+                scope, prototype,
+            );
+        }
         "KeyframeEffect" => {
             moli_webapi::animation::install_value_template_bindings(
                 scope,
@@ -199,6 +207,22 @@ pub(super) fn animation_constructor_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let animation = args.this();
+    let effect = if args.is_construct_call() {
+        match effect_timing::convert_effect(
+            scope,
+            args.get(0),
+            webidl::Context::argument("Animation", 1),
+        ) {
+            Ok(effect) => effect,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
         timeline::current_document_timeline(scope)
     } else {
@@ -210,6 +234,9 @@ pub(super) fn animation_constructor_callback<'s>(
         rv,
         default_timeline,
     );
+    if let Some(effect) = effect {
+        effect_timing::attach(scope, effect, animation);
+    }
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -217,22 +244,18 @@ pub(super) fn animation_effect_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = args.get(0);
-    if !value.is_null_or_undefined()
-        && let Err(error) = webidl::convert_with_options::<webidl::InterfaceObject>(
-            scope,
-            value,
-            webidl::Context::member("Animation", "effect"),
-            &webidl::InterfaceOptions {
-                name: "AnimationEffect",
-                brand_check: web_api_interfaces::AnimationEffect::is_instance,
-            },
-        )
-    {
-        webidl::throw_error(scope, &error);
-        return;
-    }
-    set_animation_effect_value(scope, args.this(), value);
+    let effect = match effect_timing::convert_effect(
+        scope,
+        args.get(0),
+        webidl::Context::member("Animation", "effect"),
+    ) {
+        Ok(effect) => effect,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    set_animation_effect_value(scope, args.this(), effect);
     rv.set_undefined();
 }
 
@@ -359,14 +382,9 @@ fn element_animate_callback<'s>(
         return;
     };
     let options = args.get(1);
-    let effect = if args.get(0).is_null_or_undefined() && options.is_null_or_undefined() {
-        v8::null(scope).into()
-    } else {
-        let Some(effect) = new_keyframe_effect_for_target(scope, args.this(), args.get(0), options)
-        else {
-            return;
-        };
-        effect.into()
+    let Some(effect) = new_keyframe_effect_for_target(scope, args.this(), args.get(0), options)
+    else {
+        return;
     };
     let timeline_option = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
         let Some(timeline) = options.get(scope, v8str(scope, "timeline").into()) else {
@@ -382,7 +400,7 @@ fn element_animate_callback<'s>(
     } else {
         timeline_option
     };
-    let Some(animation) = constructor.new_instance(scope, &[effect, timeline]) else {
+    let Some(animation) = constructor.new_instance(scope, &[effect.into(), timeline]) else {
         rv.set_undefined();
         return;
     };
@@ -522,7 +540,7 @@ fn new_keyframe_effect_for_target<'s>(
 fn new_css_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    metadata: &crate::style_engine::CssAnimationMetadata,
+    metadata: &CssAnimationMetadata,
     timeline: v8::Local<'s, v8::Value>,
     timeline_time: Option<f64>,
 ) -> Option<v8::Local<'s, v8::Object>> {
@@ -536,7 +554,9 @@ fn new_css_animation<'s>(
         v8::null(scope).into(),
     )?;
     initialize_animation_object(scope, animation, effect.into(), timeline);
-    update_css_animation_timing(scope, animation, metadata.timing, timeline_time);
+    effect_timing::attach(scope, effect, animation);
+    css_effect_timing(metadata).initialize_css(scope, effect);
+    update_css_animation_timing(scope, animation, metadata, timeline_time);
     Some(animation)
 }
 
@@ -889,11 +909,13 @@ fn css_animation_style_sample<'s>(
 ) -> Option<CssAnimationSample> {
     let name =
         get_private_value(scope, animation, CSS_ANIMATION_NAME_SLOT)?.to_rust_string_lossy(scope);
-    let current_time = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
-        .and(current_time)
-        .map(|time| time / 1000.0);
-    let timing = css_animation_timing(scope, animation)?;
+    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT);
+    let current_time = effect.and(current_time);
+    let (timing, script_timing) = css_animation_effect_timing(scope, animation, effect)?;
     let backwards = animation_playback_rate(scope, animation) < 0.0;
+    let effect_progress =
+        script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)));
+    let current_time = current_time.map(|time| time / 1000.0);
     let phase = current_time.map_or(CssAnimationPhase::Idle, |time| {
         timing.phase(time, backwards)
     });
@@ -903,6 +925,7 @@ fn css_animation_style_sample<'s>(
         name,
         current_time,
         phase,
+        effect_progress,
     })
 }
 
@@ -932,10 +955,14 @@ pub(crate) fn css_animation_sample_at_frame<'s>(
 fn update_css_animation_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-    timing: CssAnimationTiming,
+    metadata: &CssAnimationMetadata,
     timeline_time: Option<f64>,
 ) {
     let old = css_animation_timing(scope, animation);
+    let timing = metadata.timing;
+    if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) {
+        css_effect_timing(metadata).synchronize_css(scope, effect);
+    }
     if old == Some(timing) {
         return;
     }
@@ -952,10 +979,6 @@ fn update_css_animation_timing<'s>(
     }
     let paused = v8::Boolean::new(scope, timing.paused).into();
     set_private_value(scope, animation, CSS_ANIMATION_PAUSED_SLOT, paused);
-    if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) {
-        let end = v8::Number::new(scope, timing.end_time() * 1000.0).into();
-        set_private_value(scope, effect, KEYFRAME_EFFECT_END_TIME_SLOT, end);
-    }
     if old.is_none_or(|old| old.paused != timing.paused) {
         let time = read_animation_current_time(scope, animation).unwrap_or_default();
         if !timing.paused
@@ -970,12 +993,23 @@ fn update_css_animation_timing<'s>(
     }
 }
 
+fn css_effect_timing(metadata: &CssAnimationMetadata) -> EffectTiming {
+    EffectTiming::for_css(
+        metadata.timing.delay * 1000.0,
+        metadata.timing.iteration_duration * 1000.0,
+        metadata.iterations,
+        metadata.fill,
+        metadata.direction,
+    )
+}
+
 fn css_animation_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<CssAnimationTiming> {
     Some(CssAnimationTiming {
         delay: private_number(scope, animation, CSS_ANIMATION_DELAY_SLOT)?,
+        end_delay: 0.0,
         iteration_duration: private_number(
             scope,
             animation,
@@ -986,17 +1020,37 @@ fn css_animation_timing<'s>(
     })
 }
 
+fn css_animation_effect_timing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    effect: Option<v8::Local<'s, v8::Object>>,
+) -> Option<(CssAnimationTiming, Option<EffectTiming>)> {
+    let mut timing = css_animation_timing(scope, animation)?;
+    let effect = effect
+        .filter(|effect| EffectTiming::uses_script_timing(scope, *effect))
+        .map(|effect| EffectTiming::read(scope, effect));
+    if let Some(effect) = &effect {
+        timing.delay = effect.delay() / 1000.0;
+        timing.end_delay = effect.end_delay() / 1000.0;
+        timing.iteration_duration = effect.duration() / 1000.0;
+        timing.active_duration = effect.active_duration() / 1000.0;
+    }
+    Some((timing, effect))
+}
+
 pub(crate) fn css_animation_event_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<CssAnimationTiming> {
-    let timing = css_animation_timing(scope, animation)?;
-    if get_private_object(scope, animation, ANIMATION_EFFECT_SLOT).is_some() {
+    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT);
+    let (timing, _) = css_animation_effect_timing(scope, animation, effect)?;
+    if effect.is_some() {
         Some(timing)
     } else {
         // With no effect, zero separates the before and after phases.
         Some(CssAnimationTiming {
             delay: 0.0,
+            end_delay: 0.0,
             iteration_duration: 0.0,
             active_duration: 0.0,
             paused: timing.paused,
@@ -1258,10 +1312,14 @@ fn animation_finish<'s>(
     animation: v8::Local<'s, v8::Object>,
     current_time: f64,
 ) {
-    let start = animation_start_time(scope, animation).or_else(|| {
+    let mut start = animation_start_time(scope, animation);
+    if (start.is_none()
+        || animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_none())
+        && let Some(timeline) = timeline_time(scope, animation)
+    {
         let rate = animation_playback_rate(scope, animation);
-        timeline_time(scope, animation).map(|timeline| timeline - current_time / rate)
-    });
+        start = Some(timeline - current_time / rate);
+    }
     let mut finish_token = finish_animation_clock(scope, animation, start, current_time);
     if finish_token.is_none() && AnimationPromise::Finished.is_pending(scope, animation) {
         // finish() resolves immediately even if a seek already queued notification.
@@ -1283,6 +1341,13 @@ fn finish_animation_clock<'s>(
 ) -> Option<u32> {
     set_animation_clock(scope, animation, start, Some(current_time));
     take_css_animation_seek_time(scope, animation);
+    mark_animation_finished(scope, animation)
+}
+
+fn mark_animation_finished<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<u32> {
     if animation_play_state(scope, animation) == "finished" {
         return None;
     }
@@ -1372,8 +1437,12 @@ fn animation_finish_microtask_callback<'s>(
 fn set_animation_effect_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
+    effect: Option<v8::Local<'s, v8::Object>>,
 ) {
+    let previous = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT);
+    if previous == effect {
+        return;
+    }
     let is_current = matches!(
         animation_play_state(scope, animation).as_str(),
         "running" | "paused"
@@ -1385,6 +1454,13 @@ fn set_animation_effect_value<'s>(
     if is_current {
         element_registry::unregister(scope, animation);
     }
+    if let Some(previous) = previous {
+        effect_timing::detach(scope, previous);
+    }
+    if let Some(effect) = effect {
+        effect_timing::attach(scope, effect, animation);
+    }
+    let value = effect.map_or_else(|| v8::null(scope).into(), Into::into);
     set_private_value(scope, animation, ANIMATION_EFFECT_SLOT, value);
     if pending {
         element_registry::set_pending_membership(scope, animation, true);
@@ -1392,8 +1468,67 @@ fn set_animation_effect_value<'s>(
     if is_current {
         element_registry::register(scope, animation);
     }
+    update_animation_after_effect_change(scope, animation);
+}
+
+fn update_animation_after_effect_change<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) {
+    if let Some(current) = read_animation_current_time(scope, animation) {
+        let token = match playback::pending_task(scope, animation) {
+            Some(playback::PendingTask::Play) => {
+                if reached_animation_finish_limit(scope, animation, current).is_some() {
+                    mark_animation_finished(scope, animation)
+                } else {
+                    resume_finished_animation(scope, animation);
+                    None
+                }
+            }
+            Some(playback::PendingTask::Pause) => None,
+            None => {
+                if let Some(start) = animation_start_time(scope, animation)
+                    && let Some(now) = timeline_time(scope, animation)
+                    && animation_playback_rate(scope, animation) != 0.0
+                {
+                    let rate = animation_playback_rate(scope, animation);
+                    let unconstrained = (now - start) * rate;
+                    if let Some(limit) =
+                        reached_animation_finish_limit(scope, animation, unconstrained)
+                    {
+                        let hold = if rate > 0.0 {
+                            current.max(limit)
+                        } else {
+                            current.min(limit)
+                        };
+                        finish_animation_clock(scope, animation, Some(start), hold)
+                    } else {
+                        set_animation_clock(scope, animation, Some(start), None);
+                        take_css_animation_seek_time(scope, animation);
+                        resume_finished_animation(scope, animation);
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(token) = token {
+            queue_animation_finish_microtask(scope, animation, token);
+        }
+    }
     request_css_animation_sample(scope, animation);
     playback::schedule_if_needed(scope, animation);
+}
+
+fn resume_finished_animation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) {
+    if animation_play_state(scope, animation) == "finished" {
+        set_animation_play_state(scope, animation, "running");
+        element_registry::register(scope, animation);
+    }
 }
 
 fn set_animation_start_time_value<'s>(

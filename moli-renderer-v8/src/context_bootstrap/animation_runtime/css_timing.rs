@@ -22,8 +22,8 @@ impl CssAnimationTiming {
     }
 
     pub(crate) fn next_boundary(self, phase: Phase, rate: f64) -> Option<f64> {
-        let end = self.end_time();
-        let start = self.delay.clamp(0.0, end);
+        let end = self.active_after_boundary();
+        let start = self.delay.clamp(0.0, self.end_time());
         match (phase, rate.is_sign_negative()) {
             (_, _) if rate == 0.0 => None,
             (Phase::After, true) => Some(end),
