@@ -109,6 +109,57 @@ fn element_animate_uses_the_inert_owner_documents_timeline() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn finished_keyframe_changes_schedule_replacement_without_an_animation_frame_callback() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-replacement.test/",
+        "<!doctype html><div id=target></div>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const target = document.getElementById('target');
+        const timing = {duration: 100, fill: 'forwards'};
+        const original = target.animate({opacity: .25}, timing);
+        const newer = target.animate({color: 'red'}, timing);
+        const events = [];
+        original.onremove = event => events.push([original.replaceState, event.currentTime]);
+        original.finish();
+        newer.finish();
+        "#,
+    )
+    .unwrap();
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            newer.effect.setKeyframes({opacity: .5});
+            JSON.stringify([original.replaceState, target.getAnimations().length, events]);
+            "#,
+        )
+        .unwrap(),
+        r#"["active",2,[]]"#,
+    );
+    vm.advance_timers_until_deadline_for_test(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const afterRemoval = [original.replaceState, target.getAnimations()[0] === newer, events];
+            original.persist();
+            newer.cancel();
+            JSON.stringify([...afterRemoval, original.replaceState, getComputedStyle(target).opacity]);
+            "#,
+        )
+        .unwrap(),
+        r#"["removed",true,[["removed",100]],"persisted","0.25"]"#,
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn animation_tasks_wait_for_their_effect_target_document() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_parsed_page_task_executor_test_vm(

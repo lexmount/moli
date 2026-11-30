@@ -1,5 +1,5 @@
 use super::*;
-use moli_webapi::animation::effect_timing::EffectTiming;
+use moli_webapi::animation::{KeyframeEffectChangeHook, effect_timing::EffectTiming};
 
 const ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
 
@@ -97,12 +97,21 @@ pub(super) fn attach<'s>(
     effect: v8::Local<'s, v8::Object>,
     animation: v8::Local<'s, v8::Object>,
 ) {
+    if scope.get_slot::<KeyframeEffectChangeHook>().is_none() {
+        scope.set_slot(KeyframeEffectChangeHook(keyframes_changed));
+    }
     if let Some(previous) = get_private_object(scope, effect, ANIMATION_SLOT)
         && !previous.strict_equals(animation.into())
     {
         set_animation_effect_value(scope, previous, None);
     }
     set_private_value(scope, effect, ANIMATION_SLOT, animation.into());
+}
+
+fn keyframes_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {
+    if let Some(animation) = get_private_object(scope, effect, ANIMATION_SLOT) {
+        replacement::track(scope, animation);
+    }
 }
 
 pub(super) fn detach<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {

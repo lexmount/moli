@@ -1,17 +1,19 @@
 //! Script playback state for the shared rendering opportunity.
 
+use super::css_animations::StyleStamp;
 use super::{
     OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextOwner,
 };
 use crate::{
     context_bootstrap::{
         animation_playback_document, current_performance_time_origin,
-        publish_document_timeline_sample, sample_script_animation_frame,
+        publish_document_timeline_sample, remove_replaced_animations_on_element,
+        sample_script_animation_frame,
     },
     document_runtime::DomHandle,
 };
 use moli_webapi::animation::animation_creation_order;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 #[derive(Default)]
 pub(super) struct ScriptAnimationFrames {
     providers: Vec<AnimationFrameProvider>,
@@ -21,6 +23,16 @@ struct AnimationFrameProvider {
     dispatch_scope: OwnerDispatchScope,
     owner: WindowExecutionContextOwner,
     playback_animations: BTreeMap<u64, v8::Global<v8::Object>>,
+    replacement_targets: HashSet<DomHandle>,
+    replacement_check_pending: bool,
+    replacement_style_stamp: Option<StyleStamp>,
+}
+
+impl AnimationFrameProvider {
+    fn needs_replacement_check(&self, stamp: StyleStamp) -> bool {
+        !self.replacement_targets.is_empty()
+            && (self.replacement_check_pending || self.replacement_style_stamp != Some(stamp))
+    }
 }
 
 impl ScriptAnimationFrames {
@@ -51,6 +63,9 @@ impl ScriptAnimationFrames {
                 dispatch_scope,
                 owner,
                 playback_animations: BTreeMap::new(),
+                replacement_targets: HashSet::new(),
+                replacement_check_pending: false,
+                replacement_style_stamp: None,
             });
         }
         self.provider_mut(owner).expect("provider was inserted")
@@ -86,6 +101,85 @@ impl PageScriptHost {
         }
     }
 
+    pub(crate) fn track_animation_replacement_target(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        element: DomHandle,
+    ) {
+        let Some(document) = self.dom_host().owner_document_handle(element) else {
+            return;
+        };
+        let Some(target) = self.window_document_task_target_for_node(scope, document) else {
+            return;
+        };
+        let dispatch_scope = target.dispatch_scope();
+        let Some(owner) = self.current_window_execution_context_owner(dispatch_scope) else {
+            return;
+        };
+        let provider = self
+            .script_animation_frames
+            .ensure_provider(owner, dispatch_scope);
+        provider.replacement_targets.insert(element);
+        provider.replacement_check_pending = true;
+        self.request_document_frame();
+    }
+
+    pub(super) fn remove_replaced_document_animations(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+        document: DomHandle,
+    ) {
+        let Some(owner) = self.current_window_execution_context_owner(target.dispatch_scope())
+        else {
+            return;
+        };
+        let stamp = self.animation_style_stamp(document);
+        let Some(provider) = self.script_animation_frames.provider_mut(owner) else {
+            return;
+        };
+        if !provider.needs_replacement_check(stamp) {
+            return;
+        }
+        provider.replacement_check_pending = false;
+        let mut targets = std::mem::take(&mut provider.replacement_targets);
+        targets.retain(|&element| {
+            self.dom_host().owner_document_handle(element) == Some(document)
+                && remove_replaced_animations_on_element(scope, host_ptr, element)
+        });
+        let stamp = self.animation_style_stamp(document);
+        if let Some(provider) = self.script_animation_frames.provider_mut(owner) {
+            provider.replacement_targets.extend(targets);
+            provider.replacement_style_stamp = Some(stamp);
+        }
+    }
+
+    pub(super) fn queue_animation_replacement_style_changes(&mut self) {
+        let changed = self
+            .script_animation_frames
+            .providers
+            .iter()
+            .filter(|provider| !provider.replacement_targets.is_empty())
+            .filter_map(|provider| {
+                let dispatch_scope = provider.dispatch_scope;
+                if self.current_window_execution_context_owner(dispatch_scope)
+                    != Some(provider.owner)
+                {
+                    return None;
+                }
+                let document = self.window_document_handle_for_dispatch_scope(dispatch_scope)?;
+                let target =
+                    self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)?;
+                (provider.replacement_style_stamp != Some(self.animation_style_stamp(document)))
+                    .then_some(target)
+            })
+            .collect::<Vec<_>>();
+        for target in changed {
+            self.queue_animation_event_phase(target);
+        }
+    }
+
     pub(crate) fn has_pending_script_animation_frame(
         &self,
         target: WindowDocumentTaskTarget,
@@ -97,7 +191,8 @@ impl PageScriptHost {
                 .iter()
                 .any(|provider| {
                     provider.dispatch_scope == target.dispatch_scope()
-                        && !provider.playback_animations.is_empty()
+                        && (!provider.playback_animations.is_empty()
+                            || provider.replacement_check_pending)
                         && self.current_window_execution_context_owner(provider.dispatch_scope)
                             == Some(provider.owner)
                 })
@@ -151,8 +246,14 @@ impl PageScriptHost {
     ) -> bool {
         let sampled_playback =
             self.sample_script_animations(scope, host_ptr, target, owner, document);
+        let style_stamp = self.animation_style_stamp(document);
+        let check_replacements = self
+            .script_animation_frames
+            .provider_mut(owner)
+            .is_some_and(|provider| provider.needs_replacement_check(style_stamp));
         if sample_css
             || sampled_playback
+            || check_replacements
             || self
                 .animation_playback_events
                 .rendering
