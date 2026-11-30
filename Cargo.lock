@@ -3724,22 +3724,12 @@ dependencies = [
 
 [[package]]
 name = "html5ever"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46a1761807faccc9a19e86944bbf40610014066306f96edcdedc2fb714bcb7b8"
-dependencies = [
- "log",
- "markup5ever 0.39.0",
-]
-
-[[package]]
-name = "html5ever"
 version = "0.40.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "456a1a377e608e555d22ddab27ac0114bc7a7b4199078108e34c2aeae6c9b130"
 dependencies = [
  "log",
- "markup5ever 0.40.0",
+ "markup5ever",
  "memchr",
 ]
 
@@ -4654,36 +4644,25 @@ dependencies = [
 
 [[package]]
 name = "markup5ever"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7122d987ec5f704ee56f6e5b41a7d93722e9aae27ae07cafa4036c4d3f9757de"
-dependencies = [
- "log",
- "tendril",
- "web_atoms 0.2.3",
-]
-
-[[package]]
-name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ab3dc68ac4a0f5719e560136778c1ee716e296030d75dbd4484e37e39e3a842"
 dependencies = [
  "log",
  "tendril",
- "web_atoms 0.3.0",
+ "web_atoms",
 ]
 
 [[package]]
 name = "markup5ever_rcdom"
-version = "0.39.0+unofficial"
+version = "0.40.1+unofficial"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac010f19d6c4af81eeb4018a39d7a115de9d285af45c126a4ac02e6fc5716b7"
+checksum = "64206f12eb431c03d9b6f293846f8b0517578905b6c0cac266aa52f09c11ad7c"
 dependencies = [
- "html5ever 0.39.0",
- "markup5ever 0.39.0",
+ "html5ever",
+ "markup5ever",
  "tendril",
- "xml5ever 0.39.0",
+ "xml5ever",
 ]
 
 [[package]]
@@ -4902,7 +4881,7 @@ name = "moli-charset-parser"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
- "html5ever 0.40.1",
+ "html5ever",
 ]
 
 [[package]]
@@ -5120,7 +5099,7 @@ name = "moli-dom"
 version = "0.1.0"
 dependencies = [
  "cssparser",
- "html5ever 0.40.1",
+ "html5ever",
  "indexmap",
  "moli-css-parse",
  "moli-file-api",
@@ -5263,7 +5242,7 @@ dependencies = [
 name = "moli-html2md"
 version = "0.1.0"
 dependencies = [
- "html5ever 0.39.0",
+ "html5ever",
  "icu_properties",
  "markup5ever_rcdom",
  "pulldown-cmark",
@@ -5496,15 +5475,15 @@ name = "moli-parser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "html5ever 0.40.1",
- "markup5ever 0.40.0",
+ "html5ever",
+ "markup5ever",
  "moli-dom",
  "moli-fetch-types",
  "moli-page-types",
  "moli-script",
  "moli-stylesheet-blocking",
  "url",
- "xml5ever 0.40.1",
+ "xml5ever",
  "xmlparser",
 ]
 
@@ -5621,7 +5600,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "png",
- "rand 0.10.3",
+ "rand 0.9.5",
  "serde_json",
  "socket2",
  "thiserror 2.0.18",
@@ -5674,14 +5653,14 @@ dependencies = [
  "fastrand",
  "futures-util",
  "hashlink",
- "html5ever 0.40.1",
+ "html5ever",
  "http",
  "httpdate",
  "idna",
  "indexmap",
  "kurbo",
  "lopdf",
- "markup5ever 0.40.0",
+ "markup5ever",
  "moli-action-window",
  "moli-broadcast-channel",
  "moli-browser-profile",
@@ -5781,7 +5760,6 @@ dependencies = [
  "wasm_dep_analyzer",
  "widestring",
  "wuff",
- "xml5ever 0.39.0",
  "xmlparser",
 ]
 
@@ -6227,7 +6205,7 @@ dependencies = [
  "anyhow",
  "axum",
  "futures-util",
- "html5ever 0.40.1",
+ "html5ever",
  "parking_lot",
  "rcgen",
  "serde",
@@ -6243,7 +6221,7 @@ name = "moli-xpath"
 version = "0.1.0"
 dependencies = [
  "log",
- "markup5ever 0.40.0",
+ "markup5ever",
 ]
 
 [[package]]
@@ -7582,16 +7560,6 @@ dependencies = [
  "phf_macros 0.14.0",
  "phf_shared 0.14.0",
  "serde",
-]
-
-[[package]]
-name = "phf_codegen"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49aa7f9d80421bca176ca8dbfebe668cc7a2684708594ec9f3c0db0805d5d6e1"
-dependencies = [
- "phf_generator 0.13.1",
- "phf_shared 0.13.1",
 ]
 
 [[package]]
@@ -9133,19 +9101,6 @@ dependencies = [
 
 [[package]]
 name = "string_cache"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a18596f8c785a729f2819c0f6a7eae6ebeebdfffbfe4214ae6b087f690e31901"
-dependencies = [
- "new_debug_unreachable",
- "parking_lot",
- "phf_shared 0.13.1",
- "precomputed-hash",
- "serde",
-]
-
-[[package]]
-name = "string_cache"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ffa8a5dbe8b3f0bbe29d4c3225daafaeead63afdc1b65fc4c01a1384166038e6"
@@ -9155,18 +9110,6 @@ dependencies = [
  "phf_shared 0.14.0",
  "precomputed-hash",
  "serde",
-]
-
-[[package]]
-name = "string_cache_codegen"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "585635e46db231059f76c5849798146164652513eb9e8ab2685939dd90f29b69"
-dependencies = [
- "phf_generator 0.13.1",
- "phf_shared 0.13.1",
- "proc-macro2",
- "quote",
 ]
 
 [[package]]
@@ -9308,7 +9251,7 @@ dependencies = [
  "smallbitvec",
  "smallvec",
  "static_assertions",
- "string_cache 0.11.0",
+ "string_cache",
  "strum 0.28.0",
  "strum_macros 0.28.0",
  "stylo_atoms",
@@ -9324,7 +9267,7 @@ dependencies = [
  "url",
  "void",
  "walkdir",
- "web_atoms 0.3.0",
+ "web_atoms",
 ]
 
 [[package]]
@@ -9332,8 +9275,8 @@ name = "stylo_atoms"
 version = "0.22.0"
 source = "git+https://github.com/lexmount/stylo?rev=2dda6aa11c17be6e7ec46036c1e4d2c62754ed0f#2dda6aa11c17be6e7ec46036c1e4d2c62754ed0f"
 dependencies = [
- "string_cache 0.11.0",
- "string_cache_codegen 0.11.2",
+ "string_cache",
+ "string_cache_codegen",
 ]
 
 [[package]]
@@ -9370,7 +9313,7 @@ dependencies = [
  "servo_arc",
  "smallbitvec",
  "smallvec",
- "string_cache 0.11.0",
+ "string_cache",
  "thin-vec",
  "void",
 ]
@@ -9958,7 +9901,7 @@ dependencies = [
  "servo_arc",
  "smallbitvec",
  "smallvec",
- "string_cache 0.11.0",
+ "string_cache",
  "thin-vec",
 ]
 
@@ -10462,12 +10405,6 @@ dependencies = [
 [[package]]
 name = "v_escape-base"
 version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1212fce830b75af194b578e55b3db9049f2c8c45f58d397fb25602fdb50fb3d"
-
-[[package]]
-name = "v_escape-base"
-version = "0.1.0"
 source = "git+https://github.com/lexmount/v_escape?rev=d30e780f4d498ffae80e836bc046501f6dfde47a#d30e780f4d498ffae80e836bc046501f6dfde47a"
 dependencies = [
  "derive-new",
@@ -10487,10 +10424,9 @@ dependencies = [
 [[package]]
 name = "v_htmlescape"
 version = "0.17.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "befb3d53c9e3ec641417685896cbc8cc5bd264d6a2e190c56aaef1af24740d99"
+source = "git+https://github.com/lexmount/v_escape?rev=d30e780f4d498ffae80e836bc046501f6dfde47a#d30e780f4d498ffae80e836bc046501f6dfde47a"
 dependencies = [
- "v_escape-base 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "v_escape-base",
 ]
 
 [[package]]
@@ -10498,7 +10434,7 @@ name = "v_xmlescape"
 version = "0.1.0"
 source = "git+https://github.com/lexmount/v_escape?rev=d30e780f4d498ffae80e836bc046501f6dfde47a#d30e780f4d498ffae80e836bc046501f6dfde47a"
 dependencies = [
- "v_escape-base 0.1.0 (git+https://github.com/lexmount/v_escape?rev=d30e780f4d498ffae80e836bc046501f6dfde47a)",
+ "v_escape-base",
 ]
 
 [[package]]
@@ -10881,26 +10817,14 @@ dependencies = [
 
 [[package]]
 name = "web_atoms"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57a9779e9f04d2ac1ce317aee707aa2f6b773afba7b931222bff6983843b1576"
-dependencies = [
- "phf 0.13.1",
- "phf_codegen 0.13.1",
- "string_cache 0.9.0",
- "string_cache_codegen 0.6.1",
-]
-
-[[package]]
-name = "web_atoms"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7572660c8890448ba236b7376f27e389c6a7e1c70195622faced601f855c0ada"
 dependencies = [
  "phf 0.14.0",
- "phf_codegen 0.14.0",
- "string_cache 0.11.0",
- "string_cache_codegen 0.11.2",
+ "phf_codegen",
+ "string_cache",
+ "string_cache_codegen",
 ]
 
 [[package]]
@@ -11766,21 +11690,11 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xml5ever"
-version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ab627f34ff61b80d756180d556f9c68801d836d271b3b8c094504ceca69d221"
-dependencies = [
- "log",
- "markup5ever 0.39.0",
-]
-
-[[package]]
-name = "xml5ever"
 version = "0.40.1"
 source = "git+https://github.com/lexmount/html5ever?rev=4574311c63e79bba7d4ddb98cb0562d8dad499ee#4574311c63e79bba7d4ddb98cb0562d8dad499ee"
 dependencies = [
  "log",
- "markup5ever 0.40.0",
+ "markup5ever",
 ]
 
 [[package]]

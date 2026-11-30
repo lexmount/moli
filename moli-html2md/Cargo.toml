@@ -12,7 +12,7 @@ workspace = true
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [dev-dependencies]
-html5ever = "0.39"
-markup5ever_rcdom = "0.39"
+html5ever = "0.40"
+markup5ever_rcdom = "0.40"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 serde_json = "1.0.145"
