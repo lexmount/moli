@@ -257,6 +257,30 @@ fn ready_promise_updates_follow_pending_operation_transitions() {
 }
 
 #[test]
+fn same_direction_rate_change_preserves_the_finished_start_mapping() {
+    let now = Instant::now();
+    for explicit_finish in [false, true] {
+        let mut state = effect(now);
+        let finished_at = if explicit_finish {
+            let _ = state.command(AnimationCommand::Finish, now).unwrap();
+            now
+        } else {
+            now + Duration::from_secs(1)
+        };
+        let start = state.start_millis(now);
+        let _ = state
+            .command(AnimationCommand::SetRate(2.0), finished_at)
+            .unwrap();
+        assert_eq!(state.play_state(finished_at), "finished");
+        assert_eq!(state.start_millis(now), start);
+        assert_eq!(state.current_seconds(finished_at), Some(1.0));
+
+        state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10).into();
+        assert_eq!(state.current_seconds(finished_at), Some(2.0));
+    }
+}
+
+#[test]
 fn zero_rate_keeps_an_out_of_range_seek_without_finishing() {
     let now = Instant::now();
     let mut state = effect(now);
