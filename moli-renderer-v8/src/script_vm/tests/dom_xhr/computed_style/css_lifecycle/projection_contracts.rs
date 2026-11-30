@@ -35,6 +35,30 @@ fn sample(html: &str, script: &str) -> String {
 }
 
 #[test]
+fn logical_keyframes_resolve_neutral_endpoints_in_the_current_writing_mode() {
+    assert_eq!(
+        sample(
+            "<!doctype html><div id=box></div>",
+            r#"
+            box.style.cssText = 'margin-left:10px; margin-top:40px';
+            const animation = box.animate([{offset:1, marginInlineStart:'30px'}], {
+                duration:1000, fill:'both',
+            });
+            animation.pause();
+            animation.currentTime = 500;
+            const margins = () => [getComputedStyle(box).marginLeft, getComputedStyle(box).marginTop];
+            const horizontal = margins();
+            box.style.writingMode = 'vertical-rl';
+            const vertical = margins();
+            box.style.setProperty('margin-top', '50px', 'important');
+            JSON.stringify([horizontal, vertical, margins()]);
+            "#,
+        ),
+        r#"[["20px","40px"],["10px","35px"],["10px","50px"]]"#,
+    );
+}
+
+#[test]
 fn property_order_true() {
     assert_eq!(
         sample(
