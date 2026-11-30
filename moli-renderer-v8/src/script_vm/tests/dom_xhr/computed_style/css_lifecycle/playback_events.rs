@@ -120,6 +120,45 @@ async fn element_animation_dispatches_finish_to_event_target_listeners() {
 }
 
 #[tokio::test]
+async fn finishing_a_detached_pending_play_settles_finished_before_ready() {
+    assert_async_sample(
+        "<!doctype html><div id=box></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const results = [];
+            for (const operation of ['finish', 'seek', 'pause-finish']) {
+                const animation = box.animate({opacity: [0, 1]}, 1000);
+                animation.timeline = null;
+                if (operation === 'pause-finish') animation.pause();
+                const ready = animation.ready;
+                const finished = animation.finished;
+                let readyResolved = false;
+                let finishedResolved = false;
+                ready.then(() => { readyResolved = true; });
+                finished.then(value => { finishedResolved = value === animation; });
+                if (operation === 'seek') {
+                    animation.currentTime = 1000;
+                    await Promise.resolve();
+                } else {
+                    animation.finish();
+                }
+                await Promise.resolve();
+                results.push([
+                    readyResolved, finishedResolved,
+                    animation.ready === ready, animation.finished === finished,
+                    animation.pending, animation.playState, animation.currentTime,
+                ]);
+            }
+            return results;
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[[false,true,true,true,true,"finished",1000],[false,true,true,true,true,"finished",1000],[false,false,true,true,true,"paused",1000]]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn finishing_without_a_timeline_holds_at_the_effect_end() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(
