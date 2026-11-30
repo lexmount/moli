@@ -9,6 +9,47 @@ use std::rc::Rc;
 
 const DOCUMENT_TIMELINE_SLOT: &str = "__moliDocumentTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliDocumentTimelineDocument";
+const TIMELINE_ORIGIN_TIME_SLOT: &str = "__moliDocumentTimelineOriginTime";
+
+pub(in crate::context_bootstrap) fn document_timeline_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !args.is_construct_call() {
+        throw_type_error(
+            scope,
+            "Failed to construct 'DocumentTimeline': Please use the 'new' operator.",
+        );
+        return;
+    }
+    let origin = webidl::dictionary_arg(&args, 0, webidl::Context::argument("DocumentTimeline", 1))
+        .and_then(|options| {
+            options
+                .map(|options| {
+                    webidl::optional_member_or(
+                        scope,
+                        options,
+                        "originTime",
+                        webidl::Context::member("DocumentTimelineOptions", "originTime"),
+                        webidl::Double(0.0),
+                    )
+                })
+                .transpose()
+        });
+    let origin = match origin {
+        Ok(origin) => origin.map_or(0.0, |origin| origin.0),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if let Some(document) = current_document(scope) {
+        set_private_value(scope, args.this(), TIMELINE_DOCUMENT_SLOT, document.into());
+    }
+    let origin = v8::Number::new(scope, origin);
+    set_private_value(scope, args.this(), TIMELINE_ORIGIN_TIME_SLOT, origin.into());
+}
 
 pub(super) fn timeline_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -90,6 +131,11 @@ fn document_timeline<'s>(
 pub(super) fn current_document_timeline<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    let document = current_document(scope)?;
+    document_timeline(scope, document)
+}
+
+fn current_document<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Object>> {
     let context = scope.get_current_context();
     let host_ptr = crate::util::context_host_ptr_from_context_slot(context)?;
     let host = unsafe { &*host_ptr };
@@ -99,12 +145,9 @@ pub(super) fn current_document_timeline<'s>(
             let identity = host.window_execution_context_identity_for_access_check(context)?;
             host.window_document_handle_for_dispatch_scope(identity.dispatch_scope())
         })?;
-    let document = unsafe { &mut *host_ptr }.native_bridge_mut().wrap_handle(
-        scope,
-        host_ptr,
-        document_handle,
-    )?;
-    document_timeline(scope, document)
+    unsafe { &mut *host_ptr }
+        .native_bridge_mut()
+        .wrap_handle(scope, host_ptr, document_handle)
 }
 
 pub(super) fn element_timeline<'s>(
@@ -136,11 +179,19 @@ pub(super) fn sample_for_animation_frame<'s>(
     document_timeline_time(scope, timeline, Some(frame_epoch_ms))
 }
 
+pub(super) fn origin_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    timeline: v8::Local<'s, v8::Object>,
+) -> f64 {
+    private_number(scope, timeline, TIMELINE_ORIGIN_TIME_SLOT).unwrap_or(0.0)
+}
+
 fn document_timeline_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     timeline: v8::Local<'s, v8::Object>,
     frame_epoch_ms: Option<f64>,
 ) -> Option<f64> {
+    let offset = origin_time(scope, timeline);
     let (host_ptr, handle) = timeline_document(scope, timeline)?;
     let host = unsafe { &*host_ptr };
     let dispatch_scope = host.owner_dispatch_scope_for_node(handle)?;
@@ -155,7 +206,7 @@ fn document_timeline_time<'s>(
         && let Some(sample) = context.get_slot::<DocumentTimelineSample>()
         && sample.document == handle
     {
-        return Some(sample.timestamp);
+        return Some(sample.timestamp - offset);
     }
     let scope = &mut v8::ContextScope::new(scope, context);
     let origin = performance_runtime::current_window_performance_time_origin_seed(scope)?;
@@ -164,5 +215,5 @@ fn document_timeline_time<'s>(
         |epoch| moli_time::relative_dom_time_millis(epoch, origin),
     );
     publish_document_timeline_sample(scope, handle, timestamp);
-    Some(timestamp)
+    Some(timestamp - offset)
 }
