@@ -10,7 +10,7 @@ use crate::{
     style::ResolvedLayoutTransform,
 };
 
-use super::{OutputProjection, ProjectedCoordinateSpace, RetainedPaintData, ScrollProjection};
+use super::{OutputProjection, PaintSpace, RetainedPaintData, ScrollProjection};
 
 #[derive(Default)]
 pub(crate) struct BoxPaintMetadata {
@@ -52,7 +52,7 @@ where
 {
     pub(crate) world: &'a LayoutWorld<N>,
     pub(crate) viewport: LayoutViewport,
-    pub(crate) coordinate_spaces: &'a [ProjectedCoordinateSpace],
+    pub(crate) paint_spaces: &'a [PaintSpace],
     pub(crate) clip_chain: &'a [LayoutClipNode],
     pub(crate) fragments: &'a [LayoutFragment],
     pub(crate) diagnostics: &'a [PaintDiagnostic],
@@ -72,7 +72,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         Self {
             world: pass.world,
             viewport: pass.viewport,
-            coordinate_spaces: &pass.coordinate_spaces,
+            paint_spaces: &pass.paint_spaces,
             clip_chain: &pass.clip_chain,
             fragments: &pass.fragments,
             diagnostics: &pass.diagnostics,
@@ -93,7 +93,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         paint: &'a RetainedPaintData,
         tree: &'a FrozenLayoutTree<N>,
         scroll: &'a ScrollProjection<N>,
-        coordinate_spaces: &'a [ProjectedCoordinateSpace],
+        paint_spaces: &'a [PaintSpace],
         css_images: &'a CssImageLookup<'a>,
         live_replaced_images: &'a LiveReplacedImageLookup<'a, N>,
         inline_svg: InlineSvgPaint<'a, N>,
@@ -101,7 +101,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         Self {
             world,
             viewport: tree.viewport,
-            coordinate_spaces,
+            paint_spaces,
             clip_chain: &tree.clip_chain,
             fragments: &tree.fragments,
             diagnostics: &paint.diagnostics,

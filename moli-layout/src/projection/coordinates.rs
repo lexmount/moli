@@ -1,19 +1,19 @@
 //! Composition of already resolved placement. No CSS, ancestor lookup or world
 //! access belongs here. Precise query mappings and paint share the same input.
 
-use super::{
-    PaintSpace, ProjectedCoordinateSpace, paint_space::derive_paint_space,
-    sticky::StickyConstraints,
-};
+use super::{PaintSpace, paint_space::derive_paint_space, sticky::StickyConstraints};
 use crate::{
-    LayoutCoordinateSpaceId, LayoutError, LayoutOutputBoxId, LayoutPoint, LayoutTransform2D,
-    PaintPixelGrid, layout_tree::LayoutCoordinateSpace, style::ResolvedLayoutTransform,
+    LayoutError, LayoutOutputBoxId, LayoutPoint, LayoutTransform2D, PaintPixelGrid,
+    layout_tree::LayoutCoordinateSpace, style::ResolvedLayoutTransform,
 };
 
 #[derive(Clone, Copy)]
 /// A geometric anchor after CSS containing-block decisions have been resolved.
 pub(super) enum ProjectionAnchor<'a> {
-    Parent(&'a ProjectedCoordinateSpace),
+    Parent {
+        layout: &'a LayoutCoordinateSpace,
+        paint: PaintSpace,
+    },
     Document,
     Viewport,
 }
@@ -40,25 +40,19 @@ impl ResolvedPlacement<'_> {
     }
 }
 
-pub(super) fn compose_layout_space(
-    index: usize,
+fn compose_layout_space(
     placement: ResolvedPlacement<'_>,
     viewport_scroll: LayoutPoint,
 ) -> LayoutCoordinateSpace {
-    let (parent_id, parent_transform, parent_without_css) = match placement.anchor {
-        ProjectionAnchor::Parent(parent) => (
-            parent.layout.id,
-            parent.layout.local_to_document,
-            parent.layout.local_to_document_ignoring_css_transforms,
+    let (parent_transform, parent_without_css) = match placement.anchor {
+        ProjectionAnchor::Parent { layout, .. } => (
+            layout.local_to_document,
+            layout.local_to_document_ignoring_css_transforms,
         ),
-        ProjectionAnchor::Document => (
-            LayoutCoordinateSpaceId::from_index(0),
-            LayoutTransform2D::IDENTITY,
-            LayoutTransform2D::IDENTITY,
-        ),
+        ProjectionAnchor::Document => (LayoutTransform2D::IDENTITY, LayoutTransform2D::IDENTITY),
         ProjectionAnchor::Viewport => {
             let anchor = LayoutTransform2D::translation(viewport_scroll.x, viewport_scroll.y);
-            (LayoutCoordinateSpaceId::from_index(0), anchor, anchor)
+            (anchor, anchor)
         }
     };
     let location = placement.positioned_location();
@@ -74,20 +68,9 @@ pub(super) fn compose_layout_space(
         f64::from(location.y) - f64::from(scroll.y),
     ]);
     let local_to_parent = translation.concatenate(placement.transform.transform);
-    let local_to_document = parent_transform.concatenate(local_to_parent);
-    let local_to_document_ignoring_css_transforms = parent_without_css.concatenate(translation);
-    let document_to_viewport =
-        LayoutTransform2D::translation(-viewport_scroll.x, -viewport_scroll.y);
     LayoutCoordinateSpace {
-        id: LayoutCoordinateSpaceId::from_index(index + 1),
-        owner: Some(LayoutOutputBoxId::from_index(index)),
-        parent: Some(parent_id),
-        local_to_parent,
-        local_to_document,
-        local_to_viewport: document_to_viewport.concatenate(local_to_document),
-        local_to_document_ignoring_css_transforms,
-        local_to_viewport_ignoring_css_transforms: document_to_viewport
-            .concatenate(local_to_document_ignoring_css_transforms),
+        local_to_document: parent_transform.concatenate(local_to_parent),
+        local_to_document_ignoring_css_transforms: parent_without_css.concatenate(translation),
     }
 }
 
@@ -100,7 +83,8 @@ pub(super) struct BoxPlacement {
 }
 
 pub(super) struct ResolvedCoordinates {
-    pub(super) spaces: Vec<ProjectedCoordinateSpace>,
+    pub(super) spaces: Vec<LayoutCoordinateSpace>,
+    pub(super) paint_spaces: Vec<PaintSpace>,
     pub(super) position_adjustments: Vec<LayoutPoint>,
 }
 
@@ -120,38 +104,19 @@ pub(super) fn resolve_coordinate_spaces(
         placements,
         scroll_offset,
         box_resolved,
-        spaces: vec![None; box_count + 1],
+        spaces: vec![LayoutCoordinateSpace::IDENTITY; box_count],
+        paint_spaces: paint_grid
+            .map(|_| vec![PaintSpace::ROOT; box_count + 1])
+            .unwrap_or_default(),
         state: vec![0; box_count],
         position_adjustments: vec![LayoutPoint::ZERO; box_count],
     };
-    resolver.spaces[0] = Some(ProjectedCoordinateSpace {
-        layout: LayoutCoordinateSpace {
-            id: LayoutCoordinateSpaceId::from_index(0),
-            owner: None,
-            parent: None,
-            local_to_parent: LayoutTransform2D::IDENTITY,
-            local_to_document: LayoutTransform2D::IDENTITY,
-            local_to_viewport: LayoutTransform2D::IDENTITY,
-            local_to_document_ignoring_css_transforms: LayoutTransform2D::IDENTITY,
-            local_to_viewport_ignoring_css_transforms: LayoutTransform2D::IDENTITY,
-        },
-        paint: PaintSpace::ROOT,
-    });
     for index in 0..box_count {
         resolver.resolve(index)?;
     }
-    let spaces = resolver
-        .spaces
-        .into_iter()
-        .enumerate()
-        .map(|(index, space)| {
-            space.ok_or(LayoutError::InvalidBoxReference {
-                index: index.saturating_sub(1),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(ResolvedCoordinates {
-        spaces,
+        spaces: resolver.spaces,
+        paint_spaces: resolver.paint_spaces,
         position_adjustments: resolver.position_adjustments,
     })
 }
@@ -165,7 +130,8 @@ struct CoordinateSpaceResolver<Placement, Offset, Visit> {
     placements: Placement,
     scroll_offset: Offset,
     box_resolved: Visit,
-    spaces: Vec<Option<ProjectedCoordinateSpace>>,
+    spaces: Vec<LayoutCoordinateSpace>,
+    paint_spaces: Vec<PaintSpace>,
     state: Vec<u8>,
     position_adjustments: Vec<LayoutPoint>,
 }
@@ -194,9 +160,15 @@ where
         {
             self.resolve(sticky.scroll_container.index())?;
         }
-        let parent = base.parent.map(|id| self.space(id)).transpose()?;
-        let anchor = match parent {
-            Some(parent) => ProjectionAnchor::Parent(parent),
+        let anchor = match base.parent {
+            Some(parent) => ProjectionAnchor::Parent {
+                layout: self.space(parent)?,
+                paint: self
+                    .paint_spaces
+                    .get(parent.index() + 1)
+                    .copied()
+                    .unwrap_or(PaintSpace::ROOT),
+            },
             None if base.fixed => ProjectionAnchor::Viewport,
             None => ProjectionAnchor::Document,
         };
@@ -210,15 +182,18 @@ where
                     self.viewport_scroll
                 } else {
                     self.space(sticky.scroll_container)?
-                        .layout
                         .local_to_document_ignoring_css_transforms
                         .map_point(LayoutPoint::ZERO)
                 };
+                let containing_transform = match anchor {
+                    ProjectionAnchor::Parent { layout, .. } => {
+                        layout.local_to_document_ignoring_css_transforms
+                    }
+                    _ => LayoutTransform2D::IDENTITY,
+                };
                 sticky.resolve_offset(
                     origin,
-                    parent.map_or(LayoutTransform2D::IDENTITY, |space| {
-                        space.layout.local_to_document_ignoring_css_transforms
-                    }),
+                    containing_transform,
                     parent_scroll.unwrap_or(LayoutPoint::ZERO),
                     base.location,
                 )
@@ -232,28 +207,26 @@ where
             parent_scroll,
             transform: base.transform,
         };
-        let projected = ProjectedCoordinateSpace {
-            layout: compose_layout_space(index, placement, self.viewport_scroll),
-            paint: self.paint_grid.map_or(PaintSpace::ROOT, |grid| {
-                derive_paint_space(placement, self.viewport_scroll, grid)
-            }),
-        };
+        let layout = compose_layout_space(placement, self.viewport_scroll);
+        if let Some(grid) = self.paint_grid {
+            self.paint_spaces[index + 1] =
+                derive_paint_space(placement, self.viewport_scroll, grid);
+        }
         let inherited = base
             .parent
             .map(|parent| self.position_adjustments[parent.index()])
             .unwrap_or(LayoutPoint::ZERO);
         self.position_adjustments[index] =
             LayoutPoint::new(inherited.x + local_delta.x, inherited.y + local_delta.y);
-        self.spaces[index + 1] = Some(projected);
+        self.spaces[index] = layout;
         self.state[index] = 2;
         (self.box_resolved)(index, base.parent);
         Ok(())
     }
 
-    fn space(&self, id: LayoutOutputBoxId) -> Result<&ProjectedCoordinateSpace, LayoutError> {
+    fn space(&self, id: LayoutOutputBoxId) -> Result<&LayoutCoordinateSpace, LayoutError> {
         self.spaces
-            .get(id.index() + 1)
-            .and_then(Option::as_ref)
+            .get(id.index())
             .ok_or(LayoutError::InvalidBoxReference { index: id.index() })
     }
 }
@@ -261,7 +234,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LayoutRect;
+    use crate::{FrozenCoordinateSpace, LayoutRect};
 
     fn placement(anchor: ProjectionAnchor<'_>, point: LayoutPoint) -> ResolvedPlacement<'_> {
         ResolvedPlacement {
@@ -273,13 +246,30 @@ mod tests {
         }
     }
 
+    struct ProjectedSpace {
+        document: LayoutCoordinateSpace,
+        layout: FrozenCoordinateSpace,
+        paint: PaintSpace,
+    }
+
+    impl ProjectedSpace {
+        fn anchor(&self) -> ProjectionAnchor<'_> {
+            ProjectionAnchor::Parent {
+                layout: &self.document,
+                paint: self.paint,
+            }
+        }
+    }
+
     fn project(
         index: usize,
         placement: ResolvedPlacement<'_>,
         scroll: LayoutPoint,
-    ) -> ProjectedCoordinateSpace {
-        ProjectedCoordinateSpace {
-            layout: compose_layout_space(index, placement, scroll),
+    ) -> ProjectedSpace {
+        let document = compose_layout_space(placement, scroll);
+        ProjectedSpace {
+            document,
+            layout: document.in_viewport(LayoutOutputBoxId::from_index(index), scroll),
             paint: derive_paint_space(placement, scroll, PaintPixelGrid::new(1.0)),
         }
     }
@@ -289,13 +279,9 @@ mod tests {
         let mut parent = placement(ProjectionAnchor::Document, LayoutPoint::ZERO);
         parent.local_sticky_delta_in_parent.y = 100.0;
         let parent = project(0, parent, LayoutPoint::ZERO);
-        let mut child = placement(ProjectionAnchor::Parent(&parent), LayoutPoint::ZERO);
+        let mut child = placement(parent.anchor(), LayoutPoint::ZERO);
         child.local_sticky_delta_in_parent.y = 20.0;
         let child = project(1, child, LayoutPoint::ZERO);
-        assert_eq!(
-            child.layout.local_to_parent.map_point(LayoutPoint::ZERO).y,
-            20.0
-        );
         assert_eq!(
             child
                 .layout
@@ -360,7 +346,7 @@ mod tests {
             placement(ProjectionAnchor::Document, LayoutPoint::new(0.75, 0.25)),
             LayoutPoint::ZERO,
         );
-        let input = placement(ProjectionAnchor::Parent(&parent), LayoutPoint::ZERO);
+        let input = placement(parent.anchor(), LayoutPoint::ZERO);
         let ordinary = project(1, input, LayoutPoint::ZERO);
         let scrolled = project(
             1,

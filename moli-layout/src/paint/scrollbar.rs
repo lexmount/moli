@@ -31,8 +31,8 @@ pub(super) fn project_scrollbars<N>(
         PaintSpace::ROOT.with_outer_transform(snapshot.viewport_to_surface)
     } else {
         let geometry = projection.geometry(index);
-        projection.coordinate_spaces[geometry.coordinate_space.index()]
-            .paint_space(snapshot.viewport_to_surface)
+        projection.paint_spaces[geometry.coordinate_space.index()]
+            .with_outer_transform(snapshot.viewport_to_surface)
     };
 
     for scrollbar in [extent.horizontal_scrollbar, extent.vertical_scrollbar]

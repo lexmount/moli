@@ -276,11 +276,12 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             )?;
             for (index, ((layout_box, coordinate), adjustment)) in boxes
                 .iter_mut()
-                .zip(coordinates.spaces.into_iter().skip(1))
+                .zip(coordinates.spaces)
                 .zip(coordinates.position_adjustments)
                 .enumerate()
             {
-                layout_box.coordinate_space = coordinate.layout.into();
+                layout_box.coordinate_space = coordinate
+                    .in_viewport(LayoutOutputBoxId::from_index(index), new_viewport_scroll);
                 if let Some(origin) = self.layout_origins.get(index) {
                     layout_box.geometry.layout_origin_in_document =
                         LayoutPoint::new(origin.x + adjustment.x, origin.y + adjustment.y);

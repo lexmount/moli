@@ -46,10 +46,8 @@ impl LinkProjection {
                                 .fragments
                                 .first()?;
                             let fragment = &projection.fragments[fragment.index()];
-                            let matrix = projection.coordinate_spaces
-                                [fragment.coordinate_space.index()]
-                            .paint
-                            .local_transform();
+                            let matrix = projection.paint_spaces[fragment.coordinate_space.index()]
+                                .local_transform();
                             Some(
                                 matrix
                                     .map_point(LayoutPoint::new(fragment.rect.x, fragment.rect.y)),
@@ -99,9 +97,7 @@ impl LinkProjection {
         target.destination = target
             .destination
             .map(|p| snapshot.viewport_to_surface.map_point(p));
-        let matrix = projection.coordinate_spaces[fragment.coordinate_space.index()]
-            .paint
-            .local_transform();
+        let matrix = projection.paint_spaces[fragment.coordinate_space.index()].local_transform();
         snapshot.links.push(PaintLink {
             before_fragment: snapshot.fragments.len(),
             rect: fragment.rect,
