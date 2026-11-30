@@ -11,7 +11,7 @@ fn effect(now: Instant) -> AnimationState {
     AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             fill: FillMode::Both,
             ..EffectTiming::default()
         },

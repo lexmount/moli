@@ -9,7 +9,7 @@ fn effect(now: Instant) -> AnimationState {
     AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         },
     )
@@ -43,7 +43,7 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
     let mut state = AnimationState::new(now);
     state.replace_effect(
         Some(Rc::new(RefCell::new(EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         }))),
         now,
@@ -132,7 +132,7 @@ fn extending_an_effect_preserves_the_explicit_seek_position() {
     let mut state = effect(now);
     let _ = state.command(AnimationCommand::Seek(2.0), now).unwrap();
     state.advance(now, AdvanceMode::Tick);
-    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(2.0));
     assert_eq!(state.play_state(now), "running");
@@ -152,7 +152,7 @@ fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
     assert_eq!(state.start_millis(now), start);
     assert_eq!(state.current_seconds(now), Some(2.5));
 
-    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(1.0));
     assert_eq!(state.play_state(now), "running");
@@ -172,7 +172,7 @@ fn seeking_past_the_end_before_ready_preserves_the_authors_hold() {
     let mut state = AnimationState::new(now);
     state.replace_effect(
         Some(Rc::new(RefCell::new(EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         }))),
         now,
@@ -196,7 +196,7 @@ fn extending_a_naturally_finished_effect_keeps_its_start_time_mapping() {
         state.current_seconds(now + Duration::from_secs(2)),
         Some(1.0)
     );
-    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3).into();
     state.advance(now + Duration::from_secs(2), AdvanceMode::Observe);
     assert_eq!(
         state.current_seconds(now + Duration::from_secs(2)),
@@ -277,7 +277,7 @@ fn rejected_reverse_does_not_invalidate_existing_notification_generations() {
     let mut state = AnimationState::new(now);
     state.replace_effect(
         Some(Rc::new(RefCell::new(EffectTiming {
-            duration_infinite: true,
+            duration: moli_animation::EffectDuration::Infinite,
             ..EffectTiming::default()
         }))),
         now,

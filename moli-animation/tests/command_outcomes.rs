@@ -10,7 +10,7 @@ fn effect(now: Instant) -> AnimationState {
     let mut state = AnimationState::new(now);
     state.replace_effect(
         Some(Rc::new(RefCell::new(EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         }))),
         now,
@@ -213,7 +213,7 @@ fn pending_pause_commits_its_hold_once_at_the_service_time() {
     let mut state = AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             ..EffectTiming::default()
         },
     );
@@ -379,7 +379,7 @@ fn replacing_a_pending_pause_preserves_the_existing_running_mapping() {
     let mut state = AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(10),
+            duration: Duration::from_secs(10).into(),
             ..EffectTiming::default()
         },
     );
@@ -406,7 +406,7 @@ fn css_pause_replaces_the_operation_without_consuming_ready() {
     let mut state = AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(10),
+            duration: Duration::from_secs(10).into(),
             ..EffectTiming::default()
         },
     );
@@ -426,7 +426,7 @@ fn css_unpause_at_the_effect_end_schedules_play_without_rewinding() {
     let mut state = AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(10),
+            duration: Duration::from_secs(10).into(),
             ..EffectTiming::default()
         },
     );
