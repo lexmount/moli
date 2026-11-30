@@ -1,14 +1,20 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand as Command, AnimationEngine, AnimationEvent, AnimationId,
-    AnimationState, FinishedPromiseUpdate as Finished, PlaybackNotificationKind,
+    AnimationState, EffectTiming, FinishedPromiseUpdate as Finished, PlaybackNotificationKind,
     ReadyPromiseUpdate as Ready,
 };
 use std::time::{Duration, Instant};
+use std::{cell::RefCell, rc::Rc};
 
 fn effect(now: Instant) -> AnimationState {
     let mut state = AnimationState::new(now);
-    state.has_effect = true;
-    state.duration = Duration::from_secs(1);
+    state.replace_effect(
+        Some(Rc::new(RefCell::new(EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        }))),
+        now,
+    );
     state
 }
 
@@ -206,8 +212,13 @@ fn short_command_sequences_preserve_or_replace_ready_by_pending_operation() {
 #[test]
 fn pending_pause_commits_its_hold_once_at_the_service_time() {
     let now = Instant::now();
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
+    let mut state = AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    );
     let request = now + Duration::from_millis(200);
     let service = now + Duration::from_millis(300);
     assert_eq!(
@@ -367,8 +378,13 @@ fn finishing_on_an_inactive_timeline_does_not_complete_pending_tasks() {
 #[test]
 fn replacing_a_pending_pause_preserves_the_existing_running_mapping() {
     let now = Instant::now();
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(10);
+    let mut state = AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(10),
+            ..EffectTiming::default()
+        },
+    );
     let _ = state
         .command(Command::Pause, now + Duration::from_millis(200))
         .unwrap();
@@ -389,8 +405,13 @@ fn replacing_a_pending_pause_preserves_the_existing_running_mapping() {
 #[test]
 fn css_pause_replaces_the_operation_without_consuming_ready() {
     let now = Instant::now();
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(10);
+    let mut state = AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(10),
+            ..EffectTiming::default()
+        },
+    );
     let _ = state.command(Command::Seek(5.0), now).unwrap();
     let _ = state.command(Command::Reverse, now).unwrap();
     state.set_css_paused(true, now);
@@ -404,8 +425,13 @@ fn css_pause_replaces_the_operation_without_consuming_ready() {
 #[test]
 fn css_unpause_at_the_effect_end_schedules_play_without_rewinding() {
     let now = Instant::now();
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(10);
+    let mut state = AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(10),
+            ..EffectTiming::default()
+        },
+    );
     state.set_css_paused(true, now);
     state.advance(now, AdvanceMode::Tick);
     let _ = state.command(Command::Seek(10.0), now).unwrap();

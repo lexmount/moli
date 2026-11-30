@@ -178,19 +178,26 @@ impl AnimationTransitionState {
 
     fn any_ticking_effect(
         &self,
-        mut matches: impl FnMut(DomHandle, &moli_animation::AnimationState) -> bool,
+        mut matches: impl FnMut(
+            DomHandle,
+            &moli_animation::AnimationState<crate::animation_model::KeyframeEffect>,
+        ) -> bool,
     ) -> bool {
         self.documents.borrow().values().any(|d| {
             d.engine.active_instances().any(|a| {
                 let a = a.borrow();
-                let Some(target) = a.target else {
+                let Some(effect) = a.playback.effect() else {
+                    return false;
+                };
+                let effect = effect.borrow();
+                let Some(target) = effect.target else {
                     return false;
                 };
                 !a.playback.is_idle()
                     && !a.playback.clock().is_paused()
                     && a.playback.timeline_attached()
                     && a.playback.clock().rate != 0.0
-                    && !a.frames.is_empty()
+                    && !effect.frames.is_empty()
                     && matches(target, &a.playback)
             })
         })

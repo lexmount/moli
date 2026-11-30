@@ -1,6 +1,6 @@
 use moli_animation::{
     AnimationCommand, AnimationEngine, AnimationEvent, AnimationPhase, AnimationState, CssTime,
-    FillMode, PhaseEvent, PlaybackNotificationKind,
+    EffectTiming, FillMode, PhaseEvent, PlaybackNotificationKind,
 };
 use std::{
     rc::Rc,
@@ -8,10 +8,14 @@ use std::{
 };
 
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state.fill = FillMode::Both;
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            fill: FillMode::Both,
+            ..EffectTiming::default()
+        },
+    )
 }
 
 fn phases(records: &[AnimationEvent]) -> Vec<(PhaseEvent, f64)> {
@@ -136,8 +140,8 @@ fn pause_seek_and_resume_rearm_the_same_id_without_sampling_side_effects() {
 fn infinite_playback_is_active_without_a_periodic_wake() {
     let now = Instant::now();
     let mut engine = AnimationEngine::default();
-    let mut state = effect(now);
-    state.iterations = f64::INFINITY;
+    let state = effect(now);
+    state.effect().unwrap().borrow_mut().iterations = f64::INFINITY;
     let animation = engine.create(state);
     let id = animation.borrow().id();
     assert_eq!(engine.advance(now).next_wake, None);
@@ -210,8 +214,8 @@ fn cancellation_generations_reject_stale_ready_and_finished_records() {
 fn a_delayed_tick_crosses_signed_delay_boundaries_without_clock_reads() {
     let now = Instant::now();
     let mut engine = AnimationEngine::default();
-    let mut state = effect(now);
-    state.delay = CssTime::from_seconds(-0.5).unwrap();
+    let state = effect(now);
+    state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(-0.5).unwrap();
     engine.create(state);
     let batch = engine.advance(now + Duration::from_secs(1));
     assert_eq!(

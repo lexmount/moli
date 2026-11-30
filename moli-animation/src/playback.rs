@@ -1,5 +1,10 @@
-use crate::{AnimationClock, CssTime, FillMode, active_duration, duration};
+use crate::{
+    AnimationClock, AnimationPhase, CssTime, EffectProgress, EffectTiming, SamplingMode,
+    timing::{compare_time, phase_at},
+};
 use std::{
+    cell::{Ref, RefCell},
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -8,13 +13,6 @@ use std::{
 pub struct AnimationId(pub u64);
 
 static NEXT_ANIMATION_ID: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AnimationPhase {
-    Before,
-    Active,
-    After,
-}
 
 // CSS event history is distinct from the effect's three sampling phases.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,9 +63,10 @@ impl TimelineState {
     }
 }
 
-/// Stable playback and effect state, independent of DOM, JS wrappers and timers.
+/// Playback owns the association with an effect. The effect supplies timing
+/// and can outlive this animation or move to another one.
 #[derive(Debug)]
-pub struct AnimationState {
+pub struct AnimationState<E = EffectTiming> {
     id: AnimationId,
     phase: AnimationPhase,
     css_phase: CssPhase,
@@ -78,26 +77,17 @@ pub struct AnimationState {
     // A finished hold can be outside the effect's range after an explicit seek.
     // Keep it separately from pausing and the advancing timeline mapping.
     finished_hold: Option<f64>,
-    pub delay: CssTime,
-    pub duration: Duration,
-    pub iterations: f64,
-    pub fill: FillMode,
-    pub direction: String,
-    pub frames: Vec<PropertyKeyframes>,
+    effect: Option<Rc<RefCell<E>>>,
     idle: bool,
     pending_cancel: Option<ReadyPromiseUpdate>,
     pending: PendingOperation,
     timeline: TimelineState,
-    pub has_effect: bool,
     finish_notified: bool,
     synchronous_finish: bool,
     cycle: u64,
     ready_generation: u64,
     rejected_ready_generation: Option<u64>,
     finished_generation: u64,
-    pub duration_infinite: bool,
-    pub end_delay: CssTime,
-    pub iteration_start: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -199,20 +189,7 @@ pub struct PropertySample<V = String> {
 
 /// The sampling caller explicitly selects endpoint semantics. This never
 /// changes playback, pending tasks, or committed event history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SamplingMode {
-    Presentation,
-    CommitStyles,
-}
-
-/// Playback progress before applying the host's parsed timing function.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EffectProgress {
-    pub fraction: f64,
-    pub before: bool,
-}
-
-impl AnimationState {
+impl<E: AsRef<EffectTiming>> AnimationState<E> {
     /// Create an idle animation. The host attaches its effect and starts playback.
     pub fn new(now: Instant) -> Self {
         let id = NEXT_ANIMATION_ID
@@ -227,26 +204,17 @@ impl AnimationState {
             css_iteration: None,
             clock: AnimationClock::new(now, false),
             finished_hold: None,
-            delay: CssTime::default(),
-            duration: Duration::ZERO,
-            iterations: 1.0,
-            fill: FillMode::None,
-            direction: "normal".to_owned(),
-            frames: Vec::new(),
+            effect: None,
             idle: true,
             pending_cancel: None,
             pending: PendingOperation::None,
             timeline: TimelineState::Active,
-            has_effect: false,
             finish_notified: false,
             synchronous_finish: false,
             cycle: 0,
             ready_generation: 0,
             rejected_ready_generation: None,
             finished_generation: 0,
-            duration_infinite: false,
-            end_delay: CssTime::default(),
-            iteration_start: 0.0,
         }
     }
     pub fn notification(&self, kind: PlaybackNotificationKind) -> PlaybackNotification {
@@ -303,11 +271,28 @@ impl AnimationState {
         self.phase
     }
     /// CSS admission starts at the timeline origin without a pending play task.
-    pub fn css(now: Instant) -> Self {
+    pub fn css(now: Instant, effect: E) -> Self {
         let mut state = Self::new(now);
         state.idle = false;
-        state.has_effect = true;
+        state.effect = Some(Rc::new(RefCell::new(effect)));
         state
+    }
+    pub fn effect(&self) -> Option<&Rc<RefCell<E>>> {
+        self.effect.as_ref()
+    }
+    pub fn replace_effect(
+        &mut self,
+        effect: Option<Rc<RefCell<E>>>,
+        now: Instant,
+    ) -> Option<Rc<RefCell<E>>> {
+        self.preserve_current_time_on_timing_change(now);
+        let previous = std::mem::replace(&mut self.effect, effect);
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
+        previous
+    }
+    fn effect_timing(&self) -> Option<Ref<'_, EffectTiming>> {
+        self.effect()
+            .map(|effect| Ref::map(effect.borrow(), AsRef::as_ref))
     }
     pub fn sample(&self, now: Instant) -> AnimationSample {
         AnimationSample {
@@ -489,15 +474,8 @@ impl AnimationState {
         }
     }
     fn phase_boundaries(&self) -> (f64, f64) {
-        let end = self.end_time();
-        let before = self.delay.seconds().min(end).max(0.0);
-        let after = (self.delay.seconds()
-            + self
-                .active_duration()
-                .map_or(f64::INFINITY, |v| v.as_secs_f64()))
-        .min(end)
-        .max(0.0);
-        (before, after)
+        self.effect_timing()
+            .map_or((0.0, 0.0), |timing| timing.phase_boundaries())
     }
     /// CSS play-state uses the same pending operations without auto-rewinding.
     pub fn set_css_paused(&mut self, paused: bool, now: Instant) {
@@ -545,26 +523,30 @@ impl AnimationState {
                 AnimationPhase::After => CssPhase::After,
             }
         };
-        let (before, after) = self.phase_boundaries();
-        let interval_elapsed = |boundary: f64| {
-            duration(boundary - self.delay.seconds())
-                .min(self.active_duration().unwrap_or(Duration::MAX))
-                .as_secs_f64()
-        };
-        let start = interval_elapsed(before);
-        let end = interval_elapsed(after);
+        let (start, end) = self.effect_timing().map_or((0.0, 0.0), |timing| {
+            let (before, after) = timing.phase_boundaries();
+            (
+                timing.active_elapsed(before).as_secs_f64(),
+                timing.active_elapsed(after).as_secs_f64(),
+            )
+        });
         use CssPhase::{Active, After, Before, Idle, Pending};
         // CSS phases include unresolved and pending playback. Ordinary reads
         // never commit this history; commands in one task coalesce at a tick.
         if mode == AdvanceMode::Tick || self.idle {
-            let iteration =
-                (self.iteration_events && next == Active && !self.is_pending()).then(|| {
-                    self.iteration_position(AnimationPhase::Active, self.active_elapsed(now))
+            let iteration = if self.iteration_events && next == Active && !self.is_pending() {
+                self.effect_timing().map(|timing| {
+                    timing
+                        .iteration_position(AnimationPhase::Active, self.active_elapsed(now))
                         .0
-                });
+                })
+            } else {
+                None
+            };
             if let (Some(previous), Some(current)) = (self.css_iteration, iteration)
                 && previous != current
-                && !self.duration_infinite
+                && let Some(timing) = self.effect_timing()
+                && !timing.duration_infinite
             {
                 let boundary = if previous > current {
                     current + 1.0
@@ -572,7 +554,7 @@ impl AnimationState {
                     current
                 };
                 events.push(AnimationEvent::Iteration {
-                    elapsed: (boundary - self.iteration_start) * self.duration.as_secs_f64(),
+                    elapsed: (boundary - timing.iteration_start) * timing.duration.as_secs_f64(),
                 });
             }
             self.css_iteration = iteration;
@@ -635,39 +617,8 @@ impl AnimationState {
         self.pending_cancel = None;
         self.css_phase = CssPhase::Idle;
     }
-    /// Copy effect configuration without copying identity, playback or host ownership.
-    pub fn copy_effect_from(&mut self, effect: &Self) {
-        self.delay = effect.delay;
-        self.duration = effect.duration;
-        self.duration_infinite = effect.duration_infinite;
-        self.iterations = effect.iterations;
-        self.fill = effect.fill;
-        self.direction = effect.direction.clone();
-        self.frames = effect.frames.clone();
-        self.end_delay = effect.end_delay;
-        self.iteration_start = effect.iteration_start;
-        self.has_effect = true;
-    }
-    pub fn active_duration(&self) -> Option<Duration> {
-        if !self.has_effect {
-            return Some(Duration::ZERO);
-        }
-        if self.duration_infinite && self.iterations != 0.0 {
-            None
-        } else {
-            active_duration(self.duration, self.iterations)
-        }
-    }
     pub fn end_time(&self) -> f64 {
-        if !self.has_effect {
-            return 0.0;
-        }
-        (self.end_delay.seconds()
-            + self.delay.seconds()
-            + self
-                .active_duration()
-                .map_or(f64::INFINITY, |v| v.as_secs_f64()))
-        .max(0.0)
+        self.effect_timing().map_or(0.0, |timing| timing.end_time())
     }
     fn unconstrained_current_seconds(&self, now: Instant) -> Option<f64> {
         if self.idle
@@ -695,25 +646,19 @@ impl AnimationState {
         })
     }
     pub fn active_elapsed(&self, now: Instant) -> Duration {
-        duration(
-            self.current_seconds(now)
-                .unwrap_or_else(|| self.clock.seconds_at(now))
-                - self.delay.seconds(),
-        )
-        .min(self.active_duration().unwrap_or(Duration::MAX))
+        self.effect_timing().map_or(Duration::ZERO, |timing| {
+            timing.active_elapsed(
+                self.current_seconds(now)
+                    .unwrap_or_else(|| self.clock.seconds_at(now)),
+            )
+        })
     }
     pub fn current_phase(&self, now: Instant) -> AnimationPhase {
-        let local = self.current_seconds(now).unwrap_or(0.0);
-        let (before, after) = self.phase_boundaries();
-        let before_order = compare_time(local, before);
-        let after_order = compare_time(local, after);
-        if before_order.is_lt() || (before_order.is_eq() && self.clock.rate < 0.0) {
-            AnimationPhase::Before
-        } else if after_order.is_gt() || (after_order.is_eq() && self.clock.rate >= 0.0) {
-            AnimationPhase::After
-        } else {
-            AnimationPhase::Active
-        }
+        phase_at(
+            self.current_seconds(now).unwrap_or(0.0),
+            self.phase_boundaries(),
+            self.clock.rate,
+        )
     }
 
     pub fn play_state(&self, now: Instant) -> &'static str {
@@ -857,7 +802,7 @@ impl AnimationState {
         true
     }
     pub fn is_current(&self, now: Instant) -> bool {
-        self.has_effect
+        self.effect.is_some()
             && !self.idle
             && self.current_seconds(now).is_some()
             && match self.current_phase(now) {
@@ -867,14 +812,11 @@ impl AnimationState {
             }
     }
     pub fn is_in_effect(&self, now: Instant) -> bool {
-        self.has_effect
-            && !self.idle
+        !self.idle
             && self.current_seconds(now).is_some()
-            && match self.current_phase(now) {
-                AnimationPhase::Active => true,
-                AnimationPhase::Before => matches!(self.fill, FillMode::Backwards | FillMode::Both),
-                AnimationPhase::After => matches!(self.fill, FillMode::Forwards | FillMode::Both),
-            }
+            && self
+                .effect_timing()
+                .is_some_and(|timing| timing.fills(self.current_phase(now)))
     }
     pub fn is_relevant(&self, now: Instant) -> bool {
         self.is_current(now) || self.is_in_effect(now)
@@ -885,81 +827,9 @@ impl AnimationState {
     /// commitStyles includes the exact effect endpoints, but not times beyond
     /// them. This is deliberately separate from display fill semantics.
     pub fn progress_for_sample(&self, now: Instant, mode: SamplingMode) -> Option<EffectProgress> {
-        if !self.has_effect || self.current_seconds(now).is_none() {
-            return None;
-        }
-        let mut phase = self.current_phase(now);
         let local = self.current_seconds(now)?;
-        let (before, after) = self.phase_boundaries();
-        if mode == SamplingMode::CommitStyles
-            && (compare_time(local, before).is_eq() || compare_time(local, after).is_eq())
-        {
-            phase = AnimationPhase::Active;
-        }
-        if phase == AnimationPhase::Before
-            && !matches!(self.fill, FillMode::Backwards | FillMode::Both)
-        {
-            return None;
-        }
-        if phase == AnimationPhase::After
-            && !matches!(self.fill, FillMode::Forwards | FillMode::Both)
-        {
-            return None;
-        }
-        let (index, mut progress) = self.iteration_position(phase, self.active_elapsed(now));
-        let reverse = match self.direction.as_str() {
-            "reverse" => true,
-            "alternate" => index % 2.0 >= 1.0,
-            "alternate-reverse" => index % 2.0 < 1.0,
-            _ => false,
-        };
-        if reverse {
-            progress = 1.0 - progress;
-        }
-        Some(EffectProgress {
-            fraction: progress,
-            before: (phase == AnimationPhase::Before && !reverse)
-                || (phase == AnimationPhase::After && reverse),
-        })
-    }
-
-    fn iteration_position(&self, phase: AnimationPhase, elapsed: Duration) -> (f64, f64) {
-        let elapsed = elapsed.as_secs_f64();
-        let iterations = self.iteration_start
-            + if self.duration.is_zero() {
-                if phase == AnimationPhase::Before {
-                    0.0
-                } else {
-                    self.iterations
-                }
-            } else {
-                elapsed / self.duration.as_secs_f64()
-            };
-        let iterations = if iterations.is_finite() {
-            iterations
-        } else {
-            self.iteration_start
-        };
-        if phase != AnimationPhase::Before
-            && self
-                .active_duration()
-                .is_some_and(|active| compare_time(elapsed, active.as_secs_f64()).is_eq())
-            && iterations > 0.0
-            && iterations.fract() == 0.0
-        {
-            (iterations - 1.0, 1.0)
-        } else {
-            (iterations.floor(), iterations.fract())
-        }
-    }
-    /// Select a keyframe interval using the easing-adjusted progress from the caller.
-    pub fn sample_interval(&self, property: &str, progress: f64) -> Option<PropertySample> {
-        let frames = self
-            .frames
-            .iter()
-            .rev()
-            .find(|frames| frames.property == property)?;
-        frames.sample_interval(progress)
+        self.effect_timing()?
+            .progress_at(local, self.clock.rate, mode)
     }
     /// Infinite effects remain registered for demand sampling, even though
     /// their next lifecycle boundary is absent and no timer should be armed.
@@ -1018,13 +888,14 @@ impl AnimationState {
 
     fn next_iteration_boundary(&self, before: f64, after: f64) -> Option<f64> {
         let current = self.css_iteration?;
-        if self.duration.is_zero() || self.duration_infinite || current + 1.0 == current {
+        let timing = self.effect_timing()?;
+        if timing.duration.is_zero() || timing.duration_infinite || current + 1.0 == current {
             return None;
         }
         let reverse = self.clock.rate < 0.0;
         let next = if reverse { current } else { current + 1.0 };
-        let boundary =
-            self.delay.seconds() + (next - self.iteration_start) * self.duration.as_secs_f64();
+        let boundary = timing.delay.seconds()
+            + (next - timing.iteration_start) * timing.duration.as_secs_f64();
         if compare_time(boundary, before).is_le() || compare_time(boundary, after).is_ge() {
             return None;
         }
@@ -1032,22 +903,6 @@ impl AnimationState {
         // iteration. For reverse playback, wake just after crossing it.
         Some(if reverse { boundary - 1e-9 } else { boundary })
     }
-}
-// Deadline resolution is nanoseconds. Comparing finite boundaries at that
-// resolution avoids a floating subtraction landing just above a reverse
-// boundary. Infinite and out-of-Duration-range times retain their real order.
-fn compare_time(left: f64, right: f64) -> std::cmp::Ordering {
-    let limit = Duration::MAX.as_secs_f64();
-    if left.is_finite()
-        && right.is_finite()
-        && left.abs() < limit
-        && right.abs() < limit
-        && let (Some(left), Some(right)) =
-            (CssTime::from_seconds(left), CssTime::from_seconds(right))
-    {
-        return left.cmp(&right);
-    }
-    left.total_cmp(&right)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1194,11 +1049,14 @@ mod tests {
     #[test]
     fn a_late_scheduler_still_services_a_committed_active_phase() {
         let now = Instant::now();
-        let mut effect = AnimationState::new(now);
-        effect.has_effect = true;
-        effect.idle = false;
-        effect.duration = Duration::from_millis(80);
-        effect.delay = CssTime::from_seconds(-0.04).unwrap();
+        let mut effect = AnimationState::css(
+            now,
+            EffectTiming {
+                duration: Duration::from_millis(80),
+                delay: CssTime::from_seconds(-0.04).unwrap(),
+                ..EffectTiming::default()
+            },
+        );
         effect.phase = AnimationPhase::Active;
         assert_eq!(
             effect.current_phase(now + Duration::from_secs(10)),

@@ -1,4 +1,4 @@
-use moli_animation::{AnimationCommand, AnimationState};
+use moli_animation::{AnimationCommand, AnimationState, EffectTiming};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -10,8 +10,7 @@ fn rate_setter_distinguishes_missing_and_inactive_monotonic_timelines() {
         TimelineState::Inactive,
         TimelineState::Active,
     ] {
-        let mut state = AnimationState::new(now);
-        state.duration = Duration::from_secs(1);
+        let mut state: AnimationState = AnimationState::new(now);
         let _ = state
             .command(AnimationCommand::SetTimeline(timeline), now)
             .unwrap();
@@ -33,9 +32,13 @@ fn rate_setter_distinguishes_missing_and_inactive_monotonic_timelines() {
     }
 }
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 #[test]
 fn replacing_a_timeline_clears_only_a_hold_with_a_resolved_start_mapping() {
