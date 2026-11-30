@@ -157,10 +157,7 @@ impl ProtocolWorkflowState<'_> {
                 );
             }
             let event = activation.bidi_event(route.clone(), shared_id);
-            let unfenced = conn.publish_output_after_renderer_delivery(vec![event], source, None);
-            if !unfenced.is_empty() {
-                conn.publish_renderer_fenced_protocol_output_after(unfenced, Vec::new(), None);
-            }
+            conn.publish_independent_output(vec![event], Vec::new(), None, source);
         }
     }
 }

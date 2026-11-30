@@ -81,7 +81,7 @@ pub(crate) fn detach_session_inspector(
     Ok(())
 }
 
-pub(crate) use activity::PreparedRuntimeInspectorProjection;
+pub(in crate::domains) use activity::project_runtime_inspector_messages;
 pub(in crate::domains) use activity::{
     RuntimePreparedOutputSlot, RuntimePreparedOutputs, project_runtime_binding_calls,
 };

@@ -1670,6 +1670,55 @@ fn cleanup_output_reaches_the_client_before_retirement() {
 }
 
 #[test]
+fn owner_result_keeps_its_batch_before_and_after_source_delivery() {
+    for completed_early in [true, false] {
+        let (mut scheduler, _) = CdpScheduler::new(CdpConnection::new());
+        let source = publication_cursor(&renderer_publication(PageId::new_for_testing(119), 1));
+        let fact = json!({"method": "Runtime.consoleAPICalled"});
+        let result = json!({"method": "Runtime.bindingCalled"});
+        let publish_result = |scheduler: &mut CdpScheduler| {
+            scheduler
+                .state
+                .with_state(|state| {
+                    state.publish_independent_result_for_test(
+                        source,
+                        BackgroundProtocolEvent::inspector_message(result.clone(), None),
+                    );
+                })
+                .unwrap();
+            scheduler.apply_protocol_state_events();
+        };
+        scheduler.queues.enqueue_renderer_output_publication(
+            source,
+            ProtocolOutputSequence::from_messages(vec![fact.clone()]),
+        );
+        if completed_early {
+            publish_result(&mut scheduler);
+            assert!(ready_work(&scheduler).is_none());
+        }
+        assert_eq!(
+            scheduler
+                .try_deliver_renderer_output(source)
+                .unwrap()
+                .into_messages(),
+            [fact]
+        );
+        if !completed_early {
+            publish_result(&mut scheduler);
+        }
+        assert!(matches!(
+            ready_work(&scheduler),
+            Some((WorkQueue::BrowserOutput, _))
+        ));
+        assert_eq!(
+            scheduler.complete_next_protocol_residence().into_messages(),
+            [result]
+        );
+        assert_eq!(scheduler.queues.protocol_residence_len(), 0);
+    }
+}
+
+#[test]
 fn complete_creation_delivery_blocks_child_across_specialized_drains() {
     let parent = publication_cursor(&renderer_publication(PageId::new_for_testing(7), 1));
     let child = publication_cursor(&renderer_publication(PageId::new_for_testing(8), 1));

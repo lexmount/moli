@@ -294,6 +294,20 @@ impl CdpConnectionSchedulerState {
         self.scheduler_events.push(event);
     }
 
+    #[cfg(test)]
+    pub(super) fn take_unfenced_protocol_observations_for_test(
+        &mut self,
+    ) -> Vec<crate::ProtocolSchedulerWork> {
+        self.published_protocol_work
+            .extract_if(.., |work| {
+                work.kind()
+                    == crate::domains::activity::ProtocolSchedulerWorkKind::ProtocolObservation
+                    && work.renderer_output_predecessors().is_empty()
+                    && work.renderer_delivery_predecessor().is_none()
+            })
+            .collect()
+    }
+
     pub(super) fn extend_scheduler_events(&mut self, events: Vec<CdpSchedulerEvent>) {
         self.scheduler_events.extend(events);
     }

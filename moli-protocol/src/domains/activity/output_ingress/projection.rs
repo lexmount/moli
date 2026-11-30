@@ -56,13 +56,12 @@ impl RendererOutputProjection {
         let mut first_error = None;
         let mut pending = first_wait;
         loop {
-            if let Err(error) = pending.run(driver, context).await {
+            if let Err(error) = pending.run(context).await {
                 first_error.get_or_insert(error);
             }
             context.materialize_projection_output();
-            let access = driver.state_access();
             let (next, wait) = context.with_state(driver, move |state, context| {
-                state.prepare_renderer_projection_batch(self, access, context)
+                state.prepare_renderer_projection_batch(self, context)
             })?;
             self = next;
             let Some(wait) = wait else { break };
@@ -74,7 +73,6 @@ impl RendererOutputProjection {
     pub(crate) fn prepare_batch(
         mut self,
         conn: &mut CdpConnection,
-        access: crate::conn::ProtocolStateHandle,
         context: &mut CommandWorkflowContext,
     ) -> (
         Self,
@@ -82,8 +80,7 @@ impl RendererOutputProjection {
     ) {
         loop {
             if let Some(current) = self.current.as_mut() {
-                if let Some(pending) =
-                    current.prepare_until_wait(conn, access.clone(), context, Some(self.cursor))
+                if let Some(pending) = current.prepare_until_wait(conn, context, Some(self.cursor))
                 {
                     return (self, Some(pending));
                 }

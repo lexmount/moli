@@ -740,7 +740,7 @@ impl PreparedSubresourceContinuation {
                 ),
             }
         });
-        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
     }
 
     async fn run(

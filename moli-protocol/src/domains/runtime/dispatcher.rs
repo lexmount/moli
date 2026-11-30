@@ -1150,18 +1150,37 @@ impl PreparedBidiPreloadChannelListeners {
         driver: &mut crate::conn::ProtocolWorkflowDriver,
         out: &mut Vec<BackgroundProtocolEvent>,
     ) {
+        let materialized = self.collect_output(driver).await;
+        // Command-owned observations keep their individual Native predecessor.
+        match driver.with_state(move |state| state.publish_bidi_channel_output(materialized)) {
+            Ok(events) => out.extend(events),
+            Err(error) => tracing::debug!(?error, "BiDi preload output owner closed"),
+        }
+    }
+
+    pub(crate) async fn publish_separately(
+        self,
+        driver: &mut crate::conn::ProtocolWorkflowDriver,
+        after_delivery: Option<moli_core::RendererOutputCursor>,
+    ) {
+        let materialized = self.collect_output(driver).await;
+        if !materialized.events.is_empty() {
+            let _ = driver.with_state(move |state| {
+                state.publish_independent_bidi_channel_output(materialized, after_delivery)
+            });
+        }
+    }
+
+    async fn collect_output(
+        self,
+        driver: &mut crate::conn::ProtocolWorkflowDriver,
+    ) -> crate::conn::BidiChannelOutput {
         let mut materialized = crate::conn::BidiChannelOutput {
             target_id: self.owner.target_id().map(str::to_owned),
             ..crate::conn::BidiChannelOutput::default()
         };
         self.run_inner(driver, &mut materialized).await;
-        // These internal observations follow their own original renderer
-        // position. Turning them into a whole-command predecessor would pull
-        // an independent navigation commit in front of its response metadata.
-        match driver.with_state(move |state| state.publish_bidi_channel_output(materialized)) {
-            Ok(events) => out.extend(events),
-            Err(error) => tracing::debug!(?error, "BiDi preload output owner closed"),
-        }
+        materialized
     }
 
     async fn run_inner(

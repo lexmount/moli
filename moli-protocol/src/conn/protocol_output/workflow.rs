@@ -52,10 +52,6 @@ impl PendingProtocolWorkflow {
         self
     }
 
-    pub(super) fn renderer_source(&self) -> Option<moli_core::RendererOutputCursor> {
-        self.source_cursor
-    }
-
     pub(super) async fn wait(&self) -> SharedProtocolWorkflowResult {
         self.pending.clone().await
     }

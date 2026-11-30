@@ -2241,13 +2241,12 @@ impl CdpScheduler {
         let Some(completed) = completed else {
             return Ok(ProtocolOutputSequence::empty());
         };
-        let source = completed.renderer_output_source();
         let projection = completed.renderer_projection_cursor();
         let outcome = self
             .state
             .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
             .expect("live protocol actor state");
-        let Some(source) = source else {
+        let Some(source) = projection else {
             return Ok(self.apply_protocol_only_turn_outcome(outcome));
         };
         let (mut events, after_renderer, boundary, after_response, scheduler) =
@@ -2258,25 +2257,14 @@ impl CdpScheduler {
         );
         events.extend(after_renderer);
         events.extend(after_response);
-        let resident = ProtocolOutputSequence::from_background_events(events);
-        let mut immediate = ProtocolOutputSequence::empty();
-        if projection.is_some() {
-            assert!(
-                self.queues
-                    .complete_renderer_output_projection(source, resident),
-                "the producing publication retains its scheduler residence"
-            );
-        } else if let Err(resident) = self
-            .queues
-            .append_renderer_output_projection(source, resident)
-        {
-            immediate.append(resident);
-        }
-        let delivery = self.apply_renderer_projection_completions(scheduler, Some(source));
-        let mut output = self
-            .route_background_events_around_inflight_navigation(immediate.into_background_events());
-        output.append(delivery);
-        Ok(output)
+        assert!(
+            self.queues.complete_renderer_output_projection(
+                source,
+                ProtocolOutputSequence::from_background_events(events),
+            ),
+            "the projecting publication retains its scheduler residence"
+        );
+        Ok(self.apply_renderer_projection_completions(scheduler, Some(source)))
     }
 
     fn take_protocol_work_tasks(&mut self) -> Vec<command_task::CommandWaitTask> {

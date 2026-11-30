@@ -367,9 +367,7 @@ impl PreparedFileChooserActivation {
                 });
                 context.complete(crate::domains::command_output::CommandOutputPlan::default())
             });
-            crate::conn::PendingProtocolSchedulerWork::publish_workflow(
-                conn, workflow, target, None,
-            );
+            crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, target);
         }
         cdp
     }
