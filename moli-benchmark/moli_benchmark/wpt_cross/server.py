@@ -2943,6 +2943,13 @@ requestExecutor("{executor_uuid}", {start_on_js});
             if path == "/xhr/resources/delay.py":
                 self._serve_xhr_delay(parsed.query, emit_body=emit_body)
                 return
+            if path == "/web-animations/resources/xhr-doc.py":
+                self._send_bytes(
+                    "text/html;charset=utf-8",
+                    b"<!doctype html><div id=test></div>",
+                    emit_body=emit_body,
+                )
+                return
             if path == "/workers/semantics/encodings/003-1.py":
                 self._send_bytes(
                     "text/plain; charset=utf-8",
