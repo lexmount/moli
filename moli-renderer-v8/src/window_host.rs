@@ -302,7 +302,7 @@ fn register_dom_event_target_listener<'s>(
             capture,
         );
     }
-    host.queue_animation_start_scan(scope, target, &call.event_type);
+    host.queue_css_animation_events_for_listener(scope, target, &call.event_type);
 }
 
 fn default_passive_value(

@@ -31,16 +31,6 @@ impl ComputedStyleRead<'_> {
         self.runtime
             .css_animations_from_current_observation(self.handle, &style)
     }
-
-    pub(in crate::native_bridge::element) fn css_animation_start_applies(&self) -> bool {
-        !self.active_css_animations().is_empty()
-    }
-}
-
-pub(crate) fn css_animation_start_applies(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    // Event eligibility and getAnimations must use the same cascade. Even
-    // empty keyframes and implicit endpoints produce animation events.
-    !active_css_animations(runtime, handle).is_empty()
 }
 
 pub(super) fn active_css_animation_midpoint_px_with_resolution(
