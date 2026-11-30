@@ -37,6 +37,7 @@ pub(crate) use mock::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use provider::observable_geometry_query;
+pub(super) use provider::resolve_interpolated_transform;
 pub(in crate::native_bridge) use provider::{element_for_hit_source, live_interaction_target};
 pub(crate) use provider::{
     observable_bounding_client_rects, observable_caret_position, observable_document_metrics,
