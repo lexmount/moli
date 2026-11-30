@@ -4,41 +4,22 @@ use super::ProtocolWorkflowState;
 use crate::conn::{
     CommandWorkflowContext, PreparedTargetHostDelta, TargetSessionDetachCleanupPlan,
 };
-use crate::domains::runtime::PreparedWorkerBindingReplay;
 use crate::domains::target::{
     PreparedDedicatedWorkerProjectionDisposal, WorkerTargetLifecycleOutput,
     session_disposal::{PreparedRemovedWorkerSession, SessionDisposalIdentity},
 };
 
 impl ProtocolWorkflowState<'_> {
-    pub(crate) fn prepare_worker_resource(
+    pub(crate) fn project_worker_event(
         self,
-        browser_context_id: String,
-        target_id: String,
-        event: moli_core::network::ResourceInterceptionEvent,
-    ) -> Option<Vec<crate::conn::BackgroundProtocolEvent>> {
-        crate::domains::target::prepare_worker_resource(
+        event: WorkerTargetLifecycleOutput,
+        context: &mut CommandWorkflowContext,
+    ) -> Option<WorkerTargetLifecycleOutput> {
+        crate::domains::target::WorkerTargetOutputProjection::project_event(
             self.connection,
-            browser_context_id,
-            target_id,
+            context,
             event,
         )
-    }
-
-    pub(crate) fn project_worker_target_event(
-        self,
-        event: WorkerTargetLifecycleOutput,
-        context: &mut CommandWorkflowContext,
-    ) {
-        crate::domains::target::project_worker_target_event(self.connection, event, context);
-    }
-
-    pub(crate) fn prepare_worker_inspector_projection(
-        self,
-        event: WorkerTargetLifecycleOutput,
-        context: &mut CommandWorkflowContext,
-    ) -> Option<PreparedWorkerBindingReplay> {
-        crate::domains::target::prepare_worker_inspector_projection(self.connection, event, context)
     }
 
     pub(crate) fn prepare_removed_worker_projection(

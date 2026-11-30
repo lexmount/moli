@@ -31,6 +31,15 @@ impl PreparedWorkerBindingReplay {
         (!bindings.is_empty()).then_some(Self { scope, bindings })
     }
 
+    pub(crate) fn publish(self, conn: &mut CdpConnection) {
+        let access = conn.protocol_state_access();
+        let workflow = crate::conn::PreparedCommandWorkflow::new(move |context| async move {
+            self.run(&mut ProtocolWorkflowDriver::new(access)).await;
+            context.complete(crate::domains::command_output::CommandOutputPlan::default())
+        });
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None, None);
+    }
+
     pub(crate) async fn run(self, driver: &mut ProtocolWorkflowDriver) {
         for binding in self.bindings {
             let scope = self.scope.clone();
