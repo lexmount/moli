@@ -21,7 +21,6 @@
       document.body.__moliChildNodes = [];
       const dynamicMatch = document.querySelector("#dynamic");
       const dynamicById = document.getElementById("dynamic");
-      const selectorDebugStats = globalThis.__moliHostSelectorDebugStats?.() ?? null;
 
       window.selectorHostAlphaId = alpha?.id ?? null;
       window.selectorHostItemCount = items.length;
@@ -29,10 +28,6 @@
       window.selectorHostClosestId = closestSection?.id ?? null;
       window.selectorHostDynamicId = dynamicMatch?.id ?? null;
       window.selectorHostDynamicGetElementById = dynamicById?.id ?? null;
-      window.selectorHostUsedQuerySelector = selectorDebugStats?.querySelector ?? null;
-      window.selectorHostUsedQuerySelectorAll = selectorDebugStats?.querySelectorAll ?? null;
-      window.selectorHostUsedMatches = selectorDebugStats?.matches ?? null;
-      window.selectorHostUsedClosest = selectorDebugStats?.closest ?? null;
     </script>
   </body>
 </html>

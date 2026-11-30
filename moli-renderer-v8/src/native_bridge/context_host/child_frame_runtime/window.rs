@@ -10,7 +10,6 @@ use crate::{
     native_bridge::{
         bridge::throw_dom_exception,
         child_window_surface::bind_materialized_child_window_indexed_db_factory,
-        helpers::set_object_slot,
     },
     util::{
         context_host_ptr_from_global_bridge, get_private_value, new_null_prototype_object,
@@ -1339,8 +1338,8 @@ impl PageScriptHost {
             .or(stable_parent)
             .or(existing_parent)
             .unwrap_or_else(|| self.child_browsing_context_parent_window(scope, handle, top));
-        set_object_slot(scope, window, "__moliWindowParent", parent.into());
-        set_object_slot(scope, window, "__moliWindowTop", top.into());
+        set_private_value(scope, window, "__moliWindowParent", parent.into());
+        set_private_value(scope, window, "__moliWindowTop", top.into());
     }
 
     pub(in crate::native_bridge::context_host) fn child_window_object_slot<'s>(
@@ -1359,7 +1358,8 @@ impl PageScriptHost {
         window: v8::Local<'s, v8::Object>,
         name: &str,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let object = Self::child_window_object_slot(scope, window, name)?;
+        let object = get_private_value(scope, window, name)
+            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
         (!is_cross_origin_window_proxy(scope, object)).then_some(object)
     }
 
@@ -1926,10 +1926,10 @@ pub(in crate::native_bridge::context_host::child_frame_runtime) fn install_child
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
         handle_value.into(),
     );
-    set_object_slot(scope, window, "__moliWindowSelf", window.into());
-    set_object_slot(scope, window, "__moliWindowParent", parent.into());
-    set_object_slot(scope, window, "__moliWindowTop", top.into());
-    set_object_slot(scope, window, "__moliWindowFrames", window.into());
+    set_private_value(scope, window, "__moliWindowSelf", window.into());
+    set_private_value(scope, window, "__moliWindowParent", parent.into());
+    set_private_value(scope, window, "__moliWindowTop", top.into());
+    set_private_value(scope, window, "__moliWindowFrames", window.into());
 }
 
 fn install_cross_origin_denied_accessors(

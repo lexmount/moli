@@ -417,6 +417,7 @@ impl DocumentRuntime {
         self.events.has_listener(target, event_type)
     }
 
+    #[cfg(test)]
     pub(crate) fn dispatch_document_event(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

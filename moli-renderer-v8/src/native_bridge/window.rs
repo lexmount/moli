@@ -62,7 +62,7 @@ pub(super) fn sync_window_wrapper_function_identity(
 
 // ── Layer 3: runtime callbacks ─────────────────────────────────────────────────
 
-/// Bridge object accessor: `__moliNativeBridge.window` → wrapped Window object.
+/// Bridge object accessor: Returns the private bridge’s wrapped Window object.
 pub(super) fn bridge_window_getter(
     scope: &mut v8::PinScope<'_, '_>,
     _key: v8::Local<'_, v8::Name>,

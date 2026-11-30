@@ -6,14 +6,9 @@
         window.nativeBridgeError = null;
 
         try {
-          const bridge = globalThis.__moliNativeBridge;
-          window.nativeBridgeHasBridge = !!bridge;
-          const bridgeWindowA = bridge.window;
-          const bridgeWindowB = bridge.window;
-          window.nativeBridgeHasWindow = !!bridgeWindowA;
+          window.nativeBridgeIsPrivate = !("__moliNativeBridge" in window);
 
           const documentA = document;
-          const documentB = bridge.document;
           window.nativeBridgeHasDocument = !!documentA;
 
           const bodyA = documentA.body;
@@ -29,13 +24,8 @@
           child.textContent = "native-child";
           const appended = bodyA.appendChild(child);
 
-          window.nativeBridgeWindowIdentity = bridgeWindowA === bridgeWindowB;
           window.nativeBridgePublicWindowIdentity =
             window === globalThis && window === self && window === window.window;
-          window.nativeBridgeBridgeWindowResolvesToPublicWindow = bridgeWindowA.window === window;
-          window.nativeBridgeBridgeSelfResolvesToPublicWindow = bridgeWindowA.self === window;
-          window.nativeBridgeWindowDocumentIdentity = bridgeWindowA.document === documentA;
-          window.nativeBridgeDocumentIdentity = documentA === documentB;
           window.nativeBridgeBodyIdentity = bodyA === bodyB;
           window.nativeBridgeDocumentElementIdentity = rootA === rootB;
           window.nativeBridgeAppendReturnsSameWrapper = appended === child;

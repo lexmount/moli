@@ -826,7 +826,7 @@ impl PageScriptHost {
         let initial_window_name =
             trackable_lightweight_popup_window_name(target_name).unwrap_or_default();
         let initial_window_name = v8_string(scope, &initial_window_name)?;
-        set_object_slot(scope, window, WINDOW_NAME_SLOT, initial_window_name.into());
+        set_private_value(scope, window, WINDOW_NAME_SLOT, initial_window_name.into());
         LightweightPopupWindowStateDeclaration::default()
             .initialize(scope, window)
             .ok()?;
@@ -837,10 +837,10 @@ impl PageScriptHost {
         )
         .ok()?;
         sync_window_location_history_navigation_runtime_surface(scope, window);
-        set_object_slot(scope, window, "__moliWindowSelf", window.into());
-        set_object_slot(scope, window, "__moliWindowParent", window.into());
-        set_object_slot(scope, window, "__moliWindowTop", window.into());
-        set_object_slot(scope, window, "__moliWindowFrames", window.into());
+        set_private_value(scope, window, "__moliWindowSelf", window.into());
+        set_private_value(scope, window, "__moliWindowParent", window.into());
+        set_private_value(scope, window, "__moliWindowTop", window.into());
+        set_private_value(scope, window, "__moliWindowFrames", window.into());
 
         set_object_slot(scope, window, "self", window.into());
         set_object_slot(scope, window, "window", window.into());
@@ -4571,7 +4571,7 @@ fn lightweight_popup_window_name_setter<'s>(
         return;
     };
     let next_string = next.to_rust_string_lossy(scope);
-    set_object_slot(scope, window, WINDOW_NAME_SLOT, next.into());
+    set_private_value(scope, window, WINDOW_NAME_SLOT, next.into());
     if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
         unsafe { &mut *host_ptr }.set_lightweight_popup_window_name(popup_id, &next_string);
     }

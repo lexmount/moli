@@ -6,8 +6,6 @@
       window.eventCollectionsError = null;
 
       try {
-        const bridge = globalThis.__moliNativeBridge;
-        const bridgeWindow = bridge.window;
         window.windowIsEventTarget = window instanceof EventTarget;
         window.windowIsWindow = window instanceof Window;
         window.publicWindowPrototypeIdentity =
@@ -16,29 +14,19 @@
           window === globalThis && window === self && window === window.window;
         window.publicWindowDocumentIdentity = window.document === document;
         window.publicWindowLocationIdentity =
-          window.location === bridgeWindow.location && window.location === globalThis.location;
+          window.location === globalThis.location;
         window.publicWindowConsoleIdentity =
-          window.console === bridgeWindow.console && window.console === globalThis.console;
-        window.bridgeWindowIsEventTarget = bridgeWindow instanceof EventTarget;
-        window.bridgeWindowIsWindow = bridgeWindow instanceof Window;
-        window.bridgeWindowDocumentIdentity = bridgeWindow.document === document;
-        window.bridgeWindowResolvesToPublicWindow = bridgeWindow.window === window;
-        window.bridgeSelfResolvesToPublicWindow = bridgeWindow.self === window;
-        window.bridgeWindowSetTimeoutIdentity = bridgeWindow.setTimeout === window.setTimeout;
+          window.console === globalThis.console;
         window.documentDefaultViewIdentity =
-          document.defaultView === window && bridgeWindow.document.defaultView === window;
+          document.defaultView === window;
         window.documentParentWindowMissing =
           !("parentWindow" in document) &&
-          document.parentWindow === undefined &&
-          !("parentWindow" in bridgeWindow.document) &&
-          bridgeWindow.document.parentWindow === undefined;
+          document.parentWindow === undefined;
 
         const windowCalls = [];
         let seenWindowEventInside = false;
-        let seenBridgeWindowEventInside = false;
         function onWindow(event) {
           seenWindowEventInside = window.event === event;
-          seenBridgeWindowEventInside = bridgeWindow.event === event;
           windowCalls.push(
             `${event.type}:${event.currentTarget === window}:${event.target === window}`,
           );
@@ -64,23 +52,21 @@
         window.plainWindowDispatchError = plainWindowDispatchError;
         window.windowEventCalls = windowCalls.join("|");
         window.windowEventInside = seenWindowEventInside;
-        window.bridgeWindowEventInside = seenBridgeWindowEventInside;
         window.windowEventOutsideUndefined = window.event === undefined;
-        window.bridgeWindowEventOutsideUndefined = bridgeWindow.event === undefined;
         const timeoutCalls = [];
         window.windowTimeoutCalls = "";
         window.setTimeout(() => {
           timeoutCalls.push("window");
           window.windowTimeoutCalls = timeoutCalls.join("|");
         });
-        bridgeWindow.setTimeout(() => {
-          timeoutCalls.push("bridge");
+        document.defaultView.setTimeout(() => {
+          timeoutCalls.push("defaultView");
           window.windowTimeoutCalls = timeoutCalls.join("|");
         });
 
         const consoleCallReturns = [];
         consoleCallReturns.push(String(window.console.log("public-window")));
-        consoleCallReturns.push(String(bridgeWindow.console.info("bridge-window")));
+        consoleCallReturns.push(String(document.defaultView.console.info("default-view")));
         window.windowConsoleCalls = consoleCallReturns.join("|");
 
         let documentCalls = 0;

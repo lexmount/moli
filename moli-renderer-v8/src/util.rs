@@ -509,11 +509,13 @@ pub(super) fn enqueue_host_microtask(
     scope.enqueue_microtask(callback);
 }
 
+pub(crate) const NATIVE_BRIDGE_SLOT: &str = "__moliNativeBridge";
+
 pub(super) fn global_bridge_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let global = scope.get_current_context().global(scope);
-    get_own_static_property(scope, global, "__moliNativeBridge")
+    get_private_value(scope, global, NATIVE_BRIDGE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
@@ -754,7 +756,8 @@ pub(super) fn context_host_ptr_from_window_object(
         }
     }
 
-    let bridge = get_own_static_property(scope, object, "__moliNativeBridge")
+    let object = v8::Local::new(scope, object);
+    let bridge = get_private_value(scope, object, NATIVE_BRIDGE_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())?;
     let value = bridge.get_internal_field(scope, 0)?;
     let external = v8::Local::<v8::External>::try_from(value).ok()?;

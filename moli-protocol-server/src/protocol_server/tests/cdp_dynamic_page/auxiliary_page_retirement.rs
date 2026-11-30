@@ -195,13 +195,13 @@ async fn popup_document_access_keeps_retained_functions_and_checks_borrowed_rece
             evaluate_window_name_probe(
                 &mut opener,
                 5,
-                "[Object.getOwnPropertyDescriptor(window,'document').get,savedDocumentGetter,Object.getOwnPropertyDescriptor(__moliNativeBridge.window,'document').get].map(getter=>{try{return getter.call(p).body.textContent}catch(e){return e.name}})",
+                "[Object.getOwnPropertyDescriptor(window,'document').get,savedDocumentGetter].map(getter=>{try{return getter.call(p).body.textContent}catch(e){return e.name}})",
             )
             .await,
             if destination == &base {
-                json!(["/two", "/two", "/two"])
+                json!(["/two", "/two"])
             } else {
-                json!(["SecurityError", "SecurityError", "SecurityError"])
+                json!(["SecurityError", "SecurityError"])
             }
         );
         assert_eq!(

@@ -19,19 +19,6 @@ use crate::{
 };
 
 impl PageScriptHost {
-    pub(crate) fn plan_and_commit_current_main_runtime_script_start(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        node: crate::document_runtime::DomHandle,
-        host_script_handle: &str,
-    ) -> std::result::Result<Option<CommittedInlineClassicScript>, String> {
-        let runtime = unsafe { &mut *self.document_runtime };
-        let Some(plan) = runtime.host_plan_script_start(node, host_script_handle) else {
-            return Ok(None);
-        };
-        self.commit_current_main_runtime_script_start(scope, runtime, plan)
-    }
-
     pub(crate) fn commit_current_main_runtime_script_start(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

@@ -1,4 +1,4 @@
-use crate::web_api_interfaces;
+use crate::{util::NATIVE_BRIDGE_SLOT, web_api_interfaces};
 use std::{collections::HashMap, ffi::c_void};
 
 use anyhow::{Result, anyhow};
@@ -20,7 +20,7 @@ use node_template::build_node_wrapper_template;
 #[derive(WebApiObject)]
 #[webapi(plain)]
 struct NativeBridgeGlobalDeclaration<'scope> {
-    #[webapi(data_property = "__moliNativeBridge")]
+    #[webapi(slot = NATIVE_BRIDGE_SLOT)]
     bridge: v8::Local<'scope, v8::Object>,
 }
 
