@@ -237,6 +237,20 @@ impl AnimationInstance {
         self.playback.effect()?.borrow().target
     }
 
+    pub(crate) fn finish_notification_is_pending(&self, now: Instant) -> bool {
+        self.published_finished_generation != Some(self.playback.finished_generation())
+            && !self.playback.is_pending()
+            && self.playback.play_state(now) == "finished"
+    }
+
+    pub(crate) fn mark_finish_notified(&mut self, now: Instant) -> bool {
+        if !self.finish_notification_is_pending(now) {
+            return false;
+        }
+        self.published_finished_generation = Some(self.playback.finished_generation());
+        true
+    }
+
     /// Both association changes are committed before publishing either
     /// wrapper or updating layout. No effect data is copied.
     pub(crate) fn set_effect(
@@ -431,8 +445,16 @@ pub(crate) struct PlaybackEventSnapshot {
 }
 
 impl PlaybackEvent {
-    /// A normal finish notification captures its payload when it is published.
-    /// Explicit finish/cancel queue immediately and retain that immutable payload.
+    fn new(animation: Animation, notification: PlaybackNotification) -> Self {
+        Self {
+            animation,
+            notification,
+            state: PlaybackEventState::PendingNotification,
+        }
+    }
+
+    /// Capture the payload when the notification runs, before dispatch or
+    /// any promise reaction can change the animation's time.
     pub(crate) fn queue(&mut self, now: Instant) {
         if matches!(self.state, PlaybackEventState::Queued(_)) {
             return;
@@ -471,17 +493,23 @@ impl PlaybackEvent {
 }
 
 impl CssLifecycleEvent {
+    pub(crate) fn queued_finish(animation: Animation, now: Instant) -> Self {
+        let notification = animation
+            .borrow()
+            .playback
+            .notification(moli_animation::PlaybackNotificationKind::Finish);
+        let mut playback = PlaybackEvent::new(animation, notification);
+        playback.queue(now);
+        Self::Playback(playback)
+    }
+
     pub(crate) fn playback(
         animation: Animation,
         notification: PlaybackNotification,
         now: Instant,
     ) -> Self {
-        let mut playback = PlaybackEvent {
-            animation,
-            notification,
-            state: PlaybackEventState::PendingNotification,
-        };
-        if notification.event_is_queued() {
+        let mut playback = PlaybackEvent::new(animation, notification);
+        if notification.kind == moli_animation::PlaybackNotificationKind::Cancel {
             playback.queue(now);
         }
         Self::Playback(playback)
