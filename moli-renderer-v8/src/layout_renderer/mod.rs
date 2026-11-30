@@ -15,6 +15,8 @@ mod source_view;
 pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
+use style_resolver::LayoutStyleCoverage;
+pub(crate) use style_resolver::{LazyFrameOwnerStyle, LazyFrameOwnerStyles};
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -49,12 +51,17 @@ pub(crate) struct LayoutPassFeedback<'a> {
     host: &'a PageScriptHost,
     previous: HashMap<DomHandle, QueryContainerSizes>,
     screen_style_coverage: Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    lazy_frame_owner_styles: Option<LazyFrameOwnerStyles>,
 }
 
 impl LayoutPassFeedback<'_> {
     pub(crate) fn commit(mut self) -> HashMap<DomHandle, ScreenStyleCoverage> {
         self.previous.clear();
         self.screen_style_coverage.take().unwrap_or_default()
+    }
+
+    pub(crate) fn take_lazy_frame_owner_styles(&mut self) -> Option<LazyFrameOwnerStyles> {
+        self.lazy_frame_owner_styles.take()
     }
 }
 
@@ -88,6 +95,7 @@ pub(crate) fn build_native_layout_pass<'a>(
         host: runtime,
         previous: HashMap::new(),
         screen_style_coverage: (inputs == LayoutInputRetention::Realtime).then(HashMap::new),
+        lazy_frame_owner_styles: (inputs == LayoutInputRetention::Frozen).then(HashMap::new),
     };
     let css_images = request
         .requests_paint()
@@ -103,6 +111,7 @@ pub(crate) fn build_native_layout_pass<'a>(
         &mut Vec::new(),
         &mut feedback.previous,
         &mut feedback.screen_style_coverage,
+        &mut feedback.lazy_frame_owner_styles,
         inputs == LayoutInputRetention::Frozen,
         retained,
     )?;
@@ -120,6 +129,7 @@ fn build_native_layout_pass_recursive(
     document_stack: &mut Vec<DomHandle>,
     original_container_sizes: &mut HashMap<DomHandle, QueryContainerSizes>,
     screen_style_coverage: &mut Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    lazy_frame_owner_styles: &mut Option<LazyFrameOwnerStyles>,
     freeze_svg_inputs: bool,
     mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
 ) -> Result<LayoutPassResult<DomHandle>, moli_layout::LayoutError> {
@@ -148,17 +158,24 @@ fn build_native_layout_pass_recursive(
     let mut styles_ready = None;
     let collect_screen_styles = screen_style_coverage.is_some();
     let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
+    let mut document_frame_owner_styles = lazy_frame_owner_styles.is_some().then(HashMap::new);
     let mut retained_frames = retained
         .as_deref_mut()
         .map_or_else(HashMap::new, RetainedLayoutWorld::take_embedded_layouts);
     let result = (|| {
         let mut prepare = || {
+            if let Some(owners) = document_frame_owner_styles.as_mut() {
+                owners.clear();
+            }
             style_resolver::with_layout_styles(
                 runtime,
                 document,
                 request.viewport,
                 environment_override,
-                document_coverage.as_mut(),
+                LayoutStyleCoverage {
+                    screen: document_coverage.as_mut(),
+                    lazy_frame_owners: document_frame_owner_styles.as_mut(),
+                },
                 |styles| {
                     if profile_started.is_some() && styles_ready.is_none() {
                         styles_ready = Some(std::time::Instant::now());
@@ -198,6 +215,7 @@ fn build_native_layout_pass_recursive(
             embedded_document_services,
             original_container_sizes,
             screen_style_coverage,
+            lazy_frame_owner_styles,
         };
         let finish = |services: &mut DocumentLayoutServices| {
             let mut measured = measure_prepared_layout_pass(prepared, services)?;
@@ -310,6 +328,14 @@ fn build_native_layout_pass_recursive(
     {
         coverage.insert(document, document_coverage);
     }
+    if result.is_ok()
+        && let (Some(owners), Some(document_owners)) = (
+            lazy_frame_owner_styles.as_mut(),
+            document_frame_owner_styles,
+        )
+    {
+        owners.extend(document_owners);
+    }
     if let (Some(started), Some(source_ready), Some(styles_ready)) =
         (profile_started, source_ready, styles_ready)
     {
@@ -354,6 +380,7 @@ struct NativeEmbeddedFrameRenderer<'a> {
     embedded_document_services: &'a mut HashMap<DomHandle, DocumentLayoutServices>,
     original_container_sizes: &'a mut HashMap<DomHandle, QueryContainerSizes>,
     screen_style_coverage: &'a mut Option<HashMap<DomHandle, ScreenStyleCoverage>>,
+    lazy_frame_owner_styles: &'a mut Option<LazyFrameOwnerStyles>,
 }
 
 impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
@@ -436,6 +463,7 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
             self.document_stack,
             self.original_container_sizes,
             self.screen_style_coverage,
+            self.lazy_frame_owner_styles,
             self.freeze_svg_inputs,
             retained,
         );
@@ -456,7 +484,14 @@ pub(crate) fn build_normalized_native_box_tree_for_test(
         .unwrap_or_else(|| runtime.document_handle());
     let viewport = runtime.layout_viewport_for_document(document);
     let source = source_view::NativeLayoutSourceView::new(runtime, root);
-    style_resolver::with_layout_styles(runtime, document, viewport, None, None, |styles| {
-        moli_layout::build_layout_world(&source, styles).map(|world| world.normalized_tree())
-    })
+    style_resolver::with_layout_styles(
+        runtime,
+        document,
+        viewport,
+        None,
+        LayoutStyleCoverage::default(),
+        |styles| {
+            moli_layout::build_layout_world(&source, styles).map(|world| world.normalized_tree())
+        },
+    )
 }

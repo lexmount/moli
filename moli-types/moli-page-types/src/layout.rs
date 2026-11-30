@@ -5,9 +5,11 @@ pub enum LayoutPolicy {
     /// such as renderer screenshots that require a real layout backend.
     #[default]
     Mock,
-    /// Geometry queries and input initialize a missing screen snapshot, then
-    /// keep reading it until an explicit refresh. Screenshots and screencasts
-    /// publish layout. Print projections are temporary.
+    /// Geometry queries and input publish a missing screen snapshot and
+    /// refresh it after an iframe owner changes display, visibility, or pointer
+    /// events, or an iframe navigation commits. Other changes appear after an
+    /// explicit refresh such as a screenshot or screencast. Print projections
+    /// are temporary.
     Lazy,
     /// Keep observable screen geometry current and advance the rendering
     /// lifecycle independently of pixel consumers. Uses the same layout

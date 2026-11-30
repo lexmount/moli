@@ -218,11 +218,18 @@ impl PageScriptHost {
         &self,
         publication: PreparedLayoutPublication,
         mut pass: LayoutPassResult<DomHandle>,
-        feedback: LayoutPassFeedback<'_>,
+        mut feedback: LayoutPassFeedback<'_>,
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
                 self.publish_layout_pass_for_document(document, pass, false);
+                if let Some(owner_styles) = feedback.take_lazy_frame_owner_styles() {
+                    self.document_layout_state.borrow_mut().lazy_frames =
+                        super::layout_state::LazyFrameLayout {
+                            owner_styles,
+                            ..Default::default()
+                        };
+                }
             }
             LayoutPublication::CurrentScreen {
                 document,

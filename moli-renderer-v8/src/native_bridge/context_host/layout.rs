@@ -13,15 +13,15 @@ use moli_selector::QueryContainerSizes;
 
 #[cfg(feature = "devtools")]
 use super::layout_snapshot::PublishedFrameGeometry;
-use super::layout_state::InferredFrameStyleViewportCacheKey;
+use super::layout_state::{InferredFrameStyleViewportCacheKey, LazyFrameLayout};
 use super::{LayoutPublicationRequest, PageScriptHost};
 use crate::{
     css_resource_urls::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, layout_viewport_for_surface},
-    native_bridge::element::iframe_handle_viewport,
+    layout_renderer::{LayoutPassFeedback, LazyFrameOwnerStyle, layout_viewport_for_surface},
+    native_bridge::element::{ComputedStyleRead, iframe_handle_viewport},
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
 };
@@ -175,6 +175,7 @@ impl PageScriptHost {
         if self.layout_policy != policy {
             let mut state = self.document_layout_state.borrow_mut();
             drop(state.take_retained_layout());
+            state.lazy_frames = LazyFrameLayout::default();
             self.dom_host().track_layout_changes(None);
             self.realtime_layout_state = policy.is_realtime().then(Box::default);
         }
@@ -405,10 +406,61 @@ impl PageScriptHost {
             .inferred_frame_style_viewport_cache_observability()
     }
 
-    /// Lazily publishes a missing screen layout for this main Document.
-    ///
-    /// Every consumer shares the same recursive tree. Missing nodes or newly
-    /// navigated frames in an existing tree must not refresh the whole page.
+    pub(super) fn note_lazy_frame_owner_style_change(&self, frame: DomHandle) {
+        if self.layout_policy == LayoutPolicy::Lazy {
+            let mut state = self.document_layout_state.borrow_mut();
+            if state.lazy_frames.owner_styles.contains_key(&frame) {
+                state.lazy_frames.changed_owners.insert(frame);
+            }
+        }
+    }
+
+    pub(super) fn note_lazy_frame_navigation_commit(&self) {
+        if self.layout_policy == LayoutPolicy::Lazy {
+            // Queries for the new child Document cannot use a tree belonging
+            // to its predecessor. Keep the old publication for sampled readers.
+            self.document_layout_state
+                .borrow_mut()
+                .lazy_frames
+                .needs_refresh = true;
+        }
+    }
+
+    fn lazy_frame_layout_needs_refresh(&self) -> bool {
+        let owners = {
+            let mut state = self.document_layout_state.borrow_mut();
+            if state.lazy_frames.needs_refresh {
+                return true;
+            }
+            std::mem::take(&mut state.lazy_frames.changed_owners)
+        };
+        let changed = owners.into_iter().any(|frame| {
+            let previous = self
+                .document_layout_state
+                .borrow()
+                .lazy_frames
+                .owner_styles
+                .get(&frame)
+                .copied();
+            previous.is_some_and(|previous| {
+                ComputedStyleRead::new(self, frame)
+                    .computed_values()
+                    .is_none_or(|style| LazyFrameOwnerStyle::from_computed(&style) != previous)
+            })
+        });
+        if changed {
+            // A failed layout pass must leave the request pending.
+            self.document_layout_state
+                .borrow_mut()
+                .lazy_frames
+                .needs_refresh = true;
+        }
+        changed
+    }
+
+    /// Publishes missing Lazy screen geometry, or refreshes it when an iframe
+    /// changes its owner box or hit eligibility, or commits a new Document.
+    /// Other tree changes continue to use the published snapshot.
     pub(crate) fn ensure_initial_layout(&self) -> Result<(), LayoutError> {
         if !self.layout_policy.uses_real_layout() {
             return Ok(());
@@ -417,11 +469,12 @@ impl PageScriptHost {
             return Err(LayoutError::ReentrantLayoutPass);
         }
         let document = self.document_handle();
-        if self
-            .document_layout_state
-            .borrow()
-            .latest_layout(document)
-            .is_some()
+        if !self.lazy_frame_layout_needs_refresh()
+            && self
+                .document_layout_state
+                .borrow()
+                .latest_layout(document)
+                .is_some()
         {
             return Ok(());
         }

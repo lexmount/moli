@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
@@ -11,6 +11,7 @@ use super::layout_snapshot::PublishedFrameGeometry;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
+    layout_renderer::LazyFrameOwnerStyles,
     script_vm::web_fonts::{
         DocumentWebFontCompletion, DocumentWebFontState, PreparedStylesheetResourceLoad,
     },
@@ -29,6 +30,13 @@ pub(super) struct InferredFrameStyleViewportCacheKey {
 struct CachedInferredFrameStyleViewport {
     key: InferredFrameStyleViewportCacheKey,
     viewport: StyleViewport,
+}
+
+#[derive(Default)]
+pub(super) struct LazyFrameLayout {
+    pub(super) owner_styles: LazyFrameOwnerStyles,
+    pub(super) changed_owners: HashSet<DomHandle>,
+    pub(super) needs_refresh: bool,
 }
 
 /// Layout-facing state whose lifetime is bounded by exactly one main Document.
@@ -63,6 +71,7 @@ pub(super) struct DocumentLayoutState {
     /// separate from the single latest-tree slot because a later fresh layout
     /// may replace that slot while the frame view remains live.
     frame_viewports: HashMap<DomHandle, LayoutViewport>,
+    pub(super) lazy_frames: LazyFrameLayout,
     /// Authored-size fallback used before parent layout publishes an exact
     /// iframe content viewport. The dependency key makes clean style reads
     /// cheap without turning this into independently valid layout state.
@@ -362,6 +371,7 @@ impl DocumentLayoutState {
     pub(super) fn clear_latest_layout(&mut self) {
         self.latest_layout.clear();
         self.retained_layout = None;
+        self.lazy_frames = LazyFrameLayout::default();
         self.mark_visual_state_dirty();
     }
 
@@ -371,6 +381,8 @@ impl DocumentLayoutState {
 
     pub(super) fn retire_frame_viewport(&mut self, frame: DomHandle) {
         self.frame_viewports.remove(&frame);
+        self.lazy_frames.owner_styles.remove(&frame);
+        self.lazy_frames.changed_owners.remove(&frame);
         self.inferred_frame_style_viewports.remove(&frame);
     }
 

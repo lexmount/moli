@@ -389,7 +389,7 @@ document.body.innerHTML = '<div id=target></div>';
 
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
-async fn lazy_iframe_layout_stays_frozen_until_screen_capture() {
+async fn lazy_iframe_screen_refreshes_for_owner_display_and_hit_testing() {
     use crate::runtime::{
         RendererCaptureScreencastFrameReply, RendererCaptureScreenshotReply,
         RendererCaptureScreenshotRequest,
@@ -414,6 +414,7 @@ document.head.innerHTML = `<style>
              padding:20px; border:10px solid }
     #target { position:absolute; left:300px; top:0; width:40px; height:40px; background:red }
     iframe[style] ~ #target { pointer-events:none }
+    iframe.passive { pointer-events:none }
 </style>`;
 document.body.innerHTML = '<iframe id="frame"></iframe><div id="target"></div>';
 globalThis.child = frame.contentWindow;
@@ -478,35 +479,25 @@ globalThis.readScreen = () => JSON.stringify([
 
         let read_frame =
             "JSON.stringify([frame.offsetWidth, document.elementFromPoint(20,20) === frame])";
-        for (mutation, published, captured) in [
-            (
-                "frame.style.visibility='hidden'",
-                "[320,true]",
-                "[320,false]",
-            ),
-            (
-                "frame.style.removeProperty('visibility')",
-                "[320,false]",
-                "[320,true]",
-            ),
-            ("frame.style.display='none'", "[320,true]", "[0,false]"),
-            ("frame.style.display='block'", "[0,false]", "[320,true]"),
+        for (mutation, expected) in [
+            ("frame.style.visibility='hidden'", "[320,false]"),
+            ("frame.style.removeProperty('visibility')", "[320,true]"),
+            ("frame.className='passive'", "[320,false]"),
+            ("frame.className=''", "[320,true]"),
+            ("frame.style.display='none'", "[0,false]"),
+            ("frame.style.display='block'", "[320,true]"),
         ] {
             let builds = page.vm().layout_pass_observability_for_test().1;
             page.vm_mut().eval(mutation)?;
-            assert_eq!(page.vm_mut().eval(read_frame)?, published, "{mutation}");
             assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
-            assert!(matches!(
-                page.capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())?,
-                RendererCaptureScreenshotReply::Captured(_)
-            ));
-            assert_eq!(page.vm_mut().eval(read_frame)?, captured, "{mutation}");
+            assert_eq!(page.vm_mut().eval(read_frame)?, expected, "{mutation}");
+            assert_eq!(page.vm_mut().eval(read_frame)?, expected, "{mutation}");
             assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("Lazy screenshot and screencast publish iframe geometry and viewport together");
+    .expect("Lazy layout should refresh for iframe display and hit-testing changes");
 }
 
 #[cfg(feature = "devtools")]

@@ -120,7 +120,8 @@ pub(crate) fn observable_scrollbar_hit_test(
 }
 
 /// Coordinate input shares the public geometry policy and recursive snapshot.
-/// Realtime refreshes stale inputs; Lazy only initializes a cold page.
+/// Lazy retains published geometry for ordinary mutations, while Realtime
+/// refreshes stale inputs.
 pub(crate) fn input_surface_hit_test(
     runtime: &PageScriptHost,
     document: DomHandle,

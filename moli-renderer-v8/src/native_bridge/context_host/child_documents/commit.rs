@@ -255,6 +255,7 @@ impl PageScriptHost {
             is_xml_document,
             snapshot.content_type.as_deref(),
         );
+        self.note_lazy_frame_navigation_commit();
         Some(ChildDocumentInstallResult {
             initial_classic_ready_work: parser_start.initial_classic_ready_work,
             parser_stop_action: parser_start.parser_stop_action,

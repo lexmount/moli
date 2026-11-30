@@ -148,6 +148,39 @@ fn lazy_frame_viewport_tracks_the_browsing_context_lifetime() {
     assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn lazy_input_rebuilds_the_published_tree_for_a_committed_iframe_navigation() {
+    let mut vm = new_parsed_test_vm(
+        "https://lazy-frame-navigation-input.test/",
+        "<!doctype html><body style='margin:0'><iframe id=frame style='display:block;width:120px;height:80px;border:0'></iframe>",
+    );
+    vm.set_layout_policy(LayoutPolicy::Lazy);
+    assert_eq!(vm.eval("frame.offsetWidth").unwrap(), "120");
+    let before = vm.layout_pass_observability_for_test().1;
+
+    vm.eval(
+        r#"
+        frame.srcdoc = '<!doctype html><body style="margin:0"><button style="width:64px;height:32px" onclick="this.dataset.clicked=&quot;yes&quot;">Click</button>'
+        "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "load clickable child").await;
+
+    vm.dispatch_mouse_event_at_point(10.0, 10.0, "mousedown", 0, Some(1), 0.0, 0.0)
+        .expect("child button should accept mouse down");
+    vm.dispatch_mouse_event_at_point(10.0, 10.0, "mouseup", 0, Some(0), 0.0, 0.0)
+        .expect("child button should accept mouse up");
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([frame.contentDocument.querySelector('button').offsetWidth, frame.contentDocument.querySelector('button').dataset.clicked])",
+        )
+        .unwrap(),
+        r#"[64,"yes"]"#
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
+}
+
 #[test]
 fn realtime_layout_zero_sized_frame_preserves_fixed_and_percentage_metrics() {
     // Chromium 145, child root overflow:hidden: an empty viewport clips

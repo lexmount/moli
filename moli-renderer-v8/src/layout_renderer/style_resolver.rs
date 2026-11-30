@@ -2,9 +2,13 @@ use moli_layout::{
     LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutStyleResolver, LayoutViewport,
     ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
 };
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 use style::{
-    matching::StyleChange, properties::ComputedValues, servo::restyle_damage::ServoRestyleDamage,
+    computed_values::{pointer_events::T as PointerEvents, visibility::T as Visibility},
+    matching::StyleChange,
+    properties::ComputedValues,
+    servo::restyle_damage::ServoRestyleDamage,
+    values::specified::box_::Display,
 };
 
 use crate::{
@@ -21,8 +25,35 @@ pub(super) struct NativeLayoutStyleResolver<'a, 'world, 'dom> {
     runtime: &'a PageScriptHost,
     pass: &'a mut StyleResolutionPass<'world, 'dom>,
     scripting_enabled: bool,
-    screen_style_coverage: Option<&'a mut ScreenStyleCoverage>,
+    coverage: LayoutStyleCoverage<'a>,
     profile: Option<NativeLayoutStyleResolverProfile>,
+}
+
+/// The iframe owner properties that can withdraw or restore input and geometry
+/// in Lazy layout. Ordinary style changes can still use the frozen snapshot.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct LazyFrameOwnerStyle {
+    display: Display,
+    visibility: Visibility,
+    pointer_events: PointerEvents,
+}
+
+impl LazyFrameOwnerStyle {
+    pub(crate) fn from_computed(style: &ComputedValues) -> Self {
+        Self {
+            display: style.clone_display(),
+            visibility: style.clone_visibility(),
+            pointer_events: style.clone_pointer_events(),
+        }
+    }
+}
+
+pub(crate) type LazyFrameOwnerStyles = HashMap<DomHandle, LazyFrameOwnerStyle>;
+
+#[derive(Default)]
+pub(super) struct LayoutStyleCoverage<'a> {
+    pub(super) screen: Option<&'a mut ScreenStyleCoverage>,
+    pub(super) lazy_frame_owners: Option<&'a mut LazyFrameOwnerStyles>,
 }
 
 #[derive(Default)]
@@ -46,20 +77,20 @@ pub(super) fn with_layout_styles<R>(
     document: DomHandle,
     viewport: LayoutViewport,
     environment_override: Option<StyloStyleEnvironment>,
-    mut screen_style_coverage: Option<&mut ScreenStyleCoverage>,
+    mut coverage: LayoutStyleCoverage<'_>,
     prepare: impl FnOnce(&mut NativeLayoutStyleResolver<'_, '_, '_>) -> R,
 ) -> R {
     let mut observation =
         layout_style_read_scope(runtime, document, viewport, environment_override);
     observation.with_resolution_pass(document, |pass| {
-        if let Some(coverage) = screen_style_coverage.as_deref_mut() {
+        if let Some(coverage) = coverage.screen.as_deref_mut() {
             *coverage = pass.screen_style_coverage();
         }
         let mut resolver = NativeLayoutStyleResolver {
             runtime,
             pass,
             scripting_enabled: runtime.document_scripting_enabled(document),
-            screen_style_coverage,
+            coverage,
             profile: moli_trace::cpu_profile_enabled()
                 .then(NativeLayoutStyleResolverProfile::default),
         };
@@ -162,6 +193,15 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             return Ok(None);
         };
         let (computed, before, after) = style.into_element_computed_values();
+        if let Some(owners) = self.coverage.lazy_frame_owners.as_deref_mut()
+            && self
+                .runtime
+                .dom_host()
+                .is_html_element_named(node, "iframe")
+        {
+            // Resolve before the box builder prunes a display:none owner.
+            owners.insert(node, LazyFrameOwnerStyle::from_computed(&computed));
+        }
         let eager_pseudo_count = u64::from(before.is_some()) + u64::from(after.is_some());
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_count = profile.primary_count.saturating_add(1);
@@ -217,7 +257,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         &mut self,
         node: DomHandle,
     ) -> Result<Option<ResolvedLayoutPseudoStyle>, LayoutError> {
-        if let Some(coverage) = &mut self.screen_style_coverage {
+        if let Some(coverage) = &mut self.coverage.screen {
             coverage.lazy_pseudo_owners.insert(node);
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
@@ -259,7 +299,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         &mut self,
         node: DomHandle,
     ) -> Result<Option<ResolvedLayoutPseudoStyle>, LayoutError> {
-        if let Some(coverage) = &mut self.screen_style_coverage {
+        if let Some(coverage) = &mut self.coverage.screen {
             coverage.lazy_pseudo_owners.insert(node);
         }
         Ok(self.pass.pseudo_style(node, "placeholder").map(|computed| {
@@ -416,36 +456,43 @@ mod tests {
         let owner = host.dom_host().element_handle_by_id("owner").unwrap();
         let viewport = host.layout_viewport_for_document(document);
         take_style_resolution_context_count_for_test();
-        with_layout_styles(&host, document, viewport, None, None, |resolver| {
-            assert_eq!(take_style_resolution_context_count_for_test(), 0);
-            let world = layout_world(resolver, root);
-            let parent = parent_context(&world, owner);
-            assert_eq!(take_style_resolution_context_count_for_test(), 1);
-            let resolutions = resolver.pass.resolutions_for_test();
-            for _ in 0..3 {
-                resolver.profile = Some(NativeLayoutStyleResolverProfile::default());
-                for _ in 0..10_000 {
-                    let style = resolver
-                        .anonymous_style(parent, LayoutDisplay::Block)
-                        .unwrap();
-                    assert_eq!(style.display(), LayoutDisplay::Block);
-                    std::hint::black_box(style);
+        with_layout_styles(
+            &host,
+            document,
+            viewport,
+            None,
+            LayoutStyleCoverage::default(),
+            |resolver| {
+                assert_eq!(take_style_resolution_context_count_for_test(), 0);
+                let world = layout_world(resolver, root);
+                let parent = parent_context(&world, owner);
+                assert_eq!(take_style_resolution_context_count_for_test(), 1);
+                let resolutions = resolver.pass.resolutions_for_test();
+                for _ in 0..3 {
+                    resolver.profile = Some(NativeLayoutStyleResolverProfile::default());
+                    for _ in 0..10_000 {
+                        let style = resolver
+                            .anonymous_style(parent, LayoutDisplay::Block)
+                            .unwrap();
+                        assert_eq!(style.display(), LayoutDisplay::Block);
+                        std::hint::black_box(style);
+                    }
+                    let profile = resolver.profile.as_ref().unwrap();
+                    assert_eq!(profile.anonymous_count, 10_000);
+                    assert_eq!(
+                        resolver.pass.resolutions_for_test(),
+                        resolutions,
+                        "anonymous boxes must reuse the parent box style"
+                    );
+                    eprintln!(
+                        "anonymous_count={} anonymous_read_ns={} anonymous_projection_ns={}",
+                        profile.anonymous_count,
+                        profile.anonymous_read_ns,
+                        profile.anonymous_projection_ns
+                    );
                 }
-                let profile = resolver.profile.as_ref().unwrap();
-                assert_eq!(profile.anonymous_count, 10_000);
-                assert_eq!(
-                    resolver.pass.resolutions_for_test(),
-                    resolutions,
-                    "anonymous boxes must reuse the parent box style"
-                );
-                eprintln!(
-                    "anonymous_count={} anonymous_read_ns={} anonymous_projection_ns={}",
-                    profile.anonymous_count,
-                    profile.anonymous_read_ns,
-                    profile.anonymous_projection_ns
-                );
-            }
-        });
+            },
+        );
     }
 
     #[test]
@@ -469,7 +516,7 @@ mod tests {
             foreign_document,
             foreign_viewport,
             None,
-            None,
+            LayoutStyleCoverage::default(),
             |foreign| {
                 let world = layout_world(foreign, foreign_root);
                 let parent = parent_context(&world, foreign_root);
@@ -487,7 +534,7 @@ mod tests {
             document,
             host.layout_viewport_for_document(document),
             None,
-            None,
+            LayoutStyleCoverage::default(),
             |resolver| {
                 let error = resolver
                     .anonymous_style(foreign_parent, LayoutDisplay::Block)
@@ -516,7 +563,7 @@ mod tests {
             document,
             host.layout_viewport_for_document(document),
             None,
-            None,
+            LayoutStyleCoverage::default(),
             |resolver| {
                 let world = layout_world(resolver, root);
                 let reads = resolver.pass.resolutions_for_test();
@@ -584,7 +631,7 @@ mod tests {
                 document,
                 host.layout_viewport_for_document(document),
                 None,
-                None,
+                LayoutStyleCoverage::default(),
                 |resolver| {
                     let world = layout_world(resolver, root);
                     let parent = parent_context(&world, owner);
@@ -625,21 +672,36 @@ mod tests {
         let input = host.dom_host().element_handle_by_id("input").unwrap();
 
         take_style_resolution_context_count_for_test();
-        let interrupted = with_layout_styles(&host, document, viewport, None, None, |resolver| {
-            assert!(resolver.pass.element_styles(owner).is_some());
-            Err::<(), _>("stop layout preparation")
-        });
+        let interrupted = with_layout_styles(
+            &host,
+            document,
+            viewport,
+            None,
+            LayoutStyleCoverage::default(),
+            |resolver| {
+                assert!(resolver.pass.element_styles(owner).is_some());
+                Err::<(), _>("stop layout preparation")
+            },
+        );
         assert_eq!(interrupted, Err("stop layout preparation"));
         assert_eq!(take_style_resolution_context_count_for_test(), 1);
 
         for contexts in [1, 0] {
-            with_layout_styles(&host, document, viewport, None, None, |resolver| {
-                for (target, expected) in [(shallow, "47px"), (deep, "31px"), (shallow, "47px")] {
-                    let style = resolver.pass.element_styles(target).unwrap();
-                    assert_eq!(style.property_value("font-size").as_deref(), Some(expected));
-                }
-                assert!(resolver.placeholder_style(input).unwrap().is_some());
-            });
+            with_layout_styles(
+                &host,
+                document,
+                viewport,
+                None,
+                LayoutStyleCoverage::default(),
+                |resolver| {
+                    for (target, expected) in [(shallow, "47px"), (deep, "31px"), (shallow, "47px")]
+                    {
+                        let style = resolver.pass.element_styles(target).unwrap();
+                        assert_eq!(style.property_value("font-size").as_deref(), Some(expected));
+                    }
+                    assert!(resolver.placeholder_style(input).unwrap().is_some());
+                },
+            );
             assert_eq!(take_style_resolution_context_count_for_test(), contexts);
         }
     }

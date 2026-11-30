@@ -693,7 +693,9 @@ pub struct CommonArgs {
     /// Enable lazy layout for on-demand geometry and screenshots.
     /// Native scrollbars are hidden unless --scrollbars or MOLI_SCROLLBARS is enabled.
     /// With `fetch --eval` or `--eval-file`, refresh layout once before running
-    /// the script so geometry APIs can read it. Script mutations do not refresh it.
+    /// the script so geometry APIs can read it. Iframe navigation commits and
+    /// changes to iframe owners' display, visibility, or pointer-events refresh
+    /// the snapshot on the next geometry or input request.
     #[arg(
         short,
         long,
