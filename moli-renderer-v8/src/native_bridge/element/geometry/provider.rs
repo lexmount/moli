@@ -241,6 +241,46 @@ pub(crate) fn read_element_metrics(
     }
 }
 
+pub(in crate::native_bridge::element) fn resolve_interpolated_transform(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    computed: &style::properties::ComputedValues,
+) -> Option<String> {
+    use style::values::computed::{
+        TransformBox, TransformOperation, length::Length, transform::Matrix3D,
+    };
+    use style_traits::ToCss;
+
+    let style = computed.get_box();
+    if !style
+        .transform
+        .0
+        .iter()
+        .any(|op| matches!(op, TransformOperation::InterpolateMatrix { .. }))
+    {
+        return None;
+    }
+    let metrics = read_element_metrics(runtime, handle).ok()??;
+    let size = match style.transform_box {
+        TransformBox::ContentBox | TransformBox::FillBox => metrics.content_size,
+        _ => metrics.offset_size,
+    };
+    let reference_box = euclid::default::Rect::new(
+        euclid::default::Point2D::new(Length::new(0.0), Length::new(0.0)),
+        euclid::default::Size2D::new(Length::new(size.width), Length::new(size.height)),
+    );
+    let (matrix, _) = style
+        .transform
+        .to_transform_3d_matrix(Some(&reference_box))
+        .ok()?;
+    let matrix = Matrix3D::from(matrix);
+    Some(
+        matrix
+            .into_2d()
+            .map_or_else(|_| matrix.to_css_string(), |matrix| matrix.to_css_string()),
+    )
+}
+
 pub(crate) fn observable_used_grid_tracks(
     runtime: &PageScriptHost,
     source: DomHandle,

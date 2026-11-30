@@ -86,6 +86,25 @@ fn commit_styles_uses_physical_longhands_and_only_publishes_changes() {
 }
 
 #[test]
+fn commit_styles_resolves_matrix_interpolation_against_the_used_box() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div style="width:400px"><div id=box style="width:50%;height:200px"></div></div>"#,
+            r#"
+            const a = box.animate({transform:['translate(100%, 0%)','scale(3)']},1000);
+            a.pause(); a.currentTime = 500;
+            const sampled = getComputedStyle(box).transform;
+            a.commitStyles();
+            a.cancel();
+            box.style.width = '100px';
+            JSON.stringify([sampled,box.style.transform,getComputedStyle(box).transform]);
+            "#,
+        ),
+        r#"["matrix(2, 0, 0, 2, 100, 0)","matrix(2, 0, 0, 2, 100, 0)","matrix(2, 0, 0, 2, 100, 0)"]"#,
+    );
+}
+
+#[test]
 fn commit_styles_requires_a_rendered_target_that_can_have_inline_style() {
     assert_eq!(
         sample(
