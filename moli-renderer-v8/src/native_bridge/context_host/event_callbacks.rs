@@ -323,7 +323,7 @@ impl PageScriptHost {
             resource_initiator,
         );
         if handler.is_some() {
-            self.queue_animation_start_scan(scope, target, event_type);
+            self.queue_css_animation_events_for_listener(scope, target, event_type);
         }
     }
 

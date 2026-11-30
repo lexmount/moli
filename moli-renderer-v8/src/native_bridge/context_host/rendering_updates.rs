@@ -18,7 +18,7 @@ const RENDER_BLOCKING_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) enum PendingRenderingUpdatePayload {
     DocumentReveal,
     DocumentScrollEvents,
-    AnimationStartScan(EventTargetHandle),
+    CssAnimationEvents,
     SvgAnimationEvents(crate::document_runtime::DomHandle),
     /// Flush a top-level Document's autofocus candidates after DOMContentLoaded.
     /// The candidate is intentionally resolved at execution time.
@@ -55,30 +55,6 @@ pub(super) type RenderingUpdateState = ExactWindowDocumentTaskLedger<
     RendererPageRenderingUpdateTaskKind,
     PendingRenderingUpdatePayload,
 >;
-
-fn coalesce_animation_start_scan(
-    updates: &mut RenderingUpdateState,
-    target: WindowDocumentTaskTarget,
-    event_target: EventTargetHandle,
-    window_scan: PendingRenderingUpdatePayload,
-) -> bool {
-    let kind = RendererPageRenderingUpdateTaskKind::AnimationStartScan;
-    let scans_document = event_target == EventTargetHandle::Window;
-    let Some(key) = updates.find_key(target, kind, |pending| {
-        scans_document || pending == &window_scan
-    }) else {
-        return false;
-    };
-    if scans_document {
-        *updates
-            .payload_mut(key)
-            .expect("found a live rendering update") = window_scan;
-        updates.retain_with_key(|pending_key, pending| {
-            pending.target() != target || pending.kind() != kind || pending_key == key
-        });
-    }
-    true
-}
 
 impl PageScriptHost {
     /// Request an initial opportunity from a completed Document lifecycle, not
@@ -195,38 +171,6 @@ impl PageScriptHost {
             target,
             RendererPageRenderingUpdateTaskKind::DocumentScrollEvents,
             PendingRenderingUpdatePayload::DocumentScrollEvents,
-        )
-    }
-
-    /// Queue one lightweight CSS `animationstart` compatibility scan on the
-    /// owning Document's rendering source. Repeated listener registration for
-    /// the same event target coalesces until that scan is consumed.
-    pub(crate) fn queue_animation_start_scan(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        event_target: EventTargetHandle,
-        event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
-    ) -> bool {
-        if !matches!(
-            event_type.as_str(),
-            Some("animationstart" | "webkitAnimationStart")
-        ) {
-            return false;
-        }
-        let target = match event_target {
-            EventTargetHandle::Window => self.current_window_document_task_target(scope),
-            EventTargetHandle::Node(handle) => {
-                self.window_document_task_target_for_node(scope, handle)
-            }
-            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => None,
-        };
-        let Some(target) = target else {
-            return false;
-        };
-        self.queue_rendering_update(
-            target,
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan,
-            PendingRenderingUpdatePayload::AnimationStartScan(event_target),
         )
     }
 
@@ -379,20 +323,10 @@ impl PageScriptHost {
                 kind,
                 RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
                     | RendererPageRenderingUpdateTaskKind::PostParseAutofocus
-                    | RendererPageRenderingUpdateTaskKind::AnimationStartScan
+                    | RendererPageRenderingUpdateTaskKind::CssAnimationEvents
             )
         {
             return self.queue_realtime_rendering_update(target, kind, payload);
-        }
-        if let PendingRenderingUpdatePayload::AnimationStartScan(event_target) = payload
-            && coalesce_animation_start_scan(
-                &mut self.rendering_updates,
-                target,
-                event_target,
-                PendingRenderingUpdatePayload::AnimationStartScan(EventTargetHandle::Window),
-            )
-        {
-            return true;
         }
         if self
             .rendering_updates
@@ -502,8 +436,8 @@ impl PageScriptHost {
             PendingRenderingUpdatePayload::DocumentScrollEvents => {
                 self.dispatch_authorized_document_scroll_events(scope, host_ptr, target)
             }
-            PendingRenderingUpdatePayload::AnimationStartScan(event_target) => {
-                self.dispatch_authorized_animation_start_scan(scope, host_ptr, target, event_target)
+            PendingRenderingUpdatePayload::CssAnimationEvents => {
+                self.dispatch_authorized_css_animation_events(scope, host_ptr, target)
             }
             PendingRenderingUpdatePayload::SvgAnimationEvents(document) => {
                 self.dispatch_authorized_svg_animation_events(scope, host_ptr, target, document)
@@ -836,30 +770,6 @@ impl PageScriptHost {
             );
         }
         scopes
-    }
-
-    pub(super) fn dispatch_authorized_animation_start_scan(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: WindowDocumentTaskTarget,
-        event_target: EventTargetHandle,
-    ) -> bool {
-        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
-        else {
-            return false;
-        };
-        let scope = &mut v8::ContextScope::new(scope, resolved.context);
-        let dispatch_scope = target.dispatch_scope();
-        let previous_scope = dispatch_scope.enter(scope);
-        let dispatched = super::super::element::dispatch_animation_start_scan(
-            scope,
-            host_ptr,
-            resolved.document_handle,
-            event_target,
-        );
-        dispatch_scope.restore(scope, previous_scope);
-        dispatched
     }
 
     pub(super) fn dispatch_authorized_post_parse_autofocus(

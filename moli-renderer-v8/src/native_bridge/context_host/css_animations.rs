@@ -1,0 +1,308 @@
+use std::collections::{HashMap, HashSet};
+
+use super::rendering_updates::PendingRenderingUpdatePayload;
+use super::{PageScriptHost, WindowDocumentTaskTarget};
+use crate::context_bootstrap::{
+    animation_start_time, clear_css_animation_seek_time, construct_css_animation_event,
+    css_animation_cancel_time, css_animation_clock_is_running, css_animation_timing,
+    css_timing::{AnimationEvent, Phase},
+    read_animation_current_time, synchronize_css_animations,
+};
+use crate::document_runtime::{DomHandle, EventTargetHandle};
+use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
+use moli_webapi::animation::animation_creation_order;
+
+#[derive(Default)]
+pub(super) struct CssAnimationEvents {
+    documents: HashMap<WindowDocumentTaskTarget, DocumentAnimations>,
+}
+
+#[derive(Default)]
+struct DocumentAnimations {
+    styles: Option<StyleStamp>,
+    animations: Vec<ObservedAnimation>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct StyleStamp {
+    dom_version: u64,
+    style_generation: u64,
+    viewport_generation: u64,
+}
+
+struct ObservedAnimation {
+    target: DomHandle,
+    animation: v8::Global<v8::Object>,
+    phase: Phase,
+    current_time: f64,
+}
+
+struct PendingEvent<'s> {
+    target: DomHandle,
+    animation: v8::Local<'s, v8::Object>,
+    event: AnimationEvent,
+    scheduled_time: Option<f64>,
+}
+
+impl PageScriptHost {
+    pub(crate) fn queue_css_animation_events_for_listener(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        event_target: EventTargetHandle,
+        event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
+    ) {
+        if !matches!(
+            event_type.as_str(),
+            Some(
+                "animationstart"
+                    | "animationiteration"
+                    | "animationend"
+                    | "animationcancel"
+                    | "webkitAnimationStart"
+                    | "webkitAnimationIteration"
+                    | "webkitAnimationEnd"
+            )
+        ) {
+            return;
+        }
+        match event_target {
+            EventTargetHandle::Window => {
+                if let Some(target) = self.current_window_document_task_target(scope) {
+                    self.queue_css_animation_events(target);
+                }
+            }
+            EventTargetHandle::Node(handle) => {
+                self.queue_css_animation_events_for_node(scope, handle)
+            }
+            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => {}
+        }
+    }
+
+    pub(crate) fn queue_css_animation_events_for_node(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+    ) {
+        if let Some(target) = self.window_document_task_target_for_node(scope, handle) {
+            self.queue_css_animation_events(target);
+        }
+    }
+
+    fn queue_css_animation_events(&mut self, target: WindowDocumentTaskTarget) {
+        self.css_animation_events
+            .documents
+            .entry(target)
+            .or_default();
+        self.queue_rendering_update(
+            target,
+            RendererPageRenderingUpdateTaskKind::CssAnimationEvents,
+            PendingRenderingUpdatePayload::CssAnimationEvents,
+        );
+    }
+
+    fn css_animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
+        StyleStamp {
+            dom_version: self.dom_host().dom_version(),
+            style_generation: self
+                .style_engine
+                .computed_cache_generation_for_document(document),
+            viewport_generation: self.style_viewport_generation.get(),
+        }
+    }
+
+    pub(super) fn queue_css_animation_style_changes(&mut self) {
+        let targets = self
+            .css_animation_events
+            .documents
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for target in targets {
+            let dispatch_scope = target.dispatch_scope();
+            if self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
+                != Some(target)
+            {
+                self.css_animation_events.documents.remove(&target);
+                continue;
+            }
+            let Some(document) = self.window_document_handle_for_dispatch_scope(dispatch_scope)
+            else {
+                continue;
+            };
+            if self.css_animation_events.documents[&target].styles
+                != Some(self.css_animation_style_stamp(document))
+            {
+                self.queue_css_animation_events(target);
+            }
+        }
+    }
+
+    pub(super) fn dispatch_authorized_css_animation_events(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
+        else {
+            self.css_animation_events.documents.remove(&target);
+            return false;
+        };
+        let scope = &mut v8::ContextScope::new(scope, resolved.context);
+        let previous = target.dispatch_scope().enter(scope);
+        let document = resolved.document_handle;
+        let mut state = self
+            .css_animation_events
+            .documents
+            .remove(&target)
+            .unwrap_or_default();
+        let mut pending = Vec::new();
+        if state.styles != Some(self.css_animation_style_stamp(document)) {
+            self.refresh_css_animation_targets(scope, document, &mut state, &mut pending);
+        }
+        let mut needs_frame = false;
+        for observed in &mut state.animations {
+            let animation = v8::Local::new(scope, &observed.animation);
+            let Some(timing) = css_animation_timing(scope, animation) else {
+                continue;
+            };
+            let current_time = read_animation_current_time(scope, animation).map(|ms| ms / 1000.0);
+            let phase = current_time.map_or(Phase::Idle, |time| timing.phase(time));
+            let elapsed = current_time
+                .or_else(|| css_animation_cancel_time(scope, animation).map(|ms| ms / 1000.0))
+                .unwrap_or(observed.current_time);
+            clear_css_animation_seek_time(scope, animation);
+            let start_time = animation_start_time(scope, animation);
+            pending.extend(timing.events(observed.phase, phase, elapsed).map(|event| {
+                // A reverse jump across the effect emits start then end.
+                let boundary_elapsed =
+                    if matches!((observed.phase, phase), (Phase::After, Phase::Before)) {
+                        timing.start_elapsed_time()
+                    } else {
+                        event.elapsed_time
+                    };
+                let boundary = (timing.delay + boundary_elapsed).clamp(0.0, timing.end_time());
+                PendingEvent {
+                    target: observed.target,
+                    animation,
+                    event,
+                    scheduled_time: start_time.map(|start| start + boundary * 1000.0),
+                }
+            }));
+            observed.current_time = elapsed;
+            observed.phase = phase;
+            needs_frame |= css_animation_clock_is_running(scope, animation)
+                && current_time
+                    .and_then(|time| timing.next_boundary(time))
+                    .is_some();
+        }
+        self.css_animation_events.documents.insert(target, state);
+        if needs_frame {
+            self.queue_css_animation_rendering_wake(scope, target);
+        }
+        // Finish sampling the entire document before invoking listeners. Style
+        // changes from a listener belong to the next rendering opportunity.
+        pending.sort_by(|left, right| {
+            left.scheduled_time
+                .unwrap_or(f64::NEG_INFINITY)
+                .total_cmp(&right.scheduled_time.unwrap_or(f64::NEG_INFINITY))
+        });
+        let mut dispatched = false;
+        for pending in pending {
+            if self.current_window_document_task_target_for_dispatch_scope(target.dispatch_scope())
+                != Some(target)
+            {
+                self.css_animation_events.documents.remove(&target);
+                break;
+            }
+            if let Some(event) =
+                construct_css_animation_event(scope, pending.animation, pending.event)
+            {
+                let _ = self.dispatch_public_event_best_effort(
+                    scope,
+                    host_ptr,
+                    EventTargetHandle::Node(pending.target),
+                    event,
+                    "CSS animation event",
+                );
+                dispatched = true;
+            }
+        }
+        target.dispatch_scope().restore(scope, previous);
+        dispatched
+    }
+
+    fn refresh_css_animation_targets<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        document: DomHandle,
+        state: &mut DocumentAnimations,
+        pending: &mut Vec<PendingEvent<'s>>,
+    ) {
+        let targets = crate::native_bridge::element::animation_targets_in_document(self, document);
+        let mut previous = std::mem::take(&mut state.animations)
+            .into_iter()
+            .map(|record| {
+                let object = v8::Local::new(scope, &record.animation);
+                (animation_creation_order(scope, object), record)
+            })
+            .collect::<HashMap<_, _>>();
+        let mut retained_targets = HashSet::new();
+        let host_ptr = self as *mut Self;
+        for (handle, metadata) in targets {
+            let Some(wrapper) = self
+                .native_bridge_mut()
+                .wrap_handle(scope, host_ptr, handle)
+            else {
+                continue;
+            };
+            retained_targets.insert(handle);
+            for animation in synchronize_css_animations(scope, wrapper, &metadata) {
+                let order = animation_creation_order(scope, animation);
+                state
+                    .animations
+                    .push(
+                        previous
+                            .remove(&order)
+                            .unwrap_or_else(|| ObservedAnimation {
+                                target: handle,
+                                animation: v8::Global::new(scope, animation),
+                                phase: Phase::Idle,
+                                current_time: 0.0,
+                            }),
+                    );
+            }
+        }
+        let mut removed = previous.into_iter().collect::<Vec<_>>();
+        removed.sort_unstable_by_key(|(order, _)| *order);
+        let mut reset_targets = HashSet::new();
+        for (_, observed) in removed {
+            let animation = v8::Local::new(scope, &observed.animation);
+            let time = read_animation_current_time(scope, animation)
+                .or_else(|| css_animation_cancel_time(scope, animation))
+                .map(|ms| ms / 1000.0)
+                .unwrap_or(observed.current_time);
+            if let Some(timing) = css_animation_timing(scope, animation) {
+                pending.extend(
+                    timing
+                        .events(observed.phase, Phase::Idle, time)
+                        .map(|event| PendingEvent {
+                            target: observed.target,
+                            animation,
+                            event,
+                            scheduled_time: None,
+                        }),
+                );
+            }
+            if !retained_targets.contains(&observed.target)
+                && reset_targets.insert(observed.target)
+                && let Some(wrapper) = self
+                    .native_bridge()
+                    .cached_handle_wrapper(scope, observed.target)
+            {
+                synchronize_css_animations(scope, wrapper, &[]);
+            }
+        }
+        state.styles = Some(self.css_animation_style_stamp(document));
+    }
+}

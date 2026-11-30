@@ -42,7 +42,7 @@ impl RendererPageRenderingUpdateTaskId {
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
     DocumentReveal,
     DocumentScrollEvents,
-    AnimationStartScan,
+    CssAnimationEvents,
     SvgAnimationEvents,
     PostParseAutofocus,
     AnimationFrameCallbacks,
@@ -118,7 +118,7 @@ mod tests {
             .send(
                 target(12),
                 RendererPageRenderingUpdateTaskId::from_raw(2),
-                RendererPageRenderingUpdateTaskKind::AnimationStartScan,
+                RendererPageRenderingUpdateTaskKind::CssAnimationEvents,
             )
             .expect("cross-kind rendering task should enqueue second");
 
@@ -148,7 +148,7 @@ mod tests {
         );
         assert_eq!(
             second.kind(),
-            RendererPageRenderingUpdateTaskKind::AnimationStartScan
+            RendererPageRenderingUpdateTaskKind::CssAnimationEvents
         );
     }
 

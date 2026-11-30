@@ -1,7 +1,11 @@
 pub(crate) use moli_webapi::abort_signal_values as abort_signal;
 pub(crate) mod abort_signal_events;
 mod animation_runtime;
-pub(crate) use animation_runtime::css_animation_start_events_for_element;
+pub(crate) use animation_runtime::{
+    animation_start_time, clear_css_animation_seek_time, construct_css_animation_event,
+    css_animation_cancel_time, css_animation_clock_is_running, css_animation_timing, css_timing,
+    read_animation_current_time, synchronize_css_animations,
+};
 mod assets;
 mod bar_prop;
 pub(crate) mod bridge_descriptor;

@@ -367,6 +367,6 @@ pub(in crate::native_bridge::element::styles) use self::cssom_accessors::{
 };
 pub(super) use self::specified_values::computed_style_default_value;
 pub(crate) use self::specified_values::{
-    active_css_animation_transform_value, active_css_animations, css_animation_start_applies,
-    raw_inline_style_property_value, style_property_value,
+    active_css_animation_transform_value, active_css_animations, raw_inline_style_property_value,
+    style_property_value,
 };

@@ -250,5 +250,49 @@ async fn css_animation_interfaces_native_start_elapsed_time_uses_css_delay_and_a
             .await
             .unwrap()
     );
+    assert_eq!(vm.eval("JSON.stringify(elapsed)").unwrap(), "[0.5,2]");
+    vm.eval("item.getAnimations()[2].currentTime = 2000")
+        .unwrap();
+    assert!(
+        vm.run_one_rendering_update_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
     assert_eq!(vm.eval("JSON.stringify(elapsed)").unwrap(), "[0.5,2,0]");
+}
+
+#[tokio::test]
+async fn css_animation_interfaces_seek_dispatches_phase_boundaries() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://css-animation.test/",
+        "<style>@keyframes move {} div { animation: move 1s 2s 2.5 paused; }</style><div></div>",
+        &loader,
+    );
+    vm.eval(r#"
+      const item = document.querySelector('div');
+      globalThis.animation = item.getAnimations()[0];
+      globalThis.boundaries = [];
+      for (const type of ['animationstart', 'animationiteration', 'animationend']) {
+        item.addEventListener(type, event => {
+          boundaries.push([event.type, event.elapsedTime, event.animation === animation, event.isTrusted]);
+        });
+      }
+    "#).unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("JSON.stringify(boundaries)").unwrap(), "[]");
+    for time in [2000, 4100, 4500, 100] {
+        vm.eval(&format!("animation.currentTime = {time}")).unwrap();
+        assert!(
+            vm.run_one_rendering_update_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        vm.eval("JSON.stringify(boundaries)").unwrap(),
+        r#"[["animationstart",0,true,true],["animationiteration",2,true,true],["animationend",2.5,true,true],["animationstart",2.5,true,true],["animationend",0,true,true]]"#
+    );
 }

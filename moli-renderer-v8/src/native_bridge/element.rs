@@ -173,7 +173,7 @@ pub(in crate::native_bridge) use self::base_prototypes::BODY_LEGACY_PROTOTYPE_AC
 pub(crate) use self::base_prototypes::install_html_select_element_prototype_bindings;
 use self::shadow_template::*;
 
-pub(crate) use animations::{animation_targets_in_tree, dispatch_animation_start_scan};
+pub(crate) use animations::{animation_targets_in_document, animation_targets_in_tree};
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
@@ -196,8 +196,8 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, active_css_animation_transform_value, active_css_animations,
-    computed_style_export_values_for_document_snapshot, css_animation_start_applies,
+    ComputedStyleExportValues, StyleMode, active_css_animation_transform_value,
+    active_css_animations, computed_style_export_values_for_document_snapshot,
     raw_inline_style_property_value, style_property_value,
 };
 
