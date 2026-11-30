@@ -497,7 +497,7 @@ impl Easing {
 #[derive(Default)]
 pub(crate) struct AnimationUpdates {
     pub(crate) notifications: Vec<(Animation, PlaybackNotification)>,
-    pub(crate) events: Vec<(DomHandle, CssLifecycleEvent)>,
+    pub(crate) events: Vec<QueuedAnimationEvent>,
 }
 
 impl AnimationUpdates {
@@ -517,6 +517,13 @@ pub(crate) enum CssLifecycleEvent {
     Playback(PlaybackEvent),
 }
 
+pub(crate) struct QueuedAnimationEvent {
+    pub(crate) target: DomHandle,
+    pub(crate) scheduled_time: Option<Instant>,
+    pub(crate) order: AnimationCompositeOrder,
+    pub(crate) payload: CssLifecycleEvent,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum PlaybackEventKind {
     Finish,
@@ -528,34 +535,45 @@ pub(crate) struct PlaybackEvent {
     pub(crate) kind: PlaybackEventKind,
     pub(crate) current_time: Option<f64>,
     pub(crate) timeline_time: Option<f64>,
+    pub(crate) timing_document: Option<DomHandle>,
 }
 
-impl PlaybackEvent {
-    pub(crate) fn capture(animation: Animation, kind: PlaybackEventKind, now: Instant) -> Self {
-        let (current_time, timeline_time) = {
-            let state = animation.borrow();
-            (
-                state
-                    .playback
-                    .current_seconds(now)
-                    .map(|seconds| seconds * 1000.0),
-                state
-                    .timeline_origin
-                    .filter(|_| state.playback.timeline().is_active())
-                    .map(|origin| {
-                        if now >= origin {
-                            now.duration_since(origin).as_secs_f64() * 1000.0
-                        } else {
-                            -origin.duration_since(now).as_secs_f64() * 1000.0
-                        }
-                    }),
-            )
-        };
+impl QueuedAnimationEvent {
+    pub(crate) fn playback(
+        animation: &Animation,
+        target: DomHandle,
+        kind: PlaybackEventKind,
+        now: Instant,
+    ) -> Self {
+        let state = animation.borrow();
+        let current_time = state
+            .playback
+            .current_seconds(now)
+            .map(|seconds| seconds * 1000.0);
+        let timeline_time = state
+            .timeline_origin
+            .filter(|_| state.playback.timeline().is_active())
+            .map(|origin| {
+                if now >= origin {
+                    now.duration_since(origin).as_secs_f64() * 1000.0
+                } else {
+                    -origin.duration_since(now).as_secs_f64() * 1000.0
+                }
+            });
         Self {
-            animation,
-            kind,
-            current_time,
-            timeline_time,
+            target,
+            scheduled_time: match kind {
+                PlaybackEventKind::Finish => state.playback.instant_at(state.playback.end_time()),
+                PlaybackEventKind::Cancel => timeline_time.map(|_| now),
+            },
+            order: state.composite_order(),
+            payload: CssLifecycleEvent::Playback(PlaybackEvent {
+                animation: animation.clone(),
+                kind,
+                current_time,
+                timeline_time,
+                timing_document: state.timeline_document,
+            }),
         }
     }
 }

@@ -176,6 +176,63 @@ fn realtime_playback_finish_uses_the_frame_before_raf() {
 }
 
 #[test]
+fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
+    use std::time::Instant;
+
+    run_page_vm_large_stack_async_test("realtime-natural-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-natural-finish").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.events = [];
+                const slow = document.body.animate({opacity:[0,1]}, 80);
+                const fast = document.body.animate({opacity:[0,1]}, 20);
+                const timelineTime = document.timeline.currentTime;
+                slow.startTime = fast.startTime = timelineTime;
+                slow.onfinish = () => events.push('slow');
+                fast.onfinish = () => events.push('fast');
+                fast.finished.then(() => {
+                    events.push('promise');
+                    requestAnimationFrame(() => events.push('raf'));
+                });
+            "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+
+        // One rendering opportunity observes both natural boundaries.
+        {
+            let runtime = host.borrow();
+            runtime.set_realtime_opportunity_clock_for_test(start + Duration::from_millis(100));
+            let owner = runtime
+                .current_window_document_task_target_for_dispatch_scope(
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                )
+                .unwrap();
+            runtime.queue_animation_timeline_tick_for_owner(owner);
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"["promise","fast","slow","raf"]"#,
+        );
+    });
+}
+
+#[test]
 fn realtime_scroll_survives_explicit_document_open_before_and_during_delivery() {
     run_page_vm_large_stack_async_test("realtime-scroll-document-open", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
