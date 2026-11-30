@@ -304,22 +304,28 @@ pub(crate) fn sample_animation_properties_through(
         return Some(Vec::new());
     }
     let projected = read.project_animation_samples(&samples)?;
-    let writing_mode = projected.computed_values().writing_mode;
-    let animation = animation.borrow();
-    let Some(effect) = animation.playback.effect() else {
-        return Some(Vec::new());
-    };
-    let mut seen = std::collections::HashSet::new();
-    Some(
+    let computed = projected.computed_values();
+    let properties = {
+        let animation = animation.borrow();
+        let Some(effect) = animation.playback.effect() else {
+            return Some(Vec::new());
+        };
         effect
             .borrow()
             .frames
             .iter()
-            .filter_map(|frame| {
-                use style::properties::PropertyDeclarationId;
-                let id = match frame.property.as_borrowed() {
+            .map(|frame| frame.property.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut seen = std::collections::HashSet::new();
+    Some(
+        properties
+            .iter()
+            .filter_map(|property| {
+                use style::properties::{LonghandId, PropertyDeclarationId};
+                let id = match property.as_borrowed() {
                     PropertyDeclarationId::Longhand(id) => {
-                        PropertyDeclarationId::Longhand(id.to_physical(writing_mode))
+                        PropertyDeclarationId::Longhand(id.to_physical(computed.writing_mode))
                     }
                     id => id,
                 };
@@ -327,9 +333,13 @@ pub(crate) fn sample_animation_properties_through(
                     return None;
                 }
                 let property = id.name();
-                projected
-                    .property_value(&property)
-                    .map(|value| (property.into_owned(), value))
+                let used_transform = (id == PropertyDeclarationId::Longhand(LonghandId::Transform))
+                    .then(|| {
+                        super::geometry::resolve_interpolated_transform(runtime, handle, &computed)
+                    })
+                    .flatten();
+                let value = used_transform.or_else(|| projected.property_value(&property))?;
+                Some((property.into_owned(), value))
             })
             .collect(),
     )
