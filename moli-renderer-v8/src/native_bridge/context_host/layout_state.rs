@@ -239,7 +239,7 @@ impl DocumentLayoutState {
     ) {
         self.retained_layout = retained;
         if !retain_paint {
-            self.discard_screen_paint();
+            self.discard_full_screen_paint();
         }
         self.latest_layout.publish(
             document,
@@ -267,6 +267,16 @@ impl DocumentLayoutState {
             } else {
                 self.retained_layout = None;
             }
+        }
+    }
+
+    pub(super) fn discard_full_screen_paint(&mut self) {
+        if self
+            .retained_layout
+            .as_ref()
+            .is_some_and(|world| world.has_full_paint())
+        {
+            self.discard_screen_paint();
         }
     }
 
@@ -330,7 +340,7 @@ impl DocumentLayoutState {
     pub(super) fn has_retained_paint_for_test(&self) -> bool {
         self.retained_layout
             .as_ref()
-            .is_some_and(|retained| retained.has_paint())
+            .is_some_and(|retained| retained.has_full_paint())
     }
 
     pub(super) fn refresh_scroll_projection(

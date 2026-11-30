@@ -113,6 +113,7 @@ pub struct LayoutPassRequest {
     frame_coverage: LayoutFrameCoverage,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
+    retain_published_paint: bool,
     retain_layout_world: bool,
 }
 
@@ -129,6 +130,7 @@ impl LayoutPassRequest {
             frame_coverage: LayoutFrameCoverage::PositiveViewport,
             retain_scroll_projection: false,
             retain_screen_paint: false,
+            retain_published_paint: false,
             retain_layout_world: false,
         }
     }
@@ -178,7 +180,7 @@ impl LayoutPassRequest {
     }
 
     pub const fn retains_scroll_projection(self) -> bool {
-        self.retain_scroll_projection || self.retain_screen_paint
+        self.retain_scroll_projection || self.retain_screen_paint || self.retain_published_paint
     }
 
     /// Keep the layout inputs needed to paint this screen publication again.
@@ -189,6 +191,17 @@ impl LayoutPassRequest {
 
     pub const fn retains_screen_paint(self) -> bool {
         self.retain_screen_paint
+    }
+
+    /// Keep the paint order of reusable geometry when its other paint inputs
+    /// already survive layout retention. No paint resources are kept for this.
+    pub const fn with_published_paint(mut self, retain: bool) -> Self {
+        self.retain_published_paint = retain;
+        self
+    }
+
+    pub const fn retains_published_paint(self) -> bool {
+        self.retain_published_paint
     }
 
     /// Keep the working tree and numeric caches for a subsequent screen pass.
@@ -348,15 +361,23 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.paint.is_some()
     }
 
+    pub fn has_full_paint(&self) -> bool {
+        self.paint
+            .as_ref()
+            .is_some_and(|paint| paint.retains_resources())
+    }
+
     /// Release the old publication's paint inputs while retaining layout caches.
     pub fn discard_paint(&mut self) {
-        if self.paint.take().is_some() {
+        if let Some(paint) = self.paint.take()
+            && paint.retains_resources()
+        {
             self.world.release_paint_storage();
-            self.frames.retain(|_, (_, frame)| {
-                frame.discard_paint();
-                frame.can_reuse_layout()
-            });
         }
+        self.frames.retain(|_, (_, frame)| {
+            frame.discard_paint();
+            frame.can_reuse_layout()
+        });
     }
 
     /// The parent refresh moves each frame's existing work into its next pass.
@@ -855,6 +876,7 @@ where
         request.paint_cull_rect,
         request.retains_scroll_projection(),
         request.retains_screen_paint(),
+        request.retains_published_paint(),
         request.retains_layout_world(),
         frozen_inline_svg,
         svg.paint,

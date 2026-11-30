@@ -617,6 +617,14 @@ impl<N> LayoutBox<N> {
         self.element_semantics.as_ref()
     }
 
+    pub(crate) fn has_live_replaced_image(&self) -> bool {
+        self.source.is_some()
+            && self
+                .element_semantics()
+                .and_then(|element| element.replaced)
+                .is_some_and(crate::LayoutReplacedKind::is_live_paint_image)
+    }
+
     pub fn anonymous_reason(&self) -> Option<LayoutAnonymousReason> {
         self.anonymous_reason
     }
@@ -837,7 +845,10 @@ where
         }
     }
 
-    pub(crate) fn release_paint_storage(&mut self) {
+    /// Drop inputs that are only needed for painting and report whether the
+    /// publication can still paint using its retained layout and live assets.
+    pub(crate) fn release_paint_storage(&mut self) -> bool {
+        let mut paint_inputs_survive = self.collapsed_table_borders.is_empty();
         self.collapsed_table_borders = HashMap::new();
         if let Some(numeric) = &mut self.inline_numeric_reuse {
             numeric.retain_owners(|id| {
@@ -848,6 +859,10 @@ where
             });
         }
         for (id, layout_box) in self.boxes.keyed_mut() {
+            let had_final_lines = layout_box
+                .inline_layout
+                .as_ref()
+                .is_some_and(|context| context.laid_out.is_some());
             if self.retained_inline_fonts.is_none() {
                 layout_box.inline_layout = None;
             } else if let Some(context) = &mut layout_box.inline_layout {
@@ -857,9 +872,18 @@ where
                     .is_some_and(|numeric| numeric.contains(id));
                 context.prepare_for_retention(preserve_numeric);
             }
+            if had_final_lines {
+                paint_inputs_survive &= layout_box
+                    .inline_layout
+                    .as_ref()
+                    .is_some_and(|context| context.laid_out.is_some());
+            }
             layout_box.table_measure_cache = None;
-            layout_box.replaced_image = None;
+            if layout_box.replaced_image.take().is_some() {
+                paint_inputs_survive &= layout_box.has_live_replaced_image();
+            }
         }
+        paint_inputs_survive
     }
 
     pub(crate) fn replace_retained_leaf(&mut self, id: LayoutBoxId, source: N) {

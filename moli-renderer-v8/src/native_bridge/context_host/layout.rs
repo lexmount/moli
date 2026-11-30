@@ -528,7 +528,9 @@ impl PageScriptHost {
             && document == self.document_handle()
             && environment_override.is_none();
         let request = if realtime_screen {
-            request.with_retained_layout_world()
+            request
+                .with_retained_layout_world()
+                .with_published_paint(cfg!(feature = "devtools"))
         } else {
             request
         };
