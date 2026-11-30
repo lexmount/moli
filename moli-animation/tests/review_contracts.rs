@@ -1,13 +1,18 @@
 use moli_animation::{
-    AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, CssTime, FillMode,
+    AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, CssTime, EffectTiming, FillMode,
     PlaybackNotificationKind,
 };
 use std::time::{Duration, Instant};
+use std::{cell::RefCell, rc::Rc};
 
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 
 #[test]
@@ -36,8 +41,13 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
     use moli_animation::ReadyPromiseUpdate::{Pending, Unchanged};
     let now = Instant::now();
     let mut state = AnimationState::new(now);
-    state.has_effect = true;
-    state.duration = Duration::from_secs(1);
+    state.replace_effect(
+        Some(Rc::new(RefCell::new(EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        }))),
+        now,
+    );
     assert_eq!(
         state
             .command(AnimationCommand::Play, now)
@@ -71,7 +81,7 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
 fn reversing_during_end_delay_keeps_the_effect_relevant() {
     let now = Instant::now();
     let mut state = effect(now);
-    state.end_delay = CssTime::from_seconds(0.4).unwrap();
+    state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(0.4).unwrap();
     state.finish(now);
     let _ = state.command(AnimationCommand::Reverse, now).unwrap();
     state.advance(now, AdvanceMode::Tick);
@@ -81,7 +91,7 @@ fn reversing_during_end_delay_keeps_the_effect_relevant() {
     let end = now + Duration::from_millis(1400);
     state.advance(end, AdvanceMode::Tick);
     assert!(!state.is_relevant(end));
-    state.fill = FillMode::Backwards;
+    state.effect().unwrap().borrow_mut().fill = FillMode::Backwards;
     assert!(state.is_relevant(end));
 }
 
@@ -122,7 +132,7 @@ fn extending_an_effect_preserves_the_explicit_seek_position() {
     let mut state = effect(now);
     let _ = state.command(AnimationCommand::Seek(2.0), now).unwrap();
     state.advance(now, AdvanceMode::Tick);
-    state.duration = Duration::from_secs(3);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3);
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(2.0));
     assert_eq!(state.play_state(now), "running");
@@ -136,8 +146,13 @@ fn extending_an_effect_preserves_the_explicit_seek_position() {
 fn seeking_past_the_end_before_ready_preserves_the_authors_hold() {
     let now = Instant::now();
     let mut state = AnimationState::new(now);
-    state.has_effect = true;
-    state.duration = Duration::from_secs(1);
+    state.replace_effect(
+        Some(Rc::new(RefCell::new(EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        }))),
+        now,
+    );
     let _ = state.command(AnimationCommand::Play, now).unwrap();
     let _ = state.command(AnimationCommand::Seek(2.0), now).unwrap();
     state.advance(now, AdvanceMode::Tick);
@@ -157,7 +172,7 @@ fn extending_a_naturally_finished_effect_keeps_its_start_time_mapping() {
         state.current_seconds(now + Duration::from_secs(2)),
         Some(1.0)
     );
-    state.duration = Duration::from_secs(3);
+    state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3);
     state.advance(now + Duration::from_secs(2), AdvanceMode::Observe);
     assert_eq!(
         state.current_seconds(now + Duration::from_secs(2)),
@@ -236,8 +251,13 @@ fn zero_rate_keeps_an_out_of_range_seek_without_finishing() {
 fn rejected_reverse_does_not_invalidate_existing_notification_generations() {
     let now = Instant::now();
     let mut state = AnimationState::new(now);
-    state.has_effect = true;
-    state.duration_infinite = true;
+    state.replace_effect(
+        Some(Rc::new(RefCell::new(EffectTiming {
+            duration_infinite: true,
+            ..EffectTiming::default()
+        }))),
+        now,
+    );
     let before = state.notification(PlaybackNotificationKind::Ready);
     assert!(state.command(AnimationCommand::Reverse, now).is_err());
     assert!(state.accepts(before));

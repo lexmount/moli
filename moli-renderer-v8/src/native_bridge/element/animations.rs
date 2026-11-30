@@ -326,7 +326,7 @@ fn effects_for_element(runtime: &PageScriptHost, handle: DomHandle) -> Vec<Anima
     let mut seen = std::collections::HashSet::new();
     css.retain(|a| {
         let a = a.borrow();
-        a.target == Some(handle) && seen.insert(a.playback.id())
+        a.target() == Some(handle) && seen.insert(a.playback.id())
     });
     css.sort_by_key(|a| animation_composite_order(&a.borrow()));
     css
@@ -394,7 +394,11 @@ pub(crate) fn sample_animation_properties_through(
     let Some(projected) = read.project_animation_samples(&samples) else {
         return Vec::new();
     };
-    animation
+    let animation = animation.borrow();
+    let Some(effect) = animation.playback.effect() else {
+        return Vec::new();
+    };
+    effect
         .borrow()
         .frames
         .iter()
@@ -500,21 +504,29 @@ fn sample_effect_values_for(
 ) -> Vec<crate::animation_model::EffectSample> {
     // Stable per-property composition is independent of dependency ordering.
     let mut values = Vec::new();
-    for effect in effects {
-        refresh_animation_timeline(runtime, effect);
-        let effect = effect.borrow();
+    for animation in effects {
+        refresh_animation_timeline(runtime, animation);
+        let animation = animation.borrow();
         // Endpoint inclusion belongs to the committing animation. Lower effects
         // supply the same underlying values as ordinary presentation.
-        let mode = if committing == Some(effect.playback.id()) {
+        let mode = if committing == Some(animation.playback.id()) {
             SamplingMode::CommitStyles
         } else {
             SamplingMode::Presentation
         };
+        let Some(progress) = animation.playback.progress_for_sample(now, mode) else {
+            continue;
+        };
+        let effect = animation
+            .playback
+            .effect()
+            .expect("sampled animation has an effect")
+            .borrow();
         for frame in &effect.frames {
-            if let Some(value) = effect.sample_interval_for(&frame.property, now, mode) {
+            if let Some(value) = effect.sample_interval(frame, progress) {
                 values.push(crate::animation_model::EffectSample {
                     value,
-                    kind: effect.composite_kind(),
+                    kind: animation.composite_kind(),
                 });
             }
         }
@@ -712,7 +724,12 @@ fn initialize_css_animation(
         owner, dispatch,
     ));
     instance.service_owner = instance.execution_owner;
-    instance.target = Some(handle);
+    instance
+        .playback
+        .effect()
+        .expect("CSS animation has an effect")
+        .borrow_mut()
+        .target = Some(handle);
     instance.timeline_document = Some(document);
     instance.timeline_origin = Some(origin);
     instance.css_owner = Some(handle);
@@ -805,8 +822,13 @@ fn scan_element_animations(
                     }
                 }
             }
-            if instance.css_effect_source == crate::animation_model::CssEffectSource::Css {
-                instance.set_keyframes(frames);
+            if instance.css_controls_effect
+                && let Some(effect) = instance.playback.effect()
+            {
+                let mut effect = effect.borrow_mut();
+                if !effect.keyframes_overridden {
+                    effect.set_keyframes(frames);
+                }
             }
         }
         current.push(animation);
@@ -831,7 +853,7 @@ pub(crate) fn queue_animation_instance_sample(runtime: &PageScriptHost, instance
             state.service_owner,
             state
                 .css_owner
-                .or(state.target)
+                .or_else(|| state.target())
                 .unwrap_or_else(|| runtime.document_handle()),
         )
     };
@@ -992,7 +1014,7 @@ fn animation_service_owner(
             return Some(owner);
         }
     }
-    for node in [state.target, state.timeline_document]
+    for node in [state.target(), state.timeline_document]
         .into_iter()
         .flatten()
     {
@@ -1103,7 +1125,7 @@ fn advance_active_animations(
             (
                 state
                     .css_owner
-                    .or(state.target)
+                    .or_else(|| state.target())
                     .unwrap_or_else(|| runtime.document_handle()),
                 (state.kind == AnimationKind::CssTransition
                     && state.playback.committed_phase() == AnimationPhase::After)
@@ -1386,10 +1408,6 @@ fn scan_element_transitions(
         if !initialize_css_animation(runtime, &mut instance, handle, owner) {
             continue;
         }
-        instance.playback.delay = delay;
-        instance.playback.duration = duration;
-        instance.playback.fill = FillMode::Backwards;
-        instance.easing = (*easing).clone();
         let mut frames = crate::animation_model::KeyframeTrackBuilder::default();
         for (offset, value) in [(0.0, &from), (1.0, &value)] {
             frames.push_frame(
@@ -1401,7 +1419,18 @@ fn scan_element_transitions(
                 )]),
             );
         }
-        instance.set_keyframes(frames.finish());
+        {
+            let mut effect = instance
+                .playback
+                .effect()
+                .expect("CSS transition has an effect")
+                .borrow_mut();
+            effect.timing.delay = delay;
+            effect.timing.duration = duration;
+            effect.timing.fill = FillMode::Backwards;
+            effect.easing = (*easing).clone();
+            effect.set_keyframes(frames.finish());
+        }
         let animation = instance.shared();
         running.push(RunningTransition {
             property: property.clone(),

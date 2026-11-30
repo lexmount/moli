@@ -1,9 +1,13 @@
-use moli_animation::{AdvanceMode, AnimationCommand, AnimationState};
+use moli_animation::{AdvanceMode, AnimationCommand, AnimationState, EffectTiming};
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 #[test]
 fn clearing_start_time_holds_the_previously_exposed_finished_time() {

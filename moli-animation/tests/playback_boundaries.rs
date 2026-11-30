@@ -1,13 +1,17 @@
 use moli_animation::{
-    AnimationCommand, AnimationEngine, AnimationEvent, AnimationState, CssTime, FillMode,
-    PlaybackNotificationKind,
+    AnimationCommand, AnimationEngine, AnimationEvent, AnimationState, CssTime, EffectTiming,
+    FillMode, PlaybackNotificationKind,
 };
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_millis(600);
-    state.fill = FillMode::Both;
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_millis(600),
+            fill: FillMode::Both,
+            ..EffectTiming::default()
+        },
+    )
 }
 #[test]
 fn reverse_completion_retires_time_service_but_preserves_fill_sampling() {
@@ -66,8 +70,8 @@ fn changing_rate_after_completion_preserves_the_bounded_current_time() {
 #[test]
 fn negative_end_delay_wakes_at_the_effective_end_not_the_full_duration() {
     let now = Instant::now();
-    let mut state = effect(now);
-    state.end_delay = CssTime::from_seconds(-0.5).unwrap();
+    let state = effect(now);
+    state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(-0.5).unwrap();
     let mut engine = AnimationEngine::default();
     let animation = engine.create(state);
     let id = animation.borrow().id();
@@ -89,9 +93,9 @@ fn negative_end_delay_wakes_at_the_effective_end_not_the_full_duration() {
 #[test]
 fn reverse_crosses_phase_boundaries_before_reaching_the_playback_end() {
     let now = Instant::now();
-    let mut state = effect(now);
-    state.delay = CssTime::from_seconds(0.2).unwrap();
-    state.end_delay = CssTime::from_seconds(0.1).unwrap();
+    let state = effect(now);
+    state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(0.2).unwrap();
+    state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(0.1).unwrap();
     let mut engine = AnimationEngine::default();
     let animation = engine.create(state);
     let id = animation.borrow().id();

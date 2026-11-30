@@ -1,6 +1,7 @@
-//! Realm wrappers are weak edges; CSS and the Document timeline own native effects.
+//! A live wrapper keeps its own native object alive. Associations live in
+//! the animation model and in the V8 object graph for GC reachability.
 use crate::{
-    animation_model::Animation,
+    animation_model::{Animation, Effect},
     common_runtime::CommonRuntimeState,
     util::{get_private_value, set_private_value},
 };
@@ -11,28 +12,21 @@ use std::{
     rc::Rc,
 };
 
-const INSTANCE: &str = "__moliAnimationInstance";
-const BINDING: &str = "__moliAnimationBinding";
+const ANIMATION_INSTANCE: &str = "__moliAnimationInstance";
+const EFFECT_INSTANCE: &str = "__moliKeyframeEffectInstance";
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(crate) enum WrapperKind {
-    Animation,
-    Effect,
-}
-
-struct Binding {
+struct AnimationBinding {
     id: u64,
     instance: Animation,
     wrapper: v8::Weak<v8::Object>,
-    realm: v8::Weak<v8::Context>,
-    kind: WrapperKind,
 }
 
 pub(crate) struct AnimationBindings {
     pub(crate) origin: std::time::Instant,
     script_time: Rc<Cell<Option<std::time::Instant>>>,
     next_binding_id: Cell<u64>,
-    entries: RefCell<HashMap<AnimationId, Vec<Binding>>>,
+    instances: RefCell<HashMap<AnimationId, AnimationBinding>>,
+    effects: RefCell<HashMap<u64, Effect>>,
 }
 
 impl Default for AnimationBindings {
@@ -41,7 +35,8 @@ impl Default for AnimationBindings {
             origin: std::time::Instant::now(),
             script_time: Rc::default(),
             next_binding_id: Cell::new(1),
-            entries: RefCell::new(HashMap::new()),
+            instances: RefCell::default(),
+            effects: RefCell::default(),
         }
     }
 }
@@ -66,37 +61,21 @@ impl AnimationBindings {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         instance: &Animation,
-        kind: WrapperKind,
     ) -> Option<v8::Local<'s, v8::Object>> {
-        let realm = scope.get_current_context();
-        self.entries
+        self.instances
             .borrow()
             .get(&instance.borrow().playback.id())?
-            .iter()
-            .find_map(|binding| {
-                if binding.kind != kind {
-                    return None;
-                }
-                let owner = binding.realm.to_local(scope)?;
-                if owner != realm {
-                    return None;
-                }
-                binding.wrapper.to_local(scope)
-            })
+            .wrapper
+            .to_local(scope)
     }
-    pub(crate) fn wrappers<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        instance: &Animation,
-    ) -> Vec<v8::Local<'s, v8::Object>> {
-        self.entries
-            .borrow()
-            .get(&instance.borrow().playback.id())
-            .into_iter()
-            .flatten()
-            .filter(|b| b.kind == WrapperKind::Animation)
-            .filter_map(|b| b.wrapper.to_local(scope))
-            .collect()
+
+    fn next_binding_id(&self) -> u64 {
+        let id = self.next_binding_id.get();
+        self.next_binding_id.set(
+            id.checked_add(1)
+                .expect("animation wrapper identity exhausted"),
+        );
+        id
     }
 }
 
@@ -113,11 +92,10 @@ impl Drop for AnimationScriptTimeGuard {
     }
 }
 
-pub(crate) fn bind<'s>(
+pub(crate) fn bind_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     instance: Animation,
-    kind: WrapperKind,
 ) {
     let Some(context) = object.get_creation_context(scope) else {
         return;
@@ -125,102 +103,96 @@ pub(crate) fn bind<'s>(
     let Some(common) = CommonRuntimeState::from_context(context) else {
         return;
     };
-    let old_instance = get_private_value(scope, object, INSTANCE)
-        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
-        .map(|v| AnimationId(v.u64_value().0));
-    let old_binding = get_private_value(scope, object, BINDING)
-        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
-        .map(|v| v.u64_value().0);
-    if let (Some(old), Some(binding)) = (old_instance, old_binding) {
-        let retired = {
-            let mut entries = common.animations.entries.borrow_mut();
-            let retired = entries
-                .get_mut(&old)
-                .map(|bindings| {
-                    bindings
-                        .extract_if(.., |b| b.id == binding)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            if entries.get(&old).is_some_and(Vec::is_empty) {
-                entries.remove(&old);
-            }
-            retired
-        };
-        drop(retired);
-    }
+    let scope = &mut v8::ContextScope::new(scope, context);
     let id = instance.borrow().playback.id();
-    set_private_value(
-        scope,
-        object,
-        INSTANCE,
-        v8::BigInt::new_from_u64(scope, id.0).into(),
-    );
-    let binding_id = common.animations.next_binding_id.get();
-    common.animations.next_binding_id.set(
-        binding_id
-            .checked_add(1)
-            .expect("animation wrapper identity exhausted"),
-    );
-    set_private_value(
-        scope,
-        object,
-        BINDING,
-        v8::BigInt::new_from_u64(scope, binding_id).into(),
-    );
+    let value = v8::BigInt::new_from_u64(scope, id.0);
+    set_private_value(scope, object, ANIMATION_INSTANCE, value.into());
+    let binding_id = common.animations.next_binding_id();
     let wrapper = v8::Weak::new(scope, object);
-    let realm = v8::Weak::new(scope, context);
-    // A private native ID cannot be forged by reflection or by prototype edits.
-    common
-        .animations
-        .entries
-        .borrow_mut()
-        .entry(id)
-        .or_default()
-        .push(Binding {
+    common.animations.instances.borrow_mut().insert(
+        id,
+        AnimationBinding {
             id: binding_id,
             instance,
             wrapper,
-            realm,
-            kind,
-        });
+        },
+    );
     let common = Rc::downgrade(&common);
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, object, move || {
         if let Some(common) = common.upgrade() {
-            let mut entries = common.animations.entries.borrow_mut();
-            if let Some(bindings) = entries.get_mut(&id) {
-                bindings.retain(|b| b.id != binding_id);
-                if bindings.is_empty() {
-                    entries.remove(&id);
-                }
+            let mut animations = common.animations.instances.borrow_mut();
+            if animations
+                .get(&id)
+                .is_some_and(|binding| binding.id == binding_id)
+            {
+                animations.remove(&id);
             }
         }
     });
+}
+
+pub(crate) fn bind_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    effect: Effect,
+) {
+    let Some(context) = object.get_creation_context(scope) else {
+        return;
+    };
+    let Some(common) = CommonRuntimeState::from_context(context) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let id = common.animations.next_binding_id();
+    let value = v8::BigInt::new_from_u64(scope, id);
+    set_private_value(scope, object, EFFECT_INSTANCE, value.into());
+    common.animations.effects.borrow_mut().insert(id, effect);
+    let common = Rc::downgrade(&common);
+    crate::v8_finalizer::track_context_owned_v8_finalizer(scope, object, move || {
+        if let Some(common) = common.upgrade() {
+            common.animations.effects.borrow_mut().remove(&id);
+        }
+    });
+}
+
+fn binding_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    slot: &str,
+) -> Option<u64> {
+    let value = get_private_value(scope, object, slot)?;
+    let (id, lossless) = v8::Local::<v8::BigInt>::try_from(value).ok()?.u64_value();
+    lossless.then_some(id)
 }
 
 pub(crate) fn instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Animation> {
-    let value = get_private_value(scope, object, INSTANCE)?;
-    let (id, lossless) = v8::Local::<v8::BigInt>::try_from(value).ok()?.u64_value();
-    if !lossless {
-        return None;
-    }
+    let id = AnimationId(binding_id(scope, object, ANIMATION_INSTANCE)?);
     let realm = object.get_creation_context(scope)?;
     let common = CommonRuntimeState::from_context(realm)?;
     let instance = common
         .animations
-        .entries
+        .instances
         .borrow()
-        .get(&AnimationId(id))?
-        .first()?
+        .get(&id)?
         .instance
         .clone();
+    let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
         crate::native_bridge::element::refresh_animation_timeline(unsafe { &*host }, &instance);
     }
     Some(instance)
+}
+
+pub(crate) fn effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Effect> {
+    let id = binding_id(scope, object, EFFECT_INSTANCE)?;
+    let common = CommonRuntimeState::from_context(object.get_creation_context(scope)?)?;
+    common.animations.effects.borrow().get(&id).cloned()
 }

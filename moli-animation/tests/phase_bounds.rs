@@ -1,17 +1,22 @@
 use moli_animation::{
-    AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, CssTime, PhaseEvent,
+    AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, CssTime, EffectTiming,
+    PhaseEvent,
 };
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 #[test]
 fn negative_end_delay_clips_both_css_phase_endpoints() {
     let now = Instant::now();
     let mut state = effect(now);
-    state.end_delay = CssTime::from_seconds(-0.5).unwrap();
+    state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(-0.5).unwrap();
     state.advance(now, AdvanceMode::Tick);
     let end = state.advance(now + Duration::from_millis(500), AdvanceMode::Tick);
     assert!(
