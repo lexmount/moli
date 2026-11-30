@@ -132,16 +132,42 @@ pub(super) fn live_style_read_context<'s>(
 pub(super) fn read_live_style_property<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
-    runtime: &PageScriptHost,
+    runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     mode: StyleMode,
     property: &str,
 ) -> Option<String> {
+    let runtime = unsafe { &*runtime_ptr };
     let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
-    Some(match style_object_pseudo_element(scope, style, mode) {
-        Some(pseudo) => style_property_value_for_pseudo_with_context(
+    if let Some(pseudo) = style_object_pseudo_element(scope, style, mode) {
+        return Some(style_property_value_for_pseudo_with_context(
             runtime, handle, &pseudo, property, context,
-        ),
-        None => style_property_value_with_context(runtime, handle, mode, property, context),
-    })
+        ));
+    }
+    if mode != StyleMode::Computed {
+        return Some(style_property_value_with_context(
+            runtime, handle, mode, property, context,
+        ));
+    }
+    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
+    if runtime.css_animation_samples_are_current(handle) {
+        return Some(read.property(property));
+    }
+    let metadata = read.active_css_animations();
+    if metadata.is_empty() {
+        return Some(read.property(property));
+    }
+    drop(read);
+    // The first style read can instantiate CSS animations before any
+    // listener or call to getAnimations has observed the element.
+    if let Some(target) = unsafe { &mut *runtime_ptr }
+        .native_bridge_mut()
+        .wrap_handle(scope, runtime_ptr, handle)
+        && let Some(animation) =
+            crate::context_bootstrap::synchronize_css_animations(scope, target, &metadata).first()
+    {
+        crate::context_bootstrap::request_css_animation_sample(scope, *animation);
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    Some(ComputedStyleRead::new_with_context(runtime, handle, context).property(property))
 }

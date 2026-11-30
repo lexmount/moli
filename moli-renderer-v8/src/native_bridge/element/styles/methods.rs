@@ -274,10 +274,14 @@ pub(crate) fn style_get_property_value_callback<'s>(
         rv.set_empty_string();
         return;
     }
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(value) =
-        read_live_style_property(scope, args.this(), runtime, handle, mode, &parsed.property)
-    else {
+    let Some(value) = read_live_style_property(
+        scope,
+        args.this(),
+        runtime_ptr,
+        handle,
+        mode,
+        &parsed.property,
+    ) else {
         return;
     };
     if let Some(value) = v8_string(scope, &value) {
@@ -298,8 +302,7 @@ pub(crate) fn style_property_value_from_object<'s>(
     if style_object_forces_empty_computed(scope, style, mode) {
         return Some(String::new());
     }
-    let runtime = unsafe { &*runtime_ptr };
-    read_live_style_property(scope, style, runtime, handle, mode, property)
+    read_live_style_property(scope, style, runtime_ptr, handle, mode, property)
 }
 
 pub(crate) fn style_property_names_from_object<'s>(

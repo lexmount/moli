@@ -69,12 +69,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     {
         return format!("{midpoint}px");
     }
-    if property == "transform"
-        && let Some(transform) =
-            active_css_animation_transform_value_with_resolution(runtime, handle, resolution)
-    {
-        return transform;
-    }
     if let Some(value) = prepared_style.and_then(|style| {
         runtime.css_animated_property_from_current_observation(handle, style, property)
     }) {
@@ -85,6 +79,12 @@ pub(super) fn computed_style_property_value_after_style_update(
         return resolve_moli_computed_style_value(
             runtime, handle, property, &value, context, resolution,
         );
+    }
+    if property == "transform"
+        && let Some(transform) =
+            active_css_animation_transform_value_with_resolution(runtime, handle, resolution)
+    {
+        return transform;
     }
     if color_property_is_resolved_color(property)
         && let Some(value) =

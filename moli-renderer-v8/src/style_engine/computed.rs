@@ -78,6 +78,12 @@ pub(crate) struct CssAnimationMetadata {
     pub(crate) timing: CssAnimationTiming,
 }
 
+pub(crate) struct CssAnimationSample {
+    pub(crate) animation_order: u64,
+    pub(crate) name: String,
+    pub(crate) current_time: Option<f64>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CssAnimationTiming {
     pub(crate) delay: f64,
@@ -105,6 +111,9 @@ impl MoliStyleEngine {
         handle: DomHandle,
         style: &ComputedValues,
     ) -> Vec<CssAnimationMetadata> {
+        if !style.get_ui().specifies_animations() {
+            return Vec::new();
+        }
         let Some(world) = self.active_owner_document_world(host, handle) else {
             return Vec::new();
         };

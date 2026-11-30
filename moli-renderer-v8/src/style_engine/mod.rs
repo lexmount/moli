@@ -80,8 +80,8 @@ use cleanup::StyleInvalidationCleanup;
 pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, CssAnimationMetadata,
-    CssAnimationTiming, MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, marker_style_decision,
+    CssAnimationSample, CssAnimationTiming, MarkerStyleDecision, StyleObservationSnapshot,
+    StyleResolutionPass, StyloAnonymousBoxKind, StyloComputedStyleSnapshot, marker_style_decision,
     serialize_resolved_computed_property,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};

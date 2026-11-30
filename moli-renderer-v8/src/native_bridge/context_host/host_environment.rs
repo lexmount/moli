@@ -1945,6 +1945,7 @@ impl PageScriptHost {
                 handle,
                 style,
                 property,
+                self.css_animation_samples_for_node(handle),
             )
     }
 
