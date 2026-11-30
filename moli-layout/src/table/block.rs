@@ -632,9 +632,7 @@ where
                 rect.y += offset;
             }
         }
-        for text in &mut context.fragments.text {
-            text.rect.y += offset;
-        }
+        context.fragments.text.translate_block_axis(offset);
         for fragment in &mut context.fragments.boxes {
             fragment.rect.y += offset;
         }

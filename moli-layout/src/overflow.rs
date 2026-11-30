@@ -522,7 +522,7 @@ where
         for line in &context.fragments.lines {
             local_overflow = local_overflow.union(inline_bounds(line.scrollable_rect(rtl)));
         }
-        for fragment in &context.fragments.text {
+        for fragment in context.fragments.text.iter(&context.source_map) {
             let line = &context.fragments.lines[fragment.line_index];
             let rect = inline_scrollable_rect(fragment.rect, line, rtl);
             local_overflow = local_overflow.union(inline_bounds(rect));
