@@ -1429,6 +1429,7 @@ mod tests {
 
     fn test_loaded_script(script_url: &Url, source: &str) -> LoadedServiceWorkerScript {
         LoadedServiceWorkerScript {
+            updated_imports: Default::default(),
             resource: test_script_resource(script_url),
             source: source.to_owned(),
             response_referrer_policy: None,

@@ -4,15 +4,14 @@ use crate::pending_ledger::PendingRequests;
 use crate::service_worker_request_ids::{
     ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
     ServiceWorkerClientQueryRequestId, ServiceWorkerClientsOpenWindowRequestId,
-    ServiceWorkerContainerUpdateRequestId,
-    ServiceWorkerGetNotificationsRequestId, ServiceWorkerPeriodicSyncGetTagsRequestId,
-    ServiceWorkerPeriodicSyncRegistrationRequestId,
+    ServiceWorkerContainerUpdateRequestId, ServiceWorkerGetNotificationsRequestId,
+    ServiceWorkerPeriodicSyncGetTagsRequestId, ServiceWorkerPeriodicSyncRegistrationRequestId,
     ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
     ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
     ServiceWorkerRegistrationQueryRequestId, ServiceWorkerRegistrationUpdateRequestId,
-    ServiceWorkerShowNotificationRequestId,
-    ServiceWorkerSkipWaitingRequestId, ServiceWorkerSyncGetTagsRequestId,
-    ServiceWorkerSyncRegistrationRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerShowNotificationRequestId, ServiceWorkerSkipWaitingRequestId,
+    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+    ServiceWorkerUnregisterRequestId,
 };
 
 use super::*;

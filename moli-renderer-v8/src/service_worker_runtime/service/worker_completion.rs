@@ -596,8 +596,16 @@ impl ServiceWorkerRuntimeService {
                 match result {
                     Err(failure) => {
                         let message = failure.message.clone();
-                        let register_error =
-                            registration_error_for_update_check_failure(failure.clone());
+                        let register_error = if matches!(
+                            queued_job.job_kind,
+                            ServiceWorkerRegistrationJobKind::Update(_)
+                        ) && failure.status
+                            == ServiceWorkerScriptUpdateCheckFailureStatus::Security
+                        {
+                            ServiceWorkerRegistrationError::type_error(message.clone())
+                        } else {
+                            registration_error_for_update_check_failure(failure.clone())
+                        };
                         record_update_check(
                             &mut state,
                             "failed",
@@ -981,6 +989,8 @@ fn registration_error_for_script_load_failure(message: String) -> ServiceWorkerR
         );
     }
     if normalized.contains("cross-origin")
+        || normalized.contains("script mime type")
+        || normalized.contains("blocked by x-content-type-options nosniff")
         || normalized.contains("service-worker-allowed")
         || normalized.contains("not under the max scope allowed")
         || normalized.contains("disallowed escape")
@@ -1017,37 +1027,5 @@ fn registration_error_for_start_failure(
         ServiceWorkerVersionStartFailure::BootstrapChannelClosed => {
             ServiceWorkerRegistrationError::unknown(message)
         }
-    }
-}
-
-fn prune_empty_registration_after_start_failure_locked(
-    state: &mut ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
-) {
-    let should_remove = state
-        .registrations
-        .get(&registration_id)
-        .is_some_and(|registration| {
-            if registration.installing_version_id.is_some()
-                || registration.waiting_version_id.is_some()
-                || registration.active_version_id.is_some()
-                || registration.pending_unregistration
-                || !registration.pending_register_jobs.is_empty()
-                || !registration.controlled_client_ids.is_empty()
-            {
-                return false;
-            }
-            let registration_key = registration.key();
-            state
-                .job_coordinator
-                .queued_register_job_count(&registration_key)
-                == 0
-                && state
-                    .job_coordinator
-                    .queued_unregistration_job_count(&registration_key)
-                    == 0
-        });
-    if should_remove {
-        state.remove_registration(registration_id);
     }
 }

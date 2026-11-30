@@ -59,7 +59,11 @@ fn skip_waiting_request_requires_current_run_and_accepts_starting_installers() {
             .get_mut(&version_id)
             .unwrap()
             .running_state = running;
-        service.finish_worker_skip_waiting_requested(registration_id, owner, request_id_for_test(4));
+        service.finish_worker_skip_waiting_requested(
+            registration_id,
+            owner,
+            request_id_for_test(4),
+        );
         let state = service.inner.state.lock();
         assert!(state.versions[&version_id].skip_waiting_requested);
         assert_eq!(
@@ -103,7 +107,7 @@ fn prepare_waiting_worker_replacement(
         waiting_id,
         scope.join("waiting.js").unwrap(),
         scope.clone(),
-        2,
+        request_id_for_test(2),
         register_queue.sender(),
     );
     let waiting_run = exact_version_run(service, waiting_id);
@@ -132,7 +136,7 @@ fn prepare_waiting_worker_replacement(
         installing_id,
         scope.join("replacement.js").unwrap(),
         scope.clone(),
-        3,
+        request_id_for_test(3),
         register_queue.sender(),
     );
     {

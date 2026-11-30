@@ -434,13 +434,9 @@ impl ServiceWorkerRuntimeService {
                 scope_url,
                 ServiceWorkerRegistrationKey::storage_key_for_scope_url(scope_url),
             );
-            let Some(registration) = state
-                .registrations
-                .values()
-                .find(|registration| {
-                    !registration.pending_unregistration && registration.key() == registration_key
-                })
-            else {
+            let Some(registration) = state.registrations.values().find(|registration| {
+                !registration.pending_unregistration && registration.key() == registration_key
+            }) else {
                 return Ok(false);
             };
             if registration.pending_unregistration {
