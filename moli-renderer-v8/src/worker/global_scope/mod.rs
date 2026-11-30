@@ -197,9 +197,10 @@ use origin::{WorkerGlobalOriginDeclaration, WorkerGlobalOriginPrototypeDeclarati
 use performance::monotonic_unix_epoch_millis;
 pub(super) use service_worker_results::{
     PendingServiceWorkerClientQuery, PendingServiceWorkerClientQueryType,
-    PendingServiceWorkerRegistrationUpdate, drain_service_worker_client_focus_result,
-    drain_service_worker_client_navigate_result, drain_service_worker_client_query_result,
-    drain_service_worker_clients_open_window_result, drain_service_worker_get_notifications_result,
+    PendingServiceWorkerRegistrationUpdate, PendingServiceWorkerRequests,
+    drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
+    drain_service_worker_client_query_result, drain_service_worker_clients_open_window_result,
+    drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
     drain_service_worker_periodic_sync_unregistration_result,

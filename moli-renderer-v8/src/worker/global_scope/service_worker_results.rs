@@ -1,4 +1,16 @@
-//! Service Worker API pending payloads and result delivery.
+//! Service Worker pending promises and result delivery.
+
+use crate::pending_ledger::PendingRequests;
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
+    ServiceWorkerClientQueryRequestId, ServiceWorkerClientsOpenWindowRequestId,
+    ServiceWorkerGetNotificationsRequestId, ServiceWorkerPeriodicSyncGetTagsRequestId,
+    ServiceWorkerPeriodicSyncRegistrationRequestId,
+    ServiceWorkerPeriodicSyncUnregistrationRequestId, ServiceWorkerPushGetSubscriptionRequestId,
+    ServiceWorkerPushSubscribeRequestId, ServiceWorkerPushUnsubscribeRequestId,
+    ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerShowNotificationRequestId,
+    ServiceWorkerSyncGetTagsRequestId, ServiceWorkerSyncRegistrationRequestId,
+};
 
 use super::*;
 
@@ -19,7 +31,82 @@ pub(in crate::worker) enum PendingServiceWorkerClientQueryType {
     Claim,
 }
 
+type PendingPromises<I> = PendingRequests<I, v8::Global<v8::PromiseResolver>>;
+
+#[derive(Default)]
+pub(in crate::worker) struct PendingServiceWorkerRequests {
+    pub(in crate::worker) client_queries:
+        PendingRequests<ServiceWorkerClientQueryRequestId, PendingServiceWorkerClientQuery>,
+    pub(in crate::worker) client_navigations: PendingPromises<ServiceWorkerClientNavigateRequestId>,
+    pub(in crate::worker) client_focuses: PendingPromises<ServiceWorkerClientFocusRequestId>,
+    pub(in crate::worker) open_windows: PendingPromises<ServiceWorkerClientsOpenWindowRequestId>,
+    pub(in crate::worker) registration_updates: PendingRequests<
+        ServiceWorkerRegistrationUpdateRequestId,
+        PendingServiceWorkerRegistrationUpdate,
+    >,
+    pub(in crate::worker) show_notifications:
+        PendingPromises<ServiceWorkerShowNotificationRequestId>,
+    pub(in crate::worker) get_notifications:
+        PendingPromises<ServiceWorkerGetNotificationsRequestId>,
+    pub(in crate::worker) sync_registrations:
+        PendingPromises<ServiceWorkerSyncRegistrationRequestId>,
+    pub(in crate::worker) sync_get_tags: PendingPromises<ServiceWorkerSyncGetTagsRequestId>,
+    pub(in crate::worker) periodic_sync_registrations:
+        PendingPromises<ServiceWorkerPeriodicSyncRegistrationRequestId>,
+    pub(in crate::worker) periodic_sync_get_tags:
+        PendingPromises<ServiceWorkerPeriodicSyncGetTagsRequestId>,
+    pub(in crate::worker) periodic_sync_unregistrations:
+        PendingPromises<ServiceWorkerPeriodicSyncUnregistrationRequestId>,
+    pub(in crate::worker) push_subscriptions: PendingPromises<ServiceWorkerPushSubscribeRequestId>,
+    pub(in crate::worker) push_get_subscriptions:
+        PendingPromises<ServiceWorkerPushGetSubscriptionRequestId>,
+    pub(in crate::worker) push_unsubscriptions:
+        PendingPromises<ServiceWorkerPushUnsubscribeRequestId>,
+}
+
+impl PendingServiceWorkerRequests {
+    fn has_pending(&self) -> bool {
+        !self.client_queries.is_empty()
+            || !self.client_navigations.is_empty()
+            || !self.client_focuses.is_empty()
+            || !self.open_windows.is_empty()
+            || !self.registration_updates.is_empty()
+            || !self.show_notifications.is_empty()
+            || !self.get_notifications.is_empty()
+            || !self.sync_registrations.is_empty()
+            || !self.sync_get_tags.is_empty()
+            || !self.periodic_sync_registrations.is_empty()
+            || !self.periodic_sync_get_tags.is_empty()
+            || !self.periodic_sync_unregistrations.is_empty()
+            || !self.push_subscriptions.is_empty()
+            || !self.push_get_subscriptions.is_empty()
+            || !self.push_unsubscriptions.is_empty()
+    }
+}
+
 impl WorkerGlobalState {
+    pub(in crate::worker) fn service_worker_requests(
+        &mut self,
+    ) -> &mut PendingServiceWorkerRequests {
+        self.pending_service_worker_requests
+            .get_or_insert_with(Box::default)
+    }
+
+    pub(in crate::worker) fn has_pending_service_worker_requests(&self) -> bool {
+        self.pending_service_worker_requests
+            .as_deref()
+            .is_some_and(PendingServiceWorkerRequests::has_pending)
+    }
+
+    fn take_service_worker_request<I: slotmap::Key, P>(
+        &mut self,
+        request_id: I,
+        ledger: impl FnOnce(&mut PendingServiceWorkerRequests) -> &mut PendingRequests<I, P>,
+    ) -> Option<P> {
+        let requests = self.pending_service_worker_requests.as_deref_mut()?;
+        ledger(requests).take_request(request_id)
+    }
+
     pub(in crate::worker) fn consume_service_worker_window_interaction(&mut self) -> bool {
         if self.service_worker_window_interaction_allowed_count == 0 {
             return false;
@@ -57,8 +144,7 @@ pub(in crate::worker) fn drain_service_worker_client_query_result(
 ) {
     let Some(pending) = state
         .borrow_mut()
-        .pending_service_worker_client_queries
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| &mut requests.client_queries)
     else {
         return;
     };
@@ -96,14 +182,15 @@ pub(in crate::worker) fn drain_service_worker_client_navigate_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerClientNavigateResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_client_navigates
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.client_navigations
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(Some(client)) => {
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
@@ -132,14 +219,13 @@ pub(in crate::worker) fn drain_service_worker_client_focus_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: crate::runtime::ServiceWorkerClientFocusResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_client_focuses
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| &mut requests.client_focuses)
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(client) => {
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
@@ -179,14 +265,13 @@ pub(in crate::worker) fn drain_service_worker_clients_open_window_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerClientsOpenWindowResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_clients_open_windows
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| &mut requests.open_windows)
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(Some(client)) => {
             let value = build_service_worker_client_object_from_snapshot(scope, &client)
@@ -215,14 +300,15 @@ pub(in crate::worker) fn drain_service_worker_show_notification_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerShowNotificationResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_show_notifications
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.show_notifications
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
@@ -243,14 +329,15 @@ pub(in crate::worker) fn drain_service_worker_get_notifications_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerGetNotificationsResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_get_notifications
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.get_notifications
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     let notifications = match result.result {
         Ok(notifications) => notifications,
         Err(message) => {
@@ -281,8 +368,9 @@ pub(in crate::worker) fn drain_service_worker_registration_update_result(
 ) {
     let Some(pending) = state
         .borrow_mut()
-        .pending_service_worker_registration_updates
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.registration_updates
+        })
     else {
         return;
     };
@@ -311,14 +399,15 @@ pub(in crate::worker) fn drain_service_worker_sync_registration_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerSyncRegistrationResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_sync_registrations
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.sync_registrations
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
@@ -339,14 +428,13 @@ pub(in crate::worker) fn drain_service_worker_sync_get_tags_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerSyncGetTagsResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_sync_get_tags
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| &mut requests.sync_get_tags)
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(tags) => {
             let array = v8::Array::new(scope, tags.len() as i32);
@@ -373,14 +461,15 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_registration_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: crate::runtime::ServiceWorkerPeriodicSyncRegistrationResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_periodic_sync_registrations
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.periodic_sync_registrations
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
@@ -401,14 +490,15 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_get_tags_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: crate::runtime::ServiceWorkerPeriodicSyncGetTagsResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_periodic_sync_get_tags
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.periodic_sync_get_tags
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(tags) => {
             let array = v8::Array::new(scope, tags.len() as i32);
@@ -435,14 +525,15 @@ pub(in crate::worker) fn drain_service_worker_periodic_sync_unregistration_resul
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: crate::runtime::ServiceWorkerPeriodicSyncUnregistrationResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_periodic_sync_unregistrations
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.periodic_sync_unregistrations
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(()) => {
             let _ = resolver.resolve(scope, v8::undefined(scope).into());
@@ -463,14 +554,15 @@ pub(in crate::worker) fn drain_service_worker_push_subscribe_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerPushSubscribeResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_push_subscriptions
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.push_subscriptions
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(subscription) => {
             let value = build_service_worker_push_subscription_object(scope, &subscription)
@@ -494,14 +586,15 @@ pub(in crate::worker) fn drain_service_worker_push_get_subscription_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerPushGetSubscriptionResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_push_get_subscriptions
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.push_get_subscriptions
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(Some(subscription)) => {
             let value = build_service_worker_push_subscription_object(scope, &subscription)
@@ -528,14 +621,15 @@ pub(in crate::worker) fn drain_service_worker_push_unsubscribe_result(
     state: &Rc<RefCell<WorkerGlobalState>>,
     result: ServiceWorkerPushUnsubscribeResult,
 ) {
-    let Some(pending) = state
+    let Some(resolver) = state
         .borrow_mut()
-        .pending_service_worker_push_unsubscriptions
-        .take_request(result.request_id)
+        .take_service_worker_request(result.request_id, |requests| {
+            &mut requests.push_unsubscriptions
+        })
     else {
         return;
     };
-    let resolver = v8::Local::new(scope, &pending);
+    let resolver = v8::Local::new(scope, &resolver);
     match result.result {
         Ok(unsubscribed) => {
             let _ = resolver.resolve(scope, v8::Boolean::new(scope, unsubscribed).into());

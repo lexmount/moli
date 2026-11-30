@@ -30,8 +30,7 @@ impl<K: Copy, P, T: Copy> PendingEntry<K, P, T> {
 /// belong to the caller. A key identifies one lifetime of a payload.
 #[derive(Debug)]
 pub(crate) struct PendingLedger<I: Key, K, P, T> {
-    // Most request families are idle, including all Service Worker requests
-    // on a dedicated Worker. Allocate the slot map on first admission.
+    // Most request families are idle. Allocate the slot map on first admission.
     pending: Option<DenseSlotMap<I, PendingEntry<K, P, T>>>,
 }
 
@@ -143,6 +142,15 @@ impl<I: Key, P> PendingRequests<I, P> {
         self.insert((), (), payload)
     }
 
+    pub(crate) fn publish_request(&mut self, payload: P, publish: impl FnOnce(I) -> bool) -> bool {
+        let key = self.insert_request(payload);
+        let published = publish(key);
+        if !published {
+            self.remove(key);
+        }
+        published
+    }
+
     pub(crate) fn take_request(&mut self, key: I) -> Option<P> {
         self.remove(key).map(PendingEntry::into_payload)
     }
@@ -188,5 +196,25 @@ mod tests {
         assert_eq!(requests.take_request(replacement), Some("replacement"));
         assert_eq!(requests.take_request(second), Some("second"));
         assert!(requests.is_empty());
+    }
+
+    #[test]
+    fn rejected_publication_releases_the_pending_request() {
+        let mut requests = PendingRequests::<DefaultKey, _>::default();
+        let mut rejected = None;
+        assert!(!requests.publish_request("undeliverable", |key| {
+            rejected = Some(key);
+            false
+        }));
+        assert!(requests.is_empty());
+
+        let mut delivered = None;
+        assert!(requests.publish_request("delivered", |key| {
+            delivered = Some(key);
+            true
+        }));
+        assert_ne!(rejected, delivered);
+        assert_eq!(requests.take_request(rejected.unwrap()), None);
+        assert_eq!(requests.take_request(delivered.unwrap()), Some("delivered"));
     }
 }

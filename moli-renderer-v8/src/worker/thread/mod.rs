@@ -607,29 +607,7 @@ fn worker_has_pending_async(state: &Rc<RefCell<WorkerGlobalState>>) -> bool {
             .opfs_owner_state
             .as_ref()
             .is_some_and(|opfs| opfs.has_pending_tasks())
-        || !state.pending_service_worker_client_queries.is_empty()
-        || !state.pending_service_worker_client_navigates.is_empty()
-        || !state.pending_service_worker_client_focuses.is_empty()
-        || !state.pending_service_worker_clients_open_windows.is_empty()
-        || !state.pending_service_worker_registration_updates.is_empty()
-        || !state.pending_service_worker_show_notifications.is_empty()
-        || !state.pending_service_worker_get_notifications.is_empty()
-        || !state.pending_service_worker_sync_registrations.is_empty()
-        || !state.pending_service_worker_sync_get_tags.is_empty()
-        || !state
-            .pending_service_worker_periodic_sync_registrations
-            .is_empty()
-        || !state
-            .pending_service_worker_periodic_sync_get_tags
-            .is_empty()
-        || !state
-            .pending_service_worker_periodic_sync_unregistrations
-            .is_empty()
-        || !state.pending_service_worker_push_subscriptions.is_empty()
-        || !state
-            .pending_service_worker_push_get_subscriptions
-            .is_empty()
-        || !state.pending_service_worker_push_unsubscriptions.is_empty()
+        || state.has_pending_service_worker_requests()
         || !state.pending_service_worker_push_events.is_empty()
         || !state.pending_service_worker_sync_events.is_empty()
 }
@@ -1796,21 +1774,7 @@ async fn worker_main(
         opfs_completion_tx,
         opfs_owner_state: None,
         pending_service_worker_periodic_sync_events: std::collections::HashMap::new(),
-        pending_service_worker_client_queries: Default::default(),
-        pending_service_worker_client_navigates: Default::default(),
-        pending_service_worker_client_focuses: Default::default(),
-        pending_service_worker_clients_open_windows: Default::default(),
-        pending_service_worker_registration_updates: Default::default(),
-        pending_service_worker_show_notifications: Default::default(),
-        pending_service_worker_get_notifications: Default::default(),
-        pending_service_worker_sync_registrations: Default::default(),
-        pending_service_worker_sync_get_tags: Default::default(),
-        pending_service_worker_periodic_sync_registrations: Default::default(),
-        pending_service_worker_periodic_sync_get_tags: Default::default(),
-        pending_service_worker_periodic_sync_unregistrations: Default::default(),
-        pending_service_worker_push_subscriptions: Default::default(),
-        pending_service_worker_push_get_subscriptions: Default::default(),
-        pending_service_worker_push_unsubscriptions: Default::default(),
+        pending_service_worker_requests: None,
         service_worker_window_interaction_allowed_count: 0,
         pending_service_worker_lifecycle_events: std::collections::HashMap::new(),
         pending_service_worker_fetch_events: std::collections::HashMap::new(),
