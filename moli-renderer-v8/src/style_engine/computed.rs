@@ -855,14 +855,16 @@ fn record_screen_restyle<E: TElement>(
         .document_state
         .record_screen_style_damage(handle, old_primary.is_some(), || {
             if !element.as_node().is_in_document() {
-                return Some(ServoRestyleDamage::empty());
+                return ServoRestyleDamage::empty();
             }
             if child_hint.will_recascade_subtree()
                 || old_primary.zip(new_primary).is_some_and(|(old, new)| {
                     old.flags.maybe_inherited() != new.flags.maybe_inherited()
                 })
             {
-                return None;
+                // This subtree still needs layout. Record its root so
+                // construction can keep the unaffected branches.
+                return ServoRestyleDamage::RELAYOUT;
             }
             let mut damage = data.damage | layout_damage_for_style_change(old_primary, new_primary);
             for (old, new) in previous
@@ -873,7 +875,7 @@ fn record_screen_restyle<E: TElement>(
             {
                 damage |= layout_damage_for_style_change(old.as_ref(), new.as_ref());
             }
-            Some(damage)
+            damage
         })
 }
 

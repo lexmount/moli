@@ -290,7 +290,7 @@ impl StyleDocumentState {
         &self,
         handle: DomHandle,
         has_previous_style: bool,
-        compare: impl FnOnce() -> Option<ServoRestyleDamage>,
+        compare: impl FnOnce() -> ServoRestyleDamage,
     ) -> ServoRestyleDamage {
         let mut change = self.screen_style_invalidation.borrow_mut();
         if (!has_previous_style && matches!(*change, ScreenStyleInvalidation::Clean))
@@ -299,10 +299,7 @@ impl StyleDocumentState {
             return ServoRestyleDamage::empty();
         }
 
-        let Some(observed) = compare() else {
-            *change = ScreenStyleInvalidation::Full;
-            return ServoRestyleDamage::empty();
-        };
+        let observed = compare();
         if observed.is_empty() {
             return observed;
         }
