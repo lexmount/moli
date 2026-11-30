@@ -1,6 +1,55 @@
 use super::playback_contracts::assert_async_sample;
 use super::*;
 
+#[test]
+fn css_animation_timeline_none_and_unresolved_progress_do_not_use_the_document_clock() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-contract.test/css-timeline",
+        "<!doctype html><style>@keyframes fade { from { opacity: .2 } to { opacity: .8 } }</style><div id=probe></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+        probe.style.animation = 'fade 10s linear both';
+        const motion = probe.getAnimations()[0];
+        const startsOnDocument = motion.timeline === document.timeline;
+        probe.style.animationTimeline = 'none';
+        const detached = motion.timeline === null && motion.currentTime === null;
+        probe.style.animationTimeline = 'scroll()';
+        const unresolved = motion.timeline === null && motion.currentTime === null;
+        probe.style.animationTimeline = 'auto';
+        const same = probe.getAnimations()[0] === motion && motion.timeline === document.timeline;
+        motion.timeline = null;
+        probe.style.animationTimeline = 'none';
+        probe.style.animationTimeline = 'auto';
+        JSON.stringify([startsOnDocument, detached, unresolved, same, motion.timeline === null]);
+    "#
+        )
+        .unwrap(),
+        "[true,true,true,true,true]"
+    );
+}
+
+#[tokio::test]
+async fn css_animation_delivers_iteration_events_without_layout_queries() {
+    assert_async_sample(
+        "<!doctype html><style>@keyframes fade { from { opacity: .2 } to { opacity: .8 } }</style><div id=probe></div>",
+        r#"
+        globalThis.result = null;
+        const trace = [];
+        for (const type of ['animationstart', 'animationiteration', 'animationend']) {
+          probe.addEventListener(type, ({elapsedTime}) => {
+            trace.push([type, Math.round(elapsedTime * 1000)]);
+            if (type === 'animationend') result = JSON.stringify(trace);
+          });
+        }
+        probe.style.animation = 'fade 200ms linear 3';
+        "#,
+        r#"[["animationstart",0],["animationiteration",200],["animationiteration",400],["animationend",600]]"#,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn element_animation_dispatches_finish_to_event_target_listeners() {
     assert_async_sample(

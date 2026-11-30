@@ -19,12 +19,20 @@ use style_traits::ToCss;
 pub(crate) struct CssAnimationDeclaration {
     pub(crate) name: String,
     pub(crate) timing: CssTiming,
+    pub(crate) timeline: CssAnimationTimeline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CssAnimationTimeline {
+    Document,
+    None,
+    UnresolvedProgress,
 }
 
 pub(crate) fn css_animation_declarations(
     values: &style::properties::ComputedValues,
 ) -> Vec<CssAnimationDeclaration> {
-    use style::values::computed::{AnimationFillMode, AnimationPlayState};
+    use style::values::computed::{AnimationFillMode, AnimationPlayState, AnimationTimeline};
     let ui = values.get_ui();
     ui.animation_name_iter()
         .enumerate()
@@ -33,6 +41,13 @@ pub(crate) fn css_animation_declarations(
             let name = name.as_atom()?.to_string();
             Some(CssAnimationDeclaration {
                 name,
+                timeline: match ui.animation_timeline_mod(index) {
+                    AnimationTimeline::Auto => CssAnimationTimeline::Document,
+                    AnimationTimeline::Timeline(name) if name.value.is_none() => {
+                        CssAnimationTimeline::None
+                    }
+                    _ => CssAnimationTimeline::UnresolvedProgress,
+                },
                 timing: CssTiming {
                     delay: CssTime::from_seconds(f64::from(
                         ui.animation_delay_mod(index).seconds(),

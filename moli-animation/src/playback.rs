@@ -65,6 +65,8 @@ pub struct AnimationState {
     phase: AnimationPhase,
     css_phase: CssPhase,
     phase_elapsed: f64,
+    iteration_events: bool,
+    css_iteration: Option<f64>,
     clock: AnimationClock,
     // A finished hold can be outside the effect's range after an explicit seek.
     // Keep it separately from pausing and the advancing timeline mapping.
@@ -213,6 +215,8 @@ impl AnimationState {
             phase: AnimationPhase::Before,
             css_phase: CssPhase::Idle,
             phase_elapsed: 0.0,
+            iteration_events: false,
+            css_iteration: None,
             clock: AnimationClock::new(now, false),
             finished_hold: None,
             delay: CssTime::default(),
@@ -498,6 +502,14 @@ impl AnimationState {
         self.finished_hold = None;
         self.clock.update_play_state(now, paused);
     }
+
+    pub fn set_iteration_events(&mut self, enabled: bool) {
+        self.iteration_events = enabled;
+        if !enabled {
+            self.css_iteration = None;
+        }
+    }
+
     /// Commit playback notifications; only a Document tick commits CSS phase history.
     pub fn advance(&mut self, now: Instant, mode: AdvanceMode) -> Vec<AnimationEvent> {
         let mut events = Vec::new();
@@ -539,6 +551,25 @@ impl AnimationState {
         // CSS phases include unresolved and pending playback. Ordinary reads
         // never commit this history; commands in one task coalesce at a tick.
         if mode == AdvanceMode::Tick || self.idle {
+            let iteration =
+                (self.iteration_events && next == Active && !self.is_pending()).then(|| {
+                    self.iteration_position(AnimationPhase::Active, self.active_elapsed(now))
+                        .0
+                });
+            if let (Some(previous), Some(current)) = (self.css_iteration, iteration)
+                && previous != current
+                && !self.duration_infinite
+            {
+                let boundary = if previous > current {
+                    current + 1.0
+                } else {
+                    current
+                };
+                events.push(AnimationEvent::Iteration {
+                    elapsed: (boundary - self.iteration_start) * self.duration.as_secs_f64(),
+                });
+            }
+            self.css_iteration = iteration;
             if self.css_phase == Idle && next != Idle {
                 events.push(AnimationEvent::Run { elapsed: start });
             }
@@ -860,7 +891,25 @@ impl AnimationState {
         {
             return None;
         }
-        let elapsed = self.active_elapsed(now).as_secs_f64();
+        let (index, mut progress) = self.iteration_position(phase, self.active_elapsed(now));
+        let reverse = match self.direction.as_str() {
+            "reverse" => true,
+            "alternate" => index % 2.0 >= 1.0,
+            "alternate-reverse" => index % 2.0 < 1.0,
+            _ => false,
+        };
+        if reverse {
+            progress = 1.0 - progress;
+        }
+        Some(EffectProgress {
+            fraction: progress,
+            before: (phase == AnimationPhase::Before && !reverse)
+                || (phase == AnimationPhase::After && reverse),
+        })
+    }
+
+    fn iteration_position(&self, phase: AnimationPhase, elapsed: Duration) -> (f64, f64) {
+        let elapsed = elapsed.as_secs_f64();
         let iterations = self.iteration_start
             + if self.duration.is_zero() {
                 if phase == AnimationPhase::Before {
@@ -876,7 +925,7 @@ impl AnimationState {
         } else {
             self.iteration_start
         };
-        let (index, mut progress) = if phase != AnimationPhase::Before
+        if phase != AnimationPhase::Before
             && self
                 .active_duration()
                 .is_some_and(|active| compare_time(elapsed, active.as_secs_f64()).is_eq())
@@ -886,21 +935,7 @@ impl AnimationState {
             (iterations - 1.0, 1.0)
         } else {
             (iterations.floor(), iterations.fract())
-        };
-        let reverse = match self.direction.as_str() {
-            "reverse" => true,
-            "alternate" => index % 2.0 >= 1.0,
-            "alternate-reverse" => index % 2.0 < 1.0,
-            _ => false,
-        };
-        if reverse {
-            progress = 1.0 - progress;
         }
-        Some(EffectProgress {
-            fraction: progress,
-            before: (phase == AnimationPhase::Before && !reverse)
-                || (phase == AnimationPhase::After && reverse),
-        })
     }
     /// Select a keyframe interval using the easing-adjusted progress from the caller.
     pub fn sample_interval(&self, property: &str, progress: f64) -> Option<PropertySample> {
@@ -959,8 +994,28 @@ impl AnimationState {
                 AnimationPhase::After => self.end_time(),
             }
         };
+        let boundary = self
+            .next_iteration_boundary(before, after)
+            .unwrap_or(boundary);
         let boundary = CssTime::from_seconds(boundary)?;
         self.clock.deadline(boundary)
+    }
+
+    fn next_iteration_boundary(&self, before: f64, after: f64) -> Option<f64> {
+        let current = self.css_iteration?;
+        if self.duration.is_zero() || self.duration_infinite || current + 1.0 == current {
+            return None;
+        }
+        let reverse = self.clock.rate < 0.0;
+        let next = if reverse { current } else { current + 1.0 };
+        let boundary =
+            self.delay.seconds() + (next - self.iteration_start) * self.duration.as_secs_f64();
+        if compare_time(boundary, before).is_le() || compare_time(boundary, after).is_ge() {
+            return None;
+        }
+        // At the exact boundary the sample still belongs to the later
+        // iteration. For reverse playback, wake just after crossing it.
+        Some(if reverse { boundary - 1e-9 } else { boundary })
     }
 }
 // Deadline resolution is nanoseconds. Comparing finite boundaries at that
@@ -1104,6 +1159,7 @@ pub enum PhaseEvent {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AnimationEvent {
     Run { elapsed: f64 },
+    Iteration { elapsed: f64 },
     Phase { kind: PhaseEvent, elapsed: f64 },
     Playback(PlaybackNotification),
 }

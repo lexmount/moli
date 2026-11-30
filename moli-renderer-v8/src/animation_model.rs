@@ -96,6 +96,7 @@ pub(crate) struct AnimationInstance {
     frame_easings: std::collections::HashMap<String, Easing>,
     pub(crate) published_finished_generation: Option<u64>,
     pub(crate) ignore_css_play_state: bool,
+    pub(crate) ignore_css_timeline: bool,
     pub(crate) timing_overrides: TimingOverrides,
     pub(crate) css_paused: Option<bool>,
     pub(crate) owned_by_css: bool,
@@ -130,11 +131,12 @@ impl AnimationInstance {
         Ok(outcome)
     }
     pub(crate) fn new(kind: AnimationKind, name: String, now: Instant) -> Self {
-        let playback = if kind == AnimationKind::Script {
+        let mut playback = if kind == AnimationKind::Script {
             AnimationState::new(now)
         } else {
             AnimationState::css(now)
         };
+        playback.set_iteration_events(kind == AnimationKind::CssAnimation);
         Self {
             composite_order: playback.id().0,
             global_order: (kind == AnimationKind::Script).then(next_global_animation_order),
@@ -153,6 +155,7 @@ impl AnimationInstance {
             frame_easings: Default::default(),
             published_finished_generation: None,
             ignore_css_play_state: false,
+            ignore_css_timeline: false,
             timing_overrides: TimingOverrides::default(),
             css_paused: None,
             owned_by_css: kind != AnimationKind::Script,
@@ -192,6 +195,11 @@ impl AnimationInstance {
     pub(crate) fn disassociate_css(&mut self) {
         self.owned_by_css = false;
         self.css_owner = None;
+        self.playback.set_iteration_events(false);
+    }
+
+    pub(crate) fn follows_css_timeline(&self) -> bool {
+        self.owned_by_css && self.kind == AnimationKind::CssAnimation && !self.ignore_css_timeline
     }
     pub(crate) fn cancel(&mut self, now: Instant) {
         self.ignore_css_play_state = true;
