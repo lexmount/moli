@@ -444,7 +444,7 @@ fn finish_notification_microtask(
     else {
         return;
     };
-    let _ = commit_finish_notification(scope, Some(unsafe { &*host }), Some(object), &instance);
+    commit_finish_notification(scope, Some(unsafe { &*host }), Some(object), &instance);
 }
 
 fn commit_finish_notification<'s>(
@@ -452,27 +452,22 @@ fn commit_finish_notification<'s>(
     runtime: Option<&PageScriptHost>,
     object: Option<v8::Local<'s, v8::Object>>,
     instance: &Animation,
-) -> Option<PlaybackEvent> {
+) {
     let now = runtime.map_or_else(|| animation_time(scope), PageScriptHost::animation_time);
     if !instance
         .borrow_mut()
         .playback
         .commit_finish_notification(now)
     {
-        return None;
+        return;
     }
-    let event = PlaybackEvent::capture(instance.clone(), PlaybackEventKind::Finish, now);
-    let undispatched = if let Some(runtime) = runtime {
-        crate::native_bridge::element::queue_animation_finish_event(runtime, event);
-        None
-    } else {
-        Some(event)
-    };
+    if let Some(runtime) = runtime {
+        crate::native_bridge::element::queue_animation_finish_event(runtime, instance, now);
+    }
     if let Some(object) = object {
         sync_finished_promise(scope, object, instance);
         settle_finished_promise(scope, object);
     }
-    undispatched
 }
 
 pub(crate) fn publish_animation_playback<'s>(
@@ -480,7 +475,7 @@ pub(crate) fn publish_animation_playback<'s>(
     runtime: &PageScriptHost,
     instance: &Animation,
     notification: moli_animation::PlaybackNotification,
-) -> Option<PlaybackEvent> {
+) {
     use moli_animation::PlaybackNotificationKind;
     let now = runtime.animation_time();
     let current = instance.borrow().playback.accepts(notification);
@@ -494,26 +489,25 @@ pub(crate) fn publish_animation_playback<'s>(
                 .finish_notification_is_pending(now)
             && !object.is_some_and(|object| queue_finish_notification(scope, object))
         {
-            // A native-only completion can be delivered by this batch. Its
-            // snapshot does not need another rendering opportunity.
-            return commit_finish_notification(scope, None, None, instance);
+            commit_finish_notification(scope, Some(runtime), None, instance);
         }
-        return None;
+        return;
     }
-    let object = object?;
+    let Some(object) = object else { return };
     if current && can_release_wrapper(instance, now) {
         element_registry::unregister(scope, object);
     }
     if !promise_execution_is_current(scope, object) {
-        return None;
+        return;
     }
-    let realm = object.get_creation_context(scope)?;
+    let Some(realm) = object.get_creation_context(scope) else {
+        return;
+    };
     let scope = &mut v8::ContextScope::new(scope, realm);
     sync_finished_promise(scope, object, instance);
     if current && let Some(outcome) = notification.promise_update() {
         apply_promise_update(scope, object, instance, outcome);
     }
-    None
 }
 
 pub(crate) fn dispatch_animation_playback<'s>(
@@ -681,7 +675,7 @@ pub(super) fn apply_command<'s>(
         apply_promise_update(scope, object, instance, outcome);
     }
     if synchronous_finish {
-        let _ = commit_finish_notification(
+        commit_finish_notification(
             scope,
             runtime.map(|ptr| unsafe { &*ptr }),
             Some(object),

@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use super::{WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::animation_model::{Animation, AnimationUpdates};
+use crate::animation_model::{Animation, AnimationUpdates, QueuedAnimationEvent};
 use crate::document_runtime::DomHandle;
 
 /// CSS lifecycle state is isolated by exact Document owner, including iframe
@@ -37,6 +37,18 @@ impl AnimationTransitionState {
         owner: WindowDocumentOwner,
     ) -> Option<Ref<'_, DocumentAnimationTransitionState>> {
         Ref::filter_map(self.documents.borrow(), |documents| documents.get(&owner)).ok()
+    }
+
+    pub(crate) fn finish_collecting_events(
+        &self,
+        owner: WindowDocumentOwner,
+    ) -> Vec<QueuedAnimationEvent> {
+        let mut documents = self.documents.borrow_mut();
+        let Some(document) = documents.get_mut(&owner) else {
+            return Vec::new();
+        };
+        document.collecting_events = false;
+        std::mem::take(&mut document.pending_updates.events)
     }
 
     pub(crate) fn move_service_owner(
@@ -272,6 +284,7 @@ pub(crate) struct DocumentAnimationTransitionState {
     pub(super) scheduled_scan: Option<ScheduledAnimationScan>,
     style_change_time: StyleChangeTime,
     pub(crate) reconciling_style: bool,
+    pub(crate) collecting_events: bool,
     pub(crate) pending_updates: AnimationUpdates,
     pub(crate) elements: HashMap<DomHandle, ElementAnimationTransitionState>,
     pub(crate) engine: moli_animation::AnimationEngine<crate::animation_model::AnimationInstance>,
