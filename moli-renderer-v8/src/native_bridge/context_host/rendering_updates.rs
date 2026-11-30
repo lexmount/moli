@@ -18,7 +18,7 @@ const RENDER_BLOCKING_TIMEOUT: Duration = Duration::from_secs(10);
 pub(super) enum PendingRenderingUpdatePayload {
     DocumentReveal,
     DocumentScrollEvents,
-    CssAnimationEvents,
+    AnimationEvents,
     SvgAnimationEvents(crate::document_runtime::DomHandle),
     /// Flush a top-level Document's autofocus candidates after DOMContentLoaded.
     /// The candidate is intentionally resolved at execution time.
@@ -323,7 +323,7 @@ impl PageScriptHost {
                 kind,
                 RendererPageRenderingUpdateTaskKind::DocumentScrollEvents
                     | RendererPageRenderingUpdateTaskKind::PostParseAutofocus
-                    | RendererPageRenderingUpdateTaskKind::CssAnimationEvents
+                    | RendererPageRenderingUpdateTaskKind::AnimationEvents
             )
         {
             return self.queue_realtime_rendering_update(target, kind, payload);
@@ -427,7 +427,7 @@ impl PageScriptHost {
             }
         }
         if self.current_rendering_update_document(target).is_none() {
-            self.discard_rendering_update_payload(payload);
+            self.discard_rendering_update_payload(target, payload);
             return Ok(Some((invoked, animation_owner)));
         }
         invoked |= match payload {
@@ -436,13 +436,14 @@ impl PageScriptHost {
             PendingRenderingUpdatePayload::DocumentScrollEvents => {
                 self.dispatch_authorized_document_scroll_events(scope, host_ptr, target)
             }
-            PendingRenderingUpdatePayload::CssAnimationEvents => {
+            PendingRenderingUpdatePayload::AnimationEvents => {
                 let frame_epoch_ms = moli_time::unix_epoch_millis();
-                self.dispatch_authorized_css_animation_events(
+                self.dispatch_authorized_animation_events(
                     scope,
                     host_ptr,
                     target,
                     frame_epoch_ms,
+                    true,
                 )
             }
             PendingRenderingUpdatePayload::SvgAnimationEvents(document) => {
@@ -531,12 +532,19 @@ impl PageScriptHost {
         let Some(pending) = self.rendering_updates.remove(key) else {
             return false;
         };
-        self.discard_rendering_update_payload(pending.into_payload());
+        self.discard_rendering_update_payload(pending.target(), pending.into_payload());
         true
     }
 
-    fn discard_rendering_update_payload(&mut self, payload: PendingRenderingUpdatePayload) {
+    fn discard_rendering_update_payload(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        payload: PendingRenderingUpdatePayload,
+    ) {
         match payload {
+            PendingRenderingUpdatePayload::AnimationEvents => {
+                self.discard_document_animation_events(target);
+            }
             PendingRenderingUpdatePayload::AnimationFrameCallbacks(owner) => {
                 // document.open() rotates the parser/lifecycle incarnation without
                 // replacing the Window's animation callback map. Retire the stale

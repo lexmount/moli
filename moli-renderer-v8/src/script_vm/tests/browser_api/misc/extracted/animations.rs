@@ -67,6 +67,10 @@ async fn element_animation_dispatches_finish_to_event_target_listeners() {
           ]);
         }, {once: true});
         animation.onfinish = event => events.push([event.type, animation.playState]);
+        animation.finished.then(() => {
+          events.push("promise");
+          animation.addEventListener("finish", () => events.push("late listener"), {once: true});
+        });
         "#,
     )
     .expect("Element.animate() should expose the EventTarget methods");
@@ -81,15 +85,17 @@ async fn element_animation_dispatches_finish_to_event_target_listeners() {
     assert_eq!(
         vm.eval("JSON.stringify([animation instanceof EventTarget, animation.timeline === document.timeline, events])")
             .unwrap(),
-        r#"[true,true,[[true,true,true,true,125,true],["finish","finished"]]]"#,
+        r#"[true,true,["promise",[true,true,true,true,125,true],["finish","finished"],"late listener"]]"#,
     );
 }
 
-#[test]
-fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test(flavor = "current_thread")]
+async fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animation-finish-time.test/",
         "<!doctype html><body><div></div>",
+        &loader,
     );
     assert_eq!(
         vm.eval(
@@ -102,6 +108,23 @@ fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
             animation.onfinish = event => finished = event;
             animation.finish();
             animation.effect = null;
+            typeof finished;
+            "#,
+        )
+        .unwrap(),
+        "undefined",
+    );
+    assert!(
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::AnimationPlaybackEvent,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
             const time = new CSSUnitValue(6, "ms");
             const synthetic = new AnimationPlaybackEvent("finish", {currentTime: time});
             JSON.stringify([
@@ -437,11 +460,13 @@ fn keyframe_effect_applies_background_image_against_document_base_url() {
         r#"url("https://animations.test/non-existent-base/something.png")|none"#
     );
 }
-#[test]
-fn animation_private_slots_ignore_reflection_and_spoofing() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test(flavor = "current_thread")]
+async fn animation_private_slots_ignore_reflection_and_spoofing() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animations-declared-slots.test/page.html",
         "<!doctype html><body><div id=\"target\"></div></body>",
+        &loader,
     );
 
     let result = vm
@@ -457,6 +482,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
               animation.onfinish = () => {
                 onfinishCount += 1;
               };
+              globalThis.readFinishCount = () => onfinishCount;
               const animationOwnSlots = Object.getOwnPropertyNames(animation)
                 .filter(name => name.startsWith("__moliAnimation"))
                 .sort();
@@ -524,6 +550,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
               const realAfterCancel = getComputedStyle(target).backgroundImage;
               animation.play();
               const realAfterSetKeyframes = getComputedStyle(target).backgroundImage;
+              animation.pause();
               target.style.backgroundImage = "";
 
               const fakeAnimation = Object.create(Animation.prototype);
@@ -580,8 +607,12 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"ok","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|1|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
+        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"ok","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|0|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
     );
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 8)
+        .await
+        .unwrap();
+    assert_eq!(vm.eval("String(readFinishCount())").unwrap(), "1");
 }
 
 #[test]
