@@ -27,6 +27,7 @@ use style::{
     values::{
         AtomIdent, resolved,
         specified::{
+            animation::AnimationPlayState,
             box_::{ContentVisibility, Display, DisplayInside, DisplayOutside},
             text::TextTransformCase,
         },
@@ -74,7 +75,25 @@ pub(crate) fn take_style_resolution_context_count_for_test() -> usize {
 
 pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
-    pub(crate) start_elapsed_time: f64,
+    pub(crate) timing: CssAnimationTiming,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CssAnimationTiming {
+    pub(crate) delay: f64,
+    pub(crate) iteration_duration: f64,
+    pub(crate) active_duration: f64,
+    pub(crate) paused: bool,
+}
+
+impl CssAnimationTiming {
+    pub(crate) fn start_elapsed_time(self) -> f64 {
+        (-self.delay).clamp(0.0, self.active_duration)
+    }
+
+    pub(crate) fn end_time(self) -> f64 {
+        (self.delay + self.active_duration).max(0.0)
+    }
 }
 
 impl MoliStyleEngine {
@@ -101,16 +120,24 @@ impl MoliStyleEngine {
                     .filter_map(|(index, name)| {
                         let name = name.as_atom()?;
                         retained.stylist.lookup_keyframes(name, element)?;
-                        let duration = f64::from(ui.animation_duration_mod(index).seconds());
-                        let active_duration = if duration == 0.0 {
+                        let iteration_duration =
+                            f64::from(ui.animation_duration_mod(index).seconds());
+                        let iterations = f64::from(ui.animation_iteration_count_mod(index).0);
+                        let active_duration = if iteration_duration == 0.0 || iterations == 0.0 {
                             0.0
                         } else {
-                            duration * f64::from(ui.animation_iteration_count_mod(index).0)
+                            iteration_duration
+                                * f64::from(ui.animation_iteration_count_mod(index).0)
                         };
-                        let delay = f64::from(ui.animation_delay_mod(index).seconds());
                         Some(CssAnimationMetadata {
                             name: name.to_string(),
-                            start_elapsed_time: (-delay).min(active_duration).max(0.0),
+                            timing: CssAnimationTiming {
+                                delay: f64::from(ui.animation_delay_mod(index).seconds()),
+                                iteration_duration,
+                                active_duration,
+                                paused: ui.animation_play_state_mod(index)
+                                    == AnimationPlayState::Paused,
+                            },
                         })
                     })
                     .collect()

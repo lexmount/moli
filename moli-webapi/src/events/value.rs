@@ -35,7 +35,7 @@ const MIDI_DATA_SLOT: &str = "__moliMIDIMessageEventData";
 const MIDI_PORT_SLOT: &str = "__moliMIDIConnectionEventPort";
 const MEDIA_TRACK_SLOT: &str = "__moliMediaStreamTrackEventTrack";
 
-pub fn initialize_css_animation_start_event<'s>(
+pub fn initialize_css_animation_event<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     state: v8::Local<'s, v8::Object>,
     animation: v8::Local<'s, v8::Object>,

@@ -1365,7 +1365,7 @@ impl ScriptVm {
         boundary: crate::style_engine::StyleInvalidationTurnExitBoundary,
     ) {
         self._context_host
-            .borrow()
+            .borrow_mut()
             .drain_pending_style_invalidations_for_turn_exit(boundary);
     }
 

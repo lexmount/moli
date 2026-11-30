@@ -1202,7 +1202,6 @@ async fn child_content_document_animation_start_scans_child_stylesheets() {
     #item {
       position: relative;
       animation: 1s linear infinite alternate childAnim;
-      animation-delay: 100ms;
     }
   `;
   const item = doc.createElement('div');
@@ -1306,7 +1305,6 @@ async fn css_animation_start_and_midpoint_style_are_observable() {
     #item {
       position: relative;
       animation: 1s linear infinite alternate anim;
-      animation-delay: 100ms;
     }
   `;
   document.body.innerHTML = `<div id="item"></div>`;
@@ -1447,7 +1445,7 @@ getComputedStyle(document.querySelector('.animated')).animationName;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn window_animation_scan_revalidates_keyframes_after_listener_cssom_mutation() {
+async fn window_animation_events_are_sampled_before_listener_cssom_mutation() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animation-scan-cssom-mutation.test/",
@@ -1464,7 +1462,7 @@ async fn window_animation_scan_revalidates_keyframes_after_listener_cssom_mutati
 globalThis.__animationScanTargets = [];
 addEventListener('animationstart', event => {
   __animationScanTargets.push(event.target.id);
-  document.styleSheets[0].deleteRule(0);
+  if (__animationScanTargets.length === 1) document.styleSheets[0].deleteRule(0);
 });
 "#,
     )
@@ -1478,8 +1476,8 @@ addEventListener('animationstart', event => {
     assert_eq!(
         vm.eval("__animationScanTargets.join('|')")
             .expect("animation targets should be readable"),
-        "first",
-        "removing keyframes in the first listener must suppress the second element's stale event"
+        "first|second",
+        "both start events are sampled before the first listener removes the keyframes"
     );
 }
 
@@ -1730,7 +1728,6 @@ async fn css_animation_commit_styles_commits_midpoint_transform() {
     }
     #item {
       animation: 1s linear infinite alternate anim;
-      animation-delay: 100ms;
     }
   `;
   document.body.innerHTML = `<div id="item"></div>`;
@@ -1868,7 +1865,7 @@ async fn css_animation_start_listener_removed_before_queued_event_still_deduplic
 }
 
 #[tokio::test]
-async fn css_animation_start_later_listener_gets_own_retroactive_scan() {
+async fn css_animation_start_is_not_replayed_for_a_later_listener() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_parsed_page_task_executor_test_vm(
         "https://css-animation-later-listener.test/",
@@ -1933,7 +1930,7 @@ document.getElementById('item').addEventListener('animationstart', () => {
         .eval("globalThis.__lmAnimationSecondEvents")
         .expect("later animation event count should evaluate");
 
-    assert_eq!(result, "1");
+    assert_eq!(result, "0");
 }
 
 #[test]

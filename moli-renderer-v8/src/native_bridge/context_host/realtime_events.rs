@@ -12,7 +12,7 @@ pub(super) enum RealtimeEventPayload {
     DocumentScroll { end: bool },
     ElementScroll { element: DomHandle, end: bool },
     PostParseAutofocus,
-    AnimationStartScan(EventTargetHandle),
+    CssAnimationEvents,
 }
 
 impl RealtimeEventPayload {
@@ -47,24 +47,6 @@ impl PreparedRealtimeRenderingEvent {
 
 impl RealtimeRenderingEvents {
     fn queue(&mut self, event: PreparedRealtimeRenderingEvent) {
-        if let RealtimeEventPayload::AnimationStartScan(handle) = event.payload {
-            let scans_document = handle == EventTargetHandle::Window;
-            let same_scan = |pending: &PreparedRealtimeRenderingEvent| {
-                pending.target == event.target && pending.kind == event.kind
-            };
-            let document_scan = RealtimeEventPayload::AnimationStartScan(EventTargetHandle::Window);
-            if let Some(index) = self.pending.iter().position(|pending| {
-                same_scan(pending) && (scans_document || pending.payload == document_scan)
-            }) {
-                if scans_document {
-                    self.pending[index].payload = document_scan;
-                    self.pending
-                        .extract_if(index + 1.., |pending| same_scan(pending))
-                        .for_each(drop);
-                }
-                return;
-            }
-        }
         if !self.pending.contains(&event) {
             self.pending.push(event);
         }
@@ -129,12 +111,11 @@ impl PageScriptHost {
                 kind,
                 &[RealtimeEventPayload::PostParseAutofocus],
             ),
-            PendingRenderingUpdatePayload::AnimationStartScan(target_handle) => self
-                .queue_realtime_events(
-                    target,
-                    kind,
-                    &[RealtimeEventPayload::AnimationStartScan(target_handle)],
-                ),
+            PendingRenderingUpdatePayload::CssAnimationEvents => self.queue_realtime_events(
+                target,
+                kind,
+                &[RealtimeEventPayload::CssAnimationEvents],
+            ),
             _ => unreachable!("environment notifications have their own Realtime residence"),
         }
     }
@@ -258,13 +239,8 @@ impl PageScriptHost {
             RealtimeEventPayload::PostParseAutofocus => {
                 return self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target);
             }
-            RealtimeEventPayload::AnimationStartScan(event_target) => {
-                return self.dispatch_authorized_animation_start_scan(
-                    scope,
-                    host_ptr,
-                    target,
-                    event_target,
-                );
+            RealtimeEventPayload::CssAnimationEvents => {
+                return self.dispatch_authorized_css_animation_events(scope, host_ptr, target);
             }
             RealtimeEventPayload::DocumentScroll { end } => (None, end),
             RealtimeEventPayload::ElementScroll { element, end } => (Some(element), end),
