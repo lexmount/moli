@@ -10,10 +10,11 @@
 //! Raster output and resource-budget regressions.
 
 use moli_layout::{
-    PaintBlendMode, PaintBorderColors, PaintBorderStyle, PaintBorderStyles, PaintBrush,
-    PaintCaptureSurface, PaintColor, PaintCompositeMode, PaintCornerRadii, PaintCornerRadius,
-    PaintEdgeSizes, PaintFilter, PaintFragment, PaintImage, PaintImageSampling, PaintRect,
-    PaintShape, PaintSnapshot, PaintSvgImage, PaintTransform2D, PaintViewport,
+    PaintBlendMode, PaintBorderColors, PaintBorderStyle, PaintBorderStyles, PaintBoxShadow,
+    PaintBrush, PaintCaptureSurface, PaintColor, PaintCompositeMode, PaintCornerRadii,
+    PaintCornerRadius, PaintEdgeSizes, PaintFilter, PaintFragment, PaintImage, PaintImageSampling,
+    PaintPoint, PaintRect, PaintShape, PaintSnapshot, PaintSvgImage, PaintTransform2D,
+    PaintViewport,
 };
 use peniko::Blob;
 use std::sync::Arc;
@@ -50,6 +51,37 @@ fn rasterizes_into_existing_bgra_storage_with_straight_alpha() {
         assert_eq!(*bgra, [rgba[2], rgba[1], rgba[0], rgba[3]]);
     }
     assert!(bytes[3] < 255);
+}
+
+#[test]
+fn box_shadow_blur_matches_css_sigma_at_retina_scale() {
+    let mut snapshot = snapshot(1200, 716, 2.0);
+    snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {
+        rect: PaintRect::new(156.0, 95.0, 888.0, 390.0),
+        radii: PaintCornerRadii::all(PaintCornerRadius::new(10.0, 10.0)),
+        color: PaintColor::new(0.0, 0.0, 0.0, 0.8),
+        offset: PaintPoint::new(0.0, 0.0),
+        blur_radius: 64.0,
+        spread_radius: 0.0,
+        inset: false,
+        transform: PaintTransform2D::IDENTITY,
+    }));
+    let image = raster_snapshot(&snapshot).unwrap();
+
+    // Reference darkness from Chromium's software raster path. Sample both
+    // the bottom edge and bottom-left corner, allowing for blur approximation.
+    for (x, y, expected) in [
+        (1200, 986, 81),
+        (1200, 1034, 31),
+        (1200, 1098, 3),
+        (296, 986, 32),
+        (280, 1002, 19),
+        (248, 1034, 5),
+    ] {
+        let darkness = 255 - pixel(&image, x, y)[0];
+        assert!(darkness.abs_diff(expected) <= 4, "({x}, {y}): {darkness}");
+    }
+    assert_eq!(pixel(&image, 1200, 500), [255, 255, 255, 255]);
 }
 
 #[test]
