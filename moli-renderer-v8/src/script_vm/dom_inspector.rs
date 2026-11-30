@@ -1,10 +1,7 @@
 use anyhow::Result;
 use std::pin::pin;
 
-use super::{
-    InspectorWindowDispatchTarget, ScriptVm,
-    inspector::{PageInspectorSessionTarget, wrap_remote_object},
-};
+use super::{InspectorWindowDispatchTarget, ScriptVm, inspector::wrap_remote_object};
 use crate::document_runtime::DomHandle;
 use crate::dom::native::{Attribute, NativeDom, Node, NodeType};
 use crate::native_bridge::element::focus_live_element_for_inspector;
@@ -582,10 +579,10 @@ impl ScriptVm {
                 else {
                     return Ok(None);
                 };
-                let remote = page_inspector.with_session_and_outbound(
+                let remote = page_inspector.with_native_frontend_session(
                     inspector,
-                    PageInspectorSessionTarget::Frontend(inspector_session_id),
-                    |session, _, _| {
+                    inspector_session_id,
+                    |session| {
                         wrap_remote_object(scope, session, context, node.into(), object_group)
                     },
                 );

@@ -6,8 +6,6 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail};
 
 use super::ScriptVm;
-#[cfg(feature = "devtools")]
-use super::inspector::PageInspectorSessionTarget;
 
 impl ScriptVm {
     #[cfg(feature = "devtools")]
@@ -25,10 +23,10 @@ impl ScriptVm {
                 let scope = &mut scope.init();
                 let context = unsafe { v8::Local::new(scope, &*context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
-                page_inspector.with_session_and_outbound(
+                page_inspector.with_native_frontend_session(
                     inspector,
-                    PageInspectorSessionTarget::Frontend(inspector_session_id),
-                    |session, _, _| {
+                    inspector_session_id,
+                    |session| {
                         let (value, context, _object_group) = session
                             .unwrap_object(
                                 scope,

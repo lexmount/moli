@@ -115,7 +115,7 @@ impl RendererDevToolsAgent {
         }
     }
 
-    pub(in crate::script_vm::inspector) fn with_frontend<T>(
+    pub(in crate::script_vm::inspector) fn with_frontend_dispatch<T>(
         &self,
         backend: &mut RendererInspectorIsolateBackend,
         session_key: DevToolsSessionKey,
@@ -132,7 +132,7 @@ impl RendererDevToolsAgent {
             state
                 .sessions
                 .frontend
-                .prepare_frontend(backend, &connection, session_key)
+                .prepare_frontend_dispatch(backend, &connection, session_key)
         };
         dispatch.run(op)
     }
@@ -169,14 +169,14 @@ impl RendererDevToolsAgent {
         &self,
         backend: &mut RendererInspectorIsolateBackend,
         session_key: DevToolsSessionKey,
-    ) {
+    ) -> Rc<v8::inspector::V8InspectorSession> {
         let mut state = self.state.borrow_mut();
         state.isolate_backend.assert_matches(backend);
         let connection = session_connection(&state);
         state
             .sessions
             .frontend
-            .ensure_frontend(backend, &connection, session_key);
+            .ensure_frontend(backend, &connection, session_key)
     }
 
     pub(in crate::script_vm::inspector) fn set_runtime_bindings(
@@ -268,10 +268,7 @@ mod tests {
         let agent = RendererDevToolsAgent::new(backend.handle());
         let session_key = DevToolsSessionKey::Primary;
 
-        let session_before =
-            agent.with_frontend(&mut backend, session_key.clone(), |session, _, _| {
-                std::ptr::from_ref(session)
-            });
+        let session_before = agent.ensure_frontend(&mut backend, session_key.clone());
         let default_context = {
             let scope = pin!(v8::HandleScope::new(&mut isolate));
             let scope = &mut scope.init();
@@ -295,12 +292,10 @@ mod tests {
             backend.reset_default_context_group_before_replacement(agent.context_group_id()),
             "same-agent document replacement should reset its existing context group"
         );
-        let session_after = agent.with_frontend(&mut backend, session_key, |session, _, _| {
-            std::ptr::from_ref(session)
-        });
+        let session_after = agent.ensure_frontend(&mut backend, session_key);
 
-        assert_eq!(
-            session_before, session_after,
+        assert!(
+            Rc::ptr_eq(&session_before, &session_after),
             "same-agent document replacement must not detach its frontend V8 session"
         );
         assert_eq!(agent.session_count(), 1);

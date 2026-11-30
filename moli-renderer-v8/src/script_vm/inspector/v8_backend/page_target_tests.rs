@@ -225,7 +225,7 @@ fn closing_peer_preserves_debugger_pause_and_its_resume_route() {
         .configure_page_route(journal.clone());
     second.agent.bind_output_journal(journal);
     with_scoped_inspector_microtasks(&mut isolate, || {
-        second.with_session_and_outbound(
+        second.with_protocol_dispatch_session(
             &mut backend,
             super::super::PageInspectorSessionTarget::Frontend(None),
             |session, _, _| {

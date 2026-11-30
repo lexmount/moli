@@ -253,7 +253,7 @@ impl DocumentInspectorBinding {
         self.agent.deactivate_all_routes();
     }
 
-    pub(super) fn with_session_and_outbound<T>(
+    pub(super) fn with_protocol_dispatch_session<T>(
         &self,
         backend: &mut RendererInspectorIsolateBackend,
         target: PageInspectorSessionTarget<'_>,
@@ -270,9 +270,24 @@ impl DocumentInspectorBinding {
             #[cfg(feature = "devtools")]
             PageInspectorSessionTarget::Frontend(inspector_session_id) => {
                 let session_key = inspector_session_key(inspector_session_id);
-                self.agent.with_frontend(backend, session_key, op)
+                self.agent.with_frontend_dispatch(backend, session_key, op)
             }
         }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn with_native_frontend_session<T>(
+        &self,
+        backend: &mut RendererInspectorIsolateBackend,
+        inspector_session_id: Option<&str>,
+        op: impl FnOnce(&v8::inspector::V8InspectorSession) -> T,
+    ) -> T {
+        // Protocol dispatch owns binding replay. Native operations only need
+        // the same V8 session and its existing objects.
+        let session = self
+            .agent
+            .ensure_frontend(backend, inspector_session_key(inspector_session_id));
+        op(&session)
     }
 
     #[cfg(feature = "devtools")]
