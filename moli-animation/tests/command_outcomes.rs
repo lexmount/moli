@@ -351,8 +351,11 @@ fn playback_rate_setter_completes_pending_pause_at_the_current_position() {
 }
 
 #[test]
-fn finishing_on_an_inactive_timeline_does_not_complete_pending_tasks() {
-    for (operation, play_state) in [(Command::Play, "finished"), (Command::Pause, "paused")] {
+fn finishing_without_a_timeline_keeps_ready_pending() {
+    for (operation, play_state, finished) in [
+        (Command::Play, "finished", Finished::Resolve),
+        (Command::Pause, "paused", Finished::Unchanged),
+    ] {
         let now = Instant::now();
         let mut state = effect(now);
         let _ = state
@@ -362,14 +365,29 @@ fn finishing_on_an_inactive_timeline_does_not_complete_pending_tasks() {
             )
             .unwrap();
         let _ = state.command(operation, now).unwrap();
+        let ready_generation = state.ready_generation();
         let outcome = state.command(Command::Finish, now).unwrap();
         assert_eq!(outcome.ready, Ready::Unchanged);
-        assert_eq!(outcome.finished, Finished::Unchanged);
+        assert_eq!(outcome.finished, finished);
         assert!(state.is_pending());
         assert_eq!(state.play_state(now), play_state);
         assert_eq!(state.current_seconds(now), Some(1.0));
-        assert!(!state.advance(now, AdvanceMode::Observe).iter().any(|event|
-            matches!(event, AnimationEvent::Playback(n) if matches!(n.kind, PlaybackNotificationKind::Ready | PlaybackNotificationKind::Finish))));
+        let events = state.advance(now, AdvanceMode::Tick);
+        assert_eq!(
+            events.iter().find_map(|event| match event {
+                AnimationEvent::Playback(notification) => Some(notification.kind),
+                _ => None,
+            }),
+            (finished == Finished::Resolve).then_some(PlaybackNotificationKind::Finish)
+        );
+        assert_eq!(
+            state.commit_finish_notification(now),
+            finished == Finished::Resolve
+        );
+        assert!(!state.commit_finish_notification(now));
+        assert!(state.advance(now, AdvanceMode::Tick).is_empty());
+        assert!(state.is_pending());
+        assert_eq!(state.ready_generation(), ready_generation);
     }
 }
 

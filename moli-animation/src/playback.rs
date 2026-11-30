@@ -154,9 +154,8 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         self.finish_state == FinishState::Notified
     }
     pub fn finish_notification_is_pending(&self, now: Instant) -> bool {
-        !self.finish_notification_committed()
-            && !self.is_pending()
-            && self.play_state(now) == "finished"
+        // A pending play task can hold the animation at its finished boundary.
+        !self.finish_notification_committed() && self.play_state(now) == "finished"
     }
     pub fn commit_finish_notification(&mut self, now: Instant) -> bool {
         if !self.finish_notification_is_pending(now) {
@@ -282,8 +281,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             finished: if command == AnimationCommand::Cancel && !was_idle {
                 FinishedPromiseUpdate::RejectAndRenew
             } else if command == AnimationCommand::Finish
-                && !self.is_pending()
-                && self.play_state(now) == "finished"
+                && self.finish_notification_is_pending(now)
             {
                 FinishedPromiseUpdate::Resolve
             } else {
@@ -513,7 +511,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if self.is_idle() {
             return events;
         }
-        let finished = !self.is_pending() && self.play_state(now) == "finished";
+        let finished = self.play_state(now) == "finished";
         if finished && self.finish_state == FinishState::Unfinished {
             self.finish_state = FinishState::Pending;
             events.push(AnimationEvent::Playback(
