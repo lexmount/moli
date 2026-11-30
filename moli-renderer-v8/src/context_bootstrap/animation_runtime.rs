@@ -469,10 +469,7 @@ pub(super) fn animation_timeline_getter<'s>(
     if !require_animation_receiver(scope, args.this(), "timeline getter") {
         return;
     }
-    rv.set(
-        native::css_animation_timeline(scope, args.this())
-            .unwrap_or_else(|| animation_slot_value(scope, args.this(), ANIMATION_TIMELINE_SLOT)),
-    );
+    rv.set(animation_timeline_value(scope, args.this()));
 }
 
 pub(super) fn animation_timeline_setter<'s>(
@@ -772,6 +769,14 @@ fn animation_slot_value<'s>(
     get_private_value(scope, animation, slot).unwrap_or_else(|| v8::null(scope).into())
 }
 
+fn animation_timeline_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Value> {
+    native::css_animation_timeline(scope, animation)
+        .unwrap_or_else(|| animation_slot_value(scope, animation, ANIMATION_TIMELINE_SLOT))
+}
+
 fn animation_play_state_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -855,12 +860,13 @@ fn set_animation_timeline_value<'s>(
     let next_origin = v8::Local::<v8::Object>::try_from(value)
         .ok()
         .and_then(|timeline| native::timeline_origin(scope, timeline));
-    if let (Some(previous), Some(origin)) = (previous_origin, next_origin) {
-        instance.borrow_mut().playback.rebase_timeline(
-            previous,
-            origin,
-            native::animation_time(scope),
-        );
+    if !animation_timeline_value(scope, animation).strict_equals(value)
+        && let Some(previous) = previous_origin
+    {
+        instance
+            .borrow_mut()
+            .playback
+            .rebase_timeline(previous, next_origin.unwrap_or(previous));
     }
     {
         let mut state = instance.borrow_mut();

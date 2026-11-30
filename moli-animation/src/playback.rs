@@ -428,19 +428,13 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         self.finished_hold = limited.then_some(local);
     }
 
-    /// Changing a timeline origin preserves its numeric start time. Paused
-    /// holds and pending ready operations are independent of that mapping.
-    pub fn rebase_timeline(&mut self, previous: Instant, next: Instant, now: Instant) {
-        if self.idle || previous == next || !self.clock.has_start_time() {
+    /// Replacing a timeline preserves the numeric start time. Only a hold
+    /// with a resolved start time is cleared, including at zero rate.
+    pub fn rebase_timeline(&mut self, previous: Instant, next: Instant) {
+        if self.idle || !self.clock.has_start_time() {
             return;
         }
-        let shift = if previous >= next {
-            previous.duration_since(next).as_secs_f64()
-        } else {
-            -next.duration_since(previous).as_secs_f64()
-        };
-        let local = self.clock.seconds_at(now) + shift * self.clock.rate;
-        self.clock.seek(now, local);
+        self.clock.rebase_start_time(previous, next);
         self.finished_hold = None;
     }
 
