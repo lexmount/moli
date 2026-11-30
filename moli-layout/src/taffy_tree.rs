@@ -27,8 +27,8 @@ use crate::{
         InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext, InlineFragments,
         InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs, InlineObjectRole,
         break_inline_lines, build_inline_fragments, build_inline_line_placements,
-        measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
-        reset_inline_layout_for_probe,
+        inline_space_advances, measure_inline_lines, position_inline_edges,
+        relative_atomic_inset_offset, reset_inline_layout_for_probe,
     },
     positioned::{LogicalStaticEdge, StaticSelfAlignment},
     replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
@@ -2557,7 +2557,7 @@ where
                 if let Some(clamp) = inline_context.line_clamp.as_mut() {
                     clamp.show_marker = measurement.show_clamp_marker;
                 }
-                let fragments = build_inline_fragments(
+                let mut fragments = build_inline_fragments(
                     &inline_context,
                     text_layout,
                     line_placements,
@@ -2582,6 +2582,7 @@ where
                     containing_block_size,
                     self.boxes[id].style.direction(),
                 );
+                fragments.unjustified_space_advances = measurement.unjustified_space_advances;
                 inline_context.fragments = fragments;
                 inline_context.relative_height_is_definite = relative_height_is_definite;
                 inline_context.line_placements = measurement
@@ -3029,6 +3030,14 @@ where
             show_clamp_marker = break_inline_lines(context, layout, max_advance);
         }
         position_inline_edges(self, context, layout);
+        let unjustified_space_advances = if vertical
+            && alignment == parley::Alignment::Justify
+            && inputs.run_mode == RunMode::PerformLayout
+        {
+            inline_space_advances(layout)
+        } else {
+            Vec::new()
+        };
         layout.align(
             alignment,
             AlignmentOptions {
@@ -3044,6 +3053,7 @@ where
                 &atomic_baseline_ascents,
                 &structural_edge_contributions,
                 &float_line_clearances,
+                vertical,
             );
             (metrics, Some(placements))
         } else {
@@ -3054,6 +3064,7 @@ where
                     &atomic_baseline_ascents,
                     &structural_edge_contributions,
                     &float_line_clearances,
+                    vertical,
                 ),
                 None,
             )
@@ -3077,6 +3088,7 @@ where
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
             show_clamp_marker,
+            unjustified_space_advances,
             first_baseline: line_metrics.first_baseline,
             last_baseline: line_metrics.last_baseline,
             has_non_phantom_line: line_metrics.has_non_phantom_line,
@@ -3495,6 +3507,7 @@ struct InlineMeasurement {
     alignment_block_size: f32,
     scrollable_block_size: f32,
     show_clamp_marker: bool,
+    unjustified_space_advances: Vec<(usize, f32)>,
     first_baseline: Option<f32>,
     last_baseline: Option<f32>,
     has_non_phantom_line: bool,
