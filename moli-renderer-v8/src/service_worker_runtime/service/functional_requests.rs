@@ -24,15 +24,14 @@ impl ServiceWorkerRuntimeService {
         run: RendererServiceWorkerRunIdentity,
         source_host: SharedRendererServiceWorkerHost,
     ) {
-        let start = {
+        let progress = {
             let mut state = self.inner.state.lock();
             let reject = |host: SharedRendererServiceWorkerHost,
                           error: ServiceWorkerRegistrationError| {
-                ServiceWorkerQueuedRegisterJobStart::completed(
+                vec![LifecycleProgress::RegisterFailed((
                     vec![ServiceWorkerRegisterJob::worker(request.request_id, host)],
-                    Err(error),
-                    Vec::new(),
-                )
+                    error,
+                ))]
             };
             match state.versions.get(&request.version_id) {
                 None => reject(
@@ -139,7 +138,9 @@ impl ServiceWorkerRuntimeService {
                 },
             }
         };
-        self.finish_queued_register_job_start(start);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
     }
 
     pub(super) fn finish_show_notification_requested(

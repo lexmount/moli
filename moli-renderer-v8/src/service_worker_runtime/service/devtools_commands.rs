@@ -425,7 +425,7 @@ impl ServiceWorkerRuntimeService {
         skip_waiting_after_install: bool,
         force_update_page_load_waiter_ids: Vec<u64>,
     ) -> Result<bool, String> {
-        let start = {
+        let progress = {
             let mut state = self.inner.state.lock();
             let registration_key = ServiceWorkerRegistrationKey::for_scope_and_storage_key(
                 scope_url,
@@ -472,7 +472,9 @@ impl ServiceWorkerRuntimeService {
             };
             self.start_queued_register_job_locked(&mut state, queued_job)
         };
-        self.finish_queued_register_job_start(start);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
         Ok(true)
     }
 

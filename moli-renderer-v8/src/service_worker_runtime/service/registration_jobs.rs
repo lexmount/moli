@@ -45,80 +45,6 @@ pub(super) fn newest_worker_for_update_locked<'a>(
     state.versions.get(&version_id)
 }
 
-pub(super) struct ServiceWorkerQueuedRegisterJobStart {
-    launch: Option<ServiceWorkerQueuedLaunch>,
-    update_check: Option<(
-        ServiceWorkerRegistrationId,
-        ServiceWorkerScriptUpdateCheckParams,
-    )>,
-    completed_register_callbacks: Option<(
-        Vec<ServiceWorkerRegisterJob>,
-        std::result::Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
-    )>,
-    completed_force_update_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
-}
-
-impl ServiceWorkerQueuedRegisterJobStart {
-    pub(super) fn none() -> Self {
-        Self {
-            launch: None,
-            update_check: None,
-            completed_register_callbacks: None,
-            completed_force_update_waiters: Vec::new(),
-        }
-    }
-
-    pub(super) fn completed(
-        callbacks: Vec<ServiceWorkerRegisterJob>,
-        result: std::result::Result<
-            ServiceWorkerRegistrationSnapshot,
-            ServiceWorkerRegistrationError,
-        >,
-        completed_force_update_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
-    ) -> Self {
-        Self {
-            launch: None,
-            update_check: None,
-            completed_register_callbacks: (!callbacks.is_empty()).then_some((callbacks, result)),
-            completed_force_update_waiters,
-        }
-    }
-
-    fn completed_waiters(
-        completed_force_update_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
-    ) -> Self {
-        Self {
-            launch: None,
-            update_check: None,
-            completed_register_callbacks: None,
-            completed_force_update_waiters,
-        }
-    }
-
-    fn launch(launch: Option<ServiceWorkerQueuedLaunch>) -> Self {
-        Self {
-            launch,
-            update_check: None,
-            completed_register_callbacks: None,
-            completed_force_update_waiters: Vec::new(),
-        }
-    }
-
-    fn update_check(
-        update_check: (
-            ServiceWorkerRegistrationId,
-            ServiceWorkerScriptUpdateCheckParams,
-        ),
-    ) -> Self {
-        Self {
-            launch: None,
-            update_check: Some(update_check),
-            completed_register_callbacks: None,
-            completed_force_update_waiters: Vec::new(),
-        }
-    }
-}
-
 impl ServiceWorkerRuntimeService {
     pub(super) fn version_should_pause_on_start_for_devtools_locked(
         state: &ServiceWorkerRuntimeState,
@@ -258,7 +184,7 @@ impl ServiceWorkerRuntimeService {
             register_document_owner,
             register_completion_tx,
         );
-        let start = {
+        let progress = {
             let mut state = self.inner.state.lock();
             let newest = state
                 .registrations
@@ -294,41 +220,26 @@ impl ServiceWorkerRuntimeService {
                     };
                     self.start_queued_register_job_locked(&mut state, queued_job)
                 }
-                None => ServiceWorkerQueuedRegisterJobStart::completed(
+                None => vec![LifecycleProgress::RegisterFailed((
                     vec![callback],
-                    Err(ServiceWorkerRegistrationError::invalid_state(
+                    ServiceWorkerRegistrationError::invalid_state(
                         "Failed to update a ServiceWorkerRegistration: No service worker is available.",
-                    )),
-                    Vec::new(),
-                ),
+                    ),
+                ))],
             }
         };
-        self.finish_queued_register_job_start(start);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
+        }
     }
 
     pub(super) fn start_queued_register_job(&self, queued_job: ServiceWorkerQueuedRegisterJob) {
-        let start = {
+        let progress = {
             let mut state = self.inner.state.lock();
             self.start_queued_register_job_locked(&mut state, queued_job)
         };
-        self.finish_queued_register_job_start(start);
-    }
-
-    pub(super) fn finish_queued_register_job_start(
-        &self,
-        start: ServiceWorkerQueuedRegisterJobStart,
-    ) {
-        if let Some((callbacks, result)) = start.completed_register_callbacks {
-            ServiceWorkerRegisterJob::send_all(callbacks, result);
-        }
-        for waiter in start.completed_force_update_waiters {
-            let _ = waiter.send(());
-        }
-        if let Some((registration_id, load_params)) = start.update_check {
-            self.start_main_script_update_check(registration_id, load_params);
-        }
-        if let Some(launch) = start.launch {
-            self.start_queued_launch(launch);
+        for progress in progress {
+            self.run_lifecycle_progress(progress);
         }
     }
 
@@ -336,7 +247,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         state: &mut ServiceWorkerRuntimeState,
         mut queued_job: ServiceWorkerQueuedRegisterJob,
-    ) -> ServiceWorkerQueuedRegisterJobStart {
+    ) -> Vec<LifecycleProgress> {
         let is_update = matches!(
             queued_job.job_kind,
             ServiceWorkerRegistrationJobKind::Update(_)
@@ -353,14 +264,12 @@ impl ServiceWorkerRuntimeService {
         if let ServiceWorkerRegistrationJobKind::Update(expected_id) = queued_job.job_kind
             && existing_registration_id != Some(expected_id)
         {
-            let waiters = state
-                .take_force_update_page_load_waiters(queued_job.force_update_page_load_waiter_ids);
-            return ServiceWorkerQueuedRegisterJobStart::completed(
-                queued_job.callbacks,
+            return complete_register_job_locked(
+                state,
+                queued_job,
                 Err(ServiceWorkerRegistrationError::type_error(
                     "Failed to update a ServiceWorkerRegistration: The registration no longer exists.",
                 )),
-                waiters,
             );
         }
         let registration_id = existing_registration_id
@@ -372,10 +281,12 @@ impl ServiceWorkerRuntimeService {
             registration_update_via_cache,
         ) = {
             let Some(registration) = state.registrations.get(&registration_id) else {
-                let waiters = state.take_force_update_page_load_waiters(
+                return force_update_waiter_completion_locked(
+                    state,
                     queued_job.force_update_page_load_waiter_ids,
-                );
-                return ServiceWorkerQueuedRegisterJobStart::completed_waiters(waiters);
+                )
+                .into_iter()
+                .collect();
             };
             (
                 registration.installing_version_id,
@@ -386,15 +297,12 @@ impl ServiceWorkerRuntimeService {
         };
         if pending_unregistration {
             if is_update {
-                let waiters = state.take_force_update_page_load_waiters(
-                    queued_job.force_update_page_load_waiter_ids,
-                );
-                return ServiceWorkerQueuedRegisterJobStart::completed(
-                    queued_job.callbacks,
+                return complete_register_job_locked(
+                    state,
+                    queued_job,
                     Err(ServiceWorkerRegistrationError::type_error(
                         "Failed to update a ServiceWorkerRegistration: The registration is unregistering.",
                     )),
-                    waiters,
                 );
             }
             if let Some(registration) = state.registrations.get_mut(&registration_id) {
@@ -426,7 +334,7 @@ impl ServiceWorkerRuntimeService {
                     .job_coordinator
                     .enqueue_register(registration_key, queued_job);
             }
-            ServiceWorkerQueuedRegisterJobStart::none()
+            Vec::new()
         } else if let Some(installing_version_id) = installing_version_id {
             let matching_register = !is_update
                 && !has_queued_jobs
@@ -462,7 +370,7 @@ impl ServiceWorkerRuntimeService {
                     .job_coordinator
                     .enqueue_register(registration_key, queued_job);
             }
-            ServiceWorkerQueuedRegisterJobStart::none()
+            Vec::new()
         } else if !is_update
             && !queued_job.skip_script_comparison
             && let Some(snapshot) =
@@ -480,10 +388,7 @@ impl ServiceWorkerRuntimeService {
                         )
                     })
         {
-            let waiters = state
-                .take_force_update_page_load_waiters(queued_job.force_update_page_load_waiter_ids);
-            let callbacks = queued_job.callbacks;
-            ServiceWorkerQueuedRegisterJobStart::completed(callbacks, Ok(snapshot), waiters)
+            complete_register_job_locked(state, queued_job, Ok(snapshot))
         } else {
             if let ServiceWorkerRegistrationJobKind::Update(expected_id) = queued_job.job_kind
                 && let Err(message) = validate_and_refresh_update_job_locked(
@@ -493,38 +398,15 @@ impl ServiceWorkerRuntimeService {
                     &mut queued_job,
                 )
             {
-                let waiters = state.take_force_update_page_load_waiters(
-                    queued_job.force_update_page_load_waiter_ids,
-                );
-                return ServiceWorkerQueuedRegisterJobStart::completed(
-                    queued_job.callbacks,
+                return complete_register_job_locked(
+                    state,
+                    queued_job,
                     Err(ServiceWorkerRegistrationError::type_error(message)),
-                    waiters,
                 );
             }
-            if let Some(update_check) = self.start_main_script_update_check_locked(
-                state,
-                registration_id,
-                queued_job.clone(),
-            ) {
-                match update_check {
-                    ServiceWorkerMainScriptUpdateCheckStart::Start(update_check) => {
-                        ServiceWorkerQueuedRegisterJobStart::update_check(*update_check)
-                    }
-                    ServiceWorkerMainScriptUpdateCheckStart::WaitForDebugger => {
-                        ServiceWorkerQueuedRegisterJobStart::none()
-                    }
-                }
-            } else {
-                let waiter_ids = queued_job.force_update_page_load_waiter_ids.clone();
-                let launch = self.start_queued_registration_now(state, registration_id, queued_job);
-                if launch.is_some() {
-                    ServiceWorkerQueuedRegisterJobStart::launch(launch)
-                } else {
-                    let waiters = state.take_force_update_page_load_waiters(waiter_ids);
-                    ServiceWorkerQueuedRegisterJobStart::completed_waiters(waiters)
-                }
-            }
+            self.start_validated_register_job_locked(state, registration_id, queued_job)
+                .into_iter()
+                .collect()
         }
     }
 
@@ -811,18 +693,34 @@ impl ServiceWorkerRuntimeService {
         }
     }
 
-    fn start_queued_registration_now(
+    fn start_validated_register_job_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
         registration_id: ServiceWorkerRegistrationId,
         queued_job: ServiceWorkerQueuedRegisterJob,
-    ) -> Option<ServiceWorkerQueuedLaunch> {
-        self.start_queued_registration_now_with_preloaded_script(
+    ) -> Option<LifecycleProgress> {
+        if let Some(update_check) =
+            self.start_main_script_update_check_locked(state, registration_id, queued_job.clone())
+        {
+            return match update_check {
+                ServiceWorkerMainScriptUpdateCheckStart::Start(update_check) => {
+                    Some(LifecycleProgress::StartMainScriptUpdateCheck(update_check))
+                }
+                ServiceWorkerMainScriptUpdateCheckStart::WaitForDebugger => None,
+            };
+        }
+
+        let waiter_ids = queued_job.force_update_page_load_waiter_ids.clone();
+        if let Some(launch) = self.start_queued_registration_now_with_preloaded_script(
             state,
             registration_id,
             queued_job,
             None,
-        )
+        ) {
+            Some(LifecycleProgress::StartWorker(Box::new(launch)))
+        } else {
+            force_update_waiter_completion_locked(state, waiter_ids)
+        }
     }
 
     pub(super) fn start_queued_registration_now_with_preloaded_script(
@@ -1094,20 +992,11 @@ impl ServiceWorkerRuntimeService {
                             &mut queued_job,
                         )
                     {
-                        if !queued_job.callbacks.is_empty() {
-                            progress.push(LifecycleProgress::RegisterFailed((
-                                queued_job.callbacks,
-                                ServiceWorkerRegistrationError::type_error(message),
-                            )));
-                        }
-                        let force_update_waiters = state.take_force_update_page_load_waiters(
-                            queued_job.force_update_page_load_waiter_ids,
-                        );
-                        if !force_update_waiters.is_empty() {
-                            progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
-                                force_update_waiters,
-                            ));
-                        }
+                        progress.extend(complete_register_job_locked(
+                            state,
+                            queued_job,
+                            Err(ServiceWorkerRegistrationError::type_error(message)),
+                        ));
                         continue;
                     }
                     // Register can cancel pending unregistration. If clear has
@@ -1120,33 +1009,11 @@ impl ServiceWorkerRuntimeService {
                         .get_mut(&registration_id)
                         .expect("registration for the front job must exist")
                         .pending_unregistration = false;
-                    if let Some(update_check) = self.start_main_script_update_check_locked(
+                    progress.extend(self.start_validated_register_job_locked(
                         state,
                         registration_id,
-                        queued_job.clone(),
-                    ) {
-                        if let ServiceWorkerMainScriptUpdateCheckStart::Start(update_check) =
-                            update_check
-                        {
-                            progress
-                                .push(LifecycleProgress::StartMainScriptUpdateCheck(update_check));
-                        }
-                    } else {
-                        let waiter_ids = queued_job.force_update_page_load_waiter_ids.clone();
-                        if let Some(launch) =
-                            self.start_queued_registration_now(state, registration_id, queued_job)
-                        {
-                            progress.push(LifecycleProgress::StartWorker(Box::new(launch)));
-                        } else {
-                            let force_update_waiters =
-                                state.take_force_update_page_load_waiters(waiter_ids);
-                            if !force_update_waiters.is_empty() {
-                                progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
-                                    force_update_waiters,
-                                ));
-                            }
-                        }
-                    }
+                        queued_job,
+                    ));
                     return progress;
                 }
                 ServiceWorkerQueuedJob::Unregister(mut queued_job) => {
@@ -1172,6 +1039,35 @@ impl ServiceWorkerRuntimeService {
         }
         progress
     }
+}
+
+fn complete_register_job_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    job: ServiceWorkerQueuedRegisterJob,
+    result: Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
+) -> Vec<LifecycleProgress> {
+    let mut progress = Vec::new();
+    if !job.callbacks.is_empty() {
+        progress.push(match result {
+            Ok(snapshot) => {
+                LifecycleProgress::RegisterCompleted(Box::new((job.callbacks, snapshot)))
+            }
+            Err(error) => LifecycleProgress::RegisterFailed((job.callbacks, error)),
+        });
+    }
+    progress.extend(force_update_waiter_completion_locked(
+        state,
+        job.force_update_page_load_waiter_ids,
+    ));
+    progress
+}
+
+fn force_update_waiter_completion_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    waiter_ids: Vec<u64>,
+) -> Option<LifecycleProgress> {
+    let waiters = state.take_force_update_page_load_waiters(waiter_ids);
+    (!waiters.is_empty()).then_some(LifecycleProgress::ForceUpdatePageLoadCompleted(waiters))
 }
 
 fn validate_and_refresh_update_job_locked(
