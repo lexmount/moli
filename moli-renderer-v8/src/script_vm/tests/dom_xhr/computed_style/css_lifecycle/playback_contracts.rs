@@ -1,5 +1,43 @@
 use super::*;
 
+#[test]
+fn timing_snapshots_keep_authored_auto_and_sample_final_iterations() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-contract.test/timing-snapshots",
+        "<!doctype html><div id=box></div>",
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    assert_eq!(
+        vm.eval(
+            r#"
+            const effect = new KeyframeEffect(null, []);
+            const specified = effect.getTiming();
+            const computed = effect.getComputedTiming();
+            const results = [[specified.duration, specified.fill,
+                computed.duration, computed.fill, computed.currentIteration]];
+            for (const options of [
+                {duration: 700, iterations: 3, fill: 'forwards'},
+                {duration: 1000, iterations: 0, iterationStart: 1, fill: 'both'},
+                {duration: 0, iterations: Infinity, fill: 'forwards'},
+            ]) {
+                const animation = box.animate({opacity: [0, 1]}, options);
+                animation.finish();
+                const timing = animation.effect.getComputedTiming();
+                const opacity = getComputedStyle(box).opacity;
+                animation.commitStyles();
+                results.push([animation.currentTime, timing.progress,
+                    String(timing.currentIteration), opacity, box.style.opacity]);
+                animation.cancel();
+                box.style.removeProperty('opacity');
+            }
+            JSON.stringify(results);
+        "#
+        )
+        .unwrap(),
+        r#"[["auto","auto",0,"none",null],[2100,1,"2","1","1"],[0,0,"1","0","0"],[0,1,"Infinity","1","1"]]"#
+    );
+}
+
 // The executor harness services rendering tasks explicitly. Browser-level
 // differential cases use requestAnimationFrame; here each stage waits for its
 // observable event and then verifies that draining adds no duplicate events.
