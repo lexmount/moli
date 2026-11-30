@@ -24,6 +24,7 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
     ) -> Result<bool> {
         if !unsafe { &*host_ptr }.has_environment_notifications()
             && !unsafe { &*host_ptr }.has_rendering_events()
@@ -31,7 +32,7 @@ impl ScriptVm {
             return Ok(false);
         }
         V8ExecutionWatchdog::with_lifecycle_budget(scope, "pre-animation lifecycle", |scope| {
-            Self::dispatch_pre_animation_phases(scope, host_ptr, id, root)
+            Self::dispatch_pre_animation_phases(scope, host_ptr, id, root, frame_epoch_ms)
         })
     }
 
@@ -40,6 +41,7 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
+        frame_epoch_ms: f64,
     ) -> Result<bool> {
         let mut invoked = false;
         // Follow the corresponding HTML rendering phases.
@@ -68,8 +70,12 @@ impl ScriptVm {
                         if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
                             return Ok(invoked);
                         }
-                        invoked |= unsafe { &mut *host_ptr }
-                            .dispatch_rendering_event(scope, host_ptr, event);
+                        invoked |= unsafe { &mut *host_ptr }.dispatch_rendering_event(
+                            scope,
+                            host_ptr,
+                            event,
+                            frame_epoch_ms,
+                        );
                         if let Err(error) = Self::ensure_rendering_dispatch_active(scope) {
                             unsafe { &*host_ptr }.restore_rendering_events(events.collect());
                             return Err(error);

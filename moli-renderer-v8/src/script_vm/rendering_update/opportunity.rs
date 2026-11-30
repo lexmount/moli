@@ -162,8 +162,12 @@ impl ScriptVm {
                 crate::native_bridge::RenderingEventPhase::FocusFixup,
             );
             for check in checks {
-                invoked |=
-                    unsafe { &mut *host_ptr }.dispatch_rendering_event(scope, host_ptr, check);
+                invoked |= unsafe { &mut *host_ptr }.dispatch_rendering_event(
+                    scope,
+                    host_ptr,
+                    check,
+                    moli_time::unix_epoch_millis(),
+                );
             }
             if !realtime {
                 crate::observer_runtime::update_document_intersections(
@@ -188,7 +192,7 @@ impl ScriptVm {
         let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
         let mut invoked =
             unsafe { &mut *host_ptr }.reveal_rendering_documents(scope, host_ptr, root);
-        invoked |= Self::run_pre_animation_phases(scope, host_ptr, id, root)?;
+        invoked |= Self::run_pre_animation_phases(scope, host_ptr, id, root, epoch_ms)?;
         invoked |= Self::run_video_frame_callbacks(scope, host_ptr, id, root, epoch_ms);
         let mut next_document_index = 0;
         while let Some(target) =
@@ -223,7 +227,7 @@ impl ScriptVm {
                 })
                 .flatten()
                 .ok_or_else(|| anyhow!("animation frame target has no native time origin"))?;
-            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+            let timestamp = moli_time::relative_dom_time_millis(epoch_ms, origin);
 
             for handle in handles {
                 if !unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
@@ -337,7 +341,7 @@ impl ScriptVm {
             let Some(origin) = current_window_performance_time_origin_seed(scope) else {
                 continue;
             };
-            let timestamp = moli_time::coarsened_dom_time_millis((epoch_ms - origin).max(0.0));
+            let timestamp = moli_time::relative_dom_time_millis(epoch_ms, origin);
             let dispatch_scope = target.dispatch_scope();
             let previous = dispatch_scope.enter(scope);
             invoked |= PageScriptHost::dispatch_video_frame_callbacks(

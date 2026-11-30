@@ -1,9 +1,29 @@
 use super::*;
+use crate::document_runtime::DomHandle;
 use crate::native_bridge::WindowEnvironmentSettings;
 use crate::native_bridge::document::document_associated_window_for_handle;
+use std::rc::Rc;
 
 const DOCUMENT_TIMELINE_SLOT: &str = "__moliDocumentTimeline";
 const TIMELINE_DOCUMENT_SLOT: &str = "__moliDocumentTimelineDocument";
+
+struct DocumentTimelineSample {
+    document: DomHandle,
+    timestamp: f64,
+}
+
+pub(crate) fn publish_document_timeline_sample(
+    scope: &mut v8::PinScope<'_, '_>,
+    document: DomHandle,
+    timestamp: f64,
+) {
+    scope
+        .get_current_context()
+        .set_slot(Rc::new(DocumentTimelineSample {
+            document,
+            timestamp,
+        }));
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Document, enumerable)]
@@ -94,6 +114,22 @@ pub(super) fn current_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     timeline: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
+    document_timeline_time(scope, timeline, None)
+}
+
+pub(super) fn sample_for_animation_frame<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    timeline: v8::Local<'s, v8::Object>,
+    frame_epoch_ms: f64,
+) -> Option<f64> {
+    document_timeline_time(scope, timeline, Some(frame_epoch_ms))
+}
+
+fn document_timeline_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    timeline: v8::Local<'s, v8::Object>,
+    frame_epoch_ms: Option<f64>,
+) -> Option<f64> {
     let document = get_private_object(scope, timeline, TIMELINE_DOCUMENT_SLOT)?;
     let (host_ptr, handle) = node_runtime_and_handle_from_object(scope, document).ok()?;
     let host = unsafe { &*host_ptr };
@@ -103,7 +139,20 @@ pub(super) fn current_time<'s>(
     }
     let context = document_associated_window_for_handle(scope, host_ptr, handle)?
         .get_creation_context(scope)?;
+    // An animation may use another document's timeline. Sample that timeline
+    // in its own time origin when it participates in a rendering update.
+    if (frame_epoch_ms.is_none() || context == scope.get_current_context())
+        && let Some(sample) = context.get_slot::<DocumentTimelineSample>()
+        && sample.document == handle
+    {
+        return Some(sample.timestamp);
+    }
     let scope = &mut v8::ContextScope::new(scope, context);
     let origin = performance_runtime::current_window_performance_time_origin_seed(scope)?;
-    Some(dom_time_since_origin_millis(origin))
+    let timestamp = frame_epoch_ms.map_or_else(
+        || dom_time_since_origin_millis(origin),
+        |epoch| moli_time::relative_dom_time_millis(epoch, origin),
+    );
+    publish_document_timeline_sample(scope, handle, timestamp);
+    Some(timestamp)
 }

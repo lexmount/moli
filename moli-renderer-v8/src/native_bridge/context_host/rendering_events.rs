@@ -216,6 +216,7 @@ impl PageScriptHost {
                 target: RenderingUpdateTarget::Generation(target),
                 payload: RenderingEvent::PostParseAutofocus,
             },
+            moli_time::unix_epoch_millis(),
         )
     }
 
@@ -260,6 +261,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
         event: PreparedRenderingEvent,
+        frame_epoch_ms: f64,
     ) -> bool {
         let Some(target) = event.resolve(self) else {
             return false;
@@ -340,9 +342,12 @@ impl PageScriptHost {
             RenderingEvent::PostParseAutofocus => {
                 super::super::element::process_post_parse_autofocus(scope, host_ptr, document)
             }
-            RenderingEvent::CssAnimationEvents => {
-                self.dispatch_authorized_css_animation_events(scope, host_ptr, target)
-            }
+            RenderingEvent::CssAnimationEvents => self.dispatch_authorized_css_animation_events(
+                scope,
+                host_ptr,
+                target,
+                frame_epoch_ms,
+            ),
         };
         target.dispatch_scope().restore(scope, previous_scope);
         dispatched
