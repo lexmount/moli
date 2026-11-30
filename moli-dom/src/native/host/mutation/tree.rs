@@ -465,6 +465,11 @@ impl DomHost {
                 MutationScope::QueryState,
                 [parent].into_iter().chain(previous_parent),
             );
+            // Insertion can change inherited inputs even when the inserted
+            // node's nearest principal box stays the same.
+            for &root in &inserted_roots {
+                self.note_tracked_layout_subtree(root);
+            }
             if let Some(document) = old_owner_document {
                 self.update_document_target_from_url(document);
             }

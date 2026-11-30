@@ -6,13 +6,14 @@ use std::{
     rc::Rc,
 };
 
+use moli_dom::native::LayoutUpdateScope;
 #[cfg(feature = "devtools")]
 use moli_layout::{
     FrozenLayoutTree, LayoutRect, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld,
 };
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult,
-    LayoutSourceChange, LayoutViewport,
+    LayoutSourceChange, LayoutSourceUpdate, LayoutViewport,
 };
 
 #[cfg(feature = "devtools")]
@@ -647,11 +648,16 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn retained_box_tree_changes(
+    pub(crate) fn retained_box_tree_updates(
         &self,
         document: DomHandle,
-    ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        root: DomHandle,
+    ) -> Option<(
+        Vec<LayoutSourceChange<DomHandle>>,
+        impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_,
+    )> {
         let host = self.dom_host();
+        drop(host.tracked_layout_updates(document, root)?);
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
             .into_iter()
@@ -663,16 +669,34 @@ impl PageScriptHost {
                 }
             })
             .collect();
-        changes.extend(
+        host.merge_layout_style_updates(
+            document,
             self.style_engine
                 .screen_layout_style_targets(host, document)?
                 .into_iter()
-                .map(|(target, scope)| match scope {
-                    StyleInvalidationScope::Element => LayoutSourceChange::ElementStyle(target),
-                    StyleInvalidationScope::Subtree => LayoutSourceChange::Subtree(target),
+                .map(|(target, scope)| {
+                    let (change, update) = match scope {
+                        StyleInvalidationScope::Element => (
+                            LayoutSourceChange::ElementStyle(target),
+                            LayoutUpdateScope::Node,
+                        ),
+                        StyleInvalidationScope::Subtree => (
+                            LayoutSourceChange::Subtree(target),
+                            LayoutUpdateScope::Subtree,
+                        ),
+                    };
+                    changes.push(change);
+                    (target, update)
                 }),
         );
-        Some(changes)
+        let updates = host.tracked_layout_updates(document, root)?;
+        Some((changes, move |node| {
+            updates.get(&node).map(|scope| match scope {
+                LayoutUpdateScope::Descendants => LayoutSourceUpdate::Descendants,
+                LayoutUpdateScope::Node => LayoutSourceUpdate::Node,
+                LayoutUpdateScope::Subtree => LayoutSourceUpdate::Subtree,
+            })
+        }))
     }
 
     /// Public geometry and coordinate input share this policy decision.

@@ -594,6 +594,7 @@ where
     /// Native track positions and names read by Taffy's out-of-flow pass.
     pub(crate) native_grid_details: HashMap<LayoutBoxId, DetailedLayoutInfo<Atom>>,
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
+    /// Ordered contributions used by scrolling and print-link queries.
     pub(crate) display_contents_mapping: HashMap<N, Vec<LayoutBoxId>>,
     pub(crate) root: LayoutBoxId,
     /// The root is the document element only for a complete document source.
@@ -1427,10 +1428,12 @@ where
     }
 
     pub(crate) fn map_display_contents_source(&mut self, source: N, child_boxes: &[LayoutBoxId]) {
-        self.display_contents_mapping
-            .entry(source)
-            .or_default()
-            .extend_from_slice(child_boxes);
+        if child_boxes.is_empty() {
+            self.display_contents_mapping.remove(&source);
+        } else {
+            self.display_contents_mapping
+                .insert(source, child_boxes.to_vec());
+        }
     }
 
     pub(crate) fn is_document_element(&self, id: LayoutBoxId) -> bool {
