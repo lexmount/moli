@@ -25,6 +25,42 @@ async fn finished_seeks_keep_start_time_when_the_effect_is_extended() {
     .await;
 }
 
+#[tokio::test]
+async fn a_new_document_timeline_at_zero_rate_preserves_numeric_start_time() {
+    assert_async_sample(
+        HTML,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const frame = document.createElement('iframe');
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                frame.srcdoc = '<p>child</p>';
+                document.body.append(frame);
+            });
+            const animation = box.animate({opacity: [0, 1]}, 10000);
+            await animation.ready;
+            animation.currentTime = 500;
+            animation.playbackRate = 0;
+            const start = animation.startTime;
+            animation.timeline = document.timeline;
+            const sameTimelineTime = animation.currentTime;
+            const timeline = frame.contentDocument.timeline;
+            animation.timeline = timeline;
+            return [
+                sameTimelineTime,
+                animation.timeline === timeline,
+                Math.abs(animation.startTime - start) < 0.001,
+                animation.currentTime,
+                animation.playState,
+            ];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[500,true,true,0,"running"]"#,
+    )
+    .await;
+}
+
 fn assert_sample(script: &str, expected: &str) {
     let mut vm = new_parsed_test_vm("https://animation-contract.test/state", HTML);
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
