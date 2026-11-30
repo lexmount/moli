@@ -228,11 +228,11 @@ pub(super) fn keyframes<'s>(
             let easing = match metadata.easing.as_deref() {
                 None | Some("linear") => None,
                 Some(css) => {
-                    if Easing::parse(css).is_none() {
+                    let Some(easing) = Easing::parse(css) else {
                         throw_type_error(scope, "Invalid keyframe easing");
                         return None;
-                    }
-                    Some(css.to_owned())
+                    };
+                    Some(std::rc::Rc::new(easing))
                 }
             };
             let names = frame.get_own_property_names(scope, Default::default())?;
@@ -291,11 +291,11 @@ pub(super) fn keyframes<'s>(
         let mut easings = Vec::new();
         for value in list(scope, raw_easing)? {
             let css = value.to_string(scope)?.to_rust_string_lossy(scope);
-            if Easing::parse(&css).is_none() {
+            let Some(easing) = Easing::parse(&css) else {
                 throw_type_error(scope, "Invalid keyframe easing");
                 return None;
-            }
-            easings.push((css != "linear").then_some(css));
+            };
+            easings.push((css != "linear").then(|| std::rc::Rc::new(easing)));
         }
         let raw_offsets = object.get(scope, v8str(scope, "offset").into())?;
         let mut offsets = Vec::new();

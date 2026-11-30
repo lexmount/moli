@@ -62,7 +62,6 @@ pub(crate) struct KeyframeEffect {
     pub(crate) keyframes_overridden: bool,
     pub(crate) frames: Vec<SpecifiedKeyframes>,
     pub(crate) easing: Easing,
-    frame_easings: std::collections::HashMap<String, Easing>,
 }
 
 impl KeyframeEffect {
@@ -75,7 +74,6 @@ impl KeyframeEffect {
             keyframes_overridden: false,
             frames: Vec::new(),
             easing: Easing::linear(),
-            frame_easings: Default::default(),
         }
     }
 
@@ -85,14 +83,8 @@ impl KeyframeEffect {
 
     pub(crate) fn set_keyframes(&mut self, mut frames: Vec<SpecifiedKeyframes>) {
         for frame in &mut frames {
-            frame.ensure_neutral_endpoints();
+            moli_animation::ensure_neutral_endpoints(&mut frame.values);
         }
-        self.frame_easings = frames
-            .iter()
-            .flat_map(|f| &f.values)
-            .filter_map(|v| v.easing.as_ref())
-            .filter_map(|css| Easing::parse(css).map(|e| (css.clone(), e)))
-            .collect();
         self.frames = frames;
     }
 
@@ -105,13 +97,20 @@ impl KeyframeEffect {
         frame: &SpecifiedKeyframes,
         progress: EffectProgress,
     ) -> Option<SpecifiedSample> {
-        let mut sample = frame.sample_interval(self.eased_progress(progress))?;
-        if let Some(css) = sample.easing.take()
-            && let Some(easing) = self.frame_easings.get(&css)
-        {
-            sample.progress = easing.sample(sample.progress, progress.before);
-        }
-        Some(sample)
+        let interval =
+            moli_animation::sample_keyframe_interval(&frame.values, self.eased_progress(progress))?;
+        Some(SpecifiedSample {
+            property: frame.property.clone(),
+            from: interval.from.value.clone(),
+            to: interval.to.value.clone(),
+            progress: interval
+                .from
+                .easing
+                .as_ref()
+                .map_or(interval.progress, |easing| {
+                    easing.sample(interval.progress, progress.before)
+                }),
+        })
     }
 
     fn update_css_timing(&mut self, next: &CssTiming) {
@@ -147,7 +146,7 @@ pub(crate) struct CssTiming {
     pub(crate) iterations: f64,
     pub(crate) paused: bool,
     pub(crate) fill: FillMode,
-    pub(crate) easing: String,
+    pub(crate) easing: style::values::computed::TimingFunction,
     pub(crate) direction: String,
 }
 
@@ -304,14 +303,18 @@ impl AnimationInstance {
         let progress = self.playback.progress(now)?;
         Some(self.playback.effect()?.borrow().eased_progress(progress))
     }
-    pub(crate) fn sample_interval(&self, property: &str, now: Instant) -> Option<SpecifiedSample> {
+    pub(crate) fn sample_interval(
+        &self,
+        property: style::properties::PropertyDeclarationId<'_>,
+        now: Instant,
+    ) -> Option<SpecifiedSample> {
         let progress = self.playback.progress(now)?;
         let effect = self.playback.effect()?.borrow();
         let frame = effect
             .frames
             .iter()
             .rev()
-            .find(|frame| frame.property == property)?;
+            .find(|frame| frame.property.as_borrowed() == property)?;
         effect.sample_interval(frame, progress)
     }
     pub(crate) fn update_css_timing(&mut self, next: CssTiming, changed_at: Instant) {

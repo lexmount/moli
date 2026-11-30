@@ -1,18 +1,30 @@
 //! Normalize authored frames before grouping them into property tracks. Values
 //! remain specified CSS, so em/var()/currentColor still resolve at sample time.
-use moli_animation::{KeyframeValue, PropertyKeyframes};
+use super::Easing;
+use moli_animation::KeyframeValue;
+use std::rc::Rc;
 use style::{
     context::QuirksMode,
     properties::{
-        Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
-        SourcePropertyDeclaration, parse_one_declaration_into,
+        Importance, OwnedPropertyDeclarationId, PropertyDeclaration, PropertyDeclarationBlock,
+        PropertyId, SourcePropertyDeclaration, parse_one_declaration_into,
     },
     stylesheets::{CssRuleType, Origin, UrlExtraData},
 };
 use style_traits::ParsingMode;
 
-pub(crate) type SpecifiedKeyframes = PropertyKeyframes<PropertyDeclaration>;
-pub(crate) type SpecifiedSample = moli_animation::PropertySample<PropertyDeclaration>;
+#[derive(Clone, Debug)]
+pub(crate) struct SpecifiedKeyframes {
+    pub(crate) property: OwnedPropertyDeclarationId,
+    pub(crate) values: Vec<KeyframeValue<PropertyDeclaration, Rc<Easing>>>,
+}
+
+pub(crate) struct SpecifiedSample {
+    pub(crate) property: OwnedPropertyDeclarationId,
+    pub(crate) from: Option<PropertyDeclaration>,
+    pub(crate) to: Option<PropertyDeclaration>,
+    pub(crate) progress: f64,
+}
 
 // Retain pending shorthand substitutions as parsed declarations. Their CSSOM
 // longhand serialization is empty and cannot serve as an internal value.
@@ -38,10 +50,6 @@ impl KeyframeDeclarations {
             (Reverse(count), name.clone())
         });
         Self::parse(properties, base_url)
-    }
-
-    pub(crate) fn from_css(properties: Vec<(String, String)>) -> Self {
-        Self::parse(properties, None)
     }
 
     fn parse(properties: Vec<(String, String)>, base_url: Option<&url::Url>) -> Self {
@@ -98,17 +106,17 @@ impl KeyframeTrackBuilder {
     pub(crate) fn push_frame(
         &mut self,
         offset: f64,
-        easing: Option<String>,
+        easing: Option<Rc<Easing>>,
         declarations: KeyframeDeclarations,
     ) {
         for value in declarations {
-            let property = value.id().name().into_owned();
+            let property = value.id().to_owned();
             let index = self
                 .0
                 .iter()
                 .position(|track| track.property == property)
                 .unwrap_or_else(|| {
-                    self.0.push(PropertyKeyframes {
+                    self.0.push(SpecifiedKeyframes {
                         property,
                         values: Vec::new(),
                     });
@@ -144,7 +152,7 @@ mod tests {
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         (if css {
-            KeyframeDeclarations::from_css(entries)
+            KeyframeDeclarations::parse(entries, None)
         } else {
             KeyframeDeclarations::from_script(entries, None)
         })

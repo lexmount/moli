@@ -41,12 +41,14 @@ mod timing;
 mod transition;
 
 pub use engine::{Advance, AnimationEngine, AnimationUpdate, PlaybackState};
-pub use keyframes::resolve_keyframe_offsets;
+pub use keyframes::{
+    KeyframeInterval, KeyframeValue, ensure_neutral_endpoints, resolve_keyframe_offsets,
+    sample_keyframe_interval,
+};
 pub use playback::{
     AdvanceMode, AnimationCommand, AnimationEvent, AnimationId, AnimationSample, AnimationState,
-    CommandOutcome, FinishedPromiseUpdate, InvalidPlaybackState, KeyframeValue, PhaseEvent,
-    PlaybackNotification, PlaybackNotificationKind, PropertyKeyframes, PropertySample,
-    ReadyPromiseUpdate, TimelineState,
+    CommandOutcome, FinishedPromiseUpdate, InvalidPlaybackState, PhaseEvent, PlaybackNotification,
+    PlaybackNotificationKind, ReadyPromiseUpdate, TimelineState,
 };
 pub use timing::{
     AnimationPhase, CssTime, EffectProgress, EffectTiming, FillMode, SamplingMode, active_duration,
