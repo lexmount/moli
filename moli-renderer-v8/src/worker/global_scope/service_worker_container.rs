@@ -350,17 +350,17 @@ fn queue_worker_service_worker_query(
 ) {
     let mut state = state.borrow_mut();
     let completion_tx = state.worker_wake_tx.clone();
-    state.service_worker_requests().registration_queries.publish_request(
-        v8::Global::new(scope, resolver),
-        |request_id| {
+    state
+        .service_worker_requests()
+        .registration_queries
+        .publish_request(v8::Global::new(scope, resolver), |request_id| {
             completion_tx
                 .send(WorkerMessage::ServiceWorkerRegistrationQueryResult {
                     request_id,
                     result: Box::new(result),
                 })
                 .is_ok()
-        },
-    );
+        });
 }
 
 pub(in crate::worker) fn drain_service_worker_registration_query_result(

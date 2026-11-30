@@ -206,15 +206,13 @@ impl ServiceWorkerRuntimeService {
                     .get(&request.registration_id)
                     .filter(|registration| registration.storage_key == request.storage_key)
                     .ok_or_else(|| {
-                        ServiceWorkerRegistrationError::new(
-                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                        ServiceWorkerRegistrationError::invalid_state(
                             "The ServiceWorker registration has no worker.",
                         )
                     })?;
-                let newest = newest_worker_for_update_locked(&state, registration)
-                    .ok_or_else(|| {
-                        ServiceWorkerRegistrationError::new(
-                            ServiceWorkerRegistrationErrorKind::InvalidState,
+                let newest =
+                    newest_worker_for_update_locked(&state, registration).ok_or_else(|| {
+                        ServiceWorkerRegistrationError::invalid_state(
                             "The ServiceWorker registration has no worker.",
                         )
                     })?;
@@ -225,8 +223,7 @@ impl ServiceWorkerRuntimeService {
                         caller.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing
                     })
                 {
-                    return Err(ServiceWorkerRegistrationError::new(
-                        ServiceWorkerRegistrationErrorKind::InvalidState,
+                    return Err(ServiceWorkerRegistrationError::invalid_state(
                         "An installing ServiceWorker cannot call update().",
                     ));
                 }
@@ -385,11 +382,7 @@ impl ServiceWorkerRuntimeService {
         }
         let registration_id = existing_registration_id
             .unwrap_or_else(|| self.create_registration_for_job_locked(state, &queued_job));
-        let (
-            installing_version_id,
-            registration_scope_url,
-            registration_update_via_cache,
-        ) = {
+        let (installing_version_id, registration_scope_url, registration_update_via_cache) = {
             let Some(registration) = state.registrations.get(&registration_id) else {
                 return force_update_waiter_completion_locked(
                     state,
@@ -617,8 +610,8 @@ impl ServiceWorkerRuntimeService {
                 .registrations
                 .values()
                 .find(|registration| {
-                !registration.pending_unregistration && registration.key() == registration_key
-            })
+                    !registration.pending_unregistration && registration.key() == registration_key
+                })
                 .map(|registration| registration.id)
             else {
                 return ServiceWorkerUnregisterStart::complete(job, false);
@@ -1147,7 +1140,10 @@ impl ServiceWorkerRuntimeService {
         mut registration_id: Option<ServiceWorkerRegistrationId>,
     ) -> Vec<LifecycleProgress> {
         registration_id = registration_id.filter(|id| {
-            state.registrations.get(id).is_some_and(|registration| !registration.pending_unregistration)
+            state
+                .registrations
+                .get(id)
+                .is_some_and(|registration| !registration.pending_unregistration)
         });
         let mut progress = Vec::new();
         while let Some(queued_job) = state.job_coordinator.pop_next(registration_key) {
@@ -1190,7 +1186,9 @@ impl ServiceWorkerRuntimeService {
                     if removed && let Some(id) = registration_id.take() {
                         self.delete_registration_resources_for_key_locked(registration_key);
                         progress.extend(
-                            self.unregistration_progress_for_registration_if_ready_locked(state, id),
+                            self.unregistration_progress_for_registration_if_ready_locked(
+                                state, id,
+                            ),
                         );
                     }
                     queued_job.send_all(removed);

@@ -45,7 +45,7 @@ use url::Url;
 
 use super::{
     decode_data_url_script_source,
-    handle::{WorkerConsoleMessage, WorkerFetchHandlerType, WorkerToParentMessage},
+    handle::{WorkerConsoleMessage, WorkerFetchHandlerType, WorkerMessage, WorkerToParentMessage},
 };
 use crate::context_bootstrap::WebCryptoTaskResult;
 use crate::context_bootstrap::{
@@ -237,9 +237,9 @@ use resource_timing::WorkerTimingRequest;
 pub(super) use service_worker_results::{
     PendingServiceWorkerClientQuery, PendingServiceWorkerClientQueryType,
     PendingServiceWorkerRegistrationUpdate, PendingServiceWorkerRequests,
-    drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
-    drain_service_worker_client_query_result, drain_service_worker_clients_claim_result,
-    drain_service_worker_clients_open_window_result,
+    PendingServiceWorkerUpdate, drain_service_worker_client_focus_result,
+    drain_service_worker_client_navigate_result, drain_service_worker_client_query_result,
+    drain_service_worker_clients_claim_result, drain_service_worker_clients_open_window_result,
     drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
@@ -247,8 +247,8 @@ pub(super) use service_worker_results::{
     drain_service_worker_push_get_subscription_result, drain_service_worker_push_subscribe_result,
     drain_service_worker_push_unsubscribe_result, drain_service_worker_registration_update_result,
     drain_service_worker_show_notification_result, drain_service_worker_skip_waiting_result,
-    drain_service_worker_sync_get_tags_result,
-    drain_service_worker_sync_registration_result,
+    drain_service_worker_sync_get_tags_result, drain_service_worker_sync_registration_result,
+    drain_service_worker_update_result,
 };
 use state::worker_close_callback;
 pub(crate) use state::{

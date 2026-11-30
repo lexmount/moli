@@ -176,7 +176,7 @@ fn failed_replacement_updates_only_its_registration_object() {
         failed_version,
         scope.join("missing.js").unwrap(),
         scope.clone(),
-        11,
+        request_id_for_test(11),
         register_queue.sender(),
     );
     let observer = service.register_client(document.clone(), 1, lifecycle_queue.sender());
@@ -234,11 +234,16 @@ fn queued_unregistration_after_initial_script_failure_resolves_false() {
         version_id,
         url("https://example.test/app/missing.js"),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         register_queue.sender(),
     );
     assert_eq!(
-        service.start_unregistration(&scope_url, 21, 1, unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(21),
+            1,
+            unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
     service.finish_worker_start_failed(
@@ -336,7 +341,12 @@ fn unregistered_registration_queue_creates_replacement_before_old_client_unloads
     };
     let mut unregister_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
     assert_eq!(
-        service.start_unregistration(&scope_url, 21, 1, unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(21),
+            1,
+            unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
     service.start_queued_register_job(test_queued_register_job(
@@ -423,7 +433,7 @@ fn unregistered_registration_is_not_revived_when_a_client_still_uses_it() {
             None,
             None,
             ServiceWorkerUpdateViaCache::Imports,
-            42,
+            request_id_for_test(42),
             1,
             queue.sender(),
         );
@@ -1440,7 +1450,7 @@ fn start_failure_starts_next_queued_register_job() {
         &service,
         registration_id,
         url("https://example.test/app/worker-v2.js"),
-        scope_url,
+        scope_url.clone(),
         request_id_for_test(22),
         second_queue.sender(),
     );
@@ -1463,7 +1473,16 @@ fn start_failure_starts_next_queued_register_job() {
     assert_eq!(diagnostics.version_count, 1);
     assert_eq!(diagnostics.queued_register_job_count, 0);
     assert_eq!(diagnostics.starting_version_count, 1);
-    let snapshot = snapshot_for_registration(&service, registration_id);
+    let next_registration = service
+        .inner
+        .state
+        .lock()
+        .registrations
+        .values()
+        .find(|registration| registration.scope_url == scope_url)
+        .expect("queued job should have a registration")
+        .id;
+    let snapshot = snapshot_for_registration(&service, next_registration);
     assert_eq!(
         snapshot
             .installing()

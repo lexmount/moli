@@ -4,7 +4,6 @@ pub(crate) use moli_webapi::worker_options::service_worker::ServiceWorkerUpdateV
 use url::Url;
 
 use super::{
-    errors::ServiceWorkerRegistrationError,
     ids::{ServiceWorkerClientId, ServiceWorkerRegistrationId, ServiceWorkerVersionId},
     jobs::{
         ServiceWorkerPendingRegisterJob, ServiceWorkerRegisterJob, ServiceWorkerRegistrationKey,
@@ -56,9 +55,7 @@ pub(super) struct ServiceWorkerRegistration {
 }
 
 impl ServiceWorkerRegistration {
-    pub(super) fn abort_pending_register_jobs(
-        &mut self,
-    ) -> Vec<ServiceWorkerRegisterJob> {
+    pub(super) fn abort_pending_register_jobs(&mut self) -> Vec<ServiceWorkerRegisterJob> {
         self.pending_register_jobs
             .drain()
             .flat_map(|(_, mut job)| job.abort_before_install())
