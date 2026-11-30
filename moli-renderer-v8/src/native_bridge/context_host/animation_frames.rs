@@ -8,7 +8,7 @@ use super::{
     WindowExecutionContextOwner, WindowOperationReceiver,
 };
 use crate::{
-    context_bootstrap::{current_performance_time_origin, dom_time_since_origin_millis},
+    context_bootstrap::{current_performance_time_origin, publish_document_timeline_sample},
     page_task_queue::RendererPageRenderingUpdateTaskKind,
     v8_execution_watchdog::{
         V8ExecutionWatchdog, V8ExecutionWatchdogKind, V8ExecutionWatchdogOutcome,
@@ -265,6 +265,29 @@ impl PageScriptHost {
         self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
     }
 
+    pub(crate) fn has_pending_css_animation_rendering_wake(&self) -> bool {
+        self.animation_frames
+            .providers
+            .iter()
+            .any(|provider| provider.css_target.is_some())
+    }
+
+    pub(super) fn take_css_animation_rendering_wake(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+    ) -> bool {
+        let Some(provider) = self
+            .animation_frames
+            .providers
+            .iter_mut()
+            .find(|provider| provider.css_target == Some(target))
+        else {
+            return false;
+        };
+        provider.css_target = None;
+        true
+    }
+
     pub(super) fn queue_document_video_frame_update(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -434,7 +457,8 @@ impl PageScriptHost {
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
         let time_origin = current_performance_time_origin(scope);
-        let timestamp = dom_time_since_origin_millis(time_origin);
+        let frame_epoch_ms = moli_time::unix_epoch_millis();
+        let timestamp = moli_time::relative_dom_time_millis(frame_epoch_ms, time_origin);
         self.animation_frames.last_render_opportunity = Some(Instant::now());
         let mut invoked = false;
 
@@ -446,6 +470,7 @@ impl PageScriptHost {
             dispatch_scope.restore(scope, previous_scope);
             return invoked;
         }
+        publish_document_timeline_sample(scope, resolved.document_handle, timestamp);
 
         let sample_video = self
             .animation_frames
@@ -478,7 +503,12 @@ impl PageScriptHost {
             self.ensure_document_rendering_wake(scope, owner, dispatch_scope);
         }
         if sample_css {
-            invoked |= self.dispatch_authorized_css_animation_events(scope, host_ptr, target);
+            invoked |= self.dispatch_authorized_css_animation_events(
+                scope,
+                host_ptr,
+                target,
+                frame_epoch_ms,
+            );
         }
         if sample_svg {
             invoked |= self.dispatch_authorized_svg_animation_events(

@@ -15,17 +15,19 @@ use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
-use crate::style_engine::{CssAnimationSample, CssAnimationTiming};
+use crate::style_engine::{CssAnimationPhase, CssAnimationSample, CssAnimationTiming};
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
 mod css_registry;
 pub(crate) mod css_timing;
 mod element_registry;
 mod timeline;
+pub(crate) use timeline::publish_document_timeline_sample;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
 const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
 const ANIMATION_HOLD_TIME_SLOT: &str = "__moliAnimationHoldTime";
+const ANIMATION_PLAYBACK_RATE_SLOT: &str = "__moliAnimationPlaybackRate";
 const CSS_ANIMATION_TARGET_SLOT: &str = "__moliCssAnimationTarget";
 const CSS_ANIMATION_NAME_SLOT: &str = "__moliCssAnimationName";
 const CSS_ANIMATION_DELAY_SLOT: &str = "__moliCssAnimationDelay";
@@ -34,8 +36,6 @@ const CSS_ANIMATION_ACTIVE_DURATION_SLOT: &str = "__moliCssAnimationActiveDurati
 const CSS_ANIMATION_PAUSED_SLOT: &str = "__moliCssAnimationPaused";
 const CSS_ANIMATION_CANCEL_ELAPSED_SLOT: &str = "__moliCssAnimationCancelElapsed";
 const CSS_ANIMATION_SEEK_TIME_SLOT: &str = "__moliCssAnimationSeekTime";
-const CSS_ANIMATION_SAMPLED_TIMELINE_SLOT: &str = "__moliCssAnimationSampledTimeline";
-const CSS_ANIMATION_TIMELINE_TIME_SLOT: &str = "__moliCssAnimationTimelineTime";
 const CSS_TRANSITION_PROPERTY_SLOT: &str = "__moliCssTransitionProperty";
 
 #[derive(WebApiFunctionTemplate)]
@@ -53,6 +53,12 @@ struct AnimationPrototypeMethodsDeclaration {
         setter = animation_current_time_setter
     )]
     current_time: (),
+    #[webapi(
+        accessor_property,
+        getter = animation_playback_rate_getter,
+        setter = animation_playback_rate_setter
+    )]
+    playback_rate: (),
     #[webapi(method, length = 0, callback = animation_play_callback, receiver = false)]
     play: (),
     #[webapi(method, length = 0, callback = animation_pause_callback)]
@@ -281,15 +287,16 @@ pub(super) fn animation_finish_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if animation_end_time(scope, args.this()).is_infinite() {
+    let animation = args.this();
+    let Some(limit) = animation_finish_boundary(scope, animation) else {
         moli_v8_util::throw_dom_exception(
             scope,
             "InvalidStateError",
-            "An animation with an infinite end time cannot finish.",
+            "An animation with a zero rate or an unbounded end cannot finish.",
         );
         return;
-    }
-    animation_finish(scope, args.this());
+    };
+    animation_finish(scope, animation, limit);
     rv.set_undefined();
 }
 
@@ -517,46 +524,6 @@ fn timeline_time<'s>(
     timeline::current_time(scope, timeline)
 }
 
-fn sampled_timeline_time<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> Option<f64> {
-    let timeline = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)?;
-    let now = timeline::current_time(scope, timeline)?;
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
-        && get_private_object(scope, animation, CSS_ANIMATION_SAMPLED_TIMELINE_SLOT)
-            .is_some_and(|sampled_timeline| sampled_timeline.strict_equals(timeline.into()))
-    {
-        return Some(
-            animation_time_slot(scope, animation, CSS_ANIMATION_TIMELINE_TIME_SLOT).unwrap_or(now),
-        );
-    }
-    Some(now)
-}
-
-fn set_css_animation_timeline_sample<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    time: f64,
-) {
-    let Some(timeline) = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT) else {
-        return;
-    };
-    let time = v8::Number::new(scope, time);
-    set_private_value(
-        scope,
-        animation,
-        CSS_ANIMATION_SAMPLED_TIMELINE_SLOT,
-        timeline.into(),
-    );
-    set_private_value(
-        scope,
-        animation,
-        CSS_ANIMATION_TIMELINE_TIME_SLOT,
-        time.into(),
-    );
-}
-
 pub(crate) fn read_animation_current_time<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -565,8 +532,18 @@ pub(crate) fn read_animation_current_time<'s>(
         return Some(time);
     }
     let start = animation_start_time(scope, animation)?;
-    let now = sampled_timeline_time(scope, animation)?;
-    Some(animation_time_slot(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT).unwrap_or(now - start))
+    let now = timeline_time(scope, animation)?;
+    Some(
+        animation_time_slot(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT)
+            .unwrap_or_else(|| (now - start) * animation_playback_rate(scope, animation)),
+    )
+}
+
+pub(crate) fn animation_playback_rate<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> f64 {
+    animation_time_slot(scope, animation, ANIMATION_PLAYBACK_RATE_SLOT).unwrap_or(1.0)
 }
 
 pub(crate) fn animation_start_time<'s>(
@@ -603,6 +580,25 @@ fn set_animation_clock<'s>(
             None => v8::null(scope).into(),
         };
         set_private_value(scope, animation, slot, value);
+    }
+}
+
+fn start_animation_clock<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    timeline_time: f64,
+    current_time: f64,
+) {
+    let rate = animation_playback_rate(scope, animation);
+    if rate == 0.0 {
+        set_animation_clock(scope, animation, Some(timeline_time), Some(current_time));
+    } else {
+        set_animation_clock(
+            scope,
+            animation,
+            Some(timeline_time - current_time / rate),
+            None,
+        );
     }
 }
 
@@ -669,14 +665,6 @@ fn animation_timeline_setter<'s>(
     {
         return;
     }
-    // A later assignment can restore the same timeline. Discard its cached
-    // frame timestamp now so it cannot resume at an earlier rendering sample.
-    set_private_value(
-        scope,
-        animation,
-        CSS_ANIMATION_SAMPLED_TIMELINE_SLOT,
-        v8::null(scope).into(),
-    );
     if timeline_time(scope, animation).is_some() {
         take_css_animation_seek_time(scope, animation);
     }
@@ -692,6 +680,47 @@ fn animation_current_time_getter<'s>(
         Some(time) => rv.set_double(time),
         None => rv.set_null(),
     }
+}
+
+fn animation_playback_rate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    rv.set_double(animation_playback_rate(scope, animation));
+}
+
+fn animation_playback_rate_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let rate = match webidl::convert::<webidl::Double>(
+        scope,
+        args.get(0),
+        webidl::Context::member("Animation", "playbackRate"),
+    ) {
+        Ok(rate) => rate.0,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Animation receiver validation");
+    let current_time = read_animation_current_time(scope, animation);
+    set_private_value(
+        scope,
+        animation,
+        ANIMATION_PLAYBACK_RATE_SLOT,
+        v8::Number::new(scope, rate).into(),
+    );
+    if let Some(current_time) = current_time {
+        seek_animation_clock(scope, animation, current_time);
+    }
+    request_css_animation_sample(scope, animation);
 }
 
 fn animation_current_time_setter<'s>(
@@ -721,10 +750,32 @@ fn animation_current_time_setter<'s>(
             return;
         }
     };
-    if animation_time_slot(scope, animation, ANIMATION_START_TIME_SLOT).is_some()
-        && let Some(now) = sampled_timeline_time(scope, animation)
+    seek_animation_clock(scope, animation, time);
+    request_css_animation_sample(scope, animation);
+}
+
+fn seek_animation_clock<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    time: f64,
+) {
+    let start = animation_start_time(scope, animation);
+    if let Some(start) = start
+        && let Some(now) = timeline_time(scope, animation)
     {
-        set_animation_clock(scope, animation, Some(now - time), None);
+        if animation_playback_rate(scope, animation) == 0.0 {
+            set_animation_clock(scope, animation, Some(start), Some(time));
+        } else {
+            start_animation_clock(scope, animation, now, time);
+        }
+        if animation_has_reached_boundary(scope, animation, time) {
+            let start = animation_start_time(scope, animation);
+            if let Some(token) = finish_animation_clock(scope, animation, start, time) {
+                queue_animation_finish_microtask(scope, animation, token);
+            }
+        } else if animation_play_state(scope, animation) == "finished" {
+            set_animation_play_state(scope, animation, "running");
+        }
     } else {
         set_animation_clock(scope, animation, None, Some(time));
     }
@@ -737,7 +788,6 @@ fn animation_current_time_setter<'s>(
         let value = v8::Number::new(scope, time).into();
         set_private_value(scope, animation, CSS_ANIMATION_SEEK_TIME_SLOT, value);
     }
-    request_css_animation_sample(scope, animation);
 }
 
 pub(crate) fn request_css_animation_sample<'s>(
@@ -768,22 +818,40 @@ fn css_animation_style_sample<'s>(
     let current_time = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
         .and(current_time)
         .map(|time| time / 1000.0);
+    let timing = css_animation_timing(scope, animation)?;
+    let backwards = animation_playback_rate(scope, animation) < 0.0;
+    let phase = current_time.map_or(CssAnimationPhase::Idle, |time| {
+        timing.phase(time, backwards)
+    });
     let animation_order = animation_creation_order(scope, animation);
     Some(CssAnimationSample {
         animation_order,
         name,
         current_time,
+        phase,
     })
 }
 
 pub(crate) fn css_animation_sample_at_frame<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
+    frame_epoch_ms: f64,
 ) -> Option<(CssAnimationSample, Option<f64>)> {
-    if let Some(now) = timeline_time(scope, animation) {
-        set_css_animation_timeline_sample(scope, animation, now);
+    if let Some(timeline) = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT) {
+        let _ = timeline::sample_for_animation_frame(scope, timeline, frame_epoch_ms);
     }
-    let current_time = read_animation_current_time(scope, animation);
+    let mut current_time = read_animation_current_time(scope, animation);
+    if css_animation_clock_is_running(scope, animation)
+        && let Some(time) = current_time
+        && animation_has_reached_boundary(scope, animation, time)
+        && let Some(limit) = animation_finish_boundary(scope, animation)
+    {
+        let start = animation_start_time(scope, animation);
+        if let Some(token) = finish_animation_clock(scope, animation, start, limit) {
+            queue_animation_finish_microtask(scope, animation, token);
+        }
+        current_time = Some(limit);
+    }
     let sample = css_animation_style_sample(scope, animation, current_time)?;
     Some((sample, current_time.map(|time| time / 1000.0)))
 }
@@ -820,8 +888,7 @@ fn update_css_animation_timing<'s>(
         if !timing.paused
             && let Some(now) = timeline_time
         {
-            set_css_animation_timeline_sample(scope, animation, now);
-            set_animation_clock(scope, animation, Some(now - time), None);
+            start_animation_clock(scope, animation, now, time);
             set_animation_play_state(scope, animation, "running");
         } else {
             set_animation_clock(scope, animation, None, Some(time));
@@ -868,7 +935,8 @@ pub(crate) fn css_animation_clock_is_running<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> bool {
-    animation_time_slot(scope, animation, ANIMATION_START_TIME_SLOT).is_some()
+    animation_start_time(scope, animation).is_some()
+        && animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_none()
 }
 
 fn commit_css_animation_styles<'s>(
@@ -892,14 +960,34 @@ fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s,
         return;
     }
     let css_animation = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some();
-    if animation_time_slot(scope, animation, ANIMATION_START_TIME_SLOT).is_none()
+    if (animation_start_time(scope, animation).is_none()
+        || animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_some())
         && let Some(now) = timeline_time(scope, animation)
     {
-        let held = animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).unwrap_or(0.0);
-        set_animation_clock(scope, animation, Some(now - held), None);
-        if css_animation {
-            set_css_animation_timeline_sample(scope, animation, now);
+        let rate = animation_playback_rate(scope, animation);
+        let end = animation_end_time(scope, animation);
+        let current = read_animation_current_time(scope, animation);
+        let initial_time = if rate < 0.0 {
+            current
+                .filter(|time| *time > 0.0 && *time <= end)
+                .unwrap_or(end)
+        } else if rate > 0.0 {
+            current
+                .filter(|time| *time >= 0.0 && *time < end)
+                .unwrap_or(0.0)
+        } else {
+            current.unwrap_or(0.0)
+        };
+        if !initial_time.is_finite() {
+            moli_v8_util::throw_dom_exception(
+                scope,
+                "InvalidStateError",
+                "An animation cannot start at an infinite time.",
+            );
+            return;
         }
+        start_animation_clock(scope, animation, now, initial_time);
+        take_css_animation_seek_time(scope, animation);
     }
     if css_animation {
         set_animation_play_state(scope, animation, "running");
@@ -910,9 +998,16 @@ fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s,
     set_animation_play_state(scope, animation, "running");
     element_registry::register(scope, animation);
     let token = bump_animation_finish_token(scope, animation);
-    if animation_end_time(scope, animation).is_infinite() {
-        return;
+    if animation_finish_boundary(scope, animation).is_some() {
+        queue_animation_finish_microtask(scope, animation, token);
     }
+}
+
+fn queue_animation_finish_microtask<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    token: u32,
+) {
     let payload = AnimationFinishMicrotaskPayloadDeclaration::new(animation, token as f64)
         .bind(scope)
         .expect("Animation finish microtask payload declaration should bind");
@@ -1090,18 +1185,43 @@ fn set_target_style_property<'s>(
     let _ = style.set(scope, property.into(), value.into());
 }
 
-fn animation_finish<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
-    let current_time = animation_end_time(scope, animation);
-    if animation_play_state(scope, animation) == "finished" || current_time.is_infinite() {
-        return;
+fn animation_finish<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    current_time: f64,
+) {
+    let start = animation_start_time(scope, animation).or_else(|| {
+        let rate = animation_playback_rate(scope, animation);
+        timeline_time(scope, animation).map(|timeline| timeline - current_time / rate)
+    });
+    let finished = finish_animation_clock(scope, animation, start, current_time).is_some();
+    request_css_animation_sample(scope, animation);
+    if finished {
+        notify_animation_finished(scope, animation, current_time);
     }
-    element_registry::unregister(scope, animation);
-    let start = animation_start_time(scope, animation);
+}
+
+fn finish_animation_clock<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    start: Option<f64>,
+    current_time: f64,
+) -> Option<u32> {
     set_animation_clock(scope, animation, start, Some(current_time));
     take_css_animation_seek_time(scope, animation);
+    if animation_play_state(scope, animation) == "finished" {
+        return None;
+    }
+    element_registry::unregister(scope, animation);
     set_animation_play_state(scope, animation, "finished");
-    bump_animation_finish_token(scope, animation);
-    request_css_animation_sample(scope, animation);
+    Some(bump_animation_finish_token(scope, animation))
+}
+
+fn notify_animation_finished<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    current_time: f64,
+) {
     if let Some(resolve) = get_private_value(scope, animation, ANIMATION_FINISHED_RESOLVE_SLOT)
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
     {
@@ -1135,6 +1255,28 @@ fn animation_end_time<'s>(
         .unwrap_or(0.0)
 }
 
+fn animation_finish_boundary<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<f64> {
+    let rate = animation_playback_rate(scope, animation);
+    if rate < 0.0 {
+        return Some(0.0);
+    }
+    let end = animation_end_time(scope, animation);
+    (rate > 0.0 && end.is_finite()).then_some(end)
+}
+
+fn animation_has_reached_boundary<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    current_time: f64,
+) -> bool {
+    let rate = animation_playback_rate(scope, animation);
+    (rate < 0.0 && current_time <= 0.0)
+        || (rate > 0.0 && current_time >= animation_end_time(scope, animation))
+}
+
 fn animation_finish_microtask_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -1151,12 +1293,22 @@ fn animation_finish_microtask_callback<'s>(
         private_number(scope, payload, ANIMATION_MICROTASK_TOKEN_SLOT).unwrap_or(-1.0);
     let current_token =
         private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0);
-    if (current_token - expected_token).abs() > f64::EPSILON
-        || animation_play_state(scope, animation) != "running"
-    {
+    if (current_token - expected_token).abs() > f64::EPSILON {
         return;
     }
-    animation_finish(scope, animation);
+    match animation_play_state(scope, animation).as_str() {
+        "running" => {
+            if let Some(limit) = animation_finish_boundary(scope, animation) {
+                animation_finish(scope, animation, limit);
+            }
+        }
+        "finished" => {
+            if let Some(time) = read_animation_current_time(scope, animation) {
+                notify_animation_finished(scope, animation, time);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn set_animation_effect_value<'s>(
@@ -1192,12 +1344,14 @@ fn set_animation_start_time_value<'s>(
     };
     set_private_value(scope, animation, ANIMATION_START_TIME_SLOT, stored);
     if !value.is_null_or_undefined() {
-        set_private_value(
-            scope,
-            animation,
-            ANIMATION_HOLD_TIME_SLOT,
-            v8::null(scope).into(),
-        );
+        if animation_playback_rate(scope, animation) != 0.0 {
+            set_private_value(
+                scope,
+                animation,
+                ANIMATION_HOLD_TIME_SLOT,
+                v8::null(scope).into(),
+            );
+        }
         animation_play(scope, animation);
     }
     request_css_animation_sample(scope, animation);
@@ -1215,6 +1369,10 @@ fn set_animation_play_state<'s>(
     animation: v8::Local<'s, v8::Object>,
     state: &'static str,
 ) {
+    if state != "finished" && animation_play_state(scope, animation) == "finished" {
+        bump_animation_finish_token(scope, animation);
+        moli_webapi::animation::reset_animation_finished_promise(scope, animation);
+    }
     set_private_value(
         scope,
         animation,

@@ -78,7 +78,11 @@ impl PageScriptHost {
         if !self.document_needs_reveal(document) {
             return false;
         }
-        if self.rendering_updates.targets().any(|pending| pending == target) {
+        if self
+            .rendering_updates
+            .targets()
+            .any(|pending| pending == target)
+        {
             return true;
         }
         self.queue_rendering_update(
@@ -437,7 +441,13 @@ impl PageScriptHost {
                 self.dispatch_authorized_document_scroll_events(scope, host_ptr, target)
             }
             PendingRenderingUpdatePayload::CssAnimationEvents => {
-                self.dispatch_authorized_css_animation_events(scope, host_ptr, target)
+                let frame_epoch_ms = moli_time::unix_epoch_millis();
+                self.dispatch_authorized_css_animation_events(
+                    scope,
+                    host_ptr,
+                    target,
+                    frame_epoch_ms,
+                )
             }
             PendingRenderingUpdatePayload::SvgAnimationEvents(document) => {
                 self.dispatch_authorized_svg_animation_events(scope, host_ptr, target, document)

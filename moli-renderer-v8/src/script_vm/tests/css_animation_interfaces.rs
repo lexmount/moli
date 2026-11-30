@@ -408,6 +408,81 @@ async fn css_animation_timeline_changes_refresh_animation_events() {
     );
 }
 
+#[tokio::test]
+async fn css_animation_playback_rate_controls_events_and_style_at_both_boundaries() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://css-animation.test/",
+        r#"<!doctype html><style>
+            @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+            div { animation: fade 100s linear 100s 2 paused; }
+        </style><div style="opacity: 0.4"></div>"#,
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const item = document.querySelector('div');
+        const animation = item.getAnimations()[0];
+        const events = [];
+        for (const type of ['animationstart', 'animationiteration', 'animationend']) {
+            item.addEventListener(type, event => events.push([event.type, event.elapsedTime]));
+        }
+        const initialRate = animation.playbackRate;
+        const firstFinish = animation.finished;
+        animation.finish();
+        "#,
+    )
+    .unwrap();
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const forwardEnd = getComputedStyle(item).opacity;
+            animation.playbackRate = -1;
+            JSON.stringify([
+                initialRate, animation.playbackRate, animation.currentTime,
+                animation.playState, animation.finished !== firstFinish,
+                forwardEnd, getComputedStyle(item).opacity,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        r#"[1,-1,300000,"running",true,"0.4","1"]"#,
+    );
+    vm.run_one_rendering_update_executor_turn(&loader)
+        .await
+        .unwrap();
+    for time in [199999, 100000] {
+        vm.eval(&format!("animation.currentTime = {time}")).unwrap();
+        vm.run_one_rendering_update_executor_turn(&loader)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("JSON.stringify(events)").unwrap(),
+        r#"[["animationstart",0],["animationend",200],["animationstart",200],["animationiteration",100],["animationend",0]]"#,
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const backwardsStart = getComputedStyle(item).opacity;
+            const heldTime = animation.currentTime;
+            animation.playbackRate = 0;
+            let finishError;
+            try { animation.finish(); } catch (error) { finishError = error.name; }
+            JSON.stringify([
+                backwardsStart, animation.playbackRate, animation.currentTime === heldTime,
+                animation.playState, finishError,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        r#"["0.4",0,true,"running","InvalidStateError"]"#,
+    );
+}
+
 #[test]
 fn css_animation_interfaces_sample_live_css_variables_after_a_seek() {
     let mut vm = new_parsed_test_vm(
