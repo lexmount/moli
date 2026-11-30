@@ -92,6 +92,12 @@ impl AnimationClock {
     pub fn start_millis(&self, origin: Instant) -> Option<f64> {
         Some((signed_seconds(self.sampled_at, origin) + self.start?) * 1000.0)
     }
+    pub(crate) fn rebase_start_time(&mut self, previous: Instant, next: Instant) {
+        if let Some(start) = &mut self.start {
+            *start += signed_seconds(next, previous);
+            self.hold = None;
+        }
+    }
     pub fn set_start_time(
         &mut self,
         now: Instant,
