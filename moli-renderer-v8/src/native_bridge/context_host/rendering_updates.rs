@@ -208,34 +208,6 @@ impl PageScriptHost {
         )
     }
 
-    /// Queue one lightweight CSS `animationstart` compatibility scan on the
-    /// owning Document's rendering source. Repeated listener registration for
-    /// the same event target coalesces until that scan is consumed.
-    pub(crate) fn queue_animation_start_scan(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        event_target: EventTargetHandle,
-        event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
-    ) -> bool {
-        if !matches!(
-            event_type.as_str(),
-            Some("animationstart" | "webkitAnimationStart")
-        ) {
-            return false;
-        }
-        let target = match event_target {
-            EventTargetHandle::Window => self.current_window_document_task_target(scope),
-            EventTargetHandle::Node(handle) => {
-                self.window_document_task_target_for_node(scope, handle)
-            }
-            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => None,
-        };
-        let Some(target) = target else {
-            return false;
-        };
-        self.queue_rendering_events(target, &[RenderingEvent::AnimationStartScan(event_target)])
-    }
-
     pub(crate) fn queue_fullscreen_error(&mut self, document: DomHandle, element: DomHandle) {
         let Some(target) = self
             .owner_dispatch_scope_for_node(document)

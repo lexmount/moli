@@ -34,7 +34,7 @@ use declaration::{
 };
 pub(crate) use declaration::{
     StyleMode, active_css_animation_transform_value, active_css_animations,
-    css_animation_start_applies, raw_inline_style_property_value, style_property_value,
+    raw_inline_style_property_value, style_property_value,
 };
 pub(crate) use methods::{
     ComputedTypedStyleValue, clear_inline_style_from_object,

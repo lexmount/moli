@@ -1799,7 +1799,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn drain_pending_style_invalidations_for_turn_exit(
-        &self,
+        &mut self,
         boundary: crate::style_engine::StyleInvalidationTurnExitBoundary,
     ) {
         let document_context = self.style_source_document_context();
@@ -1810,6 +1810,7 @@ impl PageScriptHost {
                 boundary,
             );
         self.clear_layout_rect_cache();
+        self.queue_css_animation_style_changes();
     }
 
     pub(crate) fn style_target_context_epoch(&self) -> u64 {

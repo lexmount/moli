@@ -603,6 +603,7 @@ impl PageScriptHost {
             claimed_child_histories: HashMap::new(),
             rendering: Box::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
+            css_animation_events: Default::default(),
             expect_links: super::render_blocking_expect::ExpectLinkState::default(),
             svg_smil: RefCell::new(super::svg_smil::SvgSmilState::default()),
             scroll_observable_effect_batch:

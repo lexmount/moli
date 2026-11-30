@@ -36,7 +36,7 @@ pub(super) enum RenderingEvent {
     PostParseAutofocus,
     FocusFixup,
     SvgAnimationEvents,
-    AnimationStartScan(EventTargetHandle),
+    CssAnimationEvents,
     FullscreenError(DomHandle),
 }
 
@@ -46,9 +46,7 @@ impl RenderingEvent {
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::FocusFixup => RenderingEventPhase::FocusFixup,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
-            Self::AnimationStartScan(_) | Self::SvgAnimationEvents => {
-                RenderingEventPhase::Animation
-            }
+            Self::CssAnimationEvents | Self::SvgAnimationEvents => RenderingEventPhase::Animation,
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
@@ -77,24 +75,6 @@ impl PreparedRenderingEvent {
 
 impl RenderingEvents {
     fn queue(&mut self, event: PreparedRenderingEvent) {
-        if let RenderingEvent::AnimationStartScan(handle) = event.payload {
-            let scans_document = handle == EventTargetHandle::Window;
-            let same_scan = |pending: &PreparedRenderingEvent| {
-                pending.target == event.target && pending.payload.kind() == event.payload.kind()
-            };
-            let document_scan = RenderingEvent::AnimationStartScan(EventTargetHandle::Window);
-            if let Some(index) = self.pending.iter().position(|pending| {
-                same_scan(pending) && (scans_document || pending.payload == document_scan)
-            }) {
-                if scans_document {
-                    self.pending[index].payload = document_scan;
-                    self.pending
-                        .extract_if(index + 1.., |pending| same_scan(pending))
-                        .for_each(drop);
-                }
-                return;
-            }
-        }
         if !self.pending.contains(&event) {
             self.pending.push(event);
         }
@@ -158,6 +138,14 @@ impl PageScriptHost {
             }
             self.queue_rendering_events(target, &[RenderingEvent::FocusFixup]);
         }
+    }
+
+    pub(super) fn queue_css_animation_rendering_wake(
+        &self,
+        _scope: &mut v8::PinScope<'_, '_>,
+        target: WindowDocumentTaskTarget,
+    ) {
+        self.queue_rendering_events(target, &[RenderingEvent::CssAnimationEvents]);
     }
 
     pub(super) fn queue_rendering_events(
@@ -352,13 +340,8 @@ impl PageScriptHost {
             RenderingEvent::PostParseAutofocus => {
                 super::super::element::process_post_parse_autofocus(scope, host_ptr, document)
             }
-            RenderingEvent::AnimationStartScan(event_target) => {
-                super::super::element::dispatch_animation_start_scan(
-                    scope,
-                    host_ptr,
-                    document,
-                    event_target,
-                )
+            RenderingEvent::CssAnimationEvents => {
+                self.dispatch_authorized_css_animation_events(scope, host_ptr, target)
             }
         };
         target.dispatch_scope().restore(scope, previous_scope);

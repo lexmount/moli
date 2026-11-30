@@ -42,8 +42,7 @@ impl ScriptVm {
         root: WindowDocumentTaskTarget,
     ) -> Result<bool> {
         let mut invoked = false;
-        // Follow the corresponding Blink PageAnimator/HTML phases. This
-        // migrates the existing animation compatibility scan, not a timeline.
+        // Follow the corresponding HTML rendering phases.
         // Take each Document's batch only when entering that phase: a parent
         // callback can publish a new child viewport before the child's turn.
         for phase in [

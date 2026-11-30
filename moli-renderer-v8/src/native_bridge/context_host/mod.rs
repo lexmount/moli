@@ -134,6 +134,7 @@ pub(crate) use layout::LayoutQueryMode;
 mod layout_snapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use layout_snapshot::PublishedFrameGeometry;
+mod css_animations;
 mod layout_state;
 mod live_ranges;
 mod main_document_lifecycle;
@@ -1266,6 +1267,7 @@ pub(crate) struct PageScriptHost {
     claimed_child_histories: HashMap<DomHandle, HashSet<child_frames::ChildHistoryIdentity>>,
     rendering: Box<rendering_scheduler::RenderingScheduler>,
     rendering_updates: rendering_updates::RenderingUpdateState,
+    css_animation_events: css_animations::CssAnimationEvents,
     expect_links: render_blocking_expect::ExpectLinkState,
     svg_smil: RefCell<svg_smil::SvgSmilState>,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
