@@ -94,7 +94,7 @@ impl ScreenPaintConsumers {
                 if consumers.is_empty()
                     && let Some(layout) = weak_layout.upgrade()
                 {
-                    layout.borrow_mut().discard_screen_paint();
+                    layout.borrow_mut().discard_full_screen_paint();
                 }
             }
         });

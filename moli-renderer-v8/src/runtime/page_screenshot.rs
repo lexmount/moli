@@ -254,8 +254,8 @@ impl RendererCaptureScreenshotRequest {
 }
 
 impl PageVm {
-    /// Captures an explicit screenshot, borrowing screen paint when it is
-    /// already retained by a continuous consumer.
+    /// Captures an explicit screenshot using the current screen publication
+    /// when its retained geometry has the inputs required for paint.
     pub(super) fn capture_screenshot(
         &mut self,
         request: RendererCaptureScreenshotRequest,

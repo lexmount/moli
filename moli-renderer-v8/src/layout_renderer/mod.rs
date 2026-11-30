@@ -190,6 +190,7 @@ fn build_native_layout_pass_recursive(
             frame_coverage: request.frame_coverage(),
             retain_scroll_projection: request.retains_scroll_projection(),
             retain_screen_paint: request.retains_screen_paint(),
+            retain_published_paint: request.retains_published_paint(),
             freeze_svg_inputs,
             retain_layout_world: request.retains_layout_world(),
             retained_frames: &mut retained_frames,
@@ -339,6 +340,7 @@ struct NativeEmbeddedFrameRenderer<'a> {
     frame_coverage: moli_layout::LayoutFrameCoverage,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
+    retain_published_paint: bool,
     freeze_svg_inputs: bool,
     retain_layout_world: bool,
     retained_frames: &'a mut HashMap<
@@ -408,6 +410,9 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
         }
         .with_frame_coverage(self.frame_coverage)
         .with_scroll_projection(self.retain_scroll_projection)
+        .with_published_paint(
+            self.retain_published_paint && viewport.css_width > 0 && viewport.css_height > 0,
+        )
         .with_screen_paint(
             self.retain_screen_paint && viewport.css_width > 0 && viewport.css_height > 0,
         );

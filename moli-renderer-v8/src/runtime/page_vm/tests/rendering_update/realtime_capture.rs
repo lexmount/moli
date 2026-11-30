@@ -562,6 +562,82 @@ fn realtime_screencast_releases_paint_when_the_document_becomes_empty() {
 }
 
 #[test]
+fn realtime_screenshot_uses_published_geometry_without_a_screencast() {
+    use crate::native_bridge::LayoutPublicationRequest;
+    use moli_layout::{LayoutFlushReason, LayoutViewport, PaintCaptureRequest};
+
+    run_page_vm_large_stack_async_test("realtime-screenshot-published-geometry", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-screenshot-published-geometry").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.set_scrollbars_hidden(true).unwrap();
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 120,
+            inner_height: 80,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        page.vm_mut().eval(r#"
+            document.body.style.cssText = 'margin:0;height:200px;background:white';
+            document.body.innerHTML =
+                '<div style="width:95px;height:22px;background:navy"></div>' +
+                '<div style="width:70px;height:40px;background:yellow;transform:translateX(10px)"></div>' +
+                '<div id="tableSlot"></div>';
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert!(!page.vm().has_screencast_paint_for_test());
+
+        let check_capture = |page: &mut PageVm, occasion, expected_passes| {
+            let before = page.vm().layout_pass_observability_for_test().1;
+            let RendererCaptureScreenshotReply::Captured(image) = page
+                .capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())
+                .unwrap()
+            else {
+                panic!("expected a screenshot");
+            };
+            assert_eq!(
+                page.vm().layout_pass_observability_for_test().1,
+                before + expected_passes,
+                "{occasion}",
+            );
+            let actual = moli_image::decode_png(&image.bytes).unwrap();
+            let fresh = page
+                .vm_mut()
+                .paint_layout_snapshot_with_capture(
+                    LayoutViewport::new(120, 80, 1.0),
+                    LayoutFlushReason::Screenshot,
+                    PaintCaptureRequest::viewport(),
+                    LayoutPublicationRequest::Transient,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            let expected = moli_paint::raster_snapshot(&fresh).unwrap();
+            assert_eq!(actual.rgba, expected.rgba, "{occasion}");
+            assert!(!page.vm().has_screencast_paint_for_test());
+            actual.rgba
+        };
+        let initial = check_capture(&mut page, "initial publication", 0);
+        page.vm_mut().eval("scrollTo(0, 12)").unwrap();
+        let scrolled = check_capture(&mut page, "after scrolling", 0);
+        assert_ne!(initial, scrolled);
+
+        // Collapsed borders are removed from the retained layout world.
+        page.vm_mut().eval(r#"
+            document.getElementById('tableSlot').innerHTML = '<table style="border-collapse:collapse">' +
+                '<tr><td style="border:4px solid red">Cell</td></tr></table>';
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        check_capture(&mut page, "collapsed table", 1);
+    });
+}
+
+#[test]
 fn realtime_screenshot_reuses_active_screen_paint_and_svg_scenes() {
     use crate::runtime::{RendererScreenshotClip, RendererScreenshotRegion};
 

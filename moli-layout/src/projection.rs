@@ -80,6 +80,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     paint_cull_rect: Option<LayoutRect>,
     retain_scroll_projection: bool,
     retain_screen_paint: bool,
+    retain_published_paint: bool,
     retain_layout_world: bool,
     frozen_inline_svg: Option<Box<FrozenInlineSvgInputs<N>>>,
     svg_image_lookup: Option<&crate::InlineSvgImageLookup<'_, N>>,
@@ -231,9 +232,16 @@ where
             .count(),
     };
     let mut screen_frames = HashMap::new();
+    let mut embedded_paint_available = true;
     let embedded_frames = embedded_frames
         .into_iter()
         .map(|(id, (source, snapshot))| {
+            if snapshot.tree.viewport.css_width > 0 && snapshot.tree.viewport.css_height > 0 {
+                embedded_paint_available &= snapshot
+                    .retained_layout
+                    .as_ref()
+                    .is_some_and(|retained| retained.has_paint());
+            }
             if let Some(retained) = snapshot.retained_layout {
                 screen_frames.insert(source, (id, retained));
             }
@@ -243,11 +251,14 @@ where
             }
         })
         .collect();
-    let paint = retain_screen_paint.then(|| {
+    let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
+    let reuse_published_paint =
+        retain_published_paint && reusable_layout && embedded_paint_available;
+    let paint = (retain_screen_paint || reuse_published_paint).then(|| {
         Box::new(RetainedPaintData {
             paint_metadata: std::mem::take(&mut projection.paint_metadata),
             diagnostics: projection.diagnostics.clone(),
-            inline_svg_images,
+            inline_svg_images: retain_screen_paint.then_some(inline_svg_images),
         })
     });
     let mut tree = projection.into_frozen_tree(
@@ -257,8 +268,7 @@ where
         scroll_projection,
     );
     tree.frozen_inline_svg = frozen_inline_svg;
-    let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
-    let retained_layout = (reusable_layout || paint.is_some()).then(|| {
+    let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
         world.resolved_grid_tracks = HashMap::new();
         if !reusable_layout || world.numeric_tree.is_none() {
@@ -269,22 +279,20 @@ where
         } else if let Some(tree) = &mut world.numeric_tree {
             tree.overflow = Some(Box::new(overflow));
         }
-        if paint.is_none() {
-            world.release_paint_storage();
-        } else {
+        let paint = if retain_screen_paint {
             // Replaced images with live inputs are sampled during paint.
             // Inline SVG scenes belong to the paint resource cache.
             for layout_box in world.boxes.values_mut() {
-                if layout_box.source.is_some()
-                    && layout_box
-                        .element_semantics()
-                        .and_then(|element| element.replaced)
-                        .is_some_and(crate::LayoutReplacedKind::is_live_paint_image)
-                {
+                if layout_box.has_live_replaced_image() {
                     layout_box.replaced_image = None;
                 }
             }
-        }
+            paint
+        } else if world.release_paint_storage() {
+            paint
+        } else {
+            None
+        };
         Box::new(RetainedLayoutWorld {
             world,
             viewport,
@@ -307,13 +315,23 @@ where
 pub(crate) struct RetainedPaintData {
     diagnostics: Vec<PaintDiagnostic>,
     paint_metadata: PaintMetadata,
-    inline_svg_images: RefCell<HashMap<LayoutBoxId, Option<crate::LayoutImageResource>>>,
+    inline_svg_images: Option<RefCell<HashMap<LayoutBoxId, Option<crate::LayoutImageResource>>>>,
+}
+
+impl RetainedPaintData {
+    pub(crate) fn retains_resources(&self) -> bool {
+        self.inline_svg_images.is_some()
+    }
 }
 
 impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
     pub fn clear_inline_svg_images(&mut self) {
-        if let Some(paint) = &mut self.paint {
-            paint.inline_svg_images.get_mut().clear();
+        if let Some(images) = self
+            .paint
+            .as_mut()
+            .and_then(|paint| paint.inline_svg_images.as_mut())
+        {
+            images.get_mut().clear();
         }
         for (_, frame) in self.frames.values_mut() {
             frame.clear_inline_svg_images();
@@ -543,6 +561,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             },
         )?;
         let document_images = |url: &str| css_images(tree.source_root(), url);
+        let capture_svg_images = RefCell::default();
         let projection = PaintProjection::from_publication(
             world,
             paint,
@@ -555,7 +574,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 root: tree.source_root(),
                 frozen: tree.frozen_inline_svg.as_deref(),
                 lookup: svg_image_lookup,
-                images: &paint.inline_svg_images,
+                images: paint
+                    .inline_svg_images
+                    .as_ref()
+                    .unwrap_or(&capture_svg_images),
             },
         );
 

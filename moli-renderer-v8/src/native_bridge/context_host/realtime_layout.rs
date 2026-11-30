@@ -338,15 +338,22 @@ impl PageScriptHost {
             state
                 .screen_paint_consumers
                 .attach(session, &self.document_layout_state);
-        } else if !state.has_screen_paint_consumers()
-            || self
-                .document_layout_state
-                .borrow()
-                .retained_screen_paint(document)
-                .is_none()
-        {
-            // An explicit screenshot only borrows paint already kept by a consumer.
-            return Ok(None);
+        } else {
+            let full_paint = {
+                let layout = self.document_layout_state.borrow();
+                let Some((_, retained)) = layout.retained_screen_paint(document) else {
+                    return Ok(None);
+                };
+                retained.has_full_paint()
+            };
+            if full_paint && !state.has_screen_paint_consumers() {
+                return Ok(None);
+            }
+            // A dirty one-shot capture can compute and paint together. A clean
+            // publication only needs to resolve any pending scroll offsets.
+            if !full_paint && !self.realtime_screen_layout_is_current() {
+                return Ok(None);
+            }
         }
         self.ensure_current_screen_layout(reason)?;
         let paint_geometry =
@@ -356,6 +363,9 @@ impl PageScriptHost {
             let Some((tree, retained)) = layout.retained_screen_paint(document) else {
                 return Ok(None);
             };
+            if session.is_some() && !retained.has_full_paint() {
+                return Ok(None);
+            }
             let images = self.css_image_paint_snapshot();
             let css_image = |root, url: &str| {
                 self.layout_document_for_source(root)
