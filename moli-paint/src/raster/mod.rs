@@ -10,6 +10,7 @@
 //! Vello CPU pixel rendering, RGBA readback and bounded software-filter surfaces.
 
 mod filters;
+mod shadows;
 #[cfg(test)]
 mod tests;
 
@@ -227,6 +228,7 @@ pub fn raster_snapshot_rows_into(
         byte_len: target.len(),
     };
     let mut recording = anyrender::Scene::new();
+    let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
     paint_fragment_stream(
         &mut recording,
         snapshot,
@@ -239,6 +241,7 @@ pub fn raster_snapshot_rows_into(
             f64::from(layout.width),
             f64::from(end),
         ),
+        &mut shadow_image_bytes,
     );
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
@@ -273,6 +276,7 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
     renderer.render(
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, dimensions);
+            let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
             paint_fragment_stream(
                 scene,
                 snapshot,
@@ -285,6 +289,7 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
                     f64::from(dimensions.width),
                     f64::from(dimensions.height),
                 ),
+                &mut shadow_image_bytes,
             );
         },
         pixels,
@@ -403,10 +408,17 @@ fn paint_fragment_stream(
     scale: f64,
     dimensions: RasterBufferLayout,
     output: Rect,
+    shadow_image_bytes: &mut usize,
 ) {
     let mut index = 0usize;
     while index < fragments.len() {
         let fragment = &fragments[index];
+        if let PaintFragment::BoxShadow(shadow) = fragment
+            && shadows::paint_cached_shadow(scene, shadow, scale, shadow_image_bytes)
+        {
+            index += 1;
+            continue;
+        }
         let isolated_filter = match fragment {
             PaintFragment::PushLayer {
                 filter: Some(filter),
@@ -448,6 +460,7 @@ fn paint_fragment_stream(
                     scale,
                     dimensions,
                     output,
+                    shadow_image_bytes,
                 );
             },
             &mut filtered_rgba,

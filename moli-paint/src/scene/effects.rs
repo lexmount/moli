@@ -11,8 +11,8 @@
 
 use super::to_backend_color;
 use crate::geometry::{
-    average_radius, device_transform, finite_nonnegative, finite_or_zero, normalize_radii,
-    outset_radii, rect_path, rounded_rect_path, to_backend_rect,
+    average_radius, finite_nonnegative, finite_or_zero, normalize_radii, outset_radii, rect_path,
+    rounded_rect_path, to_backend_rect,
 };
 use anyrender::PaintScene;
 use anyrender::{Filter, filters::FilterEffect};
@@ -21,7 +21,11 @@ use peniko::kurbo::{Affine, Vec2};
 use peniko::{Color, Compose, Fill, Mix};
 use std::f64::consts::FRAC_1_SQRT_2;
 
-pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxShadow, scale: f64) {
+pub(crate) fn paint_box_shadow(
+    scene: &mut impl PaintScene,
+    shadow: &PaintBoxShadow,
+    device_transform: Affine,
+) {
     let Some(rect) = to_backend_rect(shadow.rect) else {
         return;
     };
@@ -44,7 +48,7 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
         shadow_rect.height(),
     );
     let radius = average_radius(radii);
-    let transform = device_transform(shadow.transform, scale) * Affine::translate(offset);
+    let transform = device_transform * Affine::translate(offset);
     let color = to_backend_color(shadow.color);
 
     if shadow.inset {
@@ -53,29 +57,9 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
             normalize_radii(shadow.radii, rect.width(), rect.height()),
             true,
         );
-        scene.push_layer(
-            Mix::Normal,
-            1.0,
-            device_transform(shadow.transform, scale),
-            &clip,
-            None,
-            None,
-        );
-        scene.fill(
-            Fill::NonZero,
-            device_transform(shadow.transform, scale),
-            color,
-            None,
-            &clip,
-        );
-        scene.push_layer(
-            Compose::DestOut,
-            1.0,
-            device_transform(shadow.transform, scale),
-            &clip,
-            None,
-            None,
-        );
+        scene.push_layer(Mix::Normal, 1.0, device_transform, &clip, None, None);
+        scene.fill(Fill::NonZero, device_transform, color, None, &clip);
+        scene.push_layer(Compose::DestOut, 1.0, device_transform, &clip, None, None);
         scene.draw_box_shadow(transform, shadow_rect, Color::WHITE, radius, blur_width);
         scene.pop_layer();
         scene.pop_layer();
@@ -88,7 +72,7 @@ pub(super) fn paint_box_shadow(scene: &mut impl PaintScene, shadow: &PaintBoxSha
             normalize_radii(shadow.radii, rect.width(), rect.height()),
             false,
         ));
-        scene.push_clip_layer(device_transform(shadow.transform, scale), &clip);
+        scene.push_clip_layer(device_transform, &clip);
         scene.draw_box_shadow(transform, shadow_rect, color, radius, blur_width);
         scene.pop_layer();
     }

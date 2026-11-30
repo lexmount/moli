@@ -21,8 +21,7 @@ use crate::geometry::{device_transform, finite_or_zero, to_backend_shape};
 use anyrender::PaintScene;
 use border::paint_border;
 use brush::{paint_fill, paint_stroke};
-pub(crate) use effects::backend_filter;
-use effects::paint_box_shadow;
+pub(crate) use effects::{backend_filter, paint_box_shadow};
 use image::{paint_image, paint_svg_image};
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
@@ -98,7 +97,9 @@ pub(crate) fn paint_fragment(
             device_transform(*transform, scale),
             snapshot.pixel_grid(),
         ),
-        PaintFragment::BoxShadow(shadow) => paint_box_shadow(scene, shadow, scale),
+        PaintFragment::BoxShadow(shadow) => {
+            paint_box_shadow(scene, shadow, device_transform(shadow.transform, scale));
+        }
         PaintFragment::TextDecoration(decoration) => {
             paint_text_decoration(scene, decoration, scale)
         }
