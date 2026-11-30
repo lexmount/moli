@@ -53,15 +53,19 @@ impl DocumentStyleWorld {
         }
     }
 
-    pub(super) fn clear_for_document_replacement(&self) {
-        self.registered_custom_properties.clear();
+    fn clear_presentation(&self) {
         self.pending_invalidations.take();
         self.pseudo_style_cache.clear();
         self.document_state.retire_screen_style_publication();
         self.document_state.clear_retained_style_system();
-        self.document_state.bump_source_set_generation();
         self.document_state.bump_computed_cache_generation();
         self.document_state.note_style_input_change();
+    }
+
+    pub(super) fn clear_for_document_replacement(&self) {
+        self.registered_custom_properties.clear();
+        self.clear_presentation();
+        self.document_state.bump_source_set_generation();
         self.owner_style_sheet_sources.borrow_mut().clear_all();
         *self.linked_stylesheet_sources.borrow_mut() = LinkedStylesheetSources::default();
         self.adopted_style_sheet_sources.borrow_mut().clear_all();
@@ -88,6 +92,12 @@ impl DocumentStyleWorlds {
 
     pub(super) fn active_world(&self, document: DomHandle) -> Option<Rc<DocumentStyleWorld>> {
         self.worlds.borrow().get(&document).map(Rc::clone)
+    }
+
+    pub(super) fn clear_presentation(&self) {
+        for world in self.worlds.borrow().values() {
+            world.clear_presentation();
+        }
     }
 
     /// Removes one Document's heavyweight style state without making a lookup

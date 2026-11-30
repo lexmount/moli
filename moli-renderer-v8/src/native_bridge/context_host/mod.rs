@@ -1460,6 +1460,9 @@ impl PageScriptHost {
         self.discard_video_playbacks_for_teardown();
         self.bridge.web_mcp.clear();
         self.retire_all_window_execution_context_resources_for_teardown();
+        // Detached realms can still own this host through their DOM wrappers.
+        // The retired Page no longer owns a rendered presentation.
+        self.retire_page_presentation();
         self.pending_history_traversal_admissions.clear();
         self.retire_all_document_resource_loaders();
         self.page_default_context = None;

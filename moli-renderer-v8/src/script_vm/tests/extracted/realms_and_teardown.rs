@@ -1396,11 +1396,16 @@ fn captured_document_domain_environment_keeps_realm_until_cancellation() {
 fn retained_document_realm_keeps_native_values_until_the_last_v8_reference() {
     let mut vm = new_parsed_test_vm(
         "https://retained-document.test/old",
-        "<!doctype html><p>old document</p>",
+        "<!doctype html><style>p { width: 120px }</style><p>old document</p>",
     );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
     vm.eval(
         r#"
         globalThis.savedNode = document.querySelector('p');
+        globalThis.savedSheet = document.querySelector('style').sheet;
+        globalThis.savedAdopted = new CSSStyleSheet();
+        savedAdopted.replaceSync('p { height: 40px }');
+        document.adoptedStyleSheets = [savedAdopted];
         globalThis.savedDecoder = new TextDecoder();
         globalThis.savedBlob = new Blob(['retained blob']);
         globalThis.savedController = new AbortController();
@@ -1414,14 +1419,28 @@ fn retained_document_realm_keeps_native_values_until_the_last_v8_reference() {
     "#,
     )
     .unwrap();
+    let viewport = {
+        let host = vm._context_host.borrow();
+        host.layout_viewport_for_document(host.document_handle())
+    };
+    assert!(vm.screenshot_layout_snapshot(viewport).unwrap().is_some());
+    assert!(vm._context_host.borrow().has_retained_layout_for_test());
     let weak_host = vm.context_host_weak_for_test();
     let isolate = vm.renderer_document_isolate.clone();
     let context = vm.current_main_world().unwrap().context.clone();
     drop(vm);
-    assert!(
-        weak_host.upgrade().is_some(),
-        "retained realm owns its native DOM"
-    );
+    {
+        let host = weak_host
+            .upgrade()
+            .expect("retained realm owns its native DOM");
+        let host = host.borrow();
+        assert!(!host.has_retained_layout_for_test());
+        assert!(
+            host.layout_snapshot_cache_observability_for_test()
+                .cached
+                .is_none()
+        );
+    }
 
     let value = isolate.with_renderer_document_isolate_mut(|isolate| {
         let scope = std::pin::pin!(v8::HandleScope::new(isolate));
@@ -1440,6 +1459,10 @@ fn retained_document_realm_keeps_native_values_until_the_last_v8_reference() {
                 savedComposite.aborted && savedComposite.reason === savedReason,
                 abortEventRan,
                 savedNode === document.querySelector('p'),
+                savedSheet === document.querySelector('style').sheet,
+                savedSheet.cssRules[0].style.width,
+                savedAdopted === document.adoptedStyleSheets[0],
+                savedAdopted.cssRules[0].style.height,
                 (() => { try { savedSignal.throwIfAborted(); } catch (e) { return e === savedReason; } })()
             ])
         "#);
@@ -1450,7 +1473,7 @@ fn retained_document_realm_keeps_native_values_until_the_last_v8_reference() {
     });
     assert_eq!(
         value,
-        r#"[["retained","https://retained-document.test/old"],"A",13,true,true,true,false,true,true]"#
+        r#"[["retained","https://retained-document.test/old"],"A",13,true,true,true,false,true,true,"120px",true,"40px",true]"#
     );
 
     isolate.with_renderer_document_isolate_mut(|isolate| {

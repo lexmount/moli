@@ -329,6 +329,15 @@ impl StyloDomStyleAdapter {
         self.state.clear_element_data_for_document(document);
     }
 
+    /// Releases the rendering side tables when the host is detached outside
+    /// a style resolution pass. The author lock still backs live CSSOM.
+    pub fn clear_presentation_data(&self) {
+        self.state.element_data.documents.take();
+        self.state.element_data.handle_documents.take();
+        self.state.query_container_sizes.take();
+        self.state.shadow_cascade_data.clear_all();
+    }
+
     /// Installs changed sizes and returns the previous table together with
     /// the roots whose descendants must re-evaluate their size queries.
     pub fn replace_query_container_sizes(

@@ -830,6 +830,11 @@ impl MoliStyleEngine {
         self.document_worlds.retire_document(document)
     }
 
+    pub(crate) fn clear_presentation(&self) {
+        self.dom_adapter.clear_presentation_data();
+        self.document_worlds.clear_presentation();
+    }
+
     pub(crate) fn replace_layout_container_sizes(
         &self,
         host: &DomHost,
