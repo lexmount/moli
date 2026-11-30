@@ -84,7 +84,7 @@ impl AnimationTransitionState {
             if !seen.insert(state.playback.id()) {
                 continue;
             }
-            if state.owned_by_css && css_associations.contains(&state.playback.id()) {
+            if state.css.is_some() && css_associations.contains(&state.playback.id()) {
                 // The owning element's CSS association ends here. A retained
                 // Animation wrapper can later admit this same instance through
                 // WAAPI with a new target/timeline.
