@@ -113,6 +113,9 @@ pub(crate) fn resume_pending_animations_after_adoption<'s>(
         {
             playback::schedule_if_needed(scope, animation);
         }
+        for animation in for_node(scope, host_ptr, handle) {
+            replacement::track(scope, animation);
+        }
     }
 }
 
@@ -170,7 +173,11 @@ fn registered_on<'s>(
 }
 
 pub(super) fn register<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
+    if replacement::is_removed(scope, animation) {
+        return;
+    }
     update_membership(scope, animation, ELEMENT_ANIMATIONS_SLOT, true);
+    replacement::track(scope, animation);
 }
 
 pub(super) fn unregister<'s>(
