@@ -3,7 +3,7 @@ use crate::{
     animation_model::{Easing, Effect, KeyframeDeclarations, KeyframeTrackBuilder},
     webidl,
 };
-use moli_animation::{CssTime, FillMode, duration};
+use moli_animation::{CssTime, EffectDuration, FillMode};
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "OptionalEffectTiming")]
@@ -12,7 +12,7 @@ struct TimingOptions {
     delay: Option<f64>,
     direction: Option<String>,
     #[webidl(converter = "raw")]
-    duration: Option<EffectDuration>,
+    duration: Option<TimingDuration>,
     easing: Option<String>,
     #[webidl(converter = "double")]
     end_delay: Option<f64>,
@@ -23,8 +23,8 @@ struct TimingOptions {
     iterations: Option<webidl::UnrestrictedDouble>,
 }
 
-struct EffectDuration(f64);
-impl<'s> webidl::WebIdlConverter<'s> for EffectDuration {
+struct TimingDuration(EffectDuration);
+impl<'s> webidl::WebIdlConverter<'s> for TimingDuration {
     type Options = ();
     fn convert(
         scope: &mut v8::PinScope<'s, '_>,
@@ -35,7 +35,7 @@ impl<'s> webidl::WebIdlConverter<'s> for EffectDuration {
         if value.is_string() {
             let text = webidl::convert::<webidl::DomString>(scope, value, context)?.0;
             if text == "auto" {
-                return Ok(Self(0.0));
+                return Ok(Self(EffectDuration::Auto));
             }
             return Err(webidl::WebIdlError::custom_message(
                 "duration must be a non-negative number or 'auto'",
@@ -47,7 +47,7 @@ impl<'s> webidl::WebIdlConverter<'s> for EffectDuration {
                 "duration must be non-negative",
             ));
         }
-        Ok(Self(value / 1000.0))
+        Ok(Self(EffectDuration::from_seconds(value / 1000.0)))
     }
 }
 
@@ -57,7 +57,7 @@ pub(super) fn update_timing<'s>(
     effect: &Effect,
 ) -> Option<()> {
     let options = if value.is_number() {
-        let duration = match webidl::convert::<EffectDuration>(
+        let duration = match webidl::convert::<TimingDuration>(
             scope,
             value,
             webidl::Context::member("KeyframeEffect", "duration"),
@@ -135,8 +135,7 @@ pub(super) fn update_timing<'s>(
     }
     if let Some(v) = options.duration {
         effect.timing_overrides.duration = true;
-        effect.timing.duration = duration(v.0);
-        effect.timing.duration_infinite = v.0.is_infinite();
+        effect.timing.duration = v.0;
     }
     if let Some(v) = options.iterations {
         effect.timing_overrides.iterations = true;

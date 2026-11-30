@@ -7,7 +7,7 @@ fn effect(now: Instant) -> AnimationState {
     AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_millis(600),
+            duration: Duration::from_millis(600).into(),
             fill: FillMode::Both,
             ..EffectTiming::default()
         },

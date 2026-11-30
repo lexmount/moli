@@ -9,7 +9,7 @@ fn effect(now: Instant) -> AnimationState {
     let mut animation = AnimationState::new(now);
     animation.replace_effect(
         Some(Rc::new(RefCell::new(EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             fill: FillMode::Both,
             ..EffectTiming::default()
         }))),
@@ -24,7 +24,7 @@ fn css_iteration_events_follow_forward_reverse_and_seek_boundaries() {
     let mut animation = AnimationState::css(
         now,
         EffectTiming {
-            duration: Duration::from_secs(1),
+            duration: Duration::from_secs(1).into(),
             iterations: 3.,
             ..EffectTiming::default()
         },
@@ -126,7 +126,7 @@ fn transferring_effect_preserves_identity_and_playback() {
     assert!(animation.commit_pending(now));
     let id = animation.id();
     let mut source = effect(now);
-    source.effect().unwrap().borrow_mut().duration = Duration::from_secs(2);
+    source.effect().unwrap().borrow_mut().duration = Duration::from_secs(2).into();
     let effect = source.replace_effect(None, now).unwrap();
     animation.replace_effect(Some(effect.clone()), now);
     let current = now + Duration::from_millis(200);

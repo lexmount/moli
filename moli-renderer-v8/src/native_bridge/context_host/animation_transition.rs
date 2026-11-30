@@ -364,7 +364,7 @@ mod tests {
         let mut playback = moli_animation::AnimationState::css(
             now,
             moli_animation::EffectTiming {
-                duration: Duration::from_secs(20),
+                duration: Duration::from_secs(20).into(),
                 ..Default::default()
             },
         );

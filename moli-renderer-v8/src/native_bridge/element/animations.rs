@@ -1310,7 +1310,7 @@ fn scan_element_transitions(
                 .expect("CSS transition has an effect")
                 .borrow_mut();
             effect.timing.delay = delay;
-            effect.timing.duration = duration;
+            effect.timing.duration = duration.into();
             effect.timing.fill = FillMode::Backwards;
             effect.easing = (*easing).clone();
             effect.set_keyframes(frames.finish());
