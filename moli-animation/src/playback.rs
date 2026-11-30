@@ -36,6 +36,13 @@ enum PendingOperation {
     Pause,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PlayMode {
+    Play,
+    CssUnpause,
+    Reverse,
+}
+
 /// Explicit positioning preserves an author's time outside the playback range.
 /// Continuous updates retain the natural boundary and reevaluate timing edits.
 #[derive(Clone, Copy)]
@@ -86,6 +93,7 @@ pub struct AnimationState {
     synchronous_finish: bool,
     cycle: u64,
     ready_generation: u64,
+    rejected_ready_generation: Option<u64>,
     finished_generation: u64,
     pub duration_infinite: bool,
     pub end_delay: CssTime,
@@ -234,6 +242,7 @@ impl AnimationState {
             synchronous_finish: false,
             cycle: 0,
             ready_generation: 0,
+            rejected_ready_generation: None,
             finished_generation: 0,
             duration_infinite: false,
             end_delay: CssTime::default(),
@@ -265,6 +274,12 @@ impl AnimationState {
     }
     pub fn finished_generation(&self) -> u64 {
         self.finished_generation
+    }
+    pub fn ready_generation(&self) -> u64 {
+        self.ready_generation
+    }
+    pub fn rejected_ready_generation(&self) -> Option<u64> {
+        self.rejected_ready_generation
     }
     pub fn id(&self) -> AnimationId {
         self.id
@@ -330,10 +345,12 @@ impl AnimationState {
             ready: if self.is_pending() && self.ready_generation != generation {
                 ReadyPromiseUpdate::Pending
             } else if was_pending && !self.is_pending() {
-                if command == AnimationCommand::Cancel {
-                    ReadyPromiseUpdate::Reject
-                } else {
-                    ReadyPromiseUpdate::Resolve
+                match command {
+                    AnimationCommand::Cancel => ReadyPromiseUpdate::Reject,
+                    // An already-running play request can drop its pending
+                    // task before returning without settling the promise.
+                    AnimationCommand::Play => ReadyPromiseUpdate::Unchanged,
+                    _ => ReadyPromiseUpdate::Resolve,
                 }
             } else {
                 ReadyPromiseUpdate::Unchanged
@@ -386,13 +403,10 @@ impl AnimationState {
             AnimationCommand::Reverse => {
                 let rate = self.clock.rate;
                 self.set_rate(now, -rate);
-                if !self.timeline.is_active() || !self.play(now) {
+                if !self.timeline.is_active() || !self.play_internal(now, PlayMode::Reverse) {
                     self.set_rate(now, rate);
                     return false;
                 }
-                // Reverse is a pending play operation even when playback was
-                // already running. Preserve an existing pending ready promise.
-                self.queue_pending(PendingOperation::Play);
             }
             AnimationCommand::SetTimeline(timeline) => {
                 let attached = timeline.is_active();
@@ -485,22 +499,14 @@ impl AnimationState {
         .max(0.0);
         (before, after)
     }
-    /// CSS play-state updates preserve the existing CSS timeline mapping.
+    /// CSS play-state uses the same pending operations without auto-rewinding.
     pub fn set_css_paused(&mut self, paused: bool, now: Instant) {
-        // A pending WAAPI operation already owns a ready promise. CSS may
-        // replace its requested operation, but must not complete it early.
-        if self.is_pending() {
-            if paused {
-                self.pause(now);
-            } else {
-                self.play(now);
-            }
-            return;
+        if paused {
+            self.pause(now);
+        } else if self.play_state(now) == "paused" {
+            self.play_internal(now, PlayMode::CssUnpause);
         }
-        let local = self.current_seconds(now).unwrap_or(0.0);
-        self.clock.seek(now, local);
-        self.finished_hold = None;
-        self.clock.update_play_state(now, paused);
+        self.update_finished_state(now, FinishedStateUpdate::Continuous);
     }
 
     pub fn set_iteration_events(&mut self, enabled: bool) {
@@ -751,9 +757,12 @@ impl AnimationState {
         true
     }
     pub fn play(&mut self, now: Instant) -> bool {
+        self.play_internal(now, PlayMode::Play)
+    }
+    fn play_internal(&mut self, now: Instant, mode: PlayMode) -> bool {
         let local = self.current_seconds(now);
-        let rewind = local.is_none()
-            || local.is_some_and(|time| {
+        let rewind = mode != PlayMode::CssUnpause
+            && local.is_none_or(|time| {
                 if self.clock.rate < 0.0 {
                     time <= 0.0 || time > self.end_time()
                 } else {
@@ -780,7 +789,11 @@ impl AnimationState {
             let local = self.clock.resolved_seconds_at(now);
             self.clock.hold(now, local);
         }
-        if !rewind && !self.clock.has_hold_time() && self.pending != PendingOperation::Pause {
+        if !self.clock.has_hold_time()
+            && self.pending != PendingOperation::Pause
+            && mode != PlayMode::Reverse
+        {
+            self.pending = PendingOperation::None;
             return true;
         }
         self.idle = false;
@@ -816,6 +829,8 @@ impl AnimationState {
         self.finished_hold = None;
         self.clock.update_play_state(now, true);
         self.pending_cancel = Some(if self.is_pending() {
+            self.rejected_ready_generation = Some(self.ready_generation);
+            self.ready_generation = self.ready_generation.wrapping_add(1);
             ReadyPromiseUpdate::Reject
         } else {
             ReadyPromiseUpdate::Unchanged

@@ -136,6 +136,31 @@ fn document_animation_time_is_stable_during_javascript() {
 }
 
 #[tokio::test]
+async fn css_removal_changes_transition_composite_priority_on_replay() {
+    super::playback_contracts::assert_async_sample(
+        "<!doctype html><div id=box style='opacity:0;transition:opacity 10s linear'></div>",
+        r#"
+        globalThis.result = null;
+        const box = document.getElementById('box');
+        void getComputedStyle(box).opacity;
+        box.style.opacity = '1';
+        const transition = box.getAnimations()[0];
+        transition.pause();
+        transition.currentTime = 5000;
+        const middle = getComputedStyle(box).opacity;
+        box.style.transition = 'none';
+        const idle = transition.playState === 'idle';
+        box.style.setProperty('opacity', '.2', 'important');
+        transition.play();
+        transition.currentTime = 5000;
+        result = JSON.stringify([middle, idle, getComputedStyle(box).opacity]);
+        "#,
+        r#"["0.5",true,"0.2"]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn completed_transition_cleanup_does_not_dispatch_cancel() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     for cleanup in [

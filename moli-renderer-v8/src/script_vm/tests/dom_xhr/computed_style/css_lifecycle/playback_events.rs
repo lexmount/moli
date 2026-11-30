@@ -31,6 +31,47 @@ fn css_animation_timeline_none_and_unresolved_progress_do_not_use_the_document_c
 }
 
 #[tokio::test]
+async fn retained_css_animation_keeps_its_last_timeline_after_removal() {
+    assert_async_sample(
+        "<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}</style><div id=probe></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const frame = document.createElement('iframe');
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                frame.srcdoc = '<p>child</p>';
+                document.body.append(frame);
+            });
+            const probe = document.getElementById('probe');
+            const result = [];
+            for (const [initial, next] of [['auto', 'none'], ['none', 'auto']]) {
+                probe.style.animation = 'fade 100s linear both paused';
+                probe.style.animationTimeline = initial;
+                const a = probe.getAnimations()[0];
+                probe.style.animationTimeline = next;
+                void a.playState;
+                const timeline = next === 'none' ? null : document.timeline;
+                result.push(a.timeline === timeline);
+                probe.style.animationName = 'none';
+                result.push(a.playState === 'idle', a.timeline === timeline);
+            }
+            probe.style.animation = 'fade 100s linear both paused';
+            const a = probe.getAnimations()[0];
+            const explicit = frame.contentDocument.timeline;
+            a.timeline = explicit;
+            probe.style.animationTimeline = 'none';
+            probe.style.animationName = 'none';
+            result.push(a.playState === 'idle', a.timeline === explicit);
+            return result;
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        "[true,true,true,true,true,true,true,true]",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn css_animation_delivers_iteration_events_without_layout_queries() {
     assert_async_sample(
         "<!doctype html><style>@keyframes fade { from { opacity: .2 } to { opacity: .8 } }</style><div id=probe></div>",
