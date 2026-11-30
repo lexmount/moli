@@ -9,6 +9,7 @@ pub(super) use moli_webapi::animation::{
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
+use moli_webidl as webidl;
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -106,7 +107,22 @@ pub(super) fn animation_effect_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_animation_effect_value(scope, args.this(), args.get(0));
+    let value = args.get(0);
+    if !value.is_null_or_undefined()
+        && let Err(error) = webidl::convert_with_options::<webidl::InterfaceObject>(
+            scope,
+            value,
+            webidl::Context::member("Animation", "effect"),
+            &webidl::InterfaceOptions {
+                name: "AnimationEffect",
+                brand_check: web_api_interfaces::AnimationEffect::is_instance,
+            },
+        )
+    {
+        webidl::throw_error(scope, &error);
+        return;
+    }
+    set_animation_effect_value(scope, args.this(), value);
     rv.set_undefined();
 }
 
