@@ -1,9 +1,13 @@
-use moli_animation::{AdvanceMode, AnimationCommand, AnimationEvent, AnimationState};
+use moli_animation::{AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, EffectTiming};
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
-    let mut state = AnimationState::css(now);
-    state.duration = Duration::from_secs(1);
-    state
+    AnimationState::css(
+        now,
+        EffectTiming {
+            duration: Duration::from_secs(1),
+            ..EffectTiming::default()
+        },
+    )
 }
 #[test]
 fn observations_do_not_commit_transient_css_phase_crossings() {

@@ -1,9 +1,6 @@
 use super::*;
 use crate::{
-    animation_model::{
-        Animation, AnimationInstance, AnimationKind, Easing, KeyframeDeclarations,
-        KeyframeTrackBuilder,
-    },
+    animation_model::{Easing, Effect, KeyframeDeclarations, KeyframeTrackBuilder},
     webidl,
 };
 use moli_animation::{CssTime, FillMode, duration};
@@ -54,11 +51,11 @@ impl<'s> webidl::WebIdlConverter<'s> for EffectDuration {
     }
 }
 
-pub(super) fn parse_timing<'s>(
+pub(super) fn update_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-    current: Option<v8::Local<'s, v8::Object>>,
-) -> Option<Animation> {
+    effect: &Effect,
+) -> Option<()> {
     let options = if value.is_number() {
         let duration = match webidl::convert::<EffectDuration>(
             scope,
@@ -122,57 +119,47 @@ pub(super) fn parse_timing<'s>(
         throw_type_error(scope, "Invalid effect timing keyword");
         return None;
     }
-    // Dictionary getters and string/number conversion may move this effect to
-    // another Animation. Resolve its current native state only after all
-    // conversions and validation, before committing any timing member.
-    let animation = match current {
-        Some(effect) => crate::animation_bindings::instance(scope, effect)?,
-        None => AnimationInstance::new(
-            AnimationKind::Script,
-            String::new(),
-            std::time::Instant::now(),
-        )
-        .shared(),
-    };
-    {
-        let mut state = animation.borrow_mut();
-        state
+    // Timing dictionary getters can move the effect. Read its owner after
+    // conversions and validation, before modifying the effect's timing.
+    let animation = effect.borrow().animation();
+    if let Some(animation) = animation {
+        animation
+            .borrow_mut()
             .playback
             .preserve_current_time_on_timing_change(super::native::animation_time(scope));
-        state.playback.has_effect = true;
-        if let Some(v) = options.delay {
-            state.timing_overrides.delay = true;
-            state.playback.delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
-        }
-        if let Some(v) = options.duration {
-            state.timing_overrides.duration = true;
-            state.playback.duration = duration(v.0);
-            state.playback.duration_infinite = v.0.is_infinite();
-        }
-        if let Some(v) = options.iterations {
-            state.timing_overrides.iterations = true;
-            state.playback.iterations = v.0;
-        }
-        if let Some(v) = options.end_delay {
-            state.playback.end_delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
-        }
-        if let Some(v) = options.iteration_start {
-            state.playback.iteration_start = v;
-        }
-        if let Some(v) = options.direction {
-            state.timing_overrides.direction = true;
-            state.playback.direction = v;
-        }
-        if let Some(v) = options.fill {
-            state.timing_overrides.fill = true;
-            state.playback.fill = FillMode::parse(&v);
-        }
-        if let Some(v) = easing {
-            state.timing_overrides.easing = true;
-            state.easing = v;
-        }
     }
-    Some(animation)
+    let mut effect = effect.borrow_mut();
+    if let Some(v) = options.delay {
+        effect.timing_overrides.delay = true;
+        effect.timing.delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
+    }
+    if let Some(v) = options.duration {
+        effect.timing_overrides.duration = true;
+        effect.timing.duration = duration(v.0);
+        effect.timing.duration_infinite = v.0.is_infinite();
+    }
+    if let Some(v) = options.iterations {
+        effect.timing_overrides.iterations = true;
+        effect.timing.iterations = v.0;
+    }
+    if let Some(v) = options.end_delay {
+        effect.timing.end_delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
+    }
+    if let Some(v) = options.iteration_start {
+        effect.timing.iteration_start = v;
+    }
+    if let Some(v) = options.direction {
+        effect.timing_overrides.direction = true;
+        effect.timing.direction = v;
+    }
+    if let Some(v) = options.fill {
+        effect.timing_overrides.fill = true;
+        effect.timing.fill = FillMode::parse(&v);
+    }
+    if let Some(v) = easing {
+        effect.easing = v;
+    }
+    Some(())
 }
 
 #[derive(Default, webidl::WebIdlDictionary)]

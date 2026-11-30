@@ -1,6 +1,6 @@
 use crate::{
     AdvanceMode, AnimationCommand, AnimationEvent, AnimationId, AnimationSample, AnimationState,
-    CommandOutcome, InvalidPlaybackState,
+    CommandOutcome, EffectTiming, InvalidPlaybackState,
 };
 use std::{
     cell::RefCell,
@@ -12,14 +12,18 @@ use std::{
 /// Hosts can retain their associations alongside the single playback state.
 /// The engine never inspects host data and does not allocate a second instance.
 pub trait PlaybackState {
-    fn playback(&self) -> &AnimationState;
-    fn playback_mut(&mut self) -> &mut AnimationState;
+    type Effect: AsRef<EffectTiming>;
+
+    fn playback(&self) -> &AnimationState<Self::Effect>;
+    fn playback_mut(&mut self) -> &mut AnimationState<Self::Effect>;
 }
-impl PlaybackState for AnimationState {
-    fn playback(&self) -> &AnimationState {
+impl<E: AsRef<EffectTiming>> PlaybackState for AnimationState<E> {
+    type Effect = E;
+
+    fn playback(&self) -> &Self {
         self
     }
-    fn playback_mut(&mut self) -> &mut AnimationState {
+    fn playback_mut(&mut self) -> &mut Self {
         self
     }
 }
@@ -156,8 +160,13 @@ mod tests {
         let now = Instant::now();
         let mut engine = AnimationEngine::default();
         for _ in 0..1000 {
-            let mut state = AnimationState::css(now);
-            state.duration = Duration::from_millis(1);
+            let state = AnimationState::css(
+                now,
+                EffectTiming {
+                    duration: Duration::from_millis(1),
+                    ..EffectTiming::default()
+                },
+            );
             let instance = engine.create(state);
             drop(engine.advance(now + Duration::from_secs(1)));
             drop(instance);
@@ -169,7 +178,7 @@ mod tests {
     #[test]
     fn pruning_preserves_live_dormant_ids_and_scales_with_live_entries() {
         let now = Instant::now();
-        let mut engine = AnimationEngine::default();
+        let mut engine = AnimationEngine::<AnimationState>::default();
         let instances = (0..1024)
             .map(|_| engine.create(AnimationState::new(now)))
             .collect::<Vec<_>>();

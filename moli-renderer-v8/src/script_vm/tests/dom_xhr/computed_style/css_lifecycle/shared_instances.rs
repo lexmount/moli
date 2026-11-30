@@ -105,6 +105,134 @@ fn replacing_effects_and_targets_updates_the_same_native_animation() {
 }
 
 #[test]
+fn transferring_a_keyframe_effect_preserves_its_native_instance() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-core.test/effect-identity",
+        "<!doctype html><div id=box></div><div id=other></div>",
+    );
+    vm.eval(
+        r#"
+        globalThis.effect = new KeyframeEffect(box, {opacity: [0, 1]}, {duration: 1000, fill: 'both'});
+        globalThis.source = new Animation(effect, document.timeline);
+        globalThis.destination = new Animation(
+            new KeyframeEffect(other, {opacity: [0, .4]}, {duration: 500, fill: 'both'}),
+            document.timeline
+        );
+        source.pause();
+        source.currentTime = 250;
+        destination.pause();
+        destination.currentTime = 500;
+        "#,
+    )
+    .unwrap();
+    let native_effect = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let global = scope.get_current_context().global(scope);
+            let object = global
+                .get(scope, crate::util::v8str(scope, "effect").into())
+                .unwrap();
+            let object = v8::Local::<v8::Object>::try_from(object).unwrap();
+            Ok(crate::animation_bindings::effect(scope, object).unwrap())
+        })
+        .unwrap();
+
+    assert_eq!(
+        vm.eval(
+            r#"
+            const old = destination.effect;
+            destination.effect = effect;
+            const timing = effect.getComputedTiming();
+            JSON.stringify([
+                source.effect === null,
+                source.currentTime,
+                destination.effect === effect,
+                effect.target === box,
+                timing.duration,
+                timing.localTime,
+                timing.progress,
+                box.getAnimations()[0] === destination,
+                other.getAnimations().length,
+                getComputedStyle(box).opacity,
+                old.target === other,
+                old.getTiming().duration,
+                old.getComputedTiming().localTime,
+            ]);
+            "#
+        )
+        .unwrap(),
+        r#"[true,250,true,true,1000,500,0.5,true,0,"0.5",true,500,null]"#,
+    );
+
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        let global = scope.get_current_context().global(scope);
+        let lookup = |scope: &mut v8::PinScope<'_, '_>, name| {
+            let value = global
+                .get(scope, crate::util::v8str(scope, name).into())
+                .unwrap();
+            let object = v8::Local::<v8::Object>::try_from(value).unwrap();
+            crate::animation_bindings::instance(scope, object).unwrap()
+        };
+        let source = lookup(scope, "source");
+        let destination = lookup(scope, "destination");
+        assert!(source.borrow().playback.effect().is_none());
+        assert!(std::rc::Rc::ptr_eq(
+            destination.borrow().playback.effect().unwrap(),
+            &native_effect,
+        ));
+        assert!(std::rc::Rc::ptr_eq(
+            &native_effect.borrow().animation().unwrap(),
+            &destination,
+        ));
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn css_effect_transferred_during_timing_conversion_keeps_its_new_owner() {
+    super::playback_contracts::assert_async_sample(
+        "<!doctype html><style>@keyframes fade{from{opacity:0}to{opacity:1}}</style><div id=box></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const frame = document.createElement('iframe');
+            await new Promise(resolve => {
+                frame.onload = resolve;
+                frame.srcdoc = '<div id=target></div>';
+                document.body.append(frame);
+            });
+            box.style.animation = 'fade 1s linear both paused';
+            const css = box.getAnimations()[0];
+            const effect = css.effect;
+            const target = frame.contentDocument.getElementById('target');
+            effect.target = target;
+            const sameCSSAnimation = target.getAnimations()[0] === css;
+            const animation = new frame.contentWindow.Animation(null, document.timeline);
+            animation.pause();
+            animation.currentTime = 500;
+            effect.updateTiming({
+                get duration() {
+                    animation.effect = effect;
+                    return 2000;
+                }
+            });
+            box.style.animationDuration = '4s';
+            void css.playState;
+            const timing = effect.getComputedTiming();
+            return [
+                sameCSSAnimation, css.effect === null, animation.effect === effect,
+                effect instanceof KeyframeEffect, effect.target === target,
+                timing.duration, timing.localTime, timing.progress,
+                target.getAnimations()[0] === animation, getComputedStyle(target).opacity
+            ];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[true,true,true,true,true,2000,500,0.25,true,"0.25"]"#,
+    )
+    .await;
+}
+
+#[test]
 fn seeked_effects_drive_typed_layout_and_leave_authored_style_unchanged() {
     let mut vm = new_parsed_test_vm(
         "https://animation-core.test/layout",
@@ -199,7 +327,7 @@ async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_c
         vm.eval("box.getAnimations()[0]===animation").unwrap(),
         "true"
     );
-    let (wrapper, instance) = vm
+    let (wrapper, instance, effect) = vm
         .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
             let global = scope.get_current_context().global(scope);
             let object = global
@@ -207,9 +335,15 @@ async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_c
                 .unwrap();
             let object = v8::Local::<v8::Object>::try_from(object).unwrap();
             let instance = crate::animation_bindings::instance(scope, object).unwrap();
+            let effect = object
+                .get(scope, crate::util::v8str(scope, "effect").into())
+                .unwrap();
+            let effect = v8::Local::<v8::Object>::try_from(effect).unwrap();
+            let effect = crate::animation_bindings::effect(scope, effect).unwrap();
             Ok((
                 v8::Weak::new(scope, object),
                 std::rc::Rc::downgrade(&instance),
+                std::rc::Rc::downgrade(&effect),
             ))
         })
         .unwrap();
@@ -233,7 +367,11 @@ async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_c
         );
         assert!(
             instance.upgrade().is_none(),
-            "the target index must not own native effects"
+            "the target index must not own native animations"
+        );
+        assert!(
+            effect.upgrade().is_none(),
+            "the effect wrapper must release its native object"
         );
         Ok(())
     })
@@ -302,26 +440,29 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
     vm.set_layout_policy(policy);
     vm.eval("document.getElementById('box').getBoundingClientRect().width")
         .unwrap();
-    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
-        let global = scope.get_current_context().global(scope);
-        let value = global
-            .get(scope, crate::util::v8str(scope, "animation").into())
-            .unwrap();
-        let value = v8::Local::<v8::Object>::try_from(value).unwrap();
-        let animation = crate::animation_bindings::instance(scope, value).unwrap();
-        // Advance only the clock. No DOM mutation or JS currentTime setter
-        // invalidates layout on behalf of this demand.
-        let _ = animation
-            .borrow_mut()
-            .playback
-            .command(
-                moli_animation::AnimationCommand::Seek(0.5),
-                std::time::Instant::now(),
-            )
-            .unwrap();
-        Ok(())
-    })
-    .unwrap();
+    let _sample = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, runtime| {
+            let now = std::time::Instant::now();
+            let sample = unsafe { &*runtime }
+                .common
+                .animations
+                .enter_script_time(now);
+            let global = scope.get_current_context().global(scope);
+            let value = global
+                .get(scope, crate::util::v8str(scope, "animation").into())
+                .unwrap();
+            let value = v8::Local::<v8::Object>::try_from(value).unwrap();
+            let animation = crate::animation_bindings::instance(scope, value).unwrap();
+            // Seek the running clock at the time of the following layout read.
+            // Neither operation changes the DOM or calls the JS setter.
+            let _ = animation
+                .borrow_mut()
+                .playback
+                .command(moli_animation::AnimationCommand::Seek(0.5), now)
+                .unwrap();
+            Ok(sample)
+        })
+        .unwrap();
     assert_eq!(
         vm.eval("Math.round(document.getElementById('box').getBoundingClientRect().width)")
             .unwrap(),
