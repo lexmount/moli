@@ -452,7 +452,10 @@ pub(super) fn apply_shared_worker_runtime_completion_projection(
     };
 
     match action {
-        "enable" if succeeded => target.set_runtime_frontend_enabled(owner_session_id, true),
+        "enable" if succeeded => {
+            target.set_runtime_frontend_enabled(owner_session_id, true);
+            target.mark_native_runtime_console_enabled(owner_session_id);
+        }
         "disable" if succeeded => {
             let was_enabled = target.runtime_frontend_enabled(owner_session_id);
             target.set_runtime_frontend_enabled(owner_session_id, false);
@@ -568,7 +571,10 @@ pub(super) fn apply_service_worker_runtime_completion_projection(
     };
 
     match action {
-        "enable" if succeeded => target.set_runtime_frontend_enabled(owner_session_id, true),
+        "enable" if succeeded => {
+            target.set_runtime_frontend_enabled(owner_session_id, true);
+            target.mark_native_runtime_console_enabled(owner_session_id);
+        }
         "disable" if succeeded => {
             target.set_runtime_frontend_enabled(owner_session_id, false);
         }
@@ -690,7 +696,7 @@ pub(super) fn append_shared_worker_runtime_console_messages(
         return;
     };
     let has_runtime_context = target.real_runtime_execution_context_id().is_some();
-    let runtime_messages = target.pending_runtime_console_messages(session_id).to_vec();
+    let runtime_messages = target.pending_runtime_console_messages(session_id);
     let console_end = target.console_message_count();
     if has_runtime_context {
         target.mark_runtime_console_emitted(session_id, console_end);
@@ -724,7 +730,7 @@ pub(super) fn append_service_worker_runtime_console_messages(
         return;
     };
     let has_runtime_context = target.real_runtime_execution_context_id().is_some();
-    let runtime_messages = target.pending_runtime_console_messages(session_id).to_vec();
+    let runtime_messages = target.pending_runtime_console_messages(session_id);
     let console_end = target.console_message_count();
     if has_runtime_context {
         target.mark_runtime_console_emitted(session_id, console_end);
@@ -790,7 +796,7 @@ pub(super) fn shared_worker_runtime_enable_command_output_plan_for_session(
     target.set_runtime_frontend_enabled(session_id, true);
     let execution_context_created = build_shared_worker_execution_context_created_event(target);
     let has_runtime_context = target.real_runtime_execution_context_id().is_some();
-    let runtime_messages = target.pending_runtime_console_messages(session_id).to_vec();
+    let runtime_messages = target.pending_runtime_console_messages(session_id);
     let console_end = target.console_message_count();
     if has_runtime_context {
         target.mark_runtime_console_emitted(session_id, console_end);
@@ -839,7 +845,7 @@ pub(super) fn service_worker_runtime_enable_command_output_plan_for_session(
     target.set_runtime_frontend_enabled(session_id, true);
     let execution_context_created = build_service_worker_execution_context_created_event(target);
     let has_runtime_context = target.real_runtime_execution_context_id().is_some();
-    let runtime_messages = target.pending_runtime_console_messages(session_id).to_vec();
+    let runtime_messages = target.pending_runtime_console_messages(session_id);
     let console_end = target.console_message_count();
     if has_runtime_context {
         target.mark_runtime_console_emitted(session_id, console_end);

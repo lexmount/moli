@@ -613,6 +613,7 @@ pub struct RendererSharedWorkerConsoleMessage {
     pub message: String,
     pub args: Vec<Value>,
     pub stack: Option<String>,
+    pub reported_by_inspector: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -834,6 +835,7 @@ pub struct RendererServiceWorkerConsoleMessage {
     pub message: String,
     pub args: Vec<Value>,
     pub stack: Option<String>,
+    pub reported_by_inspector: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

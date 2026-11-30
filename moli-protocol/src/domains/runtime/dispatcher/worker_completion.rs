@@ -327,6 +327,21 @@ impl WorkerRuntimeContinuation {
                         return;
                     }
                 }
+                if self.meta.action == "Console.enable"
+                    && let Some(session_id) = self.meta.session_id()
+                {
+                    if self.service {
+                        if let Some(target) =
+                            conn.service_worker_target_for_session_mut(Some(session_id))
+                        {
+                            target.mark_native_console_enabled(session_id);
+                        }
+                    } else if let Some(target) =
+                        conn.shared_worker_target_for_session_mut(Some(session_id))
+                    {
+                        target.mark_native_console_enabled(session_id);
+                    }
+                }
                 if let Some(effect) = self.binding_effect.take()
                     && let Err(error) = apply_shared_worker_runtime_binding_effect_after_success(
                         conn,

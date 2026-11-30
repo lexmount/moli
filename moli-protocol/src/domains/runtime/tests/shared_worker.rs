@@ -1011,6 +1011,114 @@ globalThis.sharedWorkerBootReady = new Promise(resolve => {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<!doctype html><body></body>").await;
+    let session_id = start_attached_shared_worker_session(
+        &mut ctx,
+        91_000,
+        "native-console-order",
+        r#"
+        function logGroup(label) {
+          console.group(label);
+          console.log(label + ':inside');
+          console.groupEnd();
+          console.dir(label + ':dir');
+          console.info(label + ':end');
+        }
+        globalThis.bootReady = new Promise(resolve => {
+          onconnect = event => {
+            logGroup('boot');
+            resolve(true);
+            event.ports[0].postMessage('ready');
+          };
+        });
+        "#,
+    )
+    .await;
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 91_010, "method": "Runtime.evaluate", "sessionId": session_id,
+        "params": {"expression": "bootReady", "awaitPromise": true}
+    }))
+    .await;
+    let boot = take_response_by_id(&mut ctx, 91_010);
+    assert_eq!(boot["result"]["result"]["value"], true, "{boot}");
+    ctx.sent.clear();
+
+    let check = |messages: &[serde_json::Value], label: &str| {
+        let events = messages
+            .iter()
+            .filter(|event| {
+                event["sessionId"] == session_id && event["method"] == "Runtime.consoleAPICalled"
+            })
+            .collect::<Vec<_>>();
+        let kinds = events
+            .iter()
+            .map(|event| event["params"]["type"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            ["startGroup", "log", "endGroup", "dir", "info"],
+            "{events:?}"
+        );
+        for (index, text) in [
+            (0, label.to_owned()),
+            (1, format!("{label}:inside")),
+            (3, format!("{label}:dir")),
+            (4, format!("{label}:end")),
+        ] {
+            assert_eq!(events[index]["params"]["args"][0]["value"], text);
+        }
+    };
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 91_011, "method": "Runtime.enable", "sessionId": session_id
+    }))
+    .await;
+    assert!(take_response_by_id(&mut ctx, 91_011)["error"].is_null());
+    check(&ctx.take_all(), "boot");
+
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 91_012, "method": "Console.enable", "sessionId": session_id
+    }))
+    .await;
+    assert!(take_response_by_id(&mut ctx, 91_012)["error"].is_null());
+    ctx.sent.clear();
+
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 91_013, "method": "Runtime.evaluate", "sessionId": session_id,
+        "params": {"expression": "setTimeout(() => logGroup('live'), 0); true"}
+    }))
+    .await;
+    let scheduled = take_response_by_id(&mut ctx, 91_013);
+    assert_eq!(scheduled["result"]["result"]["value"], true, "{scheduled}");
+    crate::testing::wait_until_messages(
+        &mut ctx,
+        session_id.as_str(),
+        "Worker console timer",
+        |events| {
+            events.iter().any(|event| {
+                event["method"] == "Runtime.consoleAPICalled"
+                    && event["params"]["args"][0]["value"] == "live:end"
+            })
+        },
+    )
+    .await;
+    let live = ctx.take_all();
+    check(&live, "live");
+    assert_eq!(
+        live.iter()
+            .filter(|event| {
+                event["sessionId"] == session_id
+                    && event["method"] == "Console.messageAdded"
+                    && event["params"]["message"]["text"] == "live:end"
+            })
+            .count(),
+        1,
+        "{live:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn shared_worker_runtime_add_remove_binding_persists_on_target() {
     let mut ctx = TestContext::new();
     with_loaded_document_async(&mut ctx, "<!doctype html><body></body>").await;

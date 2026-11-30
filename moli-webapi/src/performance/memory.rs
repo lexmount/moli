@@ -1,12 +1,11 @@
 use crate::interfaces as web_api_interfaces;
 use moli_v8_util::{
-    callback_data_index_value, callback_data_item, get_private_value, set_private_value,
-    throw_type_error,
+    callback_data_index_value, callback_data_item, context_slots::MEMORY_INFO_PROTOTYPE,
+    get_private_value, throw_type_error,
 };
 use moli_webapi_declare::WebApiObject;
 use std::time::{Duration, Instant};
 
-const MEMORY_PROTOTYPE_SLOT: &str = "__moliPerformanceMemoryPrototype";
 const TOTAL_HEAP_SLOT: &str = "__moliMemoryInfoTotalHeap";
 const USED_HEAP_SLOT: &str = "__moliMemoryInfoUsedHeap";
 const HEAP_LIMIT_SLOT: &str = "__moliMemoryInfoHeapLimit";
@@ -68,15 +67,16 @@ pub fn legacy_memory_info<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let sizes = heap_sample(scope);
-    let global = scope.get_current_context().global(scope);
-    let prototype = match get_private_value(scope, global, MEMORY_PROTOTYPE_SLOT)
+    let context = scope.get_current_context();
+    let prototype = match context
+        .get_embedder_data(scope, MEMORY_INFO_PROTOTYPE)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
         Some(prototype) => prototype,
         None => {
-            // MemoryInfo is a legacy interface without a global constructor.
+            // The Context keeps this legacy prototype through WindowProxy detachment.
             let prototype = MemoryInfoPrototypeDeclaration::default().bind(scope).ok()?;
-            set_private_value(scope, global, MEMORY_PROTOTYPE_SLOT, prototype.into());
+            context.set_embedder_data(MEMORY_INFO_PROTOTYPE, prototype.into());
             prototype
         }
     };
@@ -147,7 +147,47 @@ fn quantize_heap_size(size: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::quantize_heap_size;
+    use std::pin::pin;
+
+    use super::{legacy_memory_info, quantize_heap_size};
+
+    fn memory_prototype<'s>(
+        scope: &mut v8::PinScope<'s, '_, ()>,
+        context: v8::Local<'s, v8::Context>,
+    ) -> v8::Local<'s, v8::Value> {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        legacy_memory_info(scope)
+            .expect("MemoryInfo")
+            .get_prototype(scope)
+            .expect("MemoryInfo prototype")
+    }
+
+    #[test]
+    fn memory_info_prototype_is_stable_across_window_proxy_detach_and_reuse() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        let scope = pin!(v8::HandleScope::new(&mut isolate));
+        let scope = &mut scope.init();
+        let old_context = v8::Context::new(scope, Default::default());
+        let proxy = old_context.global(scope);
+        let old_prototype = memory_prototype(scope, old_context);
+        old_context.detach_global();
+        assert!(old_prototype.strict_equals(memory_prototype(scope, old_context)));
+        assert!(old_prototype.strict_equals(memory_prototype(scope, old_context)));
+
+        let new_context = v8::Context::new(
+            scope,
+            v8::ContextOptions {
+                global_object: Some(proxy.into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(new_context.global(scope), proxy);
+        let new_prototype = memory_prototype(scope, new_context);
+        assert!(!new_prototype.strict_equals(old_prototype));
+        assert!(old_prototype.strict_equals(memory_prototype(scope, old_context)));
+        assert!(new_prototype.strict_equals(memory_prototype(scope, new_context)));
+    }
 
     #[test]
     fn memory_heap_buckets_are_coarse_monotonic_and_bounded() {

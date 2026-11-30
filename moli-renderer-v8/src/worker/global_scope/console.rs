@@ -3,21 +3,22 @@
 use super::*;
 
 const WORKER_ORIGINAL_CONSOLE_SLOT: &str = "__moliWorkerOriginalConsole";
+const CONSOLE_LOG_LEVELS: &[&str] = &["log", "info", "warn", "error", "debug", "trace"];
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
 struct WorkerConsoleOverridesDeclaration {
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "log"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 0))]
     log: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "info"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 1))]
     info: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "warn"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 2))]
     warn: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "error"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 3))]
     error: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "debug"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 4))]
     debug: (),
-    #[webapi(method, enumerable, callback = console_log_callback, data = v8str(scope, "trace"))]
+    #[webapi(method, enumerable, callback = console_log_callback, data = crate::util::callback_data_index_value(scope, 5))]
     trace: (),
     #[webapi(method, enumerable, callback = console_profile_callback)]
     profile: (),
@@ -69,16 +70,16 @@ fn console_arg_snapshots_json(
     snapshots
 }
 
-fn console_log_callback(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::FunctionCallbackArguments<'_>,
+fn console_log_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let level = args
-        .data()
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "log".to_owned());
+    let Some(level) =
+        crate::util::callback_data_item(scope, &args, CONSOLE_LOG_LEVELS, "Worker console method")
+    else {
+        return;
+    };
     let text = format_console_args(scope, &args);
     let message = format!("{level}: {text}");
     let arg_snapshots = console_arg_snapshots_json(scope, &args);
@@ -92,6 +93,7 @@ fn console_log_callback(
             stack,
         }));
     }
+    call_original_worker_console_method(scope, &args, level);
 }
 
 fn console_profile_callback<'s>(

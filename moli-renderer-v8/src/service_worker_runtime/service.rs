@@ -415,6 +415,7 @@ impl ServiceWorkerRuntimeService {
                 version_id,
                 run,
                 RendererServiceWorkerConsoleMessage {
+                    reported_by_inspector: true,
                     message: message.message,
                     args: message.args,
                     stack: message.stack,

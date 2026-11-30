@@ -7,6 +7,7 @@ pub(in crate::context_bootstrap) fn install_window_console_memory<'s>(
 ) -> anyhow::Result<()> {
     let getter = v8::Function::builder(console_memory_getter)
         .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .side_effect_type(v8::SideEffectType::HasNoSideEffect)
         .build(scope)
         .ok_or_else(|| anyhow::anyhow!("failed to create console.memory getter"))?;
     let setter = v8::Function::builder(console_memory_setter)

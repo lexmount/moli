@@ -227,7 +227,7 @@ pub(super) fn record_shared_worker_target_console_message(
         let attachment = target
             .protocol_attachment_identity(browser_context_id, &session_id)
             .expect("shared-worker output session must retain its exact attachment identity");
-        let console_messages = target.pending_console_domain_messages(&session_id).to_vec();
+        let console_messages = target.pending_console_domain_messages(&session_id);
         if !console_messages.is_empty() {
             outputs.push(WorkerTargetLifecycleOutput::SharedWorkerConsoleMessages {
                 attachment: attachment.clone(),
@@ -235,9 +235,7 @@ pub(super) fn record_shared_worker_target_console_message(
                 console_end: target.console_message_count(),
             });
         }
-        let runtime_messages = target
-            .pending_runtime_console_messages(&session_id)
-            .to_vec();
+        let runtime_messages = target.pending_runtime_console_messages(&session_id);
         if !runtime_messages.is_empty() {
             outputs.push(
                 WorkerTargetLifecycleOutput::SharedWorkerRuntimeConsoleMessages {
@@ -335,9 +333,7 @@ pub(super) fn exact_shared_worker_pending_runtime_console(
     attachment: &TargetSharedWorkerProtocolAttachmentIdentity,
 ) -> Option<(Vec<RuntimeConsoleMessageSnapshot>, usize)> {
     let target = exact_shared_worker_target(conn, attachment)?;
-    let messages = target
-        .pending_runtime_console_messages(attachment.session_id())
-        .to_vec();
+    let messages = target.pending_runtime_console_messages(attachment.session_id());
     (!messages.is_empty()).then(|| (messages, target.console_message_count()))
 }
 

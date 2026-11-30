@@ -1,5 +1,20 @@
 use super::*;
 
+#[cfg(feature = "devtools")]
+#[test]
+fn inspector_can_read_console_memory_in_side_effect_free_evaluation() {
+    let mut vm = new_storage_test_vm("https://console-memory-inspector.test/");
+    let output = vm.dispatch_inspector_protocol_message(
+        r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"console.memory","throwOnSideEffect":true}}"#,
+    ).unwrap();
+    let reply = output
+        .iter()
+        .find(|message| message["id"] == 1)
+        .expect("Inspector reply");
+    assert!(reply["result"]["exceptionDetails"].is_null(), "{reply}");
+    assert_eq!(reply["result"]["result"]["type"], "object", "{reply}");
+}
+
 #[test]
 fn window_console_preserves_the_native_namespace_and_shares_legacy_memory() {
     let mut vm = new_parsed_test_vm(

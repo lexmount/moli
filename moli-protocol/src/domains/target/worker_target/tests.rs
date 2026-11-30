@@ -2501,6 +2501,7 @@ async fn retired_run_output_never_replays_into_the_restarted_worker() {
             33,
             old_run.clone(),
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "log: old run".to_owned(),
                 args: Vec::new(),
                 stack: None,
@@ -2538,6 +2539,7 @@ async fn retired_run_output_never_replays_into_the_restarted_worker() {
             33,
             new_run,
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "log: new run".to_owned(),
                 args: Vec::new(),
                 stack: None,
@@ -2579,6 +2581,7 @@ async fn detached_session_id_reuse_does_not_revive_captured_worker_output() {
             34,
             renderer_run(),
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "log: old attachment".to_owned(),
                 args: Vec::new(),
                 stack: None,
@@ -2904,6 +2907,7 @@ fn service_worker_console_messages_bind_the_exact_run_and_enabled_sessions() {
         22,
         renderer_run,
         RendererServiceWorkerConsoleMessage {
+            reported_by_inspector: false,
             message: "log: ready".to_owned(),
             args: vec![json!({"type": "string", "value": "ready"})],
             stack: None,
@@ -3611,6 +3615,7 @@ fn late_shared_worker_messages_after_destroy_are_dropped_without_page_fallback()
         "BID-1",
         SharedWorkerInstanceId::from_u64(17),
         RendererSharedWorkerConsoleMessage {
+            reported_by_inspector: false,
             message: "warn: late shared worker console".to_owned(),
             args: Vec::new(),
             stack: None,
@@ -3686,6 +3691,7 @@ async fn shared_worker_target_console_messages_emit_to_target_session_and_advanc
             "BID-1",
             SharedWorkerInstanceId::from_u64(17),
             RendererSharedWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "warn: from shared worker".to_owned(),
                 args: Vec::new(),
                 stack: None,

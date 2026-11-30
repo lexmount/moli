@@ -1,4 +1,5 @@
 use super::*;
+use moli_core::page::RendererServiceWorkerConsoleMessage;
 
 use crate::automation::{
     AutomationCommand, AutomationContext, AutomationResult, DevToolsErrorKind,
@@ -41,7 +42,12 @@ fn record_service_worker_console(ctx: &mut TestContext, session_id: &str, messag
     ctx.with_fixture(|conn| {
         conn.service_worker_target_for_session_mut(Some(session_id))
             .expect("service worker target session should exist")
-            .record_console_message(message.to_owned(), Vec::new(), None)
+            .record_console_message(RendererServiceWorkerConsoleMessage {
+                message: message.to_owned(),
+                args: Vec::new(),
+                stack: None,
+                reported_by_inspector: false,
+            })
     });
 }
 
@@ -71,7 +77,12 @@ fn record_unattached_service_worker_console(ctx: &mut TestContext, message: &str
                 browser_context.service_worker_target_mut("TID-service-worker")
             })
             .expect("service worker target should exist")
-            .record_console_message(message.to_owned(), Vec::new(), None)
+            .record_console_message(RendererServiceWorkerConsoleMessage {
+                message: message.to_owned(),
+                args: Vec::new(),
+                stack: None,
+                reported_by_inspector: false,
+            })
     });
 }
 
@@ -807,7 +818,12 @@ async fn console_enable_on_service_worker_session_starts_at_current_target_curso
                     .is_empty()
             );
 
-            target.record_console_message("error: after enable".to_owned(), Vec::new(), None);
+            target.record_console_message(RendererServiceWorkerConsoleMessage {
+                message: "error: after enable".to_owned(),
+                args: Vec::new(),
+                stack: None,
+                reported_by_inspector: false,
+            });
 
             target.pending_console_domain_messages("SID-service-worker")
         };
