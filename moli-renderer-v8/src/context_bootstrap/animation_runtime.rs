@@ -16,6 +16,7 @@ use crate::util::{get_private_object, get_private_value, set_private_value};
 
 mod element_registry;
 mod timeline;
+pub(super) use timeline::document_timeline_constructor_callback;
 
 const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
 const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
