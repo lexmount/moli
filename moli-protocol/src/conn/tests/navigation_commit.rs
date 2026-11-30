@@ -143,11 +143,10 @@ async fn project_child_fact_during_handoff(
         })
         .unwrap();
     child
-        .run_using(
+        .project_using(
             &mut crate::conn::ProtocolWorkflowDriver::new(handle.clone()),
             &mut context,
         )
-        .await
         .unwrap();
     handle
         .with_state(|state| state.fixture(|conn| context.finish_projection(conn, &mut command)))

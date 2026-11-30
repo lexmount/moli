@@ -912,7 +912,6 @@ mod initialization_tests {
             assert_eq!(target.as_deref(), Some("TID-held-popup"));
             assert!(events.into_iter().any(|event| matches!(event.into_parts().1,
                 Some(crate::automation::AutomationEvent::TargetCreated(event)) if event.target_id.as_str() == "TID-held-popup")));
-            assert!(pending.renderer_projection_cursor().is_none());
             assert!(
                 pending.clone().wait().now_or_never().is_none(),
                 "creation does not await adoption"

@@ -415,7 +415,36 @@ fn broadcast_javascript_dialog_closed(
     events
 }
 
-pub(in crate::domains) fn emit_javascript_dialog_activity_background_events(
+pub(in crate::domains) fn admit_renderer_javascript_dialog(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    page: Option<&TargetPageResidenceIdentity>,
+    dialog: RendererPendingJavaScriptDialog,
+    output: &mut Vec<BackgroundProtocolEvent>,
+) {
+    let (Some(page), Some((root_frame, _, _, _)), Some(runtime)) = (
+        page,
+        conn.target_session_owner_frame_tree_identity_for_owner(owner),
+        conn.runtime_session_owner_slot_for_owner(owner),
+    ) else {
+        let _ = dialog.finish(false, String::new());
+        return;
+    };
+    let attachment = TargetPageProtocolAttachmentIdentity::new(
+        page.clone(),
+        owner.session_id().map(str::to_owned),
+    );
+    let prepared = TargetPreparedJavaScriptDialog::capture(
+        attachment,
+        runtime.javascript_dialog_scope_observer(),
+        &root_frame,
+        dialog,
+    );
+    emit_one(conn, output, prepared);
+}
+
+#[cfg(test)]
+pub(super) fn emit_javascript_dialog_activity_background_events(
     conn: &mut CdpConnection,
     out: &mut Vec<BackgroundProtocolEvent>,
     prepared_outputs: &mut ProtocolOutputPayloads,
@@ -463,7 +492,6 @@ pub(super) fn execute_devtools_handle_javascript_dialog_command(
     }
 }
 
-#[cfg(test)]
 use moli_core::page::RendererPendingJavaScriptDialog;
 
 use crate::automation::PageJavaScriptDialogOpeningEvent;
@@ -477,6 +505,7 @@ use crate::conn::{
 
 pub(super) type PreparedJavaScriptDialog = TargetPreparedJavaScriptDialog;
 
+#[cfg(test)]
 pub(super) fn emit_prepared(
     conn: &mut CdpConnection,
     out: &mut Vec<BackgroundProtocolEvent>,

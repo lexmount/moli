@@ -32,7 +32,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::domains::actions::InputAction;
-use crate::domains::activity::{ProtocolOutputPayloads, ProtocolOutputSink};
+#[cfg(test)]
+use crate::domains::activity::ProtocolOutputPayloads;
+use crate::domains::activity::ProtocolOutputSink;
 use chromiumoxide_cdp::cdp::browser_protocol::input::{
     DispatchDragEventParams as CdpDispatchDragEventParams,
     DispatchDragEventType as CdpDispatchDragEventType,
@@ -52,7 +54,9 @@ mod key;
 mod mouse;
 mod output_projection;
 mod scroll;
-pub(crate) use output_projection::PreparedInputOutputProjection;
+pub(in crate::domains) use output_projection::admit_renderer_download;
+#[cfg(test)]
+pub(in crate::domains) use output_projection::project_downloads;
 pub(crate) use scroll::SyntheticWheel;
 #[cfg(test)]
 mod tests;
@@ -1537,6 +1541,7 @@ fn completed_page_command_result(
 
 #[derive(Debug, Default, Eq, PartialEq)]
 pub(crate) struct InputPreparedOutputs {
+    #[cfg(test)]
     download_activations: Vec<RendererPendingDownloadActivation>,
     file_chooser_activations: Vec<file_chooser::PreparedFileChooserActivation>,
 }
@@ -1547,15 +1552,6 @@ pub(crate) struct InputPreparedOutputSlot {
 }
 
 impl InputPreparedOutputs {
-    pub(crate) fn from_renderer_download_activation(
-        activation: RendererPendingDownloadActivation,
-    ) -> Self {
-        Self {
-            download_activations: vec![activation],
-            file_chooser_activations: Vec::new(),
-        }
-    }
-
     pub(crate) fn from_renderer_file_chooser_activation(
         conn: &mut CdpConnection,
         owner: &CommandOwnerScope,
@@ -1580,12 +1576,14 @@ impl InputPreparedOutputs {
             return Self::default();
         };
         Self {
+            #[cfg(test)]
             download_activations: Vec::new(),
             file_chooser_activations: vec![activation],
         }
     }
 
     pub(crate) fn extend(&mut self, other: Self) {
+        #[cfg(test)]
         self.download_activations.extend(other.download_activations);
         self.file_chooser_activations
             .extend(other.file_chooser_activations);
@@ -1595,15 +1593,17 @@ impl InputPreparedOutputs {
         self,
         sink: &mut (impl ProtocolOutputSink + ?Sized),
     ) {
-        let has_download = !self.download_activations.is_empty();
         let has_file_chooser = !self.file_chooser_activations.is_empty();
         if has_file_chooser {
             sink.push_produced_slot(crate::domains::page::SLOT_FILE_CHOOSER);
         }
-        if has_download {
+        #[cfg(test)]
+        if !self.download_activations.is_empty() {
             sink.push_produced_slot(crate::domains::page::SLOT_DOWNLOAD);
+            sink.push_prepared_payload(InputPreparedOutputSlot::from_outputs(self).into());
+            return;
         }
-        if has_download || has_file_chooser {
+        if has_file_chooser {
             sink.push_prepared_payload(InputPreparedOutputSlot::from_outputs(self).into());
         }
     }
@@ -1625,6 +1625,7 @@ impl InputPreparedOutputs {
         activations: Vec<RendererPendingFileChooserActivation>,
     ) -> Self {
         Self {
+            #[cfg(test)]
             download_activations: Vec::new(),
             file_chooser_activations: activations
                 .into_iter()
@@ -1649,6 +1650,7 @@ impl InputPreparedOutputSlot {
         self.outputs.extend(other.outputs);
     }
 
+    #[cfg(test)]
     pub(crate) fn take_download_activations(
         &mut self,
     ) -> Option<Vec<RendererPendingDownloadActivation>> {

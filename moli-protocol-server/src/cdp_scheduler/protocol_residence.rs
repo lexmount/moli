@@ -147,26 +147,20 @@ impl SchedulerQueues {
             return false;
         };
         work.projection_pending = false;
-        let mut output = output;
-        output.append(std::mem::replace(
-            &mut work.output,
-            ProtocolOutputSequence::empty(),
-        ));
         work.output = output;
         true
     }
 
-    #[cfg(test)]
-    pub(super) fn append_renderer_output_projection(
+    pub(super) fn bind_projection_predecessors(
         &mut self,
         cursor: RendererOutputCursor,
-        output: ProtocolOutputSequence,
-    ) -> Result<(), ProtocolOutputSequence> {
-        let Some(work) = self.renderer_output_mut(cursor) else {
-            return Err(output);
-        };
-        work.output.append(output);
-        Ok(())
+        predecessors: Vec<moli_core::RendererOutputFence>,
+    ) {
+        let work = self
+            .renderer_output_mut(cursor)
+            .expect("admitted Renderer cursor");
+        assert!(work.projection_pending);
+        work.predecessors = predecessors;
     }
 
     fn stream_position(
@@ -317,34 +311,6 @@ impl SchedulerQueues {
 
     pub(super) fn enqueue_protocol_work(&mut self, work: ProtocolSchedulerWork) {
         self.admit_protocol_work_publish_sequence(work.publish_sequence());
-        // A projection may materialize events behind an independent Native
-        // fence. Keep those events and their full predecessors on the original
-        // publication, so its delivery receipt cannot precede its creation fact.
-        let work = if let Some(source) = work.renderer_output_source()
-            && self.renderer_output(source).is_some()
-            && work.renderer_delivery_predecessor().is_none()
-        {
-            match work.into_renderer_fenced_output() {
-                Ok(output) => {
-                    let predecessors = output.predecessors;
-                    let events = output.events;
-                    let publication = self
-                        .renderer_output_mut(source)
-                        .expect("source publication retains its output");
-                    let output = ProtocolOutputSequence::from_background_events(events);
-                    publication.output.append(output);
-                    publication.predecessors.extend(
-                        predecessors
-                            .into_iter()
-                            .filter(|fence| fence.cursor() != source),
-                    );
-                    return;
-                }
-                Err(work) => *work,
-            }
-        } else {
-            work
-        };
         if work.kind() == ProtocolSchedulerWorkKind::ProtocolObservation {
             self.browser_output.push_back(work);
         } else {

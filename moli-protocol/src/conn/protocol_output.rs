@@ -369,19 +369,6 @@ impl CdpConnection {
         )
     }
 
-    pub(crate) fn finish_runtime_output_projection_permits(
-        &mut self,
-        permits: Vec<crate::domains::activity::RuntimeCommandOutputProjectionPermit>,
-    ) {
-        let ready = self.with_runtime_command_output_barriers(move |_, barriers| {
-            permits
-                .into_iter()
-                .flat_map(|permit| barriers.complete_output_projection(permit))
-                .collect::<Vec<_>>()
-        });
-        self.project_released_runtime_outputs(ready);
-    }
-
     pub(crate) fn project_released_runtime_outputs(
         &mut self,
         ready: Vec<crate::domains::activity::ReadyRuntimeCommandOutputProjection>,

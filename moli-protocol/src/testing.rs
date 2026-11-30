@@ -275,7 +275,7 @@ impl TestContext {
         context: &mut CommandDispatchContext,
     ) -> Result<()> {
         self.run_fixture_projection(context, move |driver, context| {
-            Box::pin(outputs.project_using(driver, owner, context))
+            Box::pin(async move { outputs.project_using(driver, owner, context) })
         })
         .await
     }
@@ -2003,29 +2003,16 @@ impl TestContext {
         while let Some(item) = work.pop_front() {
             match item {
                 TestSchedulerWork::ProtocolWorkCompleted(completed) => {
-                    let renderer_cursor = completed.renderer_projection_cursor();
                     let output = self
                         .state
                         .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
                         .expect("live test owner");
-                    let (events, scheduler_events) = if renderer_cursor.is_some() {
-                        let (events, scheduler) = output.into_protocol_event_parts();
-                        (
-                            self.retain_renderer_insertion_output(renderer_cursor, events),
-                            scheduler,
-                        )
-                    } else {
-                        let (messages, scheduler) =
-                            Box::pin(self.route_completed_command_outcome_for_test(
-                                output.with_renderer_output_predecessor(None),
-                            ))
-                            .await;
-                        self.sent.extend(messages);
-                        (Vec::new(), scheduler)
-                    };
-                    if !events.is_empty() {
-                        work.push_front(TestSchedulerWork::ProtocolEvents(events));
-                    }
+                    let (messages, scheduler_events) =
+                        Box::pin(self.route_completed_command_outcome_for_test(
+                            output.with_renderer_output_predecessor(None),
+                        ))
+                        .await;
+                    self.sent.extend(messages);
                     if !scheduler_events.is_empty() {
                         work.push_back(TestSchedulerWork::SchedulerEvents(scheduler_events));
                     }

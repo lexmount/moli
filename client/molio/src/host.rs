@@ -1226,6 +1226,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn script_closes_auxiliary_window_through_browser_host_without_protocol() -> Result<()> {
+        let (host, mut events) = BrowserHost::start(None, None)?;
+        let mut tab = host.open_tab()?;
+        let page = concat!(
+            "data:text/html,<title>Auxiliary close</title>",
+            r#"<a href='about:blank' onclick='const child = window.open("about:blank");"#,
+            "child.close(); return false'>Open and close</a>",
+        );
+        navigate(&tab, page)?;
+        show_tab(&mut tab, "Auxiliary close", 1, [255; 4]).await?;
+        click(&tab, 0)?;
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Some(BrowserEvent::ClosePopup(window)) => break Ok(window),
+                    Some(BrowserEvent::Popup(_)) => {}
+                    None => {
+                        break Err(anyhow::anyhow!(
+                            "browser host closed before the script's close request"
+                        ));
+                    }
+                }
+            }
+        })
+        .await??;
+        assert!(closed.is_closed());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn viewport_resize_uses_the_pointer_position_for_its_revision() -> Result<()> {
         let (host, _events) = BrowserHost::start(None, None)?;
         let mut tab = host.open_tab()?;

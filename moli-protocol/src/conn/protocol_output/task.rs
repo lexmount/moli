@@ -25,7 +25,6 @@ pub struct PendingProtocolSchedulerWork {
 #[derive(Clone)]
 enum PendingProtocolWork {
     Workflow(super::workflow::PendingProtocolWorkflow),
-    RendererOutputProjection(super::renderer::PendingRendererOutputProjection),
     PopupInitialization(Shared<LocalBoxFuture<'static, ()>>),
     Termination(TargetTermination),
     PopupActivation(PendingPopupActivation),
@@ -109,10 +108,6 @@ enum CompletedProtocolWork {
         super::workflow::PendingProtocolWorkflow,
         super::workflow::SharedProtocolWorkflowResult,
     ),
-    RendererOutputProjection(
-        super::renderer::PendingRendererOutputProjection,
-        super::renderer::SharedRendererProjectionResult,
-    ),
     PopupInitialization,
     Termination(Box<CompletedTargetTermination>),
     PopupActivation(PendingPopupActivation, Option<TargetActivationOutput>),
@@ -127,7 +122,6 @@ impl std::fmt::Debug for PendingProtocolSchedulerWork {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match &self.work {
             PendingProtocolWork::Workflow(_) => "Workflow",
-            PendingProtocolWork::RendererOutputProjection(_) => "RendererOutputProjection",
             PendingProtocolWork::PopupInitialization(_) => "PopupInitialization",
             PendingProtocolWork::Termination(_) => "Termination",
             PendingProtocolWork::PopupActivation(_) => "PopupActivation",
@@ -142,15 +136,6 @@ impl std::fmt::Debug for PendingProtocolSchedulerWork {
 }
 
 impl CompletedProtocolSchedulerWork {
-    pub fn renderer_projection_cursor(&self) -> Option<moli_core::RendererOutputCursor> {
-        match &self.work {
-            CompletedProtocolWork::RendererOutputProjection(projection, _) => {
-                Some(projection.cursor())
-            }
-            _ => None,
-        }
-    }
-
     pub(crate) fn for_termination(completed: CompletedTargetTermination) -> Self {
         Self {
             work: CompletedProtocolWork::Termination(Box::new(completed)),
@@ -193,13 +178,6 @@ impl PendingProtocolSchedulerWork {
         }
     }
 
-    pub fn renderer_projection_cursor(&self) -> Option<moli_core::RendererOutputCursor> {
-        match &self.work {
-            PendingProtocolWork::RendererOutputProjection(projection) => Some(projection.cursor()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn for_termination(
         termination: TargetTermination,
         access: ProtocolStateHandle,
@@ -216,25 +194,6 @@ impl PendingProtocolSchedulerWork {
     ) -> Self {
         Self {
             work: PendingProtocolWork::PopupInitialization(pending.shared()),
-            access,
-        }
-    }
-
-    pub fn renderer_delivery_predecessor(&self) -> Option<moli_core::RendererOutputCursor> {
-        match &self.work {
-            PendingProtocolWork::RendererOutputProjection(projection) => {
-                projection.delivery_predecessor()
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn for_renderer_output_projection(
-        pending: super::renderer::PendingRendererOutputProjection,
-        access: ProtocolStateHandle,
-    ) -> Self {
-        Self {
-            work: PendingProtocolWork::RendererOutputProjection(pending),
             access,
         }
     }
@@ -266,12 +225,7 @@ impl PendingProtocolSchedulerWork {
                     work: CompletedProtocolWork::PopupInitialization,
                 }
             }
-            PendingProtocolWork::RendererOutputProjection(projection) => {
-                let result = projection.wait().await;
-                CompletedProtocolSchedulerWork {
-                    work: CompletedProtocolWork::RendererOutputProjection(projection, result),
-                }
-            }
+
             PendingProtocolWork::Navigation(navigation) => {
                 let ready = navigation.wait().await;
                 CompletedProtocolSchedulerWork {
@@ -392,9 +346,7 @@ impl CdpConnection {
             CompletedProtocolWork::PopupInitialization => {
                 CdpTurnOutcome::new_with_protocol_events(Vec::new(), self.take_scheduler_events())
             }
-            CompletedProtocolWork::RendererOutputProjection(projection, result) => {
-                projection.finish(self, result)
-            }
+
             CompletedProtocolWork::Navigation(navigation, ready) => {
                 navigation.hand_off_ready(ready);
                 CdpTurnOutcome::new_with_protocol_events(Vec::new(), self.take_scheduler_events())

@@ -489,8 +489,6 @@ pub struct CommandDispatchContext {
     renderer_output_dependencies: RendererOutputDependencies,
     command_failure_cleanup: Rc<RefCell<Option<CommandFailureCleanup>>>,
     deferred_command_events: Vec<BackgroundProtocolEvent>,
-    runtime_output_projection_permits:
-        Rc<RefCell<Vec<crate::domains::activity::RuntimeCommandOutputProjectionPermit>>>,
 }
 
 impl CommandDispatchContext {
@@ -505,23 +503,7 @@ impl CommandDispatchContext {
             renderer_output_dependencies: RendererOutputDependencies::default(),
             command_failure_cleanup: Rc::default(),
             deferred_command_events: Vec::new(),
-            runtime_output_projection_permits: Rc::default(),
         }
-    }
-
-    pub(crate) fn retain_runtime_output_projection_permit(
-        &mut self,
-        permit: crate::domains::activity::RuntimeCommandOutputProjectionPermit,
-    ) {
-        self.runtime_output_projection_permits
-            .borrow_mut()
-            .push(permit);
-    }
-
-    pub(crate) fn take_runtime_output_projection_permits(
-        &mut self,
-    ) -> Vec<crate::domains::activity::RuntimeCommandOutputProjectionPermit> {
-        std::mem::take(&mut *self.runtime_output_projection_permits.borrow_mut())
     }
 
     pub(crate) fn defer_command_events(&mut self, events: Vec<BackgroundProtocolEvent>) {

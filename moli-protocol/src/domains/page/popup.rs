@@ -78,6 +78,7 @@ pub(super) fn emit_window_open_events(
 }
 
 /// Commits an accepted popup without waiting for its Native Page adoption.
+#[cfg(test)]
 pub(in crate::domains) fn project_popup_creation(
     conn: &mut CdpConnection,
     context: &mut crate::domains::activity::ProtocolOutputProjectionContext<'_>,
@@ -90,24 +91,40 @@ pub(in crate::domains) fn project_popup_creation(
         return;
     };
     for activation in activations {
-        let (browser_context_id, popup_id, prepared, events) = activation.prepare_output(conn);
-        context.command.protocol_events_mut().extend(events);
-        let target_id = prepared.and_then(|prepared| {
-            prepared.commit(
-                conn,
-                context.renderer_source,
-                context.command.protocol_events_mut(),
-            )
-        });
-        context
-            .command
-            .protocol_events_mut()
-            .extend(super::settle_popup_output(
-                conn,
-                &browser_context_id,
-                popup_id,
-                target_id.as_deref(),
-            ));
+        activation.admit(
+            conn,
+            context.renderer_source,
+            context.command.protocol_events_mut(),
+        );
+    }
+}
+
+pub(in crate::domains) fn admit_renderer_popup(
+    conn: &mut CdpConnection,
+    page: TargetPageResidenceIdentity,
+    activation: RendererPendingPopupActivation,
+    source: Option<moli_core::RendererOutputCursor>,
+    output: &mut Vec<BackgroundProtocolEvent>,
+) {
+    PagePreparedPopupActivation::new(page, activation).admit(conn, source, output);
+}
+
+impl PagePreparedPopupActivation {
+    fn admit(
+        self,
+        conn: &mut CdpConnection,
+        source: Option<moli_core::RendererOutputCursor>,
+        output: &mut Vec<BackgroundProtocolEvent>,
+    ) {
+        let (browser_context_id, popup_id, prepared, events) = self.prepare_output(conn);
+        output.extend(events);
+        let target_id = prepared.and_then(|prepared| prepared.commit(conn, source, output));
+        output.extend(super::settle_popup_output(
+            conn,
+            &browser_context_id,
+            popup_id,
+            target_id.as_deref(),
+        ));
     }
 }
 

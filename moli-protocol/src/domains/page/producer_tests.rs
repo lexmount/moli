@@ -2302,8 +2302,6 @@ async fn child_frame_activity_drain_preserves_prepared_attachment_only_token() {
         javascript_dialogs: Vec::new(),
         window_open_events: Vec::new(),
         popup_activations: Vec::new(),
-        auxiliary_window_closes: Vec::new(),
-        auxiliary_window_navigations: Vec::new(),
         document_title_changes: Vec::new(),
         document_lifecycle_events: Vec::new(),
         child_frame_activities: vec![super::PagePreparedChildFrameActivity::from_document(
@@ -2313,9 +2311,7 @@ async fn child_frame_activity_drain_preserves_prepared_attachment_only_token() {
             document,
         )],
         same_document_navigations: Vec::new(),
-        session_history_updates: Vec::new(),
         top_level_location_navigation: None,
-        top_level_history_traversal: None,
     };
     let mut prepared =
         ProtocolOutputPayloads::from_slot(super::PagePreparedOutputSlot::from_outputs(outputs));
@@ -2330,8 +2326,7 @@ async fn child_frame_activity_drain_preserves_prepared_attachment_only_token() {
             &mut context,
             &mut prepared,
         )
-    })
-    .unwrap();
+    });
 
     let events = context
         .command
@@ -2803,8 +2798,7 @@ async fn child_frame_activity_drain_requires_prepared_output() {
             &mut context,
             &mut ProtocolOutputPayloads::default(),
         )
-    })
-    .unwrap();
+    });
 
     assert!(
         command_context.take_protocol_events().is_empty(),
@@ -2886,9 +2880,7 @@ async fn popup_activation_creates_target_and_schedules_navigation_without_page_r
         let mut other = Vec::new();
         for event in conn.take_scheduler_events() {
             match event {
-                crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending }
-                    if pending.renderer_projection_cursor().is_none() =>
-                {
+                crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } => {
                     assert!(
                         initialization.replace(pending).is_none(),
                         "one initialization owner"
@@ -3003,36 +2995,23 @@ fn emit_committed_history_and_navigation_for_test(
     owner: &CommandOwnerScope,
     prepared: &mut ProtocolOutputPayloads,
 ) {
-    // Production sends a separate committed-history action before the
-    // observer notification. Exercise both projections and their authority.
+    // The Browser owner applies each committed history update before the
+    // observer notification.
     if let Some(slot) = prepared.page_mut() {
-        slot.outputs.session_history_updates = slot
-            .outputs
-            .same_document_navigations
-            .iter()
-            .map(|navigation| {
-                (
-                    navigation.owner().clone(),
-                    navigation.source_document(),
-                    moli_page_types::SessionHistoryUpdate {
-                        position: moli_session_history::SessionHistoryPosition::INITIAL,
-                        update: moli_page_types::SessionHistoryUpdateKind::Push,
-                        root_url: navigation.clone().into_navigation().url,
-                        root_entry_steps: vec![0],
-                    },
-                )
-            })
-            .collect();
+        for navigation in &slot.outputs.same_document_navigations {
+            super::admit_renderer_session_history_update(
+                conn,
+                owner,
+                navigation.owner(),
+                &moli_page_types::SessionHistoryUpdate {
+                    position: moli_session_history::SessionHistoryPosition::INITIAL,
+                    update: moli_page_types::SessionHistoryUpdateKind::Push,
+                    root_url: navigation.clone().into_navigation().url,
+                    root_entry_steps: vec![0],
+                },
+            );
+        }
     }
-    let mut command = crate::conn::CommandDispatchContext::default();
-    let mut context = ProtocolOutputProjectionContext::new(owner, &mut command);
-    super::output::project_page_output_finite(
-        ProtocolOutputSlot::SessionHistoryUpdate,
-        conn,
-        &mut context,
-        prepared,
-    )
-    .unwrap();
     super::emit_same_document_navigation_activity_background_events(conn, out, owner, prepared);
 }
 

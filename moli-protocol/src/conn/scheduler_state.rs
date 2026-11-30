@@ -12,6 +12,7 @@ pub enum CdpSchedulerEvent {
     RendererOutputProjected {
         cursor: moli_core::RendererOutputCursor,
         delivery_predecessor: Option<moli_core::RendererOutputCursor>,
+        predecessors: Vec<moli_core::RendererOutputFence>,
         output: Vec<BackgroundProtocolEvent>,
     },
     ProtocolTaskPrepared {

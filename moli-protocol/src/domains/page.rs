@@ -26,11 +26,10 @@ use moli_core::page::{
     RendererCaptureScreenshotRequest, RendererDocumentLifecycleEvent,
     RendererDocumentLifecycleIdentity, RendererDocumentLifecycleMilestone,
     RendererDocumentLifecycleWaitOutcome, RendererDocumentLifecycleWaiter,
-    RendererDocumentSourcedSameDocumentNavigation,
-    RendererDocumentSourcedTopLevelLocationNavigation, RendererLayoutMetrics,
-    RendererPendingTopLevelHistoryTraversal, RendererPendingWindowOpenEvent,
-    RendererScreenshotClip, RendererScreenshotFormat, RendererScreenshotPurpose,
-    RendererScreenshotRegion, RendererSetDocumentContentResult, RendererVisualStateToken,
+    RendererDocumentSourcedSameDocumentNavigation, RendererLayoutMetrics,
+    RendererPendingWindowOpenEvent, RendererScreenshotClip, RendererScreenshotFormat,
+    RendererScreenshotPurpose, RendererScreenshotRegion, RendererSetDocumentContentResult,
+    RendererVisualStateToken,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,7 +58,9 @@ pub(crate) use navigation_cleanup::{
     PreparedNavigationFailureCleanup, prepare_failed_navigation_cleanup,
 };
 mod javascript_dialog;
-pub(in crate::domains) use javascript_dialog::emit_javascript_dialog_activity_background_events;
+pub(in crate::domains) use javascript_dialog::admit_renderer_javascript_dialog;
+#[cfg(test)]
+use javascript_dialog::emit_javascript_dialog_activity_background_events;
 pub(in crate::domains) use javascript_dialog::prepare_page_session_disposal;
 use javascript_dialog::*;
 pub(crate) use javascript_dialog::{
@@ -134,6 +135,8 @@ pub(in crate::domains) use main_document_commit::{
     MainDocumentCommitPreparedOutput, append_renderer_main_document_commit_to_output_sink,
     main_document_commit_background_events, project_main_document_commit,
 };
+#[cfg(test)]
+use moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation;
 pub use navigation::BackgroundNavigationCompletion;
 #[cfg(test)]
 pub(crate) use navigation::emit_prepared_child_frame_tree_background_events;
@@ -141,9 +144,9 @@ pub(crate) use navigation::navigation_cookie_access_report;
 pub(crate) use navigation::{
     emit_prepared_child_frame_activity, push_superseded_navigation_result,
 };
-use prepared_navigation::{
-    PagePreparedSameDocumentNavigation, PagePreparedTopLevelLocationNavigation,
-};
+use prepared_navigation::PagePreparedSameDocumentNavigation;
+#[cfg(test)]
+use prepared_navigation::PagePreparedTopLevelLocationNavigation;
 pub(crate) use termination::{
     CompletedTargetTermination, PageTargetTerminationOwnerAction, TargetTermination,
     TargetTerminationSelection,
@@ -516,22 +519,17 @@ pub(crate) fn command_output_plan(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> Co
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct PagePreparedOutputs {
+    #[cfg(test)]
     javascript_dialogs: Vec<javascript_dialog::PreparedJavaScriptDialog>,
     window_open_events: Vec<popup::PagePreparedWindowOpenEvent>,
+    #[cfg(test)]
     popup_activations: Vec<popup::PagePreparedPopupActivation>,
-    auxiliary_window_closes: Vec<(String, moli_core::page::RendererAuxiliaryWindow)>,
-    auxiliary_window_navigations: Vec<prepared_navigation::PagePreparedAuxiliaryWindowNavigation>,
     document_title_changes: Vec<RendererDocumentTitleChanged>,
     document_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
     child_frame_activities: Vec<PagePreparedChildFrameActivity>,
     same_document_navigations: Vec<PagePreparedSameDocumentNavigation>,
-    session_history_updates: Vec<(
-        crate::conn::TargetPageResidenceIdentity,
-        RendererDocumentLifecycleIdentity,
-        moli_page_types::SessionHistoryUpdate,
-    )>,
+    #[cfg(test)]
     top_level_location_navigation: Option<PagePreparedTopLevelLocationNavigation>,
-    top_level_history_traversal: Option<Box<crate::conn::TopLevelNavigationOwnerAction>>,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -539,20 +537,15 @@ pub(crate) struct PagePreparedOutputSlot {
     outputs: PagePreparedOutputs,
 }
 
+#[cfg(test)]
 pub(in crate::domains) const SLOT_DOWNLOAD: ProtocolOutputSlot = ProtocolOutputSlot::Download;
 pub(in crate::domains) const SLOT_FILE_CHOOSER: ProtocolOutputSlot =
     ProtocolOutputSlot::FileChooser;
 
-// The renderer has already opened the dialog before publishing this concrete
-// record. Chromium flushes the corresponding Inspector notification before
-// the Runtime response; that response order now lives on the closed enum.
-pub(in crate::domains) const SLOT_JAVASCRIPT_DIALOG: ProtocolOutputSlot =
-    ProtocolOutputSlot::JavascriptDialog;
 pub(in crate::domains) const SLOT_WINDOW_OPEN: ProtocolOutputSlot = ProtocolOutputSlot::WindowOpen;
 
 // Creating the auxiliary browsing context is part of `window.open()`, not
 // follow-up work owned by the command response.
-pub(in crate::domains) const SLOT_POPUP: ProtocolOutputSlot = ProtocolOutputSlot::Popup;
 pub(in crate::domains) const SLOT_DOCUMENT_LIFECYCLE: ProtocolOutputSlot =
     ProtocolOutputSlot::DocumentLifecycle;
 pub(in crate::domains) const SLOT_DOCUMENT_TITLE_CHANGED: ProtocolOutputSlot =
@@ -566,10 +559,9 @@ pub(in crate::domains) const SLOT_CHILD_FRAME_ACTIVITY: ProtocolOutputSlot =
 // must not be held behind the command response barrier.
 pub(in crate::domains) const SLOT_SAME_DOCUMENT_NAVIGATION: ProtocolOutputSlot =
     ProtocolOutputSlot::SameDocumentNavigation;
+#[cfg(test)]
 pub(in crate::domains) const SLOT_TOP_LEVEL_LOCATION_NAVIGATION: ProtocolOutputSlot =
     ProtocolOutputSlot::TopLevelLocationNavigation;
-pub(in crate::domains) const SLOT_TOP_LEVEL_HISTORY_TRAVERSAL: ProtocolOutputSlot =
-    ProtocolOutputSlot::TopLevelHistoryTraversal;
 
 fn start_bring_to_front_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> PageCommandTaskStep {
     let Some(session_id) = cmd.session_id else {
@@ -1212,6 +1204,7 @@ fn page_screencast_subscription_status_for_owner(
 /// Preparing the output already claimed the renderer value. This projection
 /// must only publish its concrete owner action; executing navigation here
 /// would let network/download side effects bypass scheduler predecessors.
+#[cfg(test)]
 pub(in crate::domains) fn publish_prepared_top_level_navigation_owner_action(
     conn: &mut CdpConnection,
     command_owner: &CommandOwnerScope,
@@ -1229,19 +1222,6 @@ pub(in crate::domains) fn publish_prepared_top_level_navigation_owner_action(
             navigation,
             source,
         );
-    }
-}
-
-pub(in crate::domains) fn publish_prepared_top_level_history_traversal_owner_action(
-    conn: &mut CdpConnection,
-    prepared_outputs: &mut ProtocolOutputPayloads,
-    source: Option<moli_core::RendererOutputCursor>,
-) {
-    if let Some(action) = prepared_outputs
-        .page_mut()
-        .and_then(PagePreparedOutputSlot::take_top_level_history_traversal)
-    {
-        conn.publish_top_level_navigation_owner_action(action, source);
     }
 }
 
@@ -1701,6 +1681,8 @@ pub(crate) use completion::complete_finite as complete_finite_page_command;
 
 // ────────────────────────────────────────────────────────────────────────────
 
+pub(in crate::domains) use popup::admit_renderer_popup;
+#[cfg(test)]
 pub(in crate::domains) use popup::project_popup_creation;
 
 pub(crate) fn settle_popup_output(
@@ -1720,7 +1702,19 @@ pub(crate) fn settle_popup_output(
     events
 }
 
-pub(crate) fn prepare_page_output_close(
+pub(in crate::domains) fn admit_renderer_auxiliary_close(
+    conn: &mut CdpConnection,
+    browser_context_id: &str,
+    window: moli_core::page::RendererAuxiliaryWindow,
+    context: &mut crate::conn::CommandDispatchContext,
+    source: moli_core::RendererOutputCursor,
+) {
+    if let Some(close) = prepare_page_output_close(conn, browser_context_id, window, context) {
+        close.publish(conn, context.response_flush().clone(), Some(source));
+    }
+}
+
+fn prepare_page_output_close(
     conn: &mut CdpConnection,
     browser_context_id: &str,
     window: moli_core::page::RendererAuxiliaryWindow,
@@ -1730,6 +1724,9 @@ pub(crate) fn prepare_page_output_close(
         .browser_context_by_id(browser_context_id)?
         .target_id_for_popup_id(window.id())?
         .to_owned();
+    if conn.page_target_is_closing(&target_id) {
+        return None;
+    }
     let route = conn.target_session_route_for_target_id(&target_id)?;
     let owner = CommandOwnerScope::for_route(route);
     Some(PreparedPageTargetTermination::prepare(
@@ -1737,7 +1734,48 @@ pub(crate) fn prepare_page_output_close(
     ))
 }
 
-pub(in crate::domains) use output::project_page_output_closes;
+pub(in crate::domains) fn admit_renderer_session_history_update(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    page: &crate::conn::TargetPageResidenceIdentity,
+    update: &moli_page_types::SessionHistoryUpdate,
+) {
+    // document.open() does not undo committed history. The exact Page is
+    // the authority even if its document has started a new lifecycle.
+    if conn.target_page_output_residence_is_current(page) {
+        conn.record_session_history_update_for_owner(owner, update);
+    }
+}
+
+pub(in crate::domains) fn admit_renderer_auxiliary_navigation(
+    conn: &mut CdpConnection,
+    browser_context_id: &str,
+    window: moli_core::page::RendererAuxiliaryWindow,
+    url: String,
+    kind: moli_core::page::RendererAuxiliaryNavigationKind,
+    document_response: Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
+) {
+    if window.is_closed() {
+        return;
+    }
+    let Some(target_id) = conn
+        .browser_context_by_id(browser_context_id)
+        .and_then(|context| context.target_id_for_popup_id(window.id()))
+    else {
+        return;
+    };
+    if let Some(action) = crate::conn::PopupTargetNavigationOwnerAction::capture(
+        conn,
+        browser_context_id,
+        target_id,
+        Some(url),
+        crate::conn::PopupTargetNavigationKind::WindowReference(kind),
+    ) {
+        conn.publish_popup_target_navigation_owner_action(
+            action.with_document_response(document_response),
+        );
+    }
+}
 
 mod renderer_navigation;
 pub(crate) use renderer_navigation::{

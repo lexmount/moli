@@ -255,15 +255,6 @@ impl ProtocolSchedulerWork {
         }
     }
 
-    /// Frozen output from an original projection can remain in that complete
-    /// publication instead of escaping into a separately delivered work item.
-    pub fn into_renderer_fenced_output(self) -> Result<RendererFencedProtocolOutput, Box<Self>> {
-        match self.payload {
-            ProtocolSchedulerWorkPayload::RendererFencedOutput(output) => Ok(output),
-            _ => Err(Box::new(self)),
-        }
-    }
-
     /// A materialized observation retains its original concrete renderer
     /// predecessor. It becomes deliverable after projection, without another
     /// Native wait or a second task registry.

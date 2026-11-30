@@ -23,7 +23,6 @@ pub(crate) use output_ingress::{
     project_protocol_local_command_outputs,
 };
 pub(in crate::domains) use output_payloads::ProtocolOutputPayloads;
-pub(crate) use output_slot::PreparedProtocolOutputWait;
 pub(in crate::domains) use output_slot::{ProtocolOutputSink, ProtocolOutputSlot};
 pub(crate) use publication_route::{RendererPublicationOwner, renderer_publication_owners};
 pub use runtime_command_barrier::{
@@ -54,7 +53,6 @@ pub(crate) use main_document::PreparedMainDocumentDownload;
 
 pub(crate) use runtime_command_barrier::{
     PreparedPublicationOutputProjection, ReadyRuntimeCommandOutputProjection,
-    RuntimeCommandOutputProjectionPermit,
 };
 
 #[cfg(test)]
