@@ -6,7 +6,7 @@ use crate::{
     native_bridge::document::SVG_NS,
 };
 
-pub(super) fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
+fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
     let Some(node) = dom.node(handle) else {
         return false;
     };
@@ -23,15 +23,12 @@ pub(super) fn is_outermost_svg(dom: &DomHost, handle: DomHandle) -> bool {
 impl PageScriptHost {
     pub(crate) fn svg_document_load_roots(&self, document: DomHandle) -> Vec<DomHandle> {
         let dom = self.dom_host();
-        dom.elements_by_tag_name_ns(document, Some(SVG_NS), "svg", false)
-            .into_iter()
-            .filter(|&element| is_outermost_svg(dom, element))
-            .collect()
+        let mut roots = dom.elements_by_tag_name_ns(document, Some(SVG_NS), "svg", false);
+        roots.retain(|&element| is_outermost_svg(dom, element));
+        roots
     }
 
-    /// Fire `load` on the outermost SVG elements before the Document's Window
-    /// load. Returns whether the Window still owns this Document after script.
-    pub(crate) fn dispatch_svg_document_load_events(
+    pub(super) fn dispatch_svg_document_load_events(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         dispatch_scope: OwnerDispatchScope,
@@ -40,6 +37,18 @@ impl PageScriptHost {
             return true;
         };
         let roots = self.svg_document_load_roots(document);
+        self.dispatch_svg_document_load_roots(scope, dispatch_scope, document, &roots)
+    }
+
+    /// Fire `load` on the collected roots before Window load. Returns whether
+    /// the Window still owns the Document after the callbacks.
+    pub(crate) fn dispatch_svg_document_load_roots(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        dispatch_scope: OwnerDispatchScope,
+        document: DomHandle,
+        roots: &[DomHandle],
+    ) -> bool {
         if roots.is_empty() {
             return true;
         }
@@ -64,7 +73,7 @@ impl PageScriptHost {
         let host_ptr = self as *mut PageScriptHost;
         let mut current = self
             .window_document_owner_is_current_for_dispatch_scope(target.owner(), dispatch_scope);
-        for root in roots {
+        for &root in roots {
             if !current || scope.is_execution_terminating() {
                 break;
             }

@@ -69,8 +69,22 @@ fn run_eval_source(
 #[test]
 fn outermost_svg_load_fires_before_its_window_load() -> Result<()> {
     let page = r#"<!doctype html>
-        <body onload="document.body.setAttribute('data-svg-load', document.querySelector('svg').getAttribute('data-load'))">
-        <svg onload="this.setAttribute('data-load', [document.readyState, event.target === this, event instanceof Event, event.isTrusted, event.bubbles, event.cancelable].join(','))"></svg>"#;
+        <body onload="document.body.setAttribute('data-svg-load', [
+            document.getElementById('outer').getAttribute('data-load'),
+            document.body.hasAttribute('data-nested-load'),
+            document.body.hasAttribute('data-foreign-load'),
+            document.body.hasAttribute('data-removed-load')
+        ].join('|'))">
+        <svg id="outer" onload="
+            this.setAttribute('data-load', [document.readyState, event.target === this, event instanceof Event, event.isTrusted, event.bubbles, event.cancelable].join(','));
+            document.getElementById('removed').remove();
+        ">
+            <svg onload="document.body.setAttribute('data-nested-load', '')"></svg>
+            <foreignObject>
+                <svg onload="document.body.setAttribute('data-foreign-load', '')"></svg>
+            </foreignObject>
+        </svg>
+        <svg id="removed" onload="document.body.setAttribute('data-removed-load', '')"></svg>"#;
     let frame = format!(
         "<!doctype html><iframe srcdoc=\"{}\"></iframe>",
         page.replace('"', "&quot;")
@@ -85,11 +99,38 @@ fn outermost_svg_load_fires_before_its_window_load() -> Result<()> {
         let url = format!("data:text/html;base64,{}", STANDARD.encode(html));
         let script = format!(
             "const load = {document}.body.getAttribute('data-svg-load');
-             if (load !== 'complete,true,true,true,false,false') throw new Error(`SVG load: ${{load}}`);"
+             if (load !== 'complete,true,true,true,false,false|false|true|false') throw new Error(`SVG load: ${{load}}`);"
         );
         let output = run_eval(&url, &script, &[])?;
         assert!(output.status.success(), "{}", clean_output(&output.stderr));
     }
+    Ok(())
+}
+
+#[test]
+fn svg_load_can_detach_the_iframe_before_its_window_load() -> Result<()> {
+    let child = r#"<!doctype html>
+        <body onload="parent.document.body.dataset.svgEvents += ',child-window'">
+        <svg onload="parent.document.body.dataset.svgEvents = 'svg'; frameElement.remove()"></svg>
+        <svg onload="parent.document.body.dataset.svgEvents += ',second-svg'"></svg>"#;
+    let html = format!(
+        r#"<!doctype html>
+        <body onload="document.body.dataset.svgEvents += ',parent-window'">
+        <iframe onload="document.body.dataset.svgEvents += ',iframe'" srcdoc="{}"></iframe>"#,
+        child.replace('"', "&quot;"),
+    );
+    let url = format!("data:text/html;base64,{}", STANDARD.encode(html));
+    let output = run_eval(
+        &url,
+        r#"
+        const events = document.body.dataset.svgEvents;
+        if (events !== 'svg,parent-window' || document.querySelector('iframe')) {
+            throw new Error('Unexpected load events ' + events);
+        }
+        "#,
+        &[],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
     Ok(())
 }
 
