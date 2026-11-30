@@ -14,6 +14,7 @@ from ..png_image import decode_png
 async def run_playwright_compat_group(state: SmokeState) -> None:
     await _verify_playwright_initial_empty_iframe_context(state)
     await _verify_playwright_first_screenshot(state)
+    await _verify_playwright_screenshot_with_stalled_subframe(state)
     await _verify_playwright_context_route_metadata_sample(state)
     await _verify_playwright_page_route_precedence_sample(state)
     await _verify_playwright_context_route_fallback_sample(state)
@@ -93,6 +94,45 @@ async def _verify_playwright_first_screenshot(state: SmokeState) -> None:
         "playwright_first_screenshot_without_published_layout",
         {"modes": ["viewport", "clip", "full-page", "full-page-clip"]},
     )
+
+
+async def _verify_playwright_screenshot_with_stalled_subframe(state: SmokeState) -> None:
+    page = await state.context.new_page()
+    try:
+        await page.set_viewport_size({"width": 160, "height": 120})
+        await page.goto(f"{state.fixture}/plain", wait_until="load", timeout=10_000)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def stall(route: Any) -> None:
+            entered.set()
+            await release.wait()
+            await route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>Child</title>")
+
+        await page.route("**/playwright-stalled-subframe", stall)
+        navigation = asyncio.create_task(page.set_content(
+            "<!doctype html><body style='margin:0;background:rgb(20,30,40)'>"
+            "<iframe src='/playwright-stalled-subframe' style='position:absolute;left:20px;"
+            "top:15px;width:80px;height:50px;border:0;background:rgb(200,40,50)'></iframe>",
+            wait_until="load",
+            timeout=15_000,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            image = decode_png(await page.screenshot(
+                mask=[page.locator("non-existent")],
+                timeout=5_000,
+            ))
+            assert_equal(navigation.done(), False, "Playwright screenshot must finish before the subframe")
+        finally:
+            release.set()
+            await navigation
+        assert_equal((image.width, image.height), (160, 120), "stalled-subframe screenshot size")
+        assert_equal(image.pixel(5, 5), (20, 30, 40, 255), "stalled-subframe screenshot parent background")
+        assert_equal(image.pixel(25, 20), (200, 40, 50, 255), "stalled-subframe screenshot iframe owner")
+        assert_equal(await page.frame_locator("iframe").locator("title").text_content(), "Child", "released subframe")
+    finally:
+        await page.close()
+    state.record("playwright_screenshot_with_stalled_subframe")
 
 
 async def _with_fresh_page(state: SmokeState, body: Callable[[Any, Any], Awaitable[None]]) -> None:
