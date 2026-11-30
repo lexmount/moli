@@ -29,6 +29,7 @@ mod shared_worker_target;
 mod target_state;
 #[cfg(test)]
 mod tests;
+mod worker_console;
 
 // Re-export everything so `use super::state::*` paths continue to work.
 

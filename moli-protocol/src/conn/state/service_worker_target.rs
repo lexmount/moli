@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moli_core::page::{
-    RendererServiceWorkerExceptionMessage, RendererServiceWorkerFetchDiagnostic,
-    RendererServiceWorkerRunIdentity, RendererServiceWorkerVersionStatus,
-    RuntimeConsoleMessageSnapshot,
+    RendererServiceWorkerConsoleMessage, RendererServiceWorkerExceptionMessage,
+    RendererServiceWorkerFetchDiagnostic, RendererServiceWorkerRunIdentity,
+    RendererServiceWorkerVersionStatus, RuntimeConsoleMessageSnapshot,
 };
-use serde_json::Value;
 
 use crate::automation::RuntimeExecutionContextEvent;
+
+use super::worker_console::WorkerConsoleHistory;
 
 use super::service_worker_lifetime::{
     TargetServiceWorkerProtocolAttachmentIdentity, TargetServiceWorkerProtocolAttachmentRetirement,
@@ -50,7 +51,7 @@ pub(crate) struct ServiceWorkerTargetState {
     run_state: ServiceWorkerTargetRunState,
     inspector_target_crashed_session_ids: BTreeSet<String>,
     runtime_execution_context_id: Option<i64>,
-    console_messages: Vec<RuntimeConsoleMessageSnapshot>,
+    console_messages: WorkerConsoleHistory,
     exception_messages: Vec<ServiceWorkerRuntimeExceptionSnapshot>,
     fetch_diagnostics: Vec<RendererServiceWorkerFetchDiagnostic>,
     classic_log_cursors: BTreeMap<String, usize>,
@@ -160,7 +161,7 @@ impl ServiceWorkerTargetState {
             run_state,
             inspector_target_crashed_session_ids: BTreeSet::new(),
             runtime_execution_context_id: None,
-            console_messages: Vec::new(),
+            console_messages: WorkerConsoleHistory::default(),
             exception_messages: Vec::new(),
             fetch_diagnostics: Vec::new(),
             classic_log_cursors: BTreeMap::new(),
@@ -180,11 +181,7 @@ impl ServiceWorkerTargetState {
     }
 
     fn rebind_synthetic_runtime_snapshots(&mut self, synthetic_id: i64, real_id: i64) {
-        for message in &mut self.console_messages {
-            if message.execution_context_id == synthetic_id {
-                message.execution_context_id = real_id;
-            }
-        }
+        self.console_messages.rebind_context(synthetic_id, real_id);
         for message in &mut self.exception_messages {
             if message.execution_context_id == synthetic_id {
                 message.execution_context_id = real_id;
@@ -314,6 +311,16 @@ impl ServiceWorkerTargetState {
             ServiceWorkerTargetRunState::Stopped { .. } => {}
         }
         self.runtime_execution_context_id = None;
+        let console_end = self.console_messages.len();
+        for session in self.sessions.values_mut() {
+            let state = &mut session.devtools.console_output_session_state;
+            if std::mem::take(&mut state.worker_inspector_runtime_enabled) {
+                state.runtime_console_entries = console_end;
+            }
+            if std::mem::take(&mut state.worker_inspector_console_enabled) {
+                state.console_domain_entries = console_end;
+            }
+        }
         self.run_state = ServiceWorkerTargetRunState::Live {
             phase: ServiceWorkerTargetLiveRunPhase::Starting,
             run: ServiceWorkerTargetLiveRun {
@@ -532,6 +539,9 @@ impl ServiceWorkerTargetState {
             return;
         };
         state.runtime_session_state.runtime_frontend_enabled = enabled;
+        state
+            .console_output_session_state
+            .worker_inspector_runtime_enabled = false;
         if !enabled {
             state
                 .runtime_session_state
@@ -590,6 +600,9 @@ impl ServiceWorkerTargetState {
             return;
         };
         state.console_output_session_state.console_enabled = enabled;
+        state
+            .console_output_session_state
+            .worker_inspector_console_enabled = false;
         state.console_output_session_state.console_domain_entries = console_len;
     }
 
@@ -634,18 +647,16 @@ impl ServiceWorkerTargetState {
         }
     }
 
-    pub(crate) fn record_console_message(
-        &mut self,
-        message: String,
-        args: Vec<Value>,
-        stack: Option<String>,
-    ) {
-        self.console_messages.push(RuntimeConsoleMessageSnapshot {
-            execution_context_id: self.execution_context_id(),
-            message,
-            args,
-            stack,
-        });
+    pub(crate) fn record_console_message(&mut self, message: RendererServiceWorkerConsoleMessage) {
+        self.console_messages.push(
+            RuntimeConsoleMessageSnapshot {
+                execution_context_id: self.execution_context_id(),
+                message: message.message,
+                args: message.args,
+                stack: message.stack,
+            },
+            message.reported_by_inspector,
+        );
     }
 
     pub(crate) fn record_exception_message(
@@ -674,26 +685,54 @@ impl ServiceWorkerTargetState {
         }
     }
 
+    pub(crate) fn mark_native_console_enabled(&mut self, session_id: &str) {
+        if let Some(state) = self.session_state_mut(session_id) {
+            state
+                .console_output_session_state
+                .worker_inspector_console_enabled = true;
+        }
+    }
+
+    pub(crate) fn mark_native_runtime_console_enabled(&mut self, session_id: &str) {
+        if let Some(state) = self.session_state_mut(session_id) {
+            state
+                .console_output_session_state
+                .worker_inspector_runtime_enabled = true;
+        }
+    }
+
     pub(crate) fn pending_console_domain_messages(
         &self,
         session_id: &str,
-    ) -> &[RuntimeConsoleMessageSnapshot] {
+    ) -> Vec<RuntimeConsoleMessageSnapshot> {
         let Some(state) = self.session_state(session_id) else {
-            return &[];
+            return Vec::new();
         };
-        state.pending_console_domain_messages(&self.console_messages)
+        let pending = state.pending_console_domain_messages(self.console_messages.entries());
+        self.console_messages.project_pending(
+            pending,
+            state
+                .console_output_session_state
+                .worker_inspector_console_enabled,
+        )
     }
 
     pub(crate) fn pending_runtime_console_messages(
         &self,
         session_id: &str,
-    ) -> &[RuntimeConsoleMessageSnapshot] {
+    ) -> Vec<RuntimeConsoleMessageSnapshot> {
         let Some(state) = self.session_state(session_id) else {
-            return &[];
+            return Vec::new();
         };
-        state.pending_runtime_console_messages(
-            &self.console_messages,
+        let pending = state.pending_runtime_console_messages(
+            self.console_messages.entries(),
             self.runtime_execution_context_id.is_some(),
+        );
+        self.console_messages.project_pending(
+            pending,
+            state
+                .console_output_session_state
+                .worker_inspector_runtime_enabled,
         )
     }
 
@@ -707,7 +746,7 @@ impl ServiceWorkerTargetState {
             .copied()
             .unwrap_or_default()
             .min(self.console_messages.len());
-        &self.console_messages[start..]
+        &self.console_messages.entries()[start..]
     }
 
     pub(crate) fn pending_runtime_exception_messages(
@@ -1068,7 +1107,12 @@ mod tests {
         let mut target = target();
         target.attach_session("SID-service-worker".to_owned());
         target.set_runtime_frontend_enabled("SID-service-worker", true);
-        target.record_console_message("log: before context".to_owned(), Vec::new(), None);
+        target.record_console_message(RendererServiceWorkerConsoleMessage {
+            message: "log: before context".to_owned(),
+            args: Vec::new(),
+            stack: None,
+            reported_by_inspector: false,
+        });
         target.record_exception_message(RendererServiceWorkerExceptionMessage {
             message: "Uncaught Error: before context".to_owned(),
             filename: "https://example.test/service-worker.js".to_owned(),

@@ -593,14 +593,14 @@ pub(super) fn record_service_worker_target_console_message(
     let Some(run) = target.observe_worker_run(browser_context_id, renderer_run) else {
         return outputs;
     };
-    target.record_console_message(message.message, message.args, message.stack);
+    target.record_console_message(message);
     for session_id in target.session_ids() {
         let Some(attachment) = target.protocol_attachment_identity(browser_context_id, &session_id)
         else {
             continue;
         };
         let runtime = TargetServiceWorkerRuntimeAttachmentIdentity::new(attachment, run.clone());
-        let console_messages = target.pending_console_domain_messages(&session_id).to_vec();
+        let console_messages = target.pending_console_domain_messages(&session_id);
         if !console_messages.is_empty() {
             let console_end = target.console_message_count();
             target.mark_console_domain_emitted(&session_id, console_end);
@@ -610,9 +610,7 @@ pub(super) fn record_service_worker_target_console_message(
                 console_end,
             });
         }
-        let runtime_messages = target
-            .pending_runtime_console_messages(&session_id)
-            .to_vec();
+        let runtime_messages = target.pending_runtime_console_messages(&session_id);
         if !runtime_messages.is_empty() {
             let console_end = target.console_message_count();
             target.mark_runtime_console_emitted(&session_id, console_end);
@@ -794,9 +792,7 @@ pub(super) fn record_service_worker_target_runtime_inspector_messages(
         let mut pending_runtime_console = None;
         let mut pending_runtime_exceptions = None;
         if let Some(target) = exact_service_worker_runtime_target_mut(conn, &runtime) {
-            let pending_console = target
-                .pending_runtime_console_messages(&session_id)
-                .to_vec();
+            let pending_console = target.pending_runtime_console_messages(&session_id);
             if !pending_console.is_empty() {
                 let console_end = target.console_message_count();
                 target.mark_runtime_console_emitted(&session_id, console_end);

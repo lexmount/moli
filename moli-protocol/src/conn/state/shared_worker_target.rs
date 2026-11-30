@@ -8,6 +8,8 @@ use moli_shared_worker::SharedWorkerInstanceId;
 
 use crate::automation::RuntimeExecutionContextEvent;
 
+use super::worker_console::WorkerConsoleHistory;
+
 #[cfg(test)]
 use super::session::InspectorSessionState;
 use super::{
@@ -49,7 +51,7 @@ pub(crate) struct SharedWorkerTargetState {
     pub(crate) url: String,
     pub(crate) name: String,
     runtime_execution_context_id: Option<i64>,
-    console_messages: Vec<RuntimeConsoleMessageSnapshot>,
+    console_messages: WorkerConsoleHistory,
 }
 
 #[derive(Debug)]
@@ -88,7 +90,7 @@ impl SharedWorkerTargetState {
             url,
             name,
             runtime_execution_context_id: None,
-            console_messages: Vec::new(),
+            console_messages: WorkerConsoleHistory::default(),
         }
     }
 
@@ -105,11 +107,7 @@ impl SharedWorkerTargetState {
     }
 
     fn rebind_synthetic_runtime_snapshots(&mut self, synthetic_id: i64, real_id: i64) {
-        for message in &mut self.console_messages {
-            if message.execution_context_id == synthetic_id {
-                message.execution_context_id = real_id;
-            }
-        }
+        self.console_messages.rebind_context(synthetic_id, real_id);
     }
 
     pub(crate) fn record_runtime_execution_context_created_event(
@@ -365,6 +363,9 @@ impl SharedWorkerTargetState {
             return;
         };
         state.runtime_session_state.runtime_frontend_enabled = enabled;
+        state
+            .console_output_session_state
+            .worker_inspector_runtime_enabled = false;
         if !enabled {
             state
                 .runtime_session_state
@@ -406,6 +407,9 @@ impl SharedWorkerTargetState {
             return;
         };
         state.console_output_session_state.console_enabled = enabled;
+        state
+            .console_output_session_state
+            .worker_inspector_console_enabled = false;
         state.console_output_session_state.console_domain_entries = console_len;
     }
 
@@ -424,34 +428,65 @@ impl SharedWorkerTargetState {
     }
 
     pub(crate) fn record_console_message(&mut self, message: RendererSharedWorkerConsoleMessage) {
-        self.console_messages.push(RuntimeConsoleMessageSnapshot {
-            execution_context_id: self.execution_context_id(),
-            message: message.message,
-            args: message.args,
-            stack: message.stack,
-        });
+        self.console_messages.push(
+            RuntimeConsoleMessageSnapshot {
+                execution_context_id: self.execution_context_id(),
+                message: message.message,
+                args: message.args,
+                stack: message.stack,
+            },
+            message.reported_by_inspector,
+        );
+    }
+
+    pub(crate) fn mark_native_console_enabled(&mut self, session_id: &str) {
+        if let Some(state) = self.session_state_mut(session_id) {
+            state
+                .console_output_session_state
+                .worker_inspector_console_enabled = true;
+        }
+    }
+
+    pub(crate) fn mark_native_runtime_console_enabled(&mut self, session_id: &str) {
+        if let Some(state) = self.session_state_mut(session_id) {
+            state
+                .console_output_session_state
+                .worker_inspector_runtime_enabled = true;
+        }
     }
 
     pub(crate) fn pending_console_domain_messages(
         &self,
         session_id: &str,
-    ) -> &[RuntimeConsoleMessageSnapshot] {
+    ) -> Vec<RuntimeConsoleMessageSnapshot> {
         let Some(state) = self.session_state(session_id) else {
-            return &[];
+            return Vec::new();
         };
-        state.pending_console_domain_messages(&self.console_messages)
+        let pending = state.pending_console_domain_messages(self.console_messages.entries());
+        self.console_messages.project_pending(
+            pending,
+            state
+                .console_output_session_state
+                .worker_inspector_console_enabled,
+        )
     }
 
     pub(crate) fn pending_runtime_console_messages(
         &self,
         session_id: &str,
-    ) -> &[RuntimeConsoleMessageSnapshot] {
+    ) -> Vec<RuntimeConsoleMessageSnapshot> {
         let Some(state) = self.session_state(session_id) else {
-            return &[];
+            return Vec::new();
         };
-        state.pending_runtime_console_messages(
-            &self.console_messages,
+        let pending = state.pending_runtime_console_messages(
+            self.console_messages.entries(),
             self.runtime_execution_context_id.is_some(),
+        );
+        self.console_messages.project_pending(
+            pending,
+            state
+                .console_output_session_state
+                .worker_inspector_runtime_enabled,
         )
     }
 
@@ -699,6 +734,7 @@ mod tests {
         target.attach_session("SID-shared-worker".to_owned());
         target.set_runtime_frontend_enabled("SID-shared-worker", true);
         target.record_console_message(RendererSharedWorkerConsoleMessage {
+            reported_by_inspector: false,
             message: "log: before context".to_owned(),
             args: Vec::new(),
             stack: None,

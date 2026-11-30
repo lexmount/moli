@@ -2,6 +2,7 @@ use std::cell::{Ref, RefCell};
 use std::rc::Rc;
 
 use anyhow::{Result, anyhow};
+use moli_v8_util::context_slots::INTRINSIC_OBJECTS;
 
 use super::metadata::{InterfaceId, RealmKind};
 
@@ -19,10 +20,6 @@ pub(super) struct IntrinsicInterfaceRegistry {
     entries: RefCell<Vec<RealmInterfaceEntry>>,
 }
 
-// Renderer-owned tagged Context slot, reserved exclusively for Web API identities.
-// rusty_v8 offsets this index past its debugger and Rust context-slot bookkeeping.
-// Storing a JS value here gives V8 the ownership edge without a native Global root.
-const INTRINSIC_OBJECTS_CONTEXT_SLOT: i32 = 0;
 const OBJECTS_PER_INTERFACE: usize = 3;
 
 pub(crate) fn has_intrinsic_interface_registry(context: v8::Local<'_, v8::Context>) -> bool {
@@ -33,7 +30,7 @@ fn intrinsic_objects<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'
     // Registry initialization always sets this slot before any identity lookup.
     scope
         .get_current_context()
-        .get_embedder_data(scope, INTRINSIC_OBJECTS_CONTEXT_SLOT)
+        .get_embedder_data(scope, INTRINSIC_OBJECTS)
         .and_then(|value| v8::Local::try_from(value).ok())
 }
 
@@ -73,7 +70,7 @@ impl IntrinsicInterfaceRegistry {
         if objects.set_prototype(scope, v8::null(scope).into()) != Some(true) {
             return Err(anyhow!("failed to initialize realm interface storage"));
         }
-        context.set_embedder_data(INTRINSIC_OBJECTS_CONTEXT_SLOT, objects.into());
+        context.set_embedder_data(INTRINSIC_OBJECTS, objects.into());
         let registry = Rc::new(Self::new(interface_count, realm_kind));
         context.set_slot(registry.clone());
         Ok(registry)

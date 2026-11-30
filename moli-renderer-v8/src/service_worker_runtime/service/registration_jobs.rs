@@ -74,6 +74,7 @@ impl ServiceWorkerRuntimeService {
             version_id,
             run,
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: SERVICE_WORKER_FORCE_UPDATE_DEVTOOLS_CONSOLE_MESSAGE.to_owned(),
                 args: Vec::new(),
                 stack: None,

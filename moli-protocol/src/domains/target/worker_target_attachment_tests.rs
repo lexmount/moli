@@ -268,6 +268,7 @@ async fn exact_scope_rejects_old_console_batch_after_complete_raw_identity_reuse
             BROWSER_CONTEXT_ID,
             SharedWorkerInstanceId::from_u64(INSTANCE_ID),
             RendererSharedWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "old attachment".to_owned(),
                 args: Vec::new(),
                 stack: None,
@@ -295,6 +296,7 @@ async fn exact_scope_rejects_old_console_batch_after_complete_raw_identity_reuse
             BROWSER_CONTEXT_ID,
             SharedWorkerInstanceId::from_u64(INSTANCE_ID),
             RendererSharedWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "new attachment".to_owned(),
                 args: Vec::new(),
                 stack: None,

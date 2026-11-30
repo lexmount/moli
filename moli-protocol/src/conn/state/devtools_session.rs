@@ -852,6 +852,8 @@ pub(crate) struct DevToolsConsoleOutputSessionState {
     pub(crate) runtime_exception_entries: usize,
     pub(crate) renderer_console_agent_owns_page_console_api_events: bool,
     pub(crate) renderer_runtime_agent_owns_page_console_api_events: bool,
+    pub(crate) worker_inspector_console_enabled: bool,
+    pub(crate) worker_inspector_runtime_enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

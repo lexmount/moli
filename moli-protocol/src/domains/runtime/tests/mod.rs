@@ -65,6 +65,7 @@ fn record_shared_worker_console(ctx: &mut TestContext, session_id: &str, message
         conn.shared_worker_target_for_session_mut(Some(session_id))
             .expect("shared worker target session should exist")
             .record_console_message(RendererSharedWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: message.to_owned(),
                 args: Vec::new(),
                 stack: None,

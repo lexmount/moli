@@ -2691,6 +2691,7 @@ mod protocol_neutral_tests {
             None,
         );
         target.record_console_message(RendererSharedWorkerConsoleMessage {
+            reported_by_inspector: false,
             message: "warn: retained".to_owned(),
             args: Vec::new(),
             stack: None,

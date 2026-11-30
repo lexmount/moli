@@ -118,6 +118,7 @@ impl RendererSharedWorkerHost {
             RendererSharedWorkerTargetEvent::Console {
                 instance_id: self.instance_id(),
                 message: RendererSharedWorkerConsoleMessage {
+                    reported_by_inspector: true,
                     message: console.message.clone(),
                     args: console.args.clone(),
                     stack: console.stack.clone(),

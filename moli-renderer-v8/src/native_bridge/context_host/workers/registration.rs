@@ -816,6 +816,7 @@ impl PageScriptHost {
             crate::runtime::RendererDedicatedWorkerTargetEvent::Console {
                 instance_id: state.renderer_instance_id,
                 message: crate::runtime::RendererSharedWorkerConsoleMessage {
+                    reported_by_inspector: true,
                     message: message.message,
                     args: message.args,
                     stack: message.stack,

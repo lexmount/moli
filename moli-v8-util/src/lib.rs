@@ -26,6 +26,12 @@ pub use regexp::NativeRegExp;
 pub use strings::*;
 pub use symbols::*;
 
+/// Tagged V8 Context embedder-data slots reserved by Moli.
+pub mod context_slots {
+    pub const INTRINSIC_OBJECTS: i32 = 0;
+    pub const MEMORY_INFO_PROTOTYPE: i32 = 1;
+}
+
 #[cfg(test)]
 mod tests {
     use std::pin::pin;

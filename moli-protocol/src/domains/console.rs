@@ -293,6 +293,7 @@ mod tests {
         );
         target.attach_session(session_id.to_owned());
         target.record_console_message(RendererSharedWorkerConsoleMessage {
+            reported_by_inspector: false,
             message: "log: before enable".to_owned(),
             args: Vec::new(),
             stack: None,
@@ -326,6 +327,7 @@ mod tests {
                 );
 
                 target.record_console_message(RendererSharedWorkerConsoleMessage {
+                    reported_by_inspector: false,
                     message: "error: after enable".to_owned(),
                     args: Vec::new(),
                     stack: None,

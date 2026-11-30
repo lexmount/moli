@@ -1131,6 +1131,7 @@ mod target_run_identity_tests {
             version_id,
             run.clone(),
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "before Started".to_owned(),
                 args: Vec::new(),
                 stack: None,
@@ -1162,6 +1163,7 @@ mod target_run_identity_tests {
                 version_id,
                 run,
                 RendererServiceWorkerConsoleMessage {
+                    reported_by_inspector: false,
                     message: "late old run".to_owned(),
                     args: Vec::new(),
                     stack: None,
@@ -1174,6 +1176,7 @@ mod target_run_identity_tests {
             version_id,
             restarted,
             RendererServiceWorkerConsoleMessage {
+                reported_by_inspector: false,
                 message: "new run".to_owned(),
                 args: Vec::new(),
                 stack: None,
