@@ -28,6 +28,7 @@ struct ProtocolDeliveryCapabilities {
     page_subscription: Option<PageDomainSubscriptionRoute>,
     browser_download_subscription: Option<BrowserDownloadSubscriptionRoute>,
     root_document: Option<TargetRootDocumentProtocolAttachmentIdentity>,
+    bidi_file_dialog: Option<crate::domains::input::file_chooser::BidiFileDialogRoute>,
 }
 
 /// Final delivery authority carried beside one concrete protocol payload.
@@ -143,6 +144,13 @@ impl ProtocolDeliveryRoute {
         self.capabilities_mut().root_document = Some(binding);
     }
 
+    pub(super) fn bind_bidi_file_dialog(
+        &mut self,
+        route: crate::domains::input::file_chooser::BidiFileDialogRoute,
+    ) {
+        self.capabilities_mut().bidi_file_dialog = Some(route);
+    }
+
     pub(super) fn is_current(&self, conn: &CdpConnection) -> bool {
         let Some(capabilities) = self.capabilities.as_deref() else {
             return true;
@@ -170,6 +178,9 @@ impl ProtocolDeliveryRoute {
         {
             return false;
         }
-        true
+        capabilities
+            .bidi_file_dialog
+            .as_ref()
+            .is_none_or(|route| route.is_current(conn))
     }
 }

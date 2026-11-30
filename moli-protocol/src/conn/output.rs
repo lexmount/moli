@@ -2458,6 +2458,22 @@ impl ProtocolDeliveryEnvelope {
 
     /// A typed CDP opening projects a separately delivered native dialog fact.
     /// Raw CDP JSON remains eligible for adapters' compatibility bridges.
+    pub fn is_file_chooser_projection(&self) -> bool {
+        matches!(
+            &self.payload,
+            BackgroundProtocolEventPayload::PageFileChooserOpened(event)
+                if event.element_shared_id.is_none()
+        )
+    }
+
+    pub(crate) fn bind_bidi_file_dialog(
+        mut self,
+        route: crate::domains::input::file_chooser::BidiFileDialogRoute,
+    ) -> Self {
+        self.route.bind_bidi_file_dialog(route);
+        self
+    }
+
     pub fn is_javascript_dialog_opening_projection(&self) -> bool {
         matches!(
             &self.payload,
@@ -3833,13 +3849,15 @@ impl BackgroundPageFileChooserOpenedEvent {
 
     fn into_parts(self) -> (Value, Option<AutomationEvent>) {
         let message = self.clone().into_protocol_message();
-        let event = PageFileChooserOpenedEvent {
-            frame_id: DevToolsFrameId::from(self.frame_id.as_str()),
-            mode: self.mode,
-            backend_node_id: self.backend_node_id,
-            element_shared_id: self.element_shared_id,
-        };
-        (message, Some(AutomationEvent::PageFileChooserOpened(event)))
+        let event = self.element_shared_id.map(|shared_id| {
+            AutomationEvent::PageFileChooserOpened(PageFileChooserOpenedEvent {
+                frame_id: DevToolsFrameId::from(self.frame_id.as_str()),
+                mode: self.mode,
+                backend_node_id: self.backend_node_id,
+                element_shared_id: Some(shared_id),
+            })
+        });
+        (message, event)
     }
 }
 
@@ -5798,10 +5816,7 @@ mod tests {
                 "Page.javascriptDialogOpening",
             ]
         );
-        assert!(matches!(
-            parts[0].1.as_ref(),
-            Some(AutomationEvent::PageFileChooserOpened(_))
-        ));
+        assert_eq!(parts[0].1, None);
         assert_eq!(parts[1].1, None);
         assert_eq!(parts[2].1, None);
         assert_eq!(

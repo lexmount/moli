@@ -1,5 +1,7 @@
 use super::ProtocolWorkflowState;
-use crate::domains::input::file_chooser::PreparedFileChooserActivation;
+use crate::domains::input::file_chooser::{
+    BidiFileDialogRoute, PreparedFileChooserActivation, ReadyBidiFileDialog,
+};
 use crate::{
     automation::DevToolsRemoteHandleId,
     conn::{
@@ -75,24 +77,28 @@ impl ProtocolWorkflowState<'_> {
             .prepare_pending_download_activation_delivery(owner, activation, true)
             .map(Some)
     }
-    pub(crate) fn capture_input_file_chooser(
+    pub(crate) fn project_input_file_chooser(
         self,
         owner: &CommandOwnerScope,
         page_owner: TargetPageResidenceIdentity,
         host: Option<&crate::conn::ProtocolPageHostScope>,
         activation: RendererPendingFileChooserActivation,
-    ) -> Option<PreparedFileChooserActivation> {
+    ) -> Option<BackgroundProtocolEvent> {
         if host.is_some_and(|host| !host.is_current(self.connection)) {
             return None;
         }
-        PreparedFileChooserActivation::capture(self.connection, owner, page_owner, activation)
+        PreparedFileChooserActivation::capture(self.connection, owner, page_owner, activation)?
+            .project(self.connection, owner, None)
     }
     pub(crate) fn start_input_file_chooser_query(
         self,
-        owner: &CommandOwnerScope,
+        route: &BidiFileDialogRoute,
         activation: &PreparedFileChooserActivation,
     ) -> Option<Result<PendingPageCommand>> {
-        activation.start_query(self.connection, owner)
+        if !route.is_current(self.connection) {
+            return None;
+        }
+        activation.start_query(self.connection, &route.owner)
     }
     pub(crate) fn finish_input_file_chooser_query(
         self,
@@ -103,11 +109,15 @@ impl ProtocolWorkflowState<'_> {
     }
     pub(crate) fn start_input_file_chooser_binding(
         self,
-        owner: &CommandOwnerScope,
+        route: &BidiFileDialogRoute,
         activation: &PreparedFileChooserActivation,
         shared_id: String,
     ) -> Result<PendingPageCommand> {
-        activation.start_binding(self.connection, owner, shared_id)
+        anyhow::ensure!(
+            route.is_current(self.connection),
+            "file dialog subscription ended"
+        );
+        activation.start_binding(self.connection, &route.owner, shared_id)
     }
     pub(crate) fn finish_input_file_chooser_binding(
         self,
@@ -116,23 +126,54 @@ impl ProtocolWorkflowState<'_> {
     ) -> Result<()> {
         activation.finish_binding(self.connection, completed)
     }
-    pub(crate) fn finish_input_file_chooser_activation(
+    pub(crate) fn finish_bidi_file_dialog(
         self,
-        owner: &CommandOwnerScope,
+        route: BidiFileDialogRoute,
+        sequence: u64,
+        shared_id: Option<DevToolsRemoteHandleId>,
+    ) {
+        let conn = self.connection;
+        let ready = conn
+            .scheduler_state
+            .bidi_file_dialogs
+            .finish(&route, sequence, shared_id);
+        if ready.is_empty() || !route.is_current(conn) {
+            return;
+        }
+        for ReadyBidiFileDialog {
+            activation,
+            source,
+            shared_id,
+        } in ready
+        {
+            if activation.matches_source_document(conn) {
+                let (backend_node_id, frame_id) = activation.node_reference();
+                ProtocolWorkflowState::new(conn).register_webdriver_node_reference(
+                    &route.owner,
+                    shared_id.as_str().to_owned(),
+                    backend_node_id,
+                    Some(frame_id),
+                    crate::automation::WebDriverNodeKind::Element,
+                );
+            }
+            let event = activation.bidi_event(route.clone(), shared_id);
+            let unfenced = conn.publish_output_after_renderer_delivery(vec![event], source, None);
+            if !unfenced.is_empty() {
+                conn.publish_renderer_fenced_protocol_output_after(unfenced, Vec::new(), None);
+            }
+        }
+    }
+}
+
+impl crate::conn::CdpConnection {
+    pub(crate) fn admit_bidi_file_dialog(
+        &mut self,
+        route: &BidiFileDialogRoute,
         activation: PreparedFileChooserActivation,
-        shared_id: DevToolsRemoteHandleId,
-    ) -> Option<BackgroundProtocolEvent> {
-        let (backend_node_id, frame_id) = activation.node_reference();
-        let frame_id = frame_id.to_owned();
-        let event =
-            activation.finish_event(self.connection, owner.session_id(), shared_id.clone())?;
-        self.register_webdriver_node_reference(
-            owner,
-            shared_id.into_string(),
-            backend_node_id,
-            Some(&frame_id),
-            crate::automation::WebDriverNodeKind::Element,
-        );
-        Some(event)
+        source: Option<moli_core::RendererOutputCursor>,
+    ) -> u64 {
+        self.scheduler_state
+            .bidi_file_dialogs
+            .admit(route, activation, source)
     }
 }

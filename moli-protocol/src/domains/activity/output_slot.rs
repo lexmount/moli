@@ -160,6 +160,9 @@ impl ProtocolOutputSlot {
         payloads: &mut ProtocolOutputPayloads,
     ) -> Result<(), Self> {
         match self {
+            Self::FileChooser => {
+                crate::domains::input::file_chooser::project_file_choosers(conn, context, payloads)
+            }
             Self::WebMcp => crate::domains::web_mcp::project_web_mcp(context, payloads),
             Self::NetworkBacklog => {
                 crate::domains::network::project_network_backlog(conn, context, payloads)
@@ -247,11 +250,9 @@ impl ProtocolOutputSlot {
                     Some(PreparedProtocolOutputWait::Runtime(projection))
                 }
             }
-            Self::Download | Self::FileChooser => {
-                crate::domains::input::PreparedInputOutputProjection::take(
-                    self, conn, owner, payloads,
-                )
-                .map(PreparedProtocolOutputWait::Input)
+            Self::Download => {
+                crate::domains::input::PreparedInputOutputProjection::take(conn, owner, payloads)
+                    .map(PreparedProtocolOutputWait::Input)
             }
             Self::SharedWorkerTargetLifecycle
             | Self::ServiceWorkerTargetLifecycle
@@ -284,7 +285,7 @@ impl PreparedProtocolOutputWait {
             Self::Worker(projection) => projection.run(driver, context).boxed_local(),
             Self::Runtime(projection) => projection.run(driver, context).boxed_local(),
             Self::Input(projection) => async move {
-                projection.run(driver, context).await;
+                projection.run(context).await;
                 Ok(())
             }
             .boxed_local(),

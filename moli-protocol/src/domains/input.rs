@@ -1696,23 +1696,15 @@ async fn handle_input_dispatch_outcome(
         let page_owner = owner.clone();
         let chooser_owner = action_owner.clone();
         let host = host.cloned();
-        let prepared = driver.with_state(move |state| {
-            state.capture_input_file_chooser(
+        let projected = driver.with_state(move |state| {
+            state.project_input_file_chooser(
                 &chooser_owner,
                 page_owner,
                 host.as_ref(),
                 file_chooser,
             )
         })?;
-        if let Some(prepared) = prepared {
-            file_chooser::emit_prepared_activation(
-                driver,
-                out.events_mut(),
-                &action_owner,
-                prepared,
-            )
-            .await;
-        }
+        out.events_mut().extend(projected);
     }
     if let Some(drag) = outcome.intercepted_drag
         && driver.with_state(|state| state.input_page_is_current(&action_owner, owner, host))?
@@ -2189,8 +2181,64 @@ mod producer_tests {
         assert_eq!(event.file_path.as_deref(), Some("/tmp/download.txt"));
     }
 
+    async fn finish_file_chooser_work(ctx: &crate::testing::TestContext) -> Vec<serde_json::Value> {
+        finish_file_chooser_events(
+            ctx,
+            ctx.with_fixture(CdpConnection::take_scheduler_events),
+            &[],
+        )
+        .await
+    }
+
+    async fn finish_file_chooser_events(
+        ctx: &crate::testing::TestContext,
+        scheduler_events: Vec<crate::conn::CdpSchedulerEvent>,
+        expected_sources: &[moli_core::RendererOutputCursor],
+    ) -> Vec<serde_json::Value> {
+        let state = ctx.handle();
+        for event in scheduler_events {
+            if let crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { pending } = event {
+                let completed = pending.wait().await;
+                state
+                    .with_state(|state| state.complete_owned_protocol_scheduler_work(completed))
+                    .expect("live test owner");
+            }
+        }
+        let work = ctx.with_fixture(CdpConnection::take_published_protocol_work);
+        assert_eq!(
+            work.iter()
+                .filter_map(crate::ProtocolSchedulerWork::renderer_delivery_predecessor)
+                .collect::<Vec<_>>(),
+            expected_sources,
+            "each BiDi event carries its own activation's Renderer delivery predecessor"
+        );
+        work.into_iter()
+            .flat_map(|work| {
+                state
+                    .with_state(|state| state.try_complete_protocol_scheduler_work_turn(work))
+                    .expect("live test owner")
+                    .expect("finite file-chooser result")
+                    .into_protocol_event_parts()
+                    .0
+            })
+            .map(|event| {
+                let (message, automation_event) = event.into_parts();
+                let Some(AutomationEvent::PageFileChooserOpened(event)) = automation_event else {
+                    panic!("expected BiDi file chooser output: {message:?}");
+                };
+                assert_eq!(message["method"], "Moli.automationOnly");
+                json!({
+                    "frame": event.frame_id.as_str(),
+                    "mode": event.mode,
+                    "backendNodeId": event.backend_node_id,
+                    "sharedId": event.element_shared_id.as_ref().map(|id| id.as_str()),
+                })
+            })
+            .collect()
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn file_chooser_opened_preserves_typed_automation_sidecar() {
+    async fn file_chooser_projects_cdp_while_bidi_work_is_pending() {
         let mut conn = CdpConnection::default();
         let mut bc = BrowserContext::new_with_page_for_test("BID-typed", "TID-typed");
         bc.attach_active_session("SID-typed");
@@ -2201,28 +2249,25 @@ mod producer_tests {
         conn.install_browser_context_fixture_for_test(bc);
         let source_document = renderer_document_identity_for_test(1, 1);
         bind_renderer_document_for_test(&mut conn, "SID-typed", "ROOT-typed", source_document);
+        assert!(conn.enable_file_dialog_opened_listener_for_target("TID-typed"));
         let owner = page_residence_identity_for_test(&conn, "SID-typed");
-        let mut out: Vec<BackgroundProtocolEvent> = Vec::new();
+        let command_owner = CommandOwnerScope::for_session("SID-typed");
 
         let prepared = super::file_chooser::PreparedFileChooserActivation::capture(
             &mut conn,
-            &CommandOwnerScope::for_session("SID-typed"),
+            &command_owner,
             owner,
             renderer_file_chooser_for_test(source_document, Some("FRAME-typed"), 77, false),
         )
         .expect("current file chooser should prepare");
-        let state_owner = crate::conn::ProtocolStateOwner::new(conn);
-        let mut driver = crate::conn::ProtocolWorkflowDriver::new(state_owner.handle());
-        super::file_chooser::emit_prepared_activation(
-            &mut driver,
-            &mut out,
-            &CommandOwnerScope::for_session("SID-typed"),
-            prepared,
-        )
-        .await;
-
-        assert_eq!(out.len(), 1);
-        let (message, automation_event) = out.remove(0).into_parts();
+        let ctx = crate::testing::TestContext::from_conn(conn);
+        let (message, automation_event) = ctx.with_fixture(|conn| {
+            prepared
+                .project(conn, &command_owner, None)
+                .expect("CDP projection should finish without waiting for BiDi")
+                .into_parts()
+        });
+        assert!(automation_event.is_none());
         assert_eq!(message["method"], json!("Page.fileChooserOpened"));
         assert_eq!(message["params"]["frameId"], json!("FRAME-typed"));
         assert_eq!(message["params"]["mode"], json!("selectSingle"));
@@ -2231,19 +2276,102 @@ mod producer_tests {
             json!(RENDERER_BACKEND_NODE_ID_START + 77)
         );
         assert_eq!(message["sessionId"], json!("SID-typed"));
-        let Some(AutomationEvent::PageFileChooserOpened(event)) = automation_event else {
-            panic!("expected typed Page.fileChooserOpened automation sidecar");
-        };
-        assert_eq!(event.frame_id.as_str(), "FRAME-typed");
-        assert_eq!(event.mode, "selectSingle");
-        assert_eq!(event.backend_node_id, RENDERER_BACKEND_NODE_ID_START + 77);
-        assert_eq!(
-            event.element_shared_id,
-            Some(webdriver_bidi_node_shared_id_for_backend_node_id(
-                RENDERER_BACKEND_NODE_ID_START + 77
-            )),
-            "the typed event must retain its frozen renderer node identity even when no live renderer binding can be installed"
+        assert!(
+            ctx.with_fixture(CdpConnection::take_published_protocol_work)
+                .is_empty()
         );
+        let messages = finish_file_chooser_work(&ctx).await;
+        assert_eq!(
+            messages,
+            [json!({
+                "frame": "FRAME-typed",
+                "mode": "selectSingle",
+                "backendNodeId": RENDERER_BACKEND_NODE_ID_START + 77,
+                "sharedId": webdriver_bidi_node_shared_id_for_backend_node_id(
+                    RENDERER_BACKEND_NODE_ID_START + 77
+                ).as_str(),
+            })]
+        );
+        assert!(finish_file_chooser_work(&ctx).await.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_chooser_bidi_completion_keeps_order_and_rejects_replacement_page() {
+        let mut conn = CdpConnection::default();
+        let mut browser = BrowserContext::new_with_page_for_test("BID-dialog", "TID-dialog");
+        browser.attach_active_session("SID-dialog");
+        browser.active_page_target_mut().devtools_sessions
+            [moli_page_types::DevToolsSessionKey::Primary]
+            .page_session_state
+            .page_file_chooser_opened_event_enabled = true;
+        conn.install_browser_context_fixture_for_test(browser);
+        let source_document = renderer_document_identity_for_test(1, 1);
+        bind_renderer_document_for_test(&mut conn, "SID-dialog", "TID-dialog", source_document);
+        assert!(conn.enable_file_dialog_opened_listener_for_target("TID-dialog"));
+        let owner = CommandOwnerScope::for_session("SID-dialog");
+        let stream = moli_core::RendererOutputStreamIdentity::new_page_for_protocol_test(
+            source_document.frame.page_id,
+        );
+        let [first, second, replaced] = [1, 2, 3]
+            .map(|sequence| moli_core::RendererOutputCursor::new_for_test(stream, sequence));
+        let project = move |conn: &mut CdpConnection, backend_node_id, source| {
+            let page = page_residence_identity_for_test(conn, "SID-dialog");
+            let activation = super::file_chooser::PreparedFileChooserActivation::capture(
+                conn,
+                &owner,
+                page,
+                renderer_file_chooser_for_test(source_document, None, backend_node_id, false),
+            )
+            .unwrap();
+            activation
+                .project(conn, &owner, Some(source))
+                .unwrap()
+                .into_protocol_message()
+        };
+        let ctx = crate::testing::TestContext::from_conn(conn);
+        let (first_cdp, second_cdp) =
+            ctx.with_fixture(|conn| (project(conn, 71, first), project(conn, 72, second)));
+        assert_eq!(
+            first_cdp["params"]["backendNodeId"],
+            RENDERER_BACKEND_NODE_ID_START + 71
+        );
+        assert_eq!(
+            second_cdp["params"]["backendNodeId"],
+            RENDERER_BACKEND_NODE_ID_START + 72
+        );
+
+        let mut original = ctx.with_fixture(CdpConnection::take_scheduler_events);
+        original.retain(|event| {
+            matches!(
+                event,
+                crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { .. }
+            )
+        });
+        assert_eq!(original.len(), 2);
+        let second_work = original.pop().unwrap();
+        assert!(
+            finish_file_chooser_events(&ctx, vec![second_work], &[])
+                .await
+                .is_empty()
+        );
+        let completed = finish_file_chooser_events(&ctx, original, &[first, second]).await;
+        assert_eq!(completed.len(), 2);
+        assert_eq!(
+            completed[0]["backendNodeId"],
+            RENDERER_BACKEND_NODE_ID_START + 71
+        );
+        assert_eq!(
+            completed[1]["backendNodeId"],
+            RENDERER_BACKEND_NODE_ID_START + 72
+        );
+
+        ctx.with_fixture(|conn| {
+            project(conn, 73, replaced);
+            conn.runtime_session_owner_slot_mut(Some("SID-dialog"))
+                .unwrap()
+                .replace_page_attachment_id_for_test();
+        });
+        assert!(finish_file_chooser_work(&ctx).await.is_empty());
     }
 
     #[test]
@@ -2294,6 +2422,9 @@ mod producer_tests {
                 source_document,
             )
         });
+        assert!(ctx.with_fixture(|conn| {
+            conn.enable_file_dialog_opened_listener_for_target("TID-document-collision")
+        }));
         let owner = ctx
             .with_fixture(|conn| page_residence_identity_for_test(conn, "SID-document-collision"));
         let prepared = ctx
@@ -2316,22 +2447,13 @@ mod producer_tests {
                 replacement_document,
             )
         });
-        let mut out = Vec::new();
-
-        super::file_chooser::emit_prepared_activation(
-            &mut crate::conn::ProtocolWorkflowDriver::new(ctx.handle()),
-            &mut out,
-            &CommandOwnerScope::for_session("SID-document-collision"),
-            prepared,
-        )
-        .await;
-
-        assert_eq!(
-            out.len(),
-            1,
-            "Chromium preserves an activation whose listener synchronously replaced the Document"
-        );
-        let (message, automation_event) = out.remove(0).into_parts();
+        let (message, automation_event) = ctx.with_fixture(|conn| {
+            prepared
+                .project(conn, &CommandOwnerScope::for_session("SID-document-collision"), None)
+                .expect("Chromium preserves an activation whose listener synchronously replaced the Document")
+                .into_parts()
+        });
+        assert!(automation_event.is_none());
         assert_eq!(
             message["params"]["backendNodeId"],
             json!(RENDERER_BACKEND_NODE_ID_START + 42)
@@ -2341,14 +2463,15 @@ mod producer_tests {
             message["params"]["frameId"],
             json!("TID-document-collision")
         );
-        let Some(AutomationEvent::PageFileChooserOpened(event)) = automation_event else {
-            panic!("expected typed Page.fileChooserOpened automation sidecar");
-        };
+        let messages = finish_file_chooser_work(&ctx).await;
         assert_eq!(
-            event.element_shared_id,
-            Some(webdriver_bidi_node_shared_id_for_backend_node_id(
-                RENDERER_BACKEND_NODE_ID_START + 42
-            )),
+            messages[0]["sharedId"],
+            json!(
+                webdriver_bidi_node_shared_id_for_backend_node_id(
+                    RENDERER_BACKEND_NODE_ID_START + 42
+                )
+                .as_str()
+            ),
             "document.open must not erase the causal element identity carried by the event"
         );
     }
@@ -2411,21 +2534,13 @@ mod producer_tests {
                 )
             })
             .expect("replacement Page activation should prepare");
-        let mut out = Vec::new();
-
-        async {
-            let mut driver = crate::conn::ProtocolWorkflowDriver::new(ctx.handle());
-            for activation in [stale, current] {
-                super::file_chooser::emit_prepared_activation(
-                    &mut driver,
-                    &mut out,
-                    &CommandOwnerScope::for_session("SID-page-replacement"),
-                    activation,
-                )
-                .await;
-            }
-        }
-        .await;
+        let command_owner = CommandOwnerScope::for_session("SID-page-replacement");
+        let mut out = ctx.with_fixture(|conn| {
+            [stale, current]
+                .into_iter()
+                .filter_map(|activation| activation.project(conn, &command_owner, None))
+                .collect::<Vec<_>>()
+        });
 
         assert_eq!(
             out.len(),
@@ -2544,7 +2659,7 @@ mod producer_tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn file_chooser_activity_background_events_keep_typed_sidecar() {
+    async fn file_chooser_activity_projects_cdp_without_bidi_subscription() {
         let mut ctx = crate::testing::TestContext::from_conn(CdpConnection::default());
         let mut bc = BrowserContext::new_with_page_for_test("BID-context", "TID-context");
         bc.attach_active_session("SID-context");
@@ -2592,11 +2707,7 @@ mod producer_tests {
             json!(RENDERER_BACKEND_NODE_ID_START + 88)
         );
         assert_eq!(message["sessionId"], json!("SID-context"));
-        let Some(AutomationEvent::PageFileChooserOpened(event)) = automation_event else {
-            panic!("expected typed Page.fileChooserOpened sidecar");
-        };
-        assert_eq!(event.frame_id.as_str(), "FRAME-context");
-        assert_eq!(event.mode, "selectSingle");
-        assert_eq!(event.backend_node_id, RENDERER_BACKEND_NODE_ID_START + 88);
+        assert!(automation_event.is_none());
+        assert!(finish_file_chooser_work(&ctx).await.is_empty());
     }
 }

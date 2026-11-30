@@ -258,6 +258,7 @@ pub(super) struct CdpConnectionSchedulerState {
     pub(super) renderer_output_ingress: crate::domains::activity::OrderedRendererOutputIngress,
     pub(super) runtime_command_output_barriers:
         crate::domains::activity::RuntimeCommandOutputBarriers,
+    pub(super) bidi_file_dialogs: crate::domains::input::file_chooser::PendingBidiFileDialogs,
     scheduler_events: Vec<CdpSchedulerEvent>,
     recent_activity_traces: VecDeque<Value>,
     next_activity_trace_id: u64,
