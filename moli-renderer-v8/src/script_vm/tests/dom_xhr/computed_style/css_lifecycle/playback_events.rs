@@ -120,6 +120,31 @@ async fn element_animation_dispatches_finish_to_event_target_listeners() {
 }
 
 #[tokio::test]
+async fn zero_duration_animation_resolves_ready_before_finished() {
+    assert_async_sample(
+        "<!doctype html><div id=box></div>",
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const animation = box.animate({opacity: [0, 1]}, 0);
+            const ready = animation.ready;
+            const finished = animation.finished;
+            const order = [];
+            await Promise.all([
+                ready.then(value => order.push(['ready', value === animation])),
+                finished.then(value => order.push([
+                    'finished', value === animation, animation.pending, animation.startTime !== null,
+                ])),
+            ]);
+            return [order, animation.ready === ready, animation.finished === finished];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[[["ready",true],["finished",true,false,true]],true,true]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn finishing_a_detached_pending_play_settles_finished_before_ready() {
     assert_async_sample(
         "<!doctype html><div id=box></div>",

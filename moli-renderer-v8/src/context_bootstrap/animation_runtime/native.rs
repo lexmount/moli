@@ -444,7 +444,20 @@ fn finish_notification_microtask(
     else {
         return;
     };
-    commit_finish_notification(scope, Some(unsafe { &*host }), Some(object), &instance);
+    let runtime = unsafe { &*host };
+    let now = runtime.animation_time();
+    let ready = {
+        let mut instance = instance.borrow_mut();
+        let playback = &mut instance.playback;
+        // A zero-length effect can finish before the next animation tick.
+        (playback.finish_notification_is_pending(now) && playback.commit_pending(now))
+            .then(|| playback.notification(moli_animation::PlaybackNotificationKind::Ready))
+    };
+    if let Some(ready) = ready {
+        runtime.invalidate_animation_layout();
+        publish_animation_playback(scope, runtime, &instance, ready);
+    }
+    commit_finish_notification(scope, Some(runtime), Some(object), &instance);
 }
 
 fn commit_finish_notification<'s>(
