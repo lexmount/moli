@@ -225,13 +225,13 @@ pub(super) fn service_worker_registration_update_callback<'s>(
         reject_worker_type_error(scope, resolver, RUNTIME_UNAVAILABLE);
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_registration_update(
-            v8::Global::new(scope, resolver),
-            v8::Global::new(scope, args.this()),
-        )
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_registration_updates
+        .insert_request(PendingServiceWorkerRegistrationUpdate {
+            resolver: v8::Global::new(scope, resolver),
+            registration: v8::Global::new(scope, args.this()),
+        });
     if parent_tx
         .send(WorkerToParentMessage::ServiceWorkerRegistrationUpdate(
             crate::runtime::ServiceWorkerRegistrationUpdate {
@@ -244,7 +244,8 @@ pub(super) fn service_worker_registration_update_callback<'s>(
     {
         state
             .borrow_mut()
-            .take_pending_service_worker_registration_update(request_id);
+            .pending_service_worker_registration_updates
+            .take_request(request_id);
         reject_worker_type_error(scope, resolver, RUNTIME_UNAVAILABLE);
     }
 }
@@ -317,10 +318,10 @@ pub(super) fn service_worker_registration_show_notification_callback<'s>(
         );
         return;
     }
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_show_notification(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_show_notifications
+        .insert_request(v8::Global::new(scope, resolver));
     if parent_tx
         .send(WorkerToParentMessage::ServiceWorkerShowNotification(
             Box::new(crate::runtime::ServiceWorkerShowNotification {
@@ -336,23 +337,15 @@ pub(super) fn service_worker_registration_show_notification_callback<'s>(
         ))
         .is_err()
     {
-        let pending = {
-            let mut state = state.borrow_mut();
-            state.take_pending_service_worker_show_notification(request_id)
-        };
-        if let Some(pending) = pending {
-            let resolver = v8::Local::new(scope, &pending.resolver);
-            let _ = resolver.reject(
-                scope,
-                v8::Exception::type_error(
-                    scope,
-                    v8str(
-                        scope,
-                        "Failed to execute 'showNotification' on 'ServiceWorkerRegistration': Service Worker runtime is unavailable.",
-                    ),
-                ),
-            );
-        }
+        state
+            .borrow_mut()
+            .pending_service_worker_show_notifications
+            .take_request(request_id);
+        reject_worker_type_error(
+            scope,
+            resolver,
+            "Failed to execute 'showNotification' on 'ServiceWorkerRegistration': Service Worker runtime is unavailable.",
+        );
     }
 }
 
@@ -398,10 +391,10 @@ pub(super) fn service_worker_registration_get_notifications_callback<'s>(
         );
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_get_notifications(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_get_notifications
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerGetNotifications(
         crate::runtime::ServiceWorkerGetNotifications {
             request_id,
@@ -472,10 +465,10 @@ pub(super) fn service_worker_sync_manager_register_callback<'s>(
         let _ = resolver.reject(scope, reason);
         return;
     }
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_sync_registration(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_sync_registrations
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerSyncRegistration(
         crate::runtime::ServiceWorkerSyncRegistration {
             request_id,
@@ -524,10 +517,10 @@ pub(super) fn service_worker_sync_manager_get_tags_callback<'s>(
         );
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_sync_get_tags(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_sync_get_tags
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerSyncGetTags(
         crate::runtime::ServiceWorkerSyncGetTags {
             request_id,
@@ -600,12 +593,10 @@ pub(super) fn service_worker_periodic_sync_manager_register_callback<'s>(
         let _ = resolver.reject(scope, reason);
         return;
     }
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_periodic_sync_registration(v8::Global::new(
-            scope, resolver,
-        ))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_periodic_sync_registrations
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(
         WorkerToParentMessage::ServiceWorkerPeriodicSyncRegistration(
             crate::runtime::ServiceWorkerPeriodicSyncRegistration {
@@ -657,12 +648,10 @@ pub(super) fn service_worker_periodic_sync_manager_get_tags_callback<'s>(
         );
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_periodic_sync_get_tags(v8::Global::new(
-            scope, resolver,
-        ))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_periodic_sync_get_tags
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerPeriodicSyncGetTags(
         crate::runtime::ServiceWorkerPeriodicSyncGetTags {
             request_id,
@@ -701,12 +690,10 @@ pub(super) fn service_worker_periodic_sync_manager_unregister_callback<'s>(
         let _ = resolver.resolve(scope, v8::undefined(scope).into());
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_periodic_sync_unregistration(v8::Global::new(
-            scope, resolver,
-        ))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_periodic_sync_unregistrations
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(
         WorkerToParentMessage::ServiceWorkerPeriodicSyncUnregistration(
             crate::runtime::ServiceWorkerPeriodicSyncUnregistration {
@@ -1007,10 +994,10 @@ pub(super) fn service_worker_push_manager_subscribe_callback<'s>(
         return;
     };
     let user_visible_only = service_worker_push_subscribe_user_visible_only(scope, args.get(0));
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_push_subscribe(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_push_subscriptions
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerPushSubscribe(
         crate::runtime::ServiceWorkerPushSubscribe {
             request_id,
@@ -1055,11 +1042,10 @@ pub(super) fn service_worker_push_manager_get_subscription_callback<'s>(
         let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state
-            .register_pending_service_worker_push_get_subscription(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_push_get_subscriptions
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerPushGetSubscription(
         crate::runtime::ServiceWorkerPushGetSubscription {
             request_id,
@@ -1160,10 +1146,10 @@ pub(super) fn service_worker_push_subscription_unsubscribe_callback<'s>(
         let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_push_unsubscribe(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_push_unsubscriptions
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerPushUnsubscribe(
         crate::runtime::ServiceWorkerPushUnsubscribe {
             request_id,
@@ -1206,10 +1192,11 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
     {
         let request_id = state
             .borrow_mut()
-            .register_pending_service_worker_client_query(
-                v8::Global::new(scope, resolver),
-                PendingServiceWorkerClientQueryType::Claim,
-            );
+            .pending_service_worker_client_queries
+            .insert_request(PendingServiceWorkerClientQuery {
+                resolver: v8::Global::new(scope, resolver),
+                query_type: PendingServiceWorkerClientQueryType::Claim,
+            });
         if parent_tx
             .send(WorkerToParentMessage::ServiceWorkerClientsClaim {
                 registration_id,
@@ -1222,7 +1209,8 @@ pub(super) fn service_worker_clients_claim_callback<'s>(
         }
         state
             .borrow_mut()
-            .take_pending_service_worker_client_query(request_id);
+            .pending_service_worker_client_queries
+            .take_request(request_id);
     }
     let _ = resolver.resolve(scope, v8::undefined(scope).into());
 }
@@ -1247,13 +1235,13 @@ pub(super) fn service_worker_clients_get_callback<'s>(
         let _ = resolver.resolve(scope, v8::undefined(scope).into());
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_client_query(
-            v8::Global::new(scope, resolver),
-            PendingServiceWorkerClientQueryType::Get,
-        )
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_client_queries
+        .insert_request(PendingServiceWorkerClientQuery {
+            resolver: v8::Global::new(scope, resolver),
+            query_type: PendingServiceWorkerClientQueryType::Get,
+        });
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerClientQuery(
         crate::runtime::ServiceWorkerClientQuery {
             request_id,
@@ -1286,13 +1274,13 @@ pub(super) fn service_worker_clients_match_all_callback<'s>(
         return;
     };
     let options = service_worker_client_query_options(scope, args.get(0));
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_client_query(
-            v8::Global::new(scope, resolver),
-            PendingServiceWorkerClientQueryType::MatchAll,
-        )
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_client_queries
+        .insert_request(PendingServiceWorkerClientQuery {
+            resolver: v8::Global::new(scope, resolver),
+            query_type: PendingServiceWorkerClientQueryType::MatchAll,
+        });
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerClientQuery(
         crate::runtime::ServiceWorkerClientQuery {
             request_id,
@@ -1372,10 +1360,10 @@ pub(super) fn service_worker_clients_open_window_callback<'s>(
         let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_clients_open_window(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_clients_open_windows
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerClientsOpenWindow(
         crate::runtime::ServiceWorkerClientsOpenWindow {
             request_id,
@@ -1740,10 +1728,10 @@ pub(super) fn service_worker_window_client_focus_callback<'s>(
         let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_client_focus(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_client_focuses
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerClientFocus(
         crate::runtime::ServiceWorkerClientFocus {
             request_id,
@@ -1829,10 +1817,10 @@ pub(super) fn service_worker_window_client_navigate_callback<'s>(
         let _ = resolver.reject(scope, v8::Exception::type_error(scope, message));
         return;
     };
-    let request_id = {
-        let mut state = state.borrow_mut();
-        state.register_pending_service_worker_client_navigate(v8::Global::new(scope, resolver))
-    };
+    let request_id = state
+        .borrow_mut()
+        .pending_service_worker_client_navigates
+        .insert_request(v8::Global::new(scope, resolver));
     let _ = parent_tx.send(WorkerToParentMessage::ServiceWorkerClientNavigate(
         crate::runtime::ServiceWorkerClientNavigate {
             request_id,

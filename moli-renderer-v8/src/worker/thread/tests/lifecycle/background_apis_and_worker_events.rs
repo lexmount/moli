@@ -169,12 +169,17 @@ self.addEventListener("message", event => {
         endpoint: "https://moli.invalid/service-worker/push/1".to_owned(),
         user_visible_only: true,
     };
-    let mut saw_first_get = false;
+    let mut first_get_request_id = None;
     let mut saw_subscribe = false;
     let mut saw_unsubscribe = false;
     let mut saw_second_get = false;
     let mut saw_completion = false;
-    while !(saw_first_get && saw_subscribe && saw_unsubscribe && saw_second_get && saw_completion) {
+    while !(first_get_request_id.is_some()
+        && saw_subscribe
+        && saw_unsubscribe
+        && saw_second_get
+        && saw_completion)
+    {
         let message = timeout(TIMEOUT, handle.recv())
             .await
             .expect("timed out waiting for service worker push manager")
@@ -189,20 +194,19 @@ self.addEventListener("message", event => {
                     request.version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)
                 );
-                if !saw_first_get {
-                    assert_eq!(request.request_id, 1);
+                if first_get_request_id.is_none() {
                     handle.dispatch_service_worker_push_get_subscription_result(
                         crate::runtime::ServiceWorkerPushGetSubscriptionResult {
                             request_id: request.request_id,
                             result: Ok(None),
                         },
                     );
-                    saw_first_get = true;
+                    first_get_request_id = Some(request.request_id);
                 } else {
                     assert!(saw_subscribe);
                     assert!(saw_unsubscribe);
                     assert!(!saw_second_get);
-                    assert_eq!(request.request_id, 2);
+                    assert_ne!(Some(request.request_id), first_get_request_id);
                     handle.dispatch_service_worker_push_get_subscription_result(
                         crate::runtime::ServiceWorkerPushGetSubscriptionResult {
                             request_id: request.request_id,
@@ -213,9 +217,8 @@ self.addEventListener("message", event => {
                 }
             }
             WorkerToParentMessage::ServiceWorkerPushSubscribe(request) => {
-                assert!(saw_first_get);
+                assert!(first_get_request_id.is_some());
                 assert!(!saw_subscribe);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -236,7 +239,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerPushUnsubscribe(request) => {
                 assert!(saw_subscribe);
                 assert!(!saw_unsubscribe);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -261,7 +263,7 @@ self.addEventListener("message", event => {
                 assert_eq!(
                     completion.result,
                     Ok(()),
-                    "first_get={saw_first_get} subscribe={saw_subscribe} unsubscribe={saw_unsubscribe} second_get={saw_second_get}"
+                    "first_get={first_get_request_id:?} subscribe={saw_subscribe} unsubscribe={saw_unsubscribe} second_get={saw_second_get}"
                 );
                 saw_completion = true;
             }
@@ -417,7 +419,6 @@ self.addEventListener("notificationclick", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientQuery(query) => {
                 assert!(!saw_match_all_query);
-                assert_eq!(query.request_id, 1);
                 saw_match_all_query = true;
                 handle.dispatch_service_worker_client_query_result(
                     crate::runtime::ServiceWorkerClientQueryResult {
@@ -435,7 +436,6 @@ self.addEventListener("notificationclick", event => {
             WorkerToParentMessage::ServiceWorkerClientFocus(focus) => {
                 assert!(saw_match_all_query);
                 assert!(!saw_focus);
-                assert_eq!(focus.request_id, 1);
                 assert_eq!(
                     focus.source_version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)

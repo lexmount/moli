@@ -1200,7 +1200,7 @@ fn navigator_service_worker_unregister_callback<'s>(
         ),
     };
     if let crate::service_worker_runtime::ServiceWorkerUnregisterStart::Completed(removed) = start {
-        let _ = host.take_pending_service_worker_unregister(request_id);
+        let _ = host.take_pending_service_worker_unregister(request_id, document_owner);
         settle_service_worker_unregister_completion(
             scope,
             resolver,

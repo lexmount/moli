@@ -827,7 +827,7 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
         kind: ServiceWorkerLifecycleEventKind::Install,
     });
 
-    let mut saw_match_all_query = false;
+    let mut match_all_request_id = None;
     let mut saw_get_query = false;
     let mut saw_navigate = false;
     loop {
@@ -847,14 +847,13 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
                 );
                 match query.kind {
                     crate::runtime::ServiceWorkerClientQueryKind::MatchAll { options } => {
-                        assert!(!saw_match_all_query);
-                        assert_eq!(query.request_id, 1);
+                        assert!(match_all_request_id.is_none());
                         assert!(options.include_uncontrolled);
                         assert_eq!(
                             options.client_type,
                             crate::runtime::ServiceWorkerClientQueryType::All
                         );
-                        saw_match_all_query = true;
+                        match_all_request_id = Some(query.request_id);
                         handle.dispatch_service_worker_client_query_result(
                             crate::runtime::ServiceWorkerClientQueryResult {
                                 request_id: query.request_id,
@@ -872,9 +871,9 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
                         );
                     }
                     crate::runtime::ServiceWorkerClientQueryKind::Get { exposed_client_id } => {
-                        assert!(saw_match_all_query);
+                        assert!(match_all_request_id.is_some());
                         assert!(!saw_get_query);
-                        assert_eq!(query.request_id, 2);
+                        assert_ne!(Some(query.request_id), match_all_request_id);
                         assert_eq!(exposed_client_id, "client-000000000000002a");
                         saw_get_query = true;
                         handle.dispatch_service_worker_client_query_result(
@@ -896,10 +895,9 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
                 }
             }
             WorkerToParentMessage::ServiceWorkerClientNavigate(navigate) => {
-                assert!(saw_match_all_query);
+                assert!(match_all_request_id.is_some());
                 assert!(saw_get_query);
                 assert!(!saw_navigate);
-                assert_eq!(navigate.request_id, 1);
                 assert_eq!(
                     navigate.source_version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)
@@ -927,7 +925,7 @@ async fn service_worker_clients_match_all_and_get_resolve_from_parent_query_resu
                 );
             }
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(completion) => {
-                assert!(saw_match_all_query);
+                assert!(match_all_request_id.is_some());
                 assert!(saw_get_query);
                 assert!(saw_navigate);
                 assert_eq!(
@@ -1107,7 +1105,7 @@ async fn assert_service_worker_base_client_query_shape(
         kind: ServiceWorkerLifecycleEventKind::Install,
     });
 
-    let mut saw_match_all_query = false;
+    let mut match_all_request_id = None;
     let mut saw_get_query = false;
     loop {
         let message = timeout(TIMEOUT, handle.recv())
@@ -1117,11 +1115,10 @@ async fn assert_service_worker_base_client_query_shape(
         match message {
             WorkerToParentMessage::ServiceWorkerClientQuery(query) => match query.kind {
                 crate::runtime::ServiceWorkerClientQueryKind::MatchAll { options } => {
-                    assert!(!saw_match_all_query);
-                    assert_eq!(query.request_id, 1);
+                    assert!(match_all_request_id.is_none());
                     assert!(options.include_uncontrolled);
                     assert_eq!(options.client_type, expected_query_type);
-                    saw_match_all_query = true;
+                    match_all_request_id = Some(query.request_id);
                     handle.dispatch_service_worker_client_query_result(
                         crate::runtime::ServiceWorkerClientQueryResult {
                             request_id: query.request_id,
@@ -1130,9 +1127,9 @@ async fn assert_service_worker_base_client_query_shape(
                     );
                 }
                 crate::runtime::ServiceWorkerClientQueryKind::Get { exposed_client_id } => {
-                    assert!(saw_match_all_query);
+                    assert!(match_all_request_id.is_some());
                     assert!(!saw_get_query);
-                    assert_eq!(query.request_id, 2);
+                    assert_ne!(Some(query.request_id), match_all_request_id);
                     assert_eq!(exposed_client_id, "client-000000000000004d");
                     saw_get_query = true;
                     handle.dispatch_service_worker_client_query_result(
@@ -1144,7 +1141,7 @@ async fn assert_service_worker_base_client_query_shape(
                 }
             },
             WorkerToParentMessage::ServiceWorkerLifecycleCompleted(completion) => {
-                assert!(saw_match_all_query);
+                assert!(match_all_request_id.is_some());
                 assert!(saw_get_query);
                 assert_eq!(
                     completion.event_id,
@@ -1249,7 +1246,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientQuery(query) => {
                 assert!(!saw_match_all_query);
-                assert_eq!(query.request_id, 1);
                 saw_match_all_query = true;
                 handle.dispatch_service_worker_client_query_result(
                     crate::runtime::ServiceWorkerClientQueryResult {
@@ -1267,7 +1263,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerClientsOpenWindow(open_window) => {
                 assert!(saw_match_all_query);
                 assert!(!saw_open_window);
-                assert_eq!(open_window.request_id, 1);
                 assert_eq!(
                     open_window.source_version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)
@@ -1417,7 +1412,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientsOpenWindow(open_window) => {
                 assert!(!saw_open_window);
-                assert_eq!(open_window.request_id, 1);
                 assert_eq!(
                     open_window.url,
                     url::Url::parse("https://example.test/app/opened.html").unwrap()

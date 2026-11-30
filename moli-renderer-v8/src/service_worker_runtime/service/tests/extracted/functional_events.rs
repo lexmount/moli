@@ -753,7 +753,7 @@ fn sync_registration_request_deduplicates_active_tag_and_refires_after_finish() 
     for request_id in [1, 2] {
         service.finish_sync_registration_requested(
             ServiceWorkerSyncRegistration {
-                request_id,
+                request_id: request_id_for_test(request_id),
                 registration_id,
                 version_id,
                 tag: "sync-tag".to_owned(),

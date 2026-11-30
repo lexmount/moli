@@ -620,6 +620,7 @@ fn lifecycle_notifications_for_registration_locked(
 mod tests {
     use super::*;
     use crate::ensure_v8_for_test;
+    use crate::service_worker_request_ids::{ServiceWorkerRegisterRequestId, request_id_for_test};
     use crate::service_worker_runtime::jobs::{
         ServiceWorkerQueuedUnregisterJob, ServiceWorkerRegisterJobPhase,
         ServiceWorkerRegistrationKey, ServiceWorkerUnregisterJobPhase,
@@ -1330,7 +1331,7 @@ mod tests {
             indexed_db_manager: None,
             storage_bucket_store: None,
             callbacks: vec![ServiceWorkerRegisterJob::window(
-                1,
+                request_id_for_test(1),
                 crate::native_bridge::WindowDocumentOwner::for_test(1),
                 test_completion_sender(),
             )],
@@ -1343,7 +1344,7 @@ mod tests {
         newest_version_id: ServiceWorkerVersionId,
         script_url: Url,
         scope_url: Url,
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerVersionId {
         let document_url = scope_url.join("page.html").expect("document url");
@@ -1515,7 +1516,7 @@ mod tests {
         version_id: ServiceWorkerVersionId,
         script_url: Url,
         scope_url: Url,
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
         let run = RendererServiceWorkerRunIdentity::fresh();
@@ -1590,7 +1591,7 @@ mod tests {
         registration_id: ServiceWorkerRegistrationId,
         script_url: Url,
         scope_url: Url,
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
         let mut state = service.inner.state.lock();

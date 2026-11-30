@@ -1,3 +1,5 @@
+use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use url::Url;
@@ -168,7 +170,7 @@ pub(crate) enum ServiceWorkerClientQueryKind {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientQuery {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientQueryRequestId,
     pub(crate) registration_id: ServiceWorkerRegistrationId,
     pub(crate) version_id: ServiceWorkerVersionId,
     pub(crate) kind: ServiceWorkerClientQueryKind,
@@ -176,7 +178,7 @@ pub(crate) struct ServiceWorkerClientQuery {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ServiceWorkerClientQueryResult {
-    pub(crate) request_id: u64,
+    pub(crate) request_id: ServiceWorkerClientQueryRequestId,
     pub(crate) clients: Vec<ServiceWorkerClientSnapshot>,
 }
 

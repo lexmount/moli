@@ -1,4 +1,6 @@
 #[cfg(feature = "devtools")]
+use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
+
 use std::sync::atomic::AtomicBool;
 use std::{
     collections::{HashMap, HashSet},
@@ -857,7 +859,7 @@ impl ServiceWorkerFetchJob {
 
 #[derive(Clone, Debug)]
 pub(super) struct ServiceWorkerReadyJob {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerReadyRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
     pub(super) registration_id: ServiceWorkerRegistrationId,

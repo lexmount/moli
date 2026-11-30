@@ -1,126 +1,10 @@
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::document_runtime::DomHandle;
+use crate::pending_ledger::PendingLedger;
 use crate::runtime::{RendererDocumentLifecycleIdentity, RendererWindowDocumentSource};
-use slotmap::{DenseSlotMap, Key};
+use slotmap::Key;
 
-/// The payload retained by the host after a task is published to a Page source.
-#[derive(Debug)]
-pub(crate) struct PendingWindowTask<K, P, T> {
-    target: T,
-    kind: K,
-    payload: P,
-}
-
-impl<K: Copy, P, T: Copy> PendingWindowTask<K, P, T> {
-    pub(super) const fn target(&self) -> T {
-        self.target
-    }
-
-    pub(super) const fn kind(&self) -> K {
-        self.kind
-    }
-
-    pub(super) const fn payload(&self) -> &P {
-        &self.payload
-    }
-
-    pub(crate) fn into_payload(self) -> P {
-        self.payload
-    }
-}
-
-/// PageVm-local storage for Window tasks. The Page source owns execution
-/// order, and the ledger key identifies the exact lifetime of one payload.
-#[derive(Debug)]
-pub(crate) struct WindowTaskLedger<I: Key, K, P, T> {
-    pending: DenseSlotMap<I, PendingWindowTask<K, P, T>>,
-}
-
-impl<I: Key, K, P, T> Default for WindowTaskLedger<I, K, P, T> {
-    fn default() -> Self {
-        Self {
-            pending: DenseSlotMap::with_key(),
-        }
-    }
-}
-
-impl<I: Key, K: Copy + Eq, P, T: Copy + Eq> WindowTaskLedger<I, K, P, T> {
-    pub(crate) fn insert(&mut self, target: T, kind: K, payload: P) -> I {
-        self.pending.insert(PendingWindowTask {
-            target,
-            kind,
-            payload,
-        })
-    }
-
-    pub(super) fn insert_with_key(
-        &mut self,
-        target: T,
-        kind: K,
-        payload: impl FnOnce(I) -> P,
-    ) -> I {
-        self.pending.insert_with_key(|key| PendingWindowTask {
-            target,
-            kind,
-            payload: payload(key),
-        })
-    }
-
-    pub(super) fn pending(&self, key: I) -> Option<&PendingWindowTask<K, P, T>> {
-        self.pending.get(key)
-    }
-
-    pub(super) fn iter(&self) -> impl Iterator<Item = &PendingWindowTask<K, P, T>> {
-        self.pending.values()
-    }
-
-    pub(super) fn targets(&self) -> impl Iterator<Item = T> + '_ {
-        self.iter().map(PendingWindowTask::target)
-    }
-
-    pub(super) fn find_key(
-        &self,
-        target: T,
-        kind: K,
-        payload_matches: impl Fn(&P) -> bool,
-    ) -> Option<I> {
-        self.pending.iter().find_map(|(key, pending)| {
-            (pending.target() == target
-                && pending.kind() == kind
-                && payload_matches(pending.payload()))
-            .then_some(key)
-        })
-    }
-
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&PendingWindowTask<K, P, T>) -> bool) {
-        self.pending.retain(|_, pending| keep(pending));
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.pending.clear();
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-    }
-
-    pub(crate) fn remove(&mut self, key: I) -> Option<PendingWindowTask<K, P, T>> {
-        self.pending.remove(key)
-    }
-
-    pub(crate) fn remove_exact(
-        &mut self,
-        key: I,
-        target: T,
-        kind: K,
-    ) -> Option<PendingWindowTask<K, P, T>> {
-        let pending = self.pending(key)?;
-        if pending.target() != target || pending.kind() != kind {
-            return None;
-        }
-        self.remove(key)
-    }
-}
+pub(crate) type WindowTaskLedger<I, K, P, T> = PendingLedger<I, K, P, T>;
 
 pub(super) type ExactWindowDocumentTaskLedger<I, K, P> =
     WindowTaskLedger<I, K, P, WindowDocumentTaskTarget>;
@@ -331,34 +215,5 @@ impl PageScriptHost {
             document_handle,
             context,
         })
-    }
-}
-
-#[cfg(test)]
-mod ledger_tests {
-    use super::*;
-    use slotmap::DefaultKey;
-
-    #[test]
-    fn window_task_ledger_rejects_old_keys_and_checks_the_exact_target() {
-        let mut ledger = WindowTaskLedger::<DefaultKey, _, _, _>::default();
-        let first = ledger.insert(1, 'f', "first");
-        assert!(ledger.remove_exact(first, 2, 'f').is_none());
-        assert!(ledger.remove_exact(first, 1, 's').is_none());
-        assert_eq!(
-            ledger.remove_exact(first, 1, 'f').unwrap().into_payload(),
-            "first"
-        );
-
-        let replacement = ledger.insert(1, 'f', "replacement");
-        assert_ne!(replacement, first);
-        assert!(ledger.remove_exact(first, 1, 'f').is_none());
-        assert_eq!(
-            ledger
-                .remove_exact(replacement, 1, 'f')
-                .unwrap()
-                .into_payload(),
-            "replacement"
-        );
     }
 }

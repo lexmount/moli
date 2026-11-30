@@ -1,3 +1,9 @@
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
+    ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
+    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+};
+
 use anyhow::Result;
 use url::Url;
 
@@ -977,7 +983,7 @@ impl AsyncSubresourceFetchEvent {
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerRegisterCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerRegisterRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) result: std::result::Result<
         crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
@@ -987,14 +993,14 @@ pub(super) struct ServiceWorkerRegisterCompletion {
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerReadyCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerReadyRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) registration: crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
 }
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerUnregisterCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerUnregisterRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) result: bool,
 }
@@ -1017,7 +1023,7 @@ pub(super) struct ServiceWorkerClientMessageCompletion {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientNavigateRequestCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientNavigateRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     pub(super) url: url::Url,
@@ -1025,14 +1031,14 @@ pub(super) struct ServiceWorkerClientNavigateRequestCompletion {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ServiceWorkerClientNavigateContinuation {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientNavigateRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
 }
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientNavigateCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientNavigateRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     pub(super) result: std::result::Result<
@@ -1044,14 +1050,14 @@ pub(super) struct ServiceWorkerClientNavigateCompletion {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientFocusRequestCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientFocusRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
 }
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientFocusCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientFocusRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     pub(super) result: std::result::Result<
@@ -1063,7 +1069,7 @@ pub(super) struct ServiceWorkerClientFocusCompletion {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientsOpenWindowRequestCompletion {
     pub(super) host: ServiceWorkerWindowClientTarget,
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientsOpenWindowRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     pub(super) url: url::Url,
@@ -1071,7 +1077,7 @@ pub(super) struct ServiceWorkerClientsOpenWindowRequestCompletion {
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientsOpenWindowCompletion {
-    pub(super) request_id: u64,
+    pub(super) request_id: ServiceWorkerClientsOpenWindowRequestId,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     pub(super) result: std::result::Result<

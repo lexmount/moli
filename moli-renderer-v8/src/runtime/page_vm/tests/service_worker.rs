@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 use crate::{
     page_task_queue::{
@@ -41,7 +42,7 @@ async fn service_worker_internal_body_authorizes_the_exact_root_document() {
         page_vm
             .service_worker_task_sender_for_root_for_test(current_root)
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
-                request_id: 47,
+                request_id: request_id_for_test(47),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(53),
                 result: false,
             })
@@ -90,7 +91,7 @@ async fn service_worker_internal_body_authorizes_the_exact_root_document() {
         page_vm
             .service_worker_task_sender_for_root_for_test(stale_root)
             .send_service_worker_unregister(ServiceWorkerUnregisterCompletion {
-                request_id: 59,
+                request_id: request_id_for_test(59),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(61),
                 result: true,
             })

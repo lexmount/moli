@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[test]
 fn worker_start_completion_records_main_script_resource_metadata() {
@@ -497,7 +498,7 @@ fn resource_store_failure_starts_next_queued_register_job() {
         first_version_id,
         first_script_url.clone(),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
     push_queued_register_job(
@@ -505,7 +506,7 @@ fn resource_store_failure_starts_next_queued_register_job() {
         registration_id,
         second_script_url.clone(),
         scope_url,
-        22,
+        request_id_for_test(22),
         second_queue.sender(),
     );
     {
@@ -526,7 +527,7 @@ fn resource_store_failure_starts_next_queued_register_job() {
     });
 
     let first_completion = pop_register_completion(&mut first_queue);
-    assert_eq!(first_completion.request_id, 11);
+    assert_eq!(first_completion.request_id, request_id_for_test(11));
     let error = first_completion
         .result
         .expect_err("store failure should reject the first register job");
@@ -587,7 +588,7 @@ fn resource_store_failure_preserves_existing_active_registration() {
         installing_version_id,
         new_script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
     {
@@ -608,7 +609,7 @@ fn resource_store_failure_preserves_existing_active_registration() {
     });
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 42);
+    assert_eq!(completion.request_id, request_id_for_test(42));
     assert!(
         completion
             .result
@@ -666,7 +667,7 @@ fn failed_main_script_update_check_records_diagnostics_and_rejects_register_job(
         active_version_id,
         script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
 
@@ -695,7 +696,7 @@ fn failed_main_script_update_check_records_diagnostics_and_rejects_register_job(
     assert_eq!(diagnostics.registrations[0].last_update_check_time_ms, None);
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 42);
+    assert_eq!(completion.request_id, request_id_for_test(42));
     let error = completion
         .result
         .expect_err("script load update check should reject");
@@ -738,7 +739,7 @@ fn stale_main_script_update_check_records_diagnostics_and_rejects_register_job()
         active_version_id,
         script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
 
@@ -808,7 +809,7 @@ fn identical_main_script_update_resolves_existing_registration_without_starting_
         installing_version_id,
         script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
     let installing_run = exact_version_run(&service, installing_version_id);
@@ -871,7 +872,7 @@ fn identical_main_script_update_resolves_existing_registration_without_starting_
     );
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 42);
+    assert_eq!(completion.request_id, request_id_for_test(42));
     let completion_snapshot = completion
         .result
         .expect("identical main script update should resolve");

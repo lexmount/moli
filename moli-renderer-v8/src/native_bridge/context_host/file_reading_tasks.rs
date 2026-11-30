@@ -6,10 +6,11 @@ use crate::{
     page_task_queue::{
         PageFileReadingTargetEffect, RendererPageFileReadingTaskId, RendererPageFileReadingTaskKind,
     },
+    pending_ledger::PendingEntry,
 };
 use moli_webidl_callback::WebIdlCallbackFunction;
 
-use super::window_document_tasks::{PendingWindowTask, WindowTaskLedger};
+use super::window_document_tasks::WindowTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowExecutionContextIdentity};
 
 pub(super) type FileReadingState = WindowTaskLedger<
@@ -167,7 +168,7 @@ impl PageScriptHost {
     ) -> Option<FileReadingTask> {
         self.file_reading_tasks
             .remove_exact(task_id, target, kind)
-            .map(PendingWindowTask::into_payload)
+            .map(PendingEntry::into_payload)
     }
 
     /// Discard one stale scheduler envelope and roll back only the exact

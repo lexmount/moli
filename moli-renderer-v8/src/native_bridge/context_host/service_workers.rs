@@ -1,6 +1,11 @@
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WorkerOwnerScope};
 use crate::frame_owner_model::FrameDocumentTaskOwner;
+use crate::pending_ledger::{PendingEntry, PendingLedger};
 use crate::runtime::ServiceWorkerControlState;
+use crate::service_worker_request_ids::{
+    ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
+    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+};
 use crate::service_worker_runtime::ServiceWorkerNotificationAction;
 use crate::service_worker_runtime::{
     ServiceWorkerClientFrameType, ServiceWorkerClientId, ServiceWorkerClientSnapshot,
@@ -28,6 +33,16 @@ pub(crate) struct ServiceWorkerWindowOwner {
 }
 
 impl ServiceWorkerWindowOwner {
+    pub(crate) fn new(
+        dispatch_scope: OwnerDispatchScope,
+        document_owner: WindowDocumentOwner,
+    ) -> Self {
+        Self {
+            dispatch_scope,
+            document_owner,
+        }
+    }
+
     pub(crate) fn dispatch_scope(self) -> OwnerDispatchScope {
         self.dispatch_scope
     }
@@ -73,14 +88,15 @@ impl ServiceWorkerWindowRequestContext {
     }
 }
 
+pub(super) type ServiceWorkerWindowPending<I, P> = PendingLedger<I, (), P, WindowDocumentOwner>;
+
 pub(crate) struct PendingServiceWorkerRegister {
-    pub(crate) owner: ServiceWorkerWindowOwner,
+    pub(crate) dispatch_scope: OwnerDispatchScope,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
 }
 
 pub(crate) struct PendingServiceWorkerReady {
-    pub(crate) request_id: u64,
     pub(crate) request_context: ServiceWorkerWindowRequestContext,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
@@ -88,7 +104,7 @@ pub(crate) struct PendingServiceWorkerReady {
 }
 
 pub(crate) struct PendingServiceWorkerUnregister {
-    pub(crate) owner: ServiceWorkerWindowOwner,
+    pub(crate) dispatch_scope: OwnerDispatchScope,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
     pub(crate) registration: v8::Global<v8::Object>,
@@ -104,7 +120,7 @@ pub(crate) struct ServiceWorkerRegistrationWatcher {
 
 #[derive(Clone)]
 pub(crate) struct PendingServiceWorkerClientsOpenWindowPopup {
-    request_id: u64,
+    request_id: ServiceWorkerClientsOpenWindowRequestId,
     source_version_id: ServiceWorkerVersionId,
     source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     document_owner: crate::native_bridge::LightweightPopupDocumentOwner,
@@ -168,14 +184,6 @@ impl PageScriptHost {
             "initial Document commit requires a current service worker client owner"
         );
         self.apply_main_service_worker_document_owner_transition(transition);
-    }
-
-    fn allocate_service_worker_request_id(&mut self) -> u64 {
-        let request_id = self.next_service_worker_request_id;
-        self.next_service_worker_request_id = request_id
-            .checked_add(1)
-            .expect("Window Service Worker request id space exhausted");
-        request_id
     }
 
     fn service_worker_task_sender(
@@ -387,14 +395,13 @@ impl PageScriptHost {
         self.retire_web_mcp_document(retired_owner);
         let register_count = self.pending_service_worker_registers.len();
         self.pending_service_worker_registers
-            .retain(|_, pending| pending.owner.window_document_owner() != retired_owner);
+            .retain(|pending| pending.target() != retired_owner);
         let unregister_count = self.pending_service_worker_unregisters.len();
         self.pending_service_worker_unregisters
-            .retain(|_, pending| pending.owner.window_document_owner() != retired_owner);
+            .retain(|pending| pending.target() != retired_owner);
         let ready_count = self.pending_service_worker_ready.len();
-        self.pending_service_worker_ready.retain(|_, pending| {
-            pending.request_context.owner().window_document_owner() != retired_owner
-        });
+        self.pending_service_worker_ready
+            .retain(|pending| pending.target() != retired_owner);
         let watcher_count = self.service_worker_registration_watchers.len();
         self.service_worker_registration_watchers
             .retain(|watcher| watcher.owner.window_document_owner() != retired_owner);
@@ -416,17 +423,17 @@ impl PageScriptHost {
         transition: crate::frame_owner_model::MainDocumentOwnerTransition,
     ) {
         let retired_owner = transition.retired_owner();
-        self.retire_web_mcp_document(WindowDocumentOwner::Frame(retired_owner));
+        let retired_window_owner = WindowDocumentOwner::Frame(retired_owner);
+        self.retire_web_mcp_document(retired_window_owner);
         let register_count = self.pending_service_worker_registers.len();
         self.pending_service_worker_registers
-            .retain(|_, pending| pending.owner.document_owner() != Some(retired_owner));
+            .retain(|pending| pending.target() != retired_window_owner);
         let unregister_count = self.pending_service_worker_unregisters.len();
         self.pending_service_worker_unregisters
-            .retain(|_, pending| pending.owner.document_owner() != Some(retired_owner));
+            .retain(|pending| pending.target() != retired_window_owner);
         let ready_count = self.pending_service_worker_ready.len();
-        self.pending_service_worker_ready.retain(|_, pending| {
-            pending.request_context.owner().document_owner() != Some(retired_owner)
-        });
+        self.pending_service_worker_ready
+            .retain(|pending| pending.target() != retired_window_owner);
 
         let current_window_owner = ServiceWorkerWindowOwner {
             dispatch_scope: OwnerDispatchScope::Top,
@@ -517,21 +524,21 @@ impl PageScriptHost {
         resolver: v8::Local<'_, v8::PromiseResolver>,
         owner: ServiceWorkerWindowOwner,
     ) -> (
-        u64,
+        ServiceWorkerRegisterRequestId,
         WindowDocumentOwner,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        let request_id = self.allocate_service_worker_request_id();
-        self.pending_service_worker_registers.insert(
-            request_id,
+        let request_id = self.pending_service_worker_registers.insert(
+            owner.window_document_owner(),
+            (),
             PendingServiceWorkerRegister {
-                owner,
+                dispatch_scope: owner.dispatch_scope(),
                 context: v8::Global::new(scope, scope.get_current_context()),
                 resolver: v8::Global::new(scope, resolver),
             },
         );
         tracing::debug!(
-            request_id,
+            ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
             window_document_owner = ?owner.window_document_owner(),
             "registered owner-bound service worker register resolver"
@@ -545,19 +552,30 @@ impl PageScriptHost {
 
     pub(crate) fn take_pending_service_worker_register(
         &mut self,
-        request_id: u64,
+        request_id: ServiceWorkerRegisterRequestId,
+        document_owner: WindowDocumentOwner,
     ) -> Option<PendingServiceWorkerRegister> {
-        self.pending_service_worker_registers.remove(&request_id)
+        self.pending_service_worker_registers
+            .remove_exact(request_id, document_owner, ())
+            .map(PendingEntry::into_payload)
     }
 
     #[cfg(test)]
     pub(crate) fn pending_service_worker_register_owners_for_test(
         &self,
-    ) -> Vec<(u64, ServiceWorkerWindowOwner)> {
+    ) -> Vec<(ServiceWorkerRegisterRequestId, ServiceWorkerWindowOwner)> {
         let mut owners = self
             .pending_service_worker_registers
-            .iter()
-            .map(|(request_id, pending)| (*request_id, pending.owner))
+            .entries()
+            .map(|(request_id, pending)| {
+                (
+                    request_id,
+                    ServiceWorkerWindowOwner::new(
+                        pending.payload().dispatch_scope,
+                        pending.target(),
+                    ),
+                )
+            })
             .collect::<Vec<_>>();
         owners.sort_by_key(|(request_id, _)| *request_id);
         owners
@@ -571,15 +589,15 @@ impl PageScriptHost {
         active_worker: Option<v8::Local<'_, v8::Object>>,
         owner: ServiceWorkerWindowOwner,
     ) -> (
-        u64,
+        ServiceWorkerUnregisterRequestId,
         WindowDocumentOwner,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        let request_id = self.allocate_service_worker_request_id();
-        self.pending_service_worker_unregisters.insert(
-            request_id,
+        let request_id = self.pending_service_worker_unregisters.insert(
+            owner.window_document_owner(),
+            (),
             PendingServiceWorkerUnregister {
-                owner,
+                dispatch_scope: owner.dispatch_scope(),
                 context: v8::Global::new(scope, scope.get_current_context()),
                 resolver: v8::Global::new(scope, resolver),
                 registration: v8::Global::new(scope, registration),
@@ -587,7 +605,7 @@ impl PageScriptHost {
             },
         );
         tracing::debug!(
-            request_id,
+            ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
             window_document_owner = ?owner.window_document_owner(),
             "registered owner-bound service worker unregister resolver"
@@ -601,9 +619,12 @@ impl PageScriptHost {
 
     pub(crate) fn take_pending_service_worker_unregister(
         &mut self,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
+        document_owner: WindowDocumentOwner,
     ) -> Option<PendingServiceWorkerUnregister> {
-        self.pending_service_worker_unregisters.remove(&request_id)
+        self.pending_service_worker_unregisters
+            .remove_exact(request_id, document_owner, ())
+            .map(PendingEntry::into_payload)
     }
 
     pub(crate) fn install_pending_service_worker_ready(
@@ -611,13 +632,12 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         request_context: ServiceWorkerWindowRequestContext,
-    ) -> u64 {
-        let request_id = self.allocate_service_worker_request_id();
+    ) {
         let owner = request_context.owner();
-        self.pending_service_worker_ready.insert(
-            request_id,
+        let request_id = self.pending_service_worker_ready.insert(
+            owner.window_document_owner(),
+            (),
             PendingServiceWorkerReady {
-                request_id,
                 request_context,
                 context: v8::Global::new(scope, scope.get_current_context()),
                 resolver: v8::Global::new(scope, resolver),
@@ -625,28 +645,27 @@ impl PageScriptHost {
             },
         );
         tracing::debug!(
-            request_id,
+            ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
             window_document_owner = ?owner.window_document_owner(),
             "registered owner-bound service worker ready resolver"
         );
-        request_id
     }
 
     fn pending_service_worker_ready_requests(
         &self,
     ) -> Vec<(
-        u64,
+        ServiceWorkerReadyRequestId,
         ServiceWorkerWindowRequestContext,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     )> {
         self.pending_service_worker_ready
-            .values()
-            .filter(|pending| !pending.attached)
-            .map(|pending| {
+            .entries()
+            .filter(|(_, pending)| !pending.payload().attached)
+            .map(|(request_id, pending)| {
                 (
-                    pending.request_id,
-                    pending.request_context.clone(),
+                    request_id,
+                    pending.payload().request_context.clone(),
                     self.service_worker_task_sender(),
                 )
             })
@@ -655,19 +674,22 @@ impl PageScriptHost {
 
     pub(crate) fn take_pending_service_worker_ready(
         &mut self,
-        request_id: u64,
+        request_id: ServiceWorkerReadyRequestId,
+        document_owner: WindowDocumentOwner,
     ) -> Option<PendingServiceWorkerReady> {
-        self.pending_service_worker_ready.remove(&request_id)
+        self.pending_service_worker_ready
+            .remove_exact(request_id, document_owner, ())
+            .map(PendingEntry::into_payload)
     }
 
     #[cfg(test)]
     pub(crate) fn pending_service_worker_ready_owners_for_test(
         &self,
-    ) -> Vec<(u64, ServiceWorkerWindowOwner)> {
+    ) -> Vec<(ServiceWorkerReadyRequestId, ServiceWorkerWindowOwner)> {
         let mut owners = self
             .pending_service_worker_ready
-            .iter()
-            .map(|(request_id, pending)| (*request_id, pending.request_context.owner()))
+            .entries()
+            .map(|(request_id, pending)| (request_id, pending.payload().request_context.owner()))
             .collect::<Vec<_>>();
         owners.sort_by_key(|(request_id, _)| *request_id);
         owners
@@ -701,7 +723,7 @@ impl PageScriptHost {
         update_via_cache: ServiceWorkerUpdateViaCache,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
-        register_request_id: u64,
+        register_request_id: ServiceWorkerRegisterRequestId,
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
@@ -749,7 +771,7 @@ impl PageScriptHost {
         scope_url: Url,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
-        register_request_id: u64,
+        register_request_id: ServiceWorkerRegisterRequestId,
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
@@ -804,7 +826,7 @@ impl PageScriptHost {
                     completion_tx,
                 )
             {
-                if let Some(pending) = self.pending_service_worker_ready.get_mut(&request_id) {
+                if let Some(pending) = self.pending_service_worker_ready.payload_mut(request_id) {
                     pending.attached = true;
                 }
                 attached_any = true;
@@ -1016,7 +1038,7 @@ impl PageScriptHost {
     pub(crate) fn unregister_service_worker_control(
         &mut self,
         request_context: &ServiceWorkerWindowRequestContext,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
@@ -1039,7 +1061,7 @@ impl PageScriptHost {
         &mut self,
         request_context: &ServiceWorkerWindowRequestContext,
         scope_url: &Url,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
@@ -1592,14 +1614,14 @@ impl PageScriptHost {
         &mut self,
         popup_id: u64,
         document_url: Url,
-        request_id: u64,
+        request_id: ServiceWorkerClientsOpenWindowRequestId,
         source_version_id: ServiceWorkerVersionId,
         source_run: crate::runtime::RendererServiceWorkerRunIdentity,
     ) {
         let Some(document_owner) = self.current_lightweight_popup_document_owner(popup_id) else {
             tracing::warn!(
                 popup_id,
-                request_id,
+                ?request_id,
                 "resolved service worker clients.openWindow as null without a committed popup document"
             );
             self.browser_context_runtime

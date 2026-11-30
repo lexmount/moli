@@ -121,7 +121,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientQuery(query) => {
                 assert!(!saw_match_all_query);
-                assert_eq!(query.request_id, 1);
                 saw_match_all_query = true;
                 handle.dispatch_service_worker_client_query_result(
                     crate::runtime::ServiceWorkerClientQueryResult {
@@ -139,7 +138,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerClientNavigate(navigate) => {
                 assert!(saw_match_all_query);
                 assert!(!saw_navigate);
-                assert_eq!(navigate.request_id, 1);
                 assert_eq!(
                     navigate.url,
                     url::Url::parse("https://example.test/app/already-navigating.html").unwrap()
@@ -281,7 +279,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientsOpenWindow(open_window) => {
                 assert!(!saw_open_window);
-                assert_eq!(open_window.request_id, 1);
                 assert_eq!(
                     open_window.url,
                     url::Url::parse("https://example.test/app/opened.html").unwrap()
@@ -449,7 +446,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerClientQuery(query) => {
                 client_queries += 1;
-                assert_eq!(query.request_id, client_queries);
                 handle.dispatch_service_worker_client_query_result(
                     crate::runtime::ServiceWorkerClientQueryResult {
                         request_id: query.request_id,
@@ -466,7 +462,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerClientFocus(focus) => {
                 assert_eq!(client_queries, focus_requests + 1);
                 focus_requests += 1;
-                assert_eq!(focus.request_id, focus_requests);
                 assert_eq!(
                     focus.source_version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)
@@ -699,7 +694,6 @@ self.addEventListener("message", event => {
             .expect("service worker channel closed");
         match message {
             WorkerToParentMessage::ServiceWorkerShowNotification(request) => {
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -841,7 +835,6 @@ self.addEventListener("message", event => {
         match message {
             WorkerToParentMessage::ServiceWorkerGetNotifications(request) => {
                 assert!(!saw_get_request);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -961,11 +954,15 @@ self.addEventListener("message", event => {
         window_interaction_allowed: false,
     });
 
-    let mut saw_first_get_tags = false;
+    let mut first_get_tags_request_id = None;
     let mut saw_register = false;
     let mut saw_second_get_tags = false;
     let mut saw_completion = false;
-    while !(saw_first_get_tags && saw_register && saw_second_get_tags && saw_completion) {
+    while !(first_get_tags_request_id.is_some()
+        && saw_register
+        && saw_second_get_tags
+        && saw_completion)
+    {
         let message = timeout(TIMEOUT, handle.recv())
             .await
             .expect("timed out waiting for service worker registration sync")
@@ -980,19 +977,16 @@ self.addEventListener("message", event => {
                     request.version_id,
                     ServiceWorkerVersionId::from_u64_for_test(1)
                 );
-                if !saw_first_get_tags {
-                    assert_eq!(request.request_id, 1);
-                    handle.dispatch_service_worker_sync_get_tags_result(
-                        crate::runtime::ServiceWorkerSyncGetTagsResult {
-                            request_id: request.request_id,
-                            result: Ok(Vec::new()),
-                        },
-                    );
-                    saw_first_get_tags = true;
-                } else {
+                if let Some(first_request_id) = first_get_tags_request_id {
                     assert!(saw_register);
                     assert!(!saw_second_get_tags);
-                    assert_eq!(request.request_id, 2);
+                    assert_ne!(request.request_id, first_request_id);
+                    handle.dispatch_service_worker_sync_get_tags_result(
+                        crate::runtime::ServiceWorkerSyncGetTagsResult {
+                            request_id: first_request_id,
+                            result: Ok(vec!["stale-sync".to_owned()]),
+                        },
+                    );
                     handle.dispatch_service_worker_sync_get_tags_result(
                         crate::runtime::ServiceWorkerSyncGetTagsResult {
                             request_id: request.request_id,
@@ -1000,12 +994,19 @@ self.addEventListener("message", event => {
                         },
                     );
                     saw_second_get_tags = true;
+                } else {
+                    handle.dispatch_service_worker_sync_get_tags_result(
+                        crate::runtime::ServiceWorkerSyncGetTagsResult {
+                            request_id: request.request_id,
+                            result: Ok(Vec::new()),
+                        },
+                    );
+                    first_get_tags_request_id = Some(request.request_id);
                 }
             }
             WorkerToParentMessage::ServiceWorkerSyncRegistration(request) => {
-                assert!(saw_first_get_tags);
+                assert!(first_get_tags_request_id.is_some());
                 assert!(!saw_register);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -1031,7 +1032,7 @@ self.addEventListener("message", event => {
                 assert_eq!(
                     completion.result,
                     Ok(()),
-                    "first_get={saw_first_get_tags} register={saw_register} second_get={saw_second_get_tags}"
+                    "first_get={first_get_tags_request_id:?} register={saw_register} second_get={saw_second_get_tags}"
                 );
                 saw_completion = true;
             }
@@ -1302,7 +1303,6 @@ self.addEventListener("message", event => {
             WorkerToParentMessage::ServiceWorkerPeriodicSyncRegistration(request) => {
                 assert_eq!(get_tags_count, 1);
                 assert!(!saw_register);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(
                     request.registration_id,
                     ServiceWorkerRegistrationId::from_u64_for_test(1)
@@ -1325,7 +1325,6 @@ self.addEventListener("message", event => {
                 assert_eq!(get_tags_count, 2);
                 assert!(saw_register);
                 assert!(!saw_unregister);
-                assert_eq!(request.request_id, 1);
                 assert_eq!(request.tag, "periodic-worker");
                 handle.dispatch_service_worker_periodic_sync_unregistration_result(
                     crate::runtime::ServiceWorkerPeriodicSyncUnregistrationResult {

@@ -7,6 +7,7 @@
 use anyhow::Result;
 
 use super::{ScriptVm, ServiceWorkerInternalBodyEffect};
+use crate::native_bridge::ServiceWorkerWindowOwner;
 use crate::types::{
     ServiceWorkerReadyCompletion, ServiceWorkerRegisterCompletion,
     ServiceWorkerUnregisterCompletion,
@@ -20,23 +21,22 @@ impl ScriptVm {
         let Some(pending) = self
             ._context_host
             .borrow_mut()
-            .take_pending_service_worker_register(completion.request_id)
+            .take_pending_service_worker_register(completion.request_id, completion.document_owner)
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let owner = pending.owner;
+        let owner =
+            ServiceWorkerWindowOwner::new(pending.dispatch_scope, completion.document_owner);
         let owner_is_current = self
             ._context_host
             .borrow()
             .service_worker_window_owner_is_current(owner);
-        if owner.window_document_owner() != completion.document_owner || !owner_is_current {
+        if !owner_is_current {
             tracing::debug!(
                 dispatch_scope = ?owner.dispatch_scope(),
                 document_owner = ?owner.document_owner(),
                 owner_is_current,
-                pending_document_owner = ?owner.window_document_owner(),
-                completion_document_owner = ?completion.document_owner,
-                request_id = completion.request_id,
+                request_id = ?completion.request_id,
                 "dropped stale service worker register completion"
             );
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
@@ -65,7 +65,7 @@ impl ScriptVm {
         let Some(pending) = self
             ._context_host
             .borrow_mut()
-            .take_pending_service_worker_ready(completion.request_id)
+            .take_pending_service_worker_ready(completion.request_id, completion.document_owner)
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
@@ -74,14 +74,12 @@ impl ScriptVm {
             ._context_host
             .borrow()
             .service_worker_window_owner_is_current(owner);
-        if owner.window_document_owner() != completion.document_owner || !owner_is_current {
+        if !owner_is_current {
             tracing::debug!(
                 dispatch_scope = ?owner.dispatch_scope(),
                 document_owner = ?owner.document_owner(),
                 owner_is_current,
-                pending_document_owner = ?owner.window_document_owner(),
-                completion_document_owner = ?completion.document_owner,
-                request_id = completion.request_id,
+                request_id = ?completion.request_id,
                 "dropped stale service worker ready completion"
             );
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
@@ -111,23 +109,25 @@ impl ScriptVm {
         let Some(pending) = self
             ._context_host
             .borrow_mut()
-            .take_pending_service_worker_unregister(completion.request_id)
+            .take_pending_service_worker_unregister(
+                completion.request_id,
+                completion.document_owner,
+            )
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let owner = pending.owner;
+        let owner =
+            ServiceWorkerWindowOwner::new(pending.dispatch_scope, completion.document_owner);
         let owner_is_current = self
             ._context_host
             .borrow()
             .service_worker_window_owner_is_current(owner);
-        if owner.window_document_owner() != completion.document_owner || !owner_is_current {
+        if !owner_is_current {
             tracing::debug!(
                 dispatch_scope = ?owner.dispatch_scope(),
                 document_owner = ?owner.document_owner(),
                 owner_is_current,
-                pending_document_owner = ?owner.window_document_owner(),
-                completion_document_owner = ?completion.document_owner,
-                request_id = completion.request_id,
+                request_id = ?completion.request_id,
                 "dropped stale service worker unregister completion"
             );
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);

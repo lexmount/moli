@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[test]
 fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_owner() {
@@ -332,9 +333,9 @@ fn pending_unregistration_deletion_clears_owner_state() {
                 },
             );
         }
-        for registration_id in [deleted_registration_id, kept_registration_id] {
+        for (slot, registration_id) in [(1, deleted_registration_id), (2, kept_registration_id)] {
             state.pending_ready_jobs.push(ServiceWorkerReadyJob {
-                request_id: registration_id.as_u64(),
+                request_id: request_id_for_test(slot),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
                 completion_tx: test_completion_sender(),
                 registration_id,
@@ -463,16 +464,26 @@ fn queued_unregister_coalesces_repeated_callbacks() {
         version_id,
         script_url.clone(),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         register_queue.sender(),
     );
 
     assert_eq!(
-        service.start_unregistration(&scope_url, 21, 1, first_unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(21),
+            1,
+            first_unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
     assert_eq!(
-        service.start_unregistration(&scope_url, 22, 2, second_unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(22),
+            2,
+            second_unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
 
@@ -504,17 +515,17 @@ fn queued_unregister_coalesces_repeated_callbacks() {
     });
 
     let register_completion = pop_register_completion(&mut register_queue);
-    assert_eq!(register_completion.request_id, 11);
+    assert_eq!(register_completion.request_id, request_id_for_test(11));
     assert!(register_completion.result.is_ok());
     let first_completion = pop_unregister_completion(&mut first_unregister_queue);
-    assert_eq!(first_completion.request_id, 21);
+    assert_eq!(first_completion.request_id, request_id_for_test(21));
     assert_eq!(
         first_completion.document_owner,
         crate::native_bridge::WindowDocumentOwner::for_test(1)
     );
     assert!(first_completion.result);
     let second_completion = pop_unregister_completion(&mut second_unregister_queue);
-    assert_eq!(second_completion.request_id, 22);
+    assert_eq!(second_completion.request_id, request_id_for_test(22));
     assert_eq!(
         second_completion.document_owner,
         crate::native_bridge::WindowDocumentOwner::for_test(2)
@@ -544,7 +555,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         first_version_id,
         first_script_url.clone(),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
     service.watch_registration_lifecycle(
@@ -567,14 +578,14 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        22,
+        request_id_for_test(22),
         1,
         second_queue.sender(),
     );
     {
         let mut state = service.inner.state.lock();
         state.pending_ready_jobs.push(ServiceWorkerReadyJob {
-            request_id: 33,
+            request_id: request_id_for_test(33),
             document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
             completion_tx: test_completion_sender(),
             registration_id,
@@ -624,7 +635,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
     });
 
     let first_completion = pop_register_completion(&mut first_queue);
-    assert_eq!(first_completion.request_id, 11);
+    assert_eq!(first_completion.request_id, request_id_for_test(11));
     assert!(first_completion.result.is_ok());
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.pending_unregistration_count, 0);
@@ -699,7 +710,7 @@ fn queued_register_coalesces_with_last_identical_job() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         first_completion_queue.sender(),
     );
@@ -715,7 +726,7 @@ fn queued_register_coalesces_with_last_identical_job() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        2,
+        request_id_for_test(2),
         1,
         second_completion_queue.sender(),
     );
@@ -731,7 +742,7 @@ fn queued_register_coalesces_with_last_identical_job() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        3,
+        request_id_for_test(3),
         1,
         third_completion_queue.sender(),
     );
@@ -799,7 +810,7 @@ fn start_failure_starts_next_queued_register_job() {
         first_version_id,
         url("https://example.test/app/worker-v1.js"),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
     push_queued_register_job(
@@ -807,7 +818,7 @@ fn start_failure_starts_next_queued_register_job() {
         registration_id,
         url("https://example.test/app/worker-v2.js"),
         scope_url,
-        22,
+        request_id_for_test(22),
         second_queue.sender(),
     );
 
@@ -822,7 +833,7 @@ fn start_failure_starts_next_queued_register_job() {
 
     assert!(first_queue.has_ready_task());
     let first_completion = pop_register_completion(&mut first_queue);
-    assert_eq!(first_completion.request_id, 11);
+    assert_eq!(first_completion.request_id, request_id_for_test(11));
     assert!(first_completion.result.is_err());
 
     let diagnostics = service.diagnostics_snapshot();
@@ -909,7 +920,7 @@ fn same_options_register_uses_waiting_newest_worker_for_fast_path() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        43,
+        request_id_for_test(43),
         1,
         completion_queue.sender(),
     );
@@ -920,7 +931,7 @@ fn same_options_register_uses_waiting_newest_worker_for_fast_path() {
     assert_eq!(diagnostics.queued_register_job_count, 0);
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 43);
+    assert_eq!(completion.request_id, request_id_for_test(43));
     let snapshot = completion
         .result
         .expect("same-options register should resolve existing registration");
@@ -961,7 +972,7 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
         first_version_id,
         first_script_url,
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
 
@@ -977,7 +988,7 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
         None,
         None,
         ServiceWorkerUpdateViaCache::All,
-        22,
+        request_id_for_test(22),
         1,
         second_queue.sender(),
     );
@@ -993,7 +1004,7 @@ fn queued_register_does_not_coalesce_different_update_via_cache() {
         None,
         None,
         ServiceWorkerUpdateViaCache::None,
-        33,
+        request_id_for_test(33),
         1,
         third_queue.sender(),
     );
@@ -1123,7 +1134,7 @@ fn devtools_update_registration_enters_existing_registration_job_queue() {
         version_id,
         pending_script_url,
         scope_url.clone(),
-        44,
+        request_id_for_test(44),
         completion_queue.sender(),
     );
 
@@ -1271,7 +1282,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         first_version_id,
         script_url,
         scope_url.clone(),
-        10,
+        request_id_for_test(10),
         register_queue.sender(),
     );
     service.watch_registration_lifecycle(
@@ -1294,7 +1305,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         None,
         None,
         None,
-        20,
+        request_id_for_test(20),
         crate::window_document_identity::WindowDocumentOwner::for_test(1),
         first_update_queue.sender(),
     );
@@ -1309,7 +1320,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         None,
         None,
         None,
-        21,
+        request_id_for_test(21),
         crate::window_document_identity::WindowDocumentOwner::for_test(1),
         second_update_queue.sender(),
     );
@@ -1329,11 +1340,11 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
     );
 
     let register_completion = pop_register_completion(&mut register_queue);
-    assert_eq!(register_completion.request_id, 10);
+    assert_eq!(register_completion.request_id, request_id_for_test(10));
     assert!(register_completion.result.is_err());
 
     let first_update_completion = pop_register_completion(&mut first_update_queue);
-    assert_eq!(first_update_completion.request_id, 20);
+    assert_eq!(first_update_completion.request_id, request_id_for_test(20));
     assert_eq!(
         first_update_completion
             .result
@@ -1343,7 +1354,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
     );
 
     let second_update_completion = pop_register_completion(&mut second_update_queue);
-    assert_eq!(second_update_completion.request_id, 21);
+    assert_eq!(second_update_completion.request_id, request_id_for_test(21));
     assert_eq!(
         second_update_completion
             .result
@@ -1382,7 +1393,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
         first_version_id,
         script_url.clone(),
         scope_url.clone(),
-        30,
+        request_id_for_test(30),
         register_queue.sender(),
     );
     {
@@ -1396,7 +1407,12 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
     }
 
     assert_eq!(
-        service.start_unregistration(&scope_url, 31, 1, unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(31),
+            1,
+            unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
     service.start_update_registration_with_storage_key(
@@ -1410,7 +1426,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
         None,
         None,
         None,
-        32,
+        request_id_for_test(32),
         crate::window_document_identity::WindowDocumentOwner::for_test(1),
         update_queue.sender(),
     );
@@ -1431,7 +1447,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
     assert!(pop_register_completion(&mut register_queue).result.is_ok());
     assert!(pop_unregister_completion(&mut unregister_queue).result);
     let update_completion = pop_register_completion(&mut update_queue);
-    assert_eq!(update_completion.request_id, 32);
+    assert_eq!(update_completion.request_id, request_id_for_test(32));
     assert_eq!(
         update_completion
             .result
@@ -1467,7 +1483,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
         first_version_id,
         first_script_url.clone(),
         scope_url.clone(),
-        40,
+        request_id_for_test(40),
         first_queue.sender(),
     );
     push_queued_register_job(
@@ -1475,7 +1491,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
         registration_id,
         second_script_url.clone(),
         scope_url.clone(),
-        41,
+        request_id_for_test(41),
         second_queue.sender(),
     );
     service.start_update_registration_with_storage_key(
@@ -1489,7 +1505,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
         None,
         None,
         None,
-        42,
+        request_id_for_test(42),
         crate::window_document_identity::WindowDocumentOwner::for_test(1),
         update_queue.sender(),
     );
@@ -1524,7 +1540,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
     assert!(pop_register_completion(&mut second_queue).result.is_ok());
 
     let update_completion = pop_register_completion(&mut update_queue);
-    assert_eq!(update_completion.request_id, 42);
+    assert_eq!(update_completion.request_id, request_id_for_test(42));
     assert_eq!(
         update_completion
             .result
@@ -1565,7 +1581,7 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
         first_version_id,
         script_url.clone(),
         scope_url.clone(),
-        50,
+        request_id_for_test(50),
         first_queue.sender(),
     );
     service.start_registration(
@@ -1580,7 +1596,7 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
         None,
         None,
         ServiceWorkerUpdateViaCache::All,
-        51,
+        request_id_for_test(51),
         1,
         second_queue.sender(),
     );
@@ -1595,7 +1611,7 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
         None,
         None,
         None,
-        52,
+        request_id_for_test(52),
         crate::window_document_identity::WindowDocumentOwner::for_test(1),
         update_queue.sender(),
     );
@@ -1704,7 +1720,7 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             first_version_id,
             script_url.clone(),
             scope_url.clone(),
-            100,
+            request_id_for_test(100),
             register_queue.sender(),
         );
         let (waiter_tx, mut waiter_rx) = tokio::sync::oneshot::channel();
@@ -1761,7 +1777,7 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             first_version_id,
             script_url.clone(),
             scope_url.clone(),
-            110,
+            request_id_for_test(110),
             register_queue.sender(),
         );
         service
@@ -1775,7 +1791,12 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             .insert(ServiceWorkerClientId(99));
 
         assert_eq!(
-            service.start_unregistration(&scope_url, 111, 1, unregister_queue.sender()),
+            service.start_unregistration(
+                &scope_url,
+                request_id_for_test(111),
+                1,
+                unregister_queue.sender()
+            ),
             ServiceWorkerUnregisterStart::Queued
         );
         let (waiter_tx, mut waiter_rx) = tokio::sync::oneshot::channel();
@@ -1996,7 +2017,7 @@ fn force_update_page_load_waiters_settle_on_early_update_rejections_and_coalesce
             first_version_id,
             script_url,
             scope_url.clone(),
-            120,
+            request_id_for_test(120),
             register_queue.sender(),
         );
         service.set_force_update_on_page_load_for_devtools(true);
@@ -2071,7 +2092,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
                 test_queued_register_job(&service, script_url.clone(), scope_url.clone());
             first_update_job.job_kind = ServiceWorkerRegistrationJobKind::Update(registration_id);
             first_update_job.callbacks = vec![ServiceWorkerRegisterJob::window(
-                200,
+                request_id_for_test(200),
                 crate::window_document_identity::WindowDocumentOwner::for_test(1),
                 first_update_queue.sender(),
             )];
@@ -2087,7 +2108,12 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
         }
 
         assert_eq!(
-            service.start_unregistration(&scope_url, 201, 1, unregister_queue.sender()),
+            service.start_unregistration(
+                &scope_url,
+                request_id_for_test(201),
+                1,
+                unregister_queue.sender()
+            ),
             ServiceWorkerUnregisterStart::Queued
         );
         service.start_update_registration_with_storage_key(
@@ -2101,7 +2127,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             None,
             None,
             None,
-            202,
+            request_id_for_test(202),
             crate::window_document_identity::WindowDocumentOwner::for_test(1),
             second_update_queue.sender(),
         );
@@ -2123,15 +2149,15 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
         );
 
         let first_completion = pop_register_completion(&mut first_update_queue);
-        assert_eq!(first_completion.request_id, 200);
+        assert_eq!(first_completion.request_id, request_id_for_test(200));
         assert!(first_completion.result.is_ok());
 
         let unregister_completion = pop_unregister_completion(&mut unregister_queue);
-        assert_eq!(unregister_completion.request_id, 201);
+        assert_eq!(unregister_completion.request_id, request_id_for_test(201));
         assert!(unregister_completion.result);
 
         let second_completion = pop_register_completion(&mut second_update_queue);
-        assert_eq!(second_completion.request_id, 202);
+        assert_eq!(second_completion.request_id, request_id_for_test(202));
         assert_eq!(
             second_completion
                 .result
@@ -2173,11 +2199,16 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             first_version_id,
             script_url.clone(),
             scope_url.clone(),
-            210,
+            request_id_for_test(210),
             first_register_queue.sender(),
         );
         assert_eq!(
-            service.start_unregistration(&scope_url, 211, 1, unregister_queue.sender()),
+            service.start_unregistration(
+                &scope_url,
+                request_id_for_test(211),
+                1,
+                unregister_queue.sender()
+            ),
             ServiceWorkerUnregisterStart::Queued
         );
         service.start_registration(
@@ -2192,7 +2223,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             None,
             None,
             ServiceWorkerUpdateViaCache::Imports,
-            212,
+            request_id_for_test(212),
             1,
             second_register_queue.sender(),
         );
@@ -2215,7 +2246,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             None,
             None,
             None,
-            213,
+            request_id_for_test(213),
             crate::window_document_identity::WindowDocumentOwner::for_test(1),
             update_queue.sender(),
         );
@@ -2334,14 +2365,14 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         ServiceWorkerRegistrationUpdate {
             registration_id,
             version_id,
-            request_id: 300,
+            request_id: request_id_for_test(300),
         },
         stale_run,
         host.clone(),
     );
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
-            assert_eq!(result.request_id, 300);
+            assert_eq!(result.request_id, request_id_for_test(300));
             assert!(
                 result
                     .result
@@ -2365,7 +2396,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         ServiceWorkerRegistrationUpdate {
             registration_id,
             version_id,
-            request_id: 301,
+            request_id: request_id_for_test(301),
         },
         run.clone(),
         host.clone(),
@@ -2414,7 +2445,7 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
     );
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
-            assert_eq!(result.request_id, 301);
+            assert_eq!(result.request_id, request_id_for_test(301));
             assert!(
                 result.result.is_ok(),
                 "update check started during Starting must resolve cleanly, got {:?}",
@@ -2439,14 +2470,14 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         ServiceWorkerRegistrationUpdate {
             registration_id,
             version_id,
-            request_id: 302,
+            request_id: request_id_for_test(302),
         },
         run.clone(),
         host.clone(),
     );
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
-            assert_eq!(result.request_id, 302);
+            assert_eq!(result.request_id, request_id_for_test(302));
             assert!(
                 result
                     .result
@@ -2471,14 +2502,14 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         ServiceWorkerRegistrationUpdate {
             registration_id,
             version_id,
-            request_id: 303,
+            request_id: request_id_for_test(303),
         },
         run.clone(),
         host.clone(),
     );
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
-            assert_eq!(result.request_id, 303);
+            assert_eq!(result.request_id, request_id_for_test(303));
             assert!(
                 result
                     .result
@@ -2504,14 +2535,14 @@ fn worker_self_update_accepts_restarting_installed_worker_during_starting_and_re
         ServiceWorkerRegistrationUpdate {
             registration_id,
             version_id,
-            request_id: 304,
+            request_id: request_id_for_test(304),
         },
         run,
         host,
     );
     match worker_rx.try_recv() {
         Ok(crate::worker::WorkerMessage::ServiceWorkerRegistrationUpdateResult(result)) => {
-            assert_eq!(result.request_id, 304);
+            assert_eq!(result.request_id, request_id_for_test(304));
             let error = result.result.expect_err("installing version must reject");
             assert_eq!(
                 error.kind,

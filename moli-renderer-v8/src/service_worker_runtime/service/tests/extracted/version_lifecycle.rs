@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 #[test]
 fn unregister_queues_behind_installing_registration_job() {
@@ -14,7 +15,7 @@ fn unregister_queues_behind_installing_registration_job() {
         version_id,
         script_url.clone(),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         completion_queue.sender(),
     );
 
@@ -52,7 +53,7 @@ fn unregister_queues_behind_installing_registration_job() {
     });
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 11);
+    assert_eq!(completion.request_id, request_id_for_test(11));
     assert!(completion.result.is_ok());
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.registration_count, 0);
@@ -85,7 +86,7 @@ fn start_registration_queues_same_scope_job_while_installing() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         first_completion_queue.sender(),
     );
@@ -101,7 +102,7 @@ fn start_registration_queues_same_scope_job_while_installing() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        2,
+        request_id_for_test(2),
         1,
         second_completion_queue.sender(),
     );
@@ -148,7 +149,7 @@ fn start_registration_coalesces_same_installing_register_callbacks() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         first_completion_queue.sender(),
     );
@@ -164,7 +165,7 @@ fn start_registration_coalesces_same_installing_register_callbacks() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        2,
+        request_id_for_test(2),
         1,
         second_completion_queue.sender(),
     );
@@ -217,7 +218,7 @@ fn installing_register_coalesces_late_callback_until_install_completes() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         first_completion_queue.sender(),
     );
@@ -238,7 +239,7 @@ fn installing_register_coalesces_late_callback_until_install_completes() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        2,
+        request_id_for_test(2),
         1,
         second_completion_queue.sender(),
     );
@@ -282,7 +283,7 @@ fn register_job_waits_for_install_completion_when_install_event_is_not_dispatche
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         completion_queue.sender(),
     );
@@ -312,7 +313,7 @@ fn register_job_waits_for_install_completion_when_install_event_is_not_dispatche
     });
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 1);
+    assert_eq!(completion.request_id, request_id_for_test(1));
     let snapshot = completion
         .result
         .expect("register should resolve after install store succeeds");
@@ -350,7 +351,7 @@ fn install_completion_starts_next_queued_register_job() {
         first_version_id,
         url("https://example.test/app/worker-v1.js"),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
     push_queued_register_job(
@@ -358,7 +359,7 @@ fn install_completion_starts_next_queued_register_job() {
         registration_id,
         url("https://example.test/app/worker-v2.js"),
         scope_url.clone(),
-        22,
+        request_id_for_test(22),
         second_queue.sender(),
     );
 
@@ -422,7 +423,7 @@ fn start_registration_preserves_existing_active_version_for_same_scope() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        1,
+        request_id_for_test(1),
         1,
         completion_tx,
     );
@@ -476,7 +477,7 @@ fn same_options_active_register_resolves_without_new_version() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        42,
+        request_id_for_test(42),
         1,
         completion_queue.sender(),
     );
@@ -488,7 +489,7 @@ fn same_options_active_register_resolves_without_new_version() {
     assert_eq!(diagnostics.queued_register_job_count, 0);
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 42);
+    assert_eq!(completion.request_id, request_id_for_test(42));
     let snapshot = completion
         .result
         .expect("same-options register should resolve existing registration");
@@ -540,7 +541,7 @@ fn different_update_via_cache_register_starts_new_version() {
         None,
         None,
         ServiceWorkerUpdateViaCache::All,
-        44,
+        request_id_for_test(44),
         1,
         completion_queue.sender(),
     );
@@ -642,7 +643,7 @@ fn install_completion_queues_service_worker_target_installed_version_update() {
         version_id,
         script_url.clone(),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         completion_queue.sender(),
     );
     {
@@ -727,7 +728,7 @@ fn devtools_pause_on_start_defers_initial_install_launch_after_target_creation()
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        42,
+        request_id_for_test(42),
         1,
         completion_queue.sender(),
     );
@@ -1002,7 +1003,7 @@ fn identical_main_script_update_check_destroys_precreated_installing_version() {
         active_version_id,
         script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
 
@@ -1065,7 +1066,7 @@ fn identical_main_script_update_check_destroys_precreated_installing_version() {
     );
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 42);
+    assert_eq!(completion.request_id, request_id_for_test(42));
     let snapshot = completion
         .result
         .expect("identical update check should resolve existing registration");
@@ -1114,7 +1115,7 @@ fn imported_script_update_check_change_creates_installing_version() {
         active_version_id,
         script_url.clone(),
         scope_url,
-        42,
+        request_id_for_test(42),
         completion_queue.sender(),
     );
     let diagnostics = service.diagnostics_snapshot();
@@ -1555,7 +1556,12 @@ fn pending_ready_job_waits_for_target_registration_activation() {
     );
 
     let mut ready_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
-    assert!(service.watch_ready_registration(document_url, 91, 1, ready_queue.sender(),));
+    assert!(service.watch_ready_registration(
+        document_url,
+        request_id_for_test(91),
+        1,
+        ready_queue.sender(),
+    ));
     assert!(!ready_queue.has_ready_task());
 
     {
@@ -1616,7 +1622,7 @@ fn pending_ready_job_waits_for_target_registration_activation() {
         }
         other => panic!("expected ready completion, got {other:?}"),
     };
-    assert_eq!(completion.request_id, 91);
+    assert_eq!(completion.request_id, request_id_for_test(91));
     assert_eq!(completion.registration.scope_url(), &admin_scope_url);
 }
 #[test]

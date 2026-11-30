@@ -1,4 +1,5 @@
 use super::*;
+use crate::service_worker_request_ids::request_id_for_test;
 
 fn starting_controlled_fetch(
     service: &ServiceWorkerRuntimeServiceOwner,
@@ -381,7 +382,7 @@ fn context_shutdown_aborts_pending_and_queued_register_jobs() {
         first_version_id,
         url("https://example.test/app/worker-v1.js"),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         first_queue.sender(),
     );
     push_queued_register_job(
@@ -389,7 +390,7 @@ fn context_shutdown_aborts_pending_and_queued_register_jobs() {
         registration_id,
         url("https://example.test/app/worker-v2.js"),
         scope_url,
-        22,
+        request_id_for_test(22),
         second_queue.sender(),
     );
     let diagnostics = service.diagnostics_snapshot();
@@ -398,13 +399,13 @@ fn context_shutdown_aborts_pending_and_queued_register_jobs() {
     service.terminate_all_for_context_shutdown();
 
     let first_completion = pop_register_completion(&mut first_queue);
-    assert_eq!(first_completion.request_id, 11);
+    assert_eq!(first_completion.request_id, request_id_for_test(11));
     assert_eq!(
         first_completion.result.err().as_deref(),
         Some(SERVICE_WORKER_JOB_ABORTED_ERROR)
     );
     let second_completion = pop_register_completion(&mut second_queue);
-    assert_eq!(second_completion.request_id, 22);
+    assert_eq!(second_completion.request_id, request_id_for_test(22));
     assert_eq!(
         second_completion.result.err().as_deref(),
         Some(SERVICE_WORKER_JOB_ABORTED_ERROR)
@@ -427,12 +428,17 @@ fn context_shutdown_aborts_queued_unregister_jobs() {
         first_version_id,
         url("https://example.test/app/worker-v1.js"),
         scope_url.clone(),
-        11,
+        request_id_for_test(11),
         register_queue.sender(),
     );
 
     assert_eq!(
-        service.start_unregistration(&scope_url, 33, 1, unregister_queue.sender()),
+        service.start_unregistration(
+            &scope_url,
+            request_id_for_test(33),
+            1,
+            unregister_queue.sender()
+        ),
         ServiceWorkerUnregisterStart::Queued
     );
     let diagnostics = service.diagnostics_snapshot();
@@ -441,13 +447,13 @@ fn context_shutdown_aborts_queued_unregister_jobs() {
     service.terminate_all_for_context_shutdown();
 
     let register_completion = pop_register_completion(&mut register_queue);
-    assert_eq!(register_completion.request_id, 11);
+    assert_eq!(register_completion.request_id, request_id_for_test(11));
     assert_eq!(
         register_completion.result.err().as_deref(),
         Some(SERVICE_WORKER_JOB_ABORTED_ERROR)
     );
     let unregister_completion = pop_unregister_completion(&mut unregister_queue);
-    assert_eq!(unregister_completion.request_id, 33);
+    assert_eq!(unregister_completion.request_id, request_id_for_test(33));
     assert!(!unregister_completion.result);
     let diagnostics = service.diagnostics_snapshot();
     assert_eq!(diagnostics.queued_unregistration_job_count, 0);
@@ -871,7 +877,7 @@ fn register_aborts_pending_unregistration_and_starts_update() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        22,
+        request_id_for_test(22),
         1,
         second_queue.sender(),
     );
@@ -941,12 +947,12 @@ fn same_options_register_aborts_pending_unregistration_fast_path() {
         None,
         None,
         ServiceWorkerUpdateViaCache::Imports,
-        33,
+        request_id_for_test(33),
         1,
         completion_queue.sender(),
     );
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 33);
+    assert_eq!(completion.request_id, request_id_for_test(33));
     let snapshot = completion
         .result
         .expect("same-options register should resolve restored registration");
@@ -1136,7 +1142,7 @@ fn resource_store_failure_aborts_identical_update_check_register_job() {
         active_version_id,
         script_url.clone(),
         scope_url,
-        77,
+        request_id_for_test(77),
         completion_queue.sender(),
     );
 
@@ -1150,7 +1156,7 @@ fn resource_store_failure_aborts_identical_update_check_register_job() {
     );
 
     let completion = pop_register_completion(&mut completion_queue);
-    assert_eq!(completion.request_id, 77);
+    assert_eq!(completion.request_id, request_id_for_test(77));
     let error = completion
         .result
         .expect_err("store failure should reject update check register job");
@@ -2574,7 +2580,7 @@ fn devtools_force_update_on_page_load_enqueues_update_for_controlled_page_load()
         version_id,
         pending_script_url,
         scope_url.clone(),
-        44,
+        request_id_for_test(44),
         completion_queue.sender(),
     );
 

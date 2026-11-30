@@ -1,3 +1,5 @@
+use crate::service_worker_request_ids::ServiceWorkerClientQueryRequestId;
+
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -41,7 +43,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         registration_id: ServiceWorkerRegistrationId,
         owner: ServiceWorkerRunOwner,
-        request_id: u64,
+        request_id: ServiceWorkerClientQueryRequestId,
     ) {
         let (version_id, run) = owner.into_parts();
         self.claim_clients_for_version(registration_id, version_id, Some(&run));

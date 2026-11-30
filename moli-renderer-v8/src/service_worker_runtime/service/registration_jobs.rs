@@ -1,3 +1,7 @@
+use crate::service_worker_request_ids::{
+    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+};
+
 use super::*;
 use moli_fetch::RequestCacheMode;
 
@@ -91,7 +95,7 @@ impl ServiceWorkerRuntimeService {
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
         update_via_cache: ServiceWorkerUpdateViaCache,
-        register_request_id: u64,
+        register_request_id: ServiceWorkerRegisterRequestId,
         register_document_owner_identity: u64,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -132,7 +136,7 @@ impl ServiceWorkerRuntimeService {
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
         update_via_cache: ServiceWorkerUpdateViaCache,
-        register_request_id: u64,
+        register_request_id: ServiceWorkerRegisterRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -175,7 +179,7 @@ impl ServiceWorkerRuntimeService {
         broadcast_channel_top_level_site: Option<String>,
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
-        register_request_id: u64,
+        register_request_id: ServiceWorkerRegisterRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -453,7 +457,7 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn start_unregistration(
         &self,
         scope_url: &Url,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
         document_owner_identity: u64,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
@@ -470,7 +474,7 @@ impl ServiceWorkerRuntimeService {
         &self,
         scope_url: &Url,
         storage_key: String,
-        request_id: u64,
+        request_id: ServiceWorkerUnregisterRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerUnregisterStart {
