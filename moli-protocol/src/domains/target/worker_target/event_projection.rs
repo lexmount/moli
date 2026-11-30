@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use anyhow::Result;
 
 use super::super::session_disposal::{PreparedSessionDisposal, SessionDisposalIdentity};
@@ -7,12 +9,14 @@ use crate::domains::command_output::CommandOutputPlan;
 use crate::domains::runtime::PreparedWorkerBindingReplay;
 
 pub(crate) struct WorkerTargetOutputProjection {
-    events: Vec<WorkerTargetLifecycleOutput>,
+    events: VecDeque<WorkerTargetLifecycleOutput>,
 }
 
 impl WorkerTargetOutputProjection {
     pub(crate) fn new(events: Vec<WorkerTargetLifecycleOutput>) -> Self {
-        Self { events }
+        Self {
+            events: events.into(),
+        }
     }
 
     pub(in crate::domains) fn take(payloads: &mut ProtocolOutputPayloads) -> Option<Self> {
@@ -22,6 +26,58 @@ impl WorkerTargetOutputProjection {
             .map(Self::new)
     }
 
+    pub(crate) fn project_available(
+        mut self,
+        conn: &mut CdpConnection,
+        context: &mut CommandWorkflowContext,
+    ) -> Option<Self> {
+        while let Some(event) = self.events.pop_front() {
+            if let Some(disposal) = Self::project_event(conn, context, event) {
+                self.events.push_front(disposal);
+                return Some(self);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn project_event(
+        conn: &mut CdpConnection,
+        context: &mut CommandWorkflowContext,
+        event: WorkerTargetLifecycleOutput,
+    ) -> Option<WorkerTargetLifecycleOutput> {
+        match event {
+            WorkerTargetLifecycleOutput::Resource {
+                browser_context_id,
+                target_id,
+                event,
+            } => {
+                if let Some(events) =
+                    super::prepare_worker_resource(conn, browser_context_id, target_id, event)
+                {
+                    retain_events(context, events);
+                }
+            }
+            event @ (WorkerTargetLifecycleOutput::DedicatedWorkerDetached { .. }
+            | WorkerTargetLifecycleOutput::SharedWorkerDetached { .. }
+            | WorkerTargetLifecycleOutput::ServiceWorkerDetached { .. }) => return Some(event),
+            event @ (WorkerTargetLifecycleOutput::ServiceWorkerRuntimeInspectorMessages {
+                ..
+            }
+            | WorkerTargetLifecycleOutput::SharedWorkerRuntimeInspectorMessages {
+                ..
+            }
+            | WorkerTargetLifecycleOutput::DedicatedWorkerRuntimeInspectorMessages {
+                ..
+            }) => {
+                if let Some(replay) = prepare_worker_inspector_projection(conn, event, context) {
+                    replay.publish(conn);
+                }
+            }
+            event => project_worker_target_event(conn, event, context),
+        }
+        None
+    }
+
     pub(crate) async fn run(
         self,
         driver: &mut ProtocolWorkflowDriver,
@@ -29,123 +85,100 @@ impl WorkerTargetOutputProjection {
     ) -> Result<()> {
         let mut first_error = None;
         for event in self.events {
+            let Some(event) = context.with_state(driver, move |state, context| {
+                state.project_worker_event(event, context)
+            })?
+            else {
+                continue;
+            };
             let result: Result<()> = async {
                 match event {
-                WorkerTargetLifecycleOutput::Resource { browser_context_id, target_id, event } => {
-                    if let Some(events) = context.with_state(driver, move |state, _| {
-                        state.prepare_worker_resource(browser_context_id, target_id, event)
-                    })? {
-                        retain_events(context, events);
-                    }
-                }
-                WorkerTargetLifecycleOutput::DedicatedWorkerDetached {
-                    target_delta,
-                    cleanup_plan,
-                } => {
-                    let pending = context
-                        .with_state(driver, move |state, context| {
+                    WorkerTargetLifecycleOutput::DedicatedWorkerDetached {
+                        target_delta,
+                        cleanup_plan,
+                    } => {
+                        let pending = context.with_state(driver, move |state, context| {
                             state.prepare_dedicated_worker_projection_disposal(
                                 target_delta,
                                 cleanup_plan,
                                 context,
                             )
-                        })
-                        ??;
-                    let mut background = Vec::new();
-                    let mut protocol = Vec::new();
-                    let result = pending
-                        .disposal
-                        .run(driver, &mut background, &mut protocol)
-                        .await;
-                    background.extend(protocol);
-                    retain_events(context, background);
-                    let failed = result.is_err();
-                    context
-                        .with_state(driver, move |state, context| {
+                        })??;
+                        let mut background = Vec::new();
+                        let mut protocol = Vec::new();
+                        let result = pending
+                            .disposal
+                            .run(driver, &mut background, &mut protocol)
+                            .await;
+                        background.extend(protocol);
+                        retain_events(context, background);
+                        let failed = result.is_err();
+                        context.with_state(driver, move |state, context| {
                             state.finish_dedicated_worker_projection_disposal(
                                 pending.identity,
                                 pending.detachment,
                                 failed,
                                 context,
                             )
-                        })
-                        ??;
-                    result?;
-                }
-                WorkerTargetLifecycleOutput::SharedWorkerDetached {
-                    retirement,
-                    cleanup_plan,
-                } => {
-                    assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
-                    assert_eq!(
-                        cleanup_plan.session_id(),
-                        retirement.identity().session_id()
-                    );
-                    let Some((pending, retirement)) = context
-                        .with_state(driver, move |state, _| {
-                            if !retirement.is_current() { return Ok(None); }
-                            state.prepare_removed_worker_projection(cleanup_plan)
-                                .map(|pending| Some((pending, retirement)))
-                        })
-                        ?? else { return Ok(()); };
-                    pending.wait().await;
-                    context
-                        .with_state(driver, move |state, context| {
-                            state.finish_removed_worker_projection(pending, context);
-                            retirement.retire();
-                        })
-                        ?;
-                }
-                WorkerTargetLifecycleOutput::ServiceWorkerDetached {
-                    retirement,
-                    cleanup_plan,
-                } => {
-                    assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
-                    assert_eq!(
-                        cleanup_plan.session_id(),
-                        retirement.identity().session_id()
-                    );
-                    let Some((pending, retirement)) = context
-                        .with_state(driver, move |state, _| {
-                            if !retirement.is_current() { return Ok(None); }
-                            state.prepare_removed_worker_projection(cleanup_plan)
-                                .map(|pending| Some((pending, retirement)))
-                        })
-                        ?? else { return Ok(()); };
-                    pending.wait().await;
-                    context
-                        .with_state(driver, move |state, context| {
-                            state.finish_removed_worker_projection(pending, context);
-                            retirement.retire();
-                        })
-                        ?;
-                }
-                event @ (WorkerTargetLifecycleOutput::ServiceWorkerRuntimeInspectorMessages {
-                    ..
-                }
-                | WorkerTargetLifecycleOutput::SharedWorkerRuntimeInspectorMessages {
-                    ..
-                }
-                | WorkerTargetLifecycleOutput::DedicatedWorkerRuntimeInspectorMessages {
-                    ..
-                }) => {
-                    if let Some(replay) = context
-                        .with_state(driver, move |state, context| {
-                            state.prepare_worker_inspector_projection(event, context)
-                        })
-                        ?
-                    {
-                        replay.run(driver).await;
+                        })??;
+                        result?;
                     }
+                    WorkerTargetLifecycleOutput::SharedWorkerDetached {
+                        retirement,
+                        cleanup_plan,
+                    } => {
+                        assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
+                        assert_eq!(
+                            cleanup_plan.session_id(),
+                            retirement.identity().session_id()
+                        );
+                        let Some((pending, retirement)) =
+                            context.with_state(driver, move |state, _| {
+                                if !retirement.is_current() {
+                                    return Ok(None);
+                                }
+                                state
+                                    .prepare_removed_worker_projection(cleanup_plan)
+                                    .map(|pending| Some((pending, retirement)))
+                            })??
+                        else {
+                            return Ok(());
+                        };
+                        pending.wait().await;
+                        context.with_state(driver, move |state, context| {
+                            state.finish_removed_worker_projection(pending, context);
+                            retirement.retire();
+                        })?;
+                    }
+                    WorkerTargetLifecycleOutput::ServiceWorkerDetached {
+                        retirement,
+                        cleanup_plan,
+                    } => {
+                        assert_eq!(cleanup_plan.target_id(), retirement.identity().target_id());
+                        assert_eq!(
+                            cleanup_plan.session_id(),
+                            retirement.identity().session_id()
+                        );
+                        let Some((pending, retirement)) =
+                            context.with_state(driver, move |state, _| {
+                                if !retirement.is_current() {
+                                    return Ok(None);
+                                }
+                                state
+                                    .prepare_removed_worker_projection(cleanup_plan)
+                                    .map(|pending| Some((pending, retirement)))
+                            })??
+                        else {
+                            return Ok(());
+                        };
+                        pending.wait().await;
+                        context.with_state(driver, move |state, context| {
+                            state.finish_removed_worker_projection(pending, context);
+                            retirement.retire();
+                        })?;
+                    }
+                    _ => unreachable!("only a Worker disposal retains a Native dependency"),
                 }
-                event => {
-                    context
-                        .with_state(driver, move |state, context| {
-                            state.project_worker_target_event(event, context)
-                        })
-                        ?;
-                }
-            }
                 Ok(())
             }
             .await;

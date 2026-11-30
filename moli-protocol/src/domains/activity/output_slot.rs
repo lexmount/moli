@@ -254,7 +254,8 @@ impl ProtocolOutputSlot {
             Self::SharedWorkerTargetLifecycle
             | Self::ServiceWorkerTargetLifecycle
             | Self::DedicatedWorkerTargetLifecycle => {
-                crate::domains::target::WorkerTargetOutputProjection::take(payloads)
+                crate::domains::target::WorkerTargetOutputProjection::take(payloads)?
+                    .project_available(conn, context)
                     .map(PreparedProtocolOutputWait::Worker)
             }
             _ => unreachable!("finite projection selects the native output family"),

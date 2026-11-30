@@ -83,8 +83,7 @@ pub(in crate::domains) use dedicated_worker::{
 
 use event_projection::*;
 pub(crate) use event_projection::{
-    PreparedDedicatedWorkerProjectionDisposal, WorkerTargetOutputProjection,
-    prepare_worker_inspector_projection, project_worker_target_event, retain_events,
+    PreparedDedicatedWorkerProjectionDisposal, WorkerTargetOutputProjection, retain_events,
 };
 pub(in crate::domains) use lifecycle_projection::{
     dedicated_worker_target_lifecycle_prepared_outputs_for_event,

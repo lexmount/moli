@@ -45,9 +45,11 @@ pub(crate) use worker_target::{
     CapturedWorkerAttachment, DedicatedWorkerRetirementIdentity,
     PreparedDedicatedWorkerProjectionDisposal, PreparedDedicatedWorkerRetirement,
     RemovedSharedWorkerAttachment, WorkerRetirementFailureCleanup, WorkerTargetLifecycleOutput,
-    WorkerTargetOutputProjection, prepare_worker_inspector_projection, prepare_worker_resource,
-    project_worker_target_event, retain_events,
+    WorkerTargetOutputProjection, retain_events,
 };
+
+#[cfg(test)]
+pub(crate) use worker_target::prepare_worker_resource;
 
 pub(crate) enum TargetCommandFailureCleanup {
     PageClose(closing::PreparedPageTargetCloseCommand),

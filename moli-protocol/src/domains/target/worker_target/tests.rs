@@ -2805,6 +2805,79 @@ fn shared_worker_runtime_inspector_messages_route_to_tagged_session_only() {
 }
 
 #[test]
+fn worker_inspector_fact_projects_while_binding_replay_remains_owner_work() {
+    use crate::automation::RuntimeExecutionContextEvent;
+
+    let mut conn = CdpConnection::default();
+    let mut browser = BrowserContext::new("BID-replay".to_owned());
+    let instance = SharedWorkerInstanceId::from_u64(27);
+    let mut target = SharedWorkerTargetState::new(
+        moli_core::RendererOwnerLocalHostId::new_for_testing(1),
+        instance,
+        "TID-replay".to_owned(),
+        None,
+        "https://example.test/shared-worker.js".to_owned(),
+        "worker".to_owned(),
+    );
+    target.attach_session("SID-replay".to_owned());
+    target.record_runtime_execution_context_created_event(&RuntimeExecutionContextEvent {
+        target_id: None,
+        context_id: Some(17),
+        realm_id: None,
+        frame_id: None,
+        origin: None,
+        name: None,
+        is_default: None,
+        context_type: Some("worker".into()),
+        grant_universal_access: None,
+    });
+    target.upsert_runtime_binding_definition("SID-replay", "pendingBinding".into(), None);
+    browser.insert_shared_worker_target(target);
+    conn.install_browser_context_fixture_for_test(browser);
+    let ctx = crate::testing::TestContext::from_conn(conn);
+    ctx.with_fixture(|conn| {
+        let outputs = record_shared_worker_target_runtime_inspector_messages(
+            conn,
+            "BID-replay",
+            instance,
+            Some("SID-replay".to_owned()),
+            runtime_inspector_messages(vec![json!({
+                "method": "Runtime.consoleAPICalled",
+                "params": {"type": "log", "args": [], "executionContextId": 17, "timestamp": 1.0}
+            })]),
+        );
+        let mut payloads =
+            ProtocolOutputPayloads::from_slot(TargetPreparedOutputSlot::from_outputs(outputs));
+        let mut command = crate::conn::CommandDispatchContext::default();
+        let (mut context, _) =
+            crate::conn::CommandWorkflowContext::take_from(&mut command, None, None);
+        let projection = WorkerTargetOutputProjection::take(&mut payloads).unwrap();
+        assert!(projection.project_available(conn, &mut context).is_none());
+
+        context.finish_projection(conn, &mut command);
+        assert!(
+            command
+                .take_protocol_events()
+                .iter()
+                .any(|event| { event.protocol_method() == Some("Runtime.consoleAPICalled") })
+        );
+        assert!(conn.take_scheduler_events().into_iter().any(|event| {
+            matches!(
+                event,
+                crate::conn::CdpSchedulerEvent::ProtocolTaskPrepared { .. }
+            )
+        }));
+        assert_eq!(
+            conn.shared_worker_target_for_session(Some("SID-replay"))
+                .unwrap()
+                .runtime_bindings_requiring_replay("SID-replay")
+                .len(),
+            1,
+        );
+    });
+}
+
+#[test]
 fn service_worker_console_messages_bind_the_exact_run_and_enabled_sessions() {
     let mut conn = CdpConnection::default();
     let mut browser_context = BrowserContext::new("BID-1".to_owned());

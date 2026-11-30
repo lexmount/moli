@@ -64,14 +64,27 @@ fn publication(
     ))
 }
 
-fn take_work(events: Vec<CdpSchedulerEvent>) -> Vec<PendingProtocolSchedulerWork> {
-    events
-        .into_iter()
-        .map(|event| match event {
-            CdpSchedulerEvent::ProtocolTaskPrepared { pending } => pending,
-            _ => panic!("a Worker publication must retain one original projection workflow"),
-        })
-        .collect()
+fn projection_output(
+    events: Vec<CdpSchedulerEvent>,
+) -> (Vec<serde_json::Value>, Vec<PendingProtocolSchedulerWork>) {
+    let mut output = Vec::new();
+    let mut work = Vec::new();
+    for event in events {
+        match event {
+            CdpSchedulerEvent::RendererOutputProjected {
+                output: projected, ..
+            } => {
+                output.extend(
+                    projected
+                        .into_iter()
+                        .filter_map(crate::conn::BackgroundProtocolEvent::into_wire_message),
+                );
+            }
+            CdpSchedulerEvent::ProtocolTaskPrepared { pending } => work.push(pending),
+            _ => panic!("unexpected Worker projection event: {event:?}"),
+        }
+    }
+    (output, work)
 }
 
 fn admit(
@@ -79,13 +92,14 @@ fn admit(
     stream: RendererOutputStreamIdentity,
     sequence: u64,
     events: Vec<RendererSharedWorkerTargetEvent>,
-) -> Vec<PendingProtocolSchedulerWork> {
+) -> (Vec<serde_json::Value>, Vec<PendingProtocolSchedulerWork>) {
     handle
         .with_state(|state| {
-            let events = state
-                .connection
-                .admit_renderer_output(publication(stream, sequence, events));
-            take_work(events)
+            projection_output(
+                state
+                    .connection
+                    .admit_renderer_output(publication(stream, sequence, events)),
+            )
         })
         .unwrap()
 }
@@ -114,86 +128,49 @@ fn finish(
                 .connection
                 .complete_owned_protocol_scheduler_work(completed);
             let (events, work) = outcome.into_protocol_event_parts();
-            (
-                events
-                    .into_iter()
-                    .map(|event| event.into_protocol_message())
-                    .collect(),
-                take_work(work),
-            )
+            let (projected, pending) = projection_output(work);
+            let events = events
+                .into_iter()
+                .filter_map(crate::conn::BackgroundProtocolEvent::into_wire_message)
+                .chain(projected)
+                .collect();
+            (events, pending)
         })
         .unwrap()
 }
 
-#[tokio::test]
-async fn natural_worker_output_and_cursor_survive_cancelled_waiters_and_lost_ready_results() {
-    for discard_ready in [false, true] {
-        let (owner, streams) = fixture();
-        let handle = owner.handle();
-        let pending = admit(&handle, streams[0], 1, vec![created(11)])
-            .pop()
-            .unwrap();
-        assert!(
-            admit(
-                &handle,
-                streams[0],
-                2,
-                vec![RendererSharedWorkerTargetEvent::Destroyed {
-                    instance_id: SharedWorkerInstanceId::from_u64(11),
-                }]
-            )
-            .is_empty(),
-            "a successor stays behind the outstanding projection cursor"
-        );
-        drop(Box::pin(pending.clone().wait()));
-        let completed = pending.clone().wait().await;
-        assert!(
-            !is_projected(&handle, streams[0], 1),
-            "native readiness alone does not publish output or complete the cursor"
-        );
-        let completed = if discard_ready {
-            drop(completed);
-            pending.clone().wait().await
-        } else {
-            completed
-        };
-        let (events, mut next) = finish(&handle, completed);
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event["method"] == "Target.targetCreated")
-                .count(),
-            1
-        );
-        assert!(is_projected(&handle, streams[0], 1));
-        assert!(!is_projected(&handle, streams[0], 2));
-        assert_eq!(next.len(), 1);
-        let (duplicate, _) = finish(&handle, pending.wait().await);
-        assert!(
-            duplicate.is_empty(),
-            "the same retained ready result has one publication authority"
-        );
-        let (events, next) = finish(&handle, next.pop().unwrap().wait().await);
-        assert!(next.is_empty());
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| event["method"] == "Target.targetDestroyed")
-                .count(),
-            1
-        );
-        assert!(is_projected(&handle, streams[0], 2));
-    }
+#[test]
+fn natural_worker_facts_resolve_sequence_gap_once_without_a_projection_task() {
+    let (owner, streams) = fixture();
+    let handle = owner.handle();
+    let destroyed = RendererSharedWorkerTargetEvent::Destroyed {
+        instance_id: SharedWorkerInstanceId::from_u64(11),
+    };
+    let (events, pending) = admit(&handle, streams[0], 2, vec![destroyed]);
+    assert!(events.is_empty() && pending.is_empty());
+    assert!(!is_projected(&handle, streams[0], 2));
+
+    let (events, pending) = admit(&handle, streams[0], 1, vec![created(11)]);
+    assert!(pending.is_empty());
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["Target.targetCreated", "Target.targetDestroyed"]
+    );
+    assert!(is_projected(&handle, streams[0], 1));
+    assert!(is_projected(&handle, streams[0], 2));
+    let (duplicate, pending) = admit(&handle, streams[0], 1, vec![created(11)]);
+    assert!(duplicate.is_empty() && pending.is_empty());
 }
 
 #[tokio::test]
 async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_progress() {
     let (owner, streams) = fixture();
     let handle = owner.handle();
-    let created_work = admit(&handle, streams[0], 1, vec![created(11)])
-        .pop()
-        .unwrap();
-    let (events, _) = finish(&handle, created_work.wait().await);
+    let (events, pending) = admit(&handle, streams[0], 1, vec![created(11)]);
+    assert!(pending.is_empty());
     let target_id = events
         .iter()
         .find(|event| event["method"] == "Target.targetCreated")
@@ -222,6 +199,7 @@ async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_pro
             instance_id: SharedWorkerInstanceId::from_u64(11),
         }],
     )
+    .1
     .pop()
     .unwrap();
     let mut held = Box::pin(pending.clone().wait());
@@ -230,11 +208,8 @@ async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_pro
         "the original session cleanup is still held"
     );
     assert!(!is_projected(&handle, streams[0], 2));
-    let independent = admit(&handle, streams[1], 1, vec![created(12)])
-        .pop()
-        .unwrap();
-    let (events, next) = finish(&handle, independent.wait().await);
-    assert!(next.is_empty());
+    let (events, pending_work) = admit(&handle, streams[1], 1, vec![created(12)]);
+    assert!(pending_work.is_empty());
     assert_eq!(
         events
             .iter()
@@ -252,10 +227,12 @@ async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_pro
                 .rollback_attached_session_without_event("SID-held-output");
         })
         .unwrap();
-    let completed = tokio::time::timeout(std::time::Duration::from_secs(10), pending.wait())
-        .await
-        .unwrap();
-    let (events, next) = finish(&handle, completed);
+    let completed =
+        tokio::time::timeout(std::time::Duration::from_secs(10), pending.clone().wait())
+            .await
+            .unwrap();
+    drop(completed);
+    let (events, next) = finish(&handle, pending.clone().wait().await);
     assert_eq!(
         events
             .iter()
@@ -265,6 +242,8 @@ async fn natural_worker_cleanup_wait_keeps_its_cursor_and_allows_independent_pro
     );
     assert!(is_projected(&handle, streams[0], 2));
     assert!(next.is_empty());
+    let (duplicate, next) = finish(&handle, pending.wait().await);
+    assert!(duplicate.is_empty() && next.is_empty());
 }
 
 #[tokio::test]
