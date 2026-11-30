@@ -378,6 +378,12 @@ fn element_animate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let target = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated Element receiver validation");
+    let Some(context) = target.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
     let Some(constructor) = global_constructor_object(scope, "Animation")
         .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())
     else {
@@ -385,8 +391,7 @@ fn element_animate_callback<'s>(
         return;
     };
     let options = args.get(1);
-    let Some(effect) = new_keyframe_effect_for_target(scope, args.this(), args.get(0), options)
-    else {
+    let Some(effect) = new_keyframe_effect_for_target(scope, target, args.get(0), options) else {
         return;
     };
     let timeline_option = if let Ok(options) = v8::Local::<v8::Object>::try_from(options) {
@@ -398,8 +403,7 @@ fn element_animate_callback<'s>(
         v8::undefined(scope).into()
     };
     let timeline = if timeline_option.is_undefined() {
-        timeline::element_timeline(scope, args.this())
-            .map_or_else(|| v8::null(scope).into(), Into::into)
+        timeline::element_timeline(scope, target).map_or_else(|| v8::null(scope).into(), Into::into)
     } else {
         timeline_option
     };
