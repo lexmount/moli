@@ -41,7 +41,7 @@ struct AnimationPrototypeMethodsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Element, enumerable)]
 struct ElementAnimationPrototypeDeclaration {
-    #[webapi(method, length = 0, callback = element_animate_callback)]
+    #[webapi(method, length = 1, callback = element_animate_callback)]
     animate: (),
     #[webapi(method, length = 0, callback = element_get_animations_callback)]
     get_animations: (),
@@ -212,6 +212,19 @@ fn element_animate_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let keyframes_context = webidl::Context::argument("Element.animate", 1);
+    if args.length() == 0 {
+        webidl::throw_error(
+            scope,
+            &webidl::WebIdlError::missing_required(keyframes_context),
+        );
+        return;
+    }
+    let keyframes = args.get(0);
+    if let Err(error) = webidl::dictionary_value(keyframes, keyframes_context) {
+        webidl::throw_error(scope, &error);
+        return;
+    }
     let target = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Element receiver validation");
     let Some(context) = target.get_creation_context(scope) else {
@@ -225,11 +238,10 @@ fn element_animate_callback<'s>(
         return;
     };
     let options = args.get(1);
-    let effect = if args.get(0).is_null_or_undefined() && options.is_null_or_undefined() {
+    let effect = if keyframes.is_null_or_undefined() && options.is_null_or_undefined() {
         v8::null(scope).into()
     } else {
-        let Some(effect) = new_keyframe_effect_for_target(scope, target, args.get(0), options)
-        else {
+        let Some(effect) = new_keyframe_effect_for_target(scope, target, keyframes, options) else {
             return;
         };
         effect.into()
@@ -251,7 +263,7 @@ fn element_animate_callback<'s>(
         rv.set_undefined();
         return;
     };
-    if !args.get(0).is_null_or_undefined() || !args.get(1).is_null_or_undefined() {
+    if !keyframes.is_null_or_undefined() || !options.is_null_or_undefined() {
         animation_play(scope, animation);
     }
     rv.set(animation.into());
