@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::*;
 use crate::ResolvedLayoutStyle;
 use taffy::WritingMode;
@@ -11,7 +13,7 @@ fn text_world(retained: bool) -> LayoutWorld<u8> {
     builder.push_style_run(style, ..);
     let mut inline = empty_inline_context(LayoutBoxId::from_index(0));
     inline.text = text.to_owned();
-    inline.measurement_layout = Some(builder.build(text));
+    inline.measurement_layout = Some(Rc::new(builder.build(text)));
     let mut style = ResolvedLayoutStyle::from_stylo(
         style::properties::ComputedValues::initial_values_with_font_override(
             style::properties::style_structs::Font::initial_values(),
