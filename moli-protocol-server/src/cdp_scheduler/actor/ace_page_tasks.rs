@@ -118,10 +118,14 @@ pub(super) async fn complete(
     else {
         unreachable!("completed page task only publishes retained output");
     };
+    let reply = state.reply;
     let output = output
         .with_renderer_output_predecessor(state.context.take_renderer_output_predecessor())
-        .with_output_release_permit(state.permit);
-    if !flush_completed_command_output(
+        .with_output_release_permit(state.permit)
+        .with_after_delivery(move || {
+            let _ = reply.send(result);
+        });
+    flush_completed_command_output(
         router,
         scheduler,
         inputs,
@@ -131,11 +135,6 @@ pub(super) async fn complete(
         output,
     )
     .await
-    {
-        return false;
-    }
-    let _ = state.reply.send(result);
-    true
 }
 
 impl CdpScheduler {

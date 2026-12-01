@@ -11,6 +11,7 @@ pub(crate) struct CommandTurnOutput {
     post_response_events: Vec<BackgroundProtocolEvent>,
     renderer_output_dependencies: RendererOutputDependencies,
     output_release_permit: Option<CommandResponseFlushPermit>,
+    after_delivery: Option<Box<dyn FnOnce()>>,
 }
 
 impl CommandTurnOutput {
@@ -29,12 +30,23 @@ impl CommandTurnOutput {
             post_response_events,
             renderer_output_dependencies: RendererOutputDependencies::default(),
             output_release_permit: None,
+            after_delivery: None,
         }
     }
 
     pub(crate) fn with_output_release_permit(mut self, permit: CommandResponseFlushPermit) -> Self {
         self.output_release_permit = Some(permit);
         self
+    }
+
+    #[cfg(feature = "ace-protocol")]
+    pub(super) fn with_after_delivery(mut self, complete: impl FnOnce() + 'static) -> Self {
+        self.after_delivery = Some(Box::new(complete));
+        self
+    }
+
+    pub(super) fn take_after_delivery(&mut self) -> Option<Box<dyn FnOnce()>> {
+        self.after_delivery.take()
     }
 
     pub(crate) fn with_renderer_output_boundary(
@@ -78,6 +90,10 @@ impl CommandTurnOutput {
 
     pub(crate) fn take_renderer_output_dependencies(&mut self) -> RendererOutputDependencies {
         std::mem::take(&mut self.renderer_output_dependencies)
+    }
+
+    pub(super) fn renderer_output_dependencies(&self) -> &RendererOutputDependencies {
+        &self.renderer_output_dependencies
     }
 
     /// Place output projected from the command's exact renderer cause before
