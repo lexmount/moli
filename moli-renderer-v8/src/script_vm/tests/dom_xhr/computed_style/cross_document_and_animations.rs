@@ -1229,17 +1229,21 @@ async fn child_content_document_animation_start_scans_child_stylesheets() {
             r#"
 (() => {
   const item = document.querySelector('iframe').contentDocument.getElementById('item');
+  const animations = item.getAnimations();
+  const firstSample = getComputedStyle(item).left;
+  animations[0].currentTime = 500;
   return [
     globalThis.__lmChildAnimationEvents,
+    firstSample,
     getComputedStyle(item).left,
-    item.getAnimations().length
+    animations.length
   ].join('|');
 })()
 "#,
         )
         .expect("child document animation state should evaluate");
 
-    assert_eq!(result, "1|250px|1");
+    assert_eq!(result, "1|100px|250px|1");
 }
 
 #[test]
@@ -1330,17 +1334,21 @@ async fn css_animation_start_and_midpoint_style_are_observable() {
             r#"
 (() => {
   const item = document.getElementById('item');
+  const animations = item.getAnimations();
+  const firstSample = getComputedStyle(item).left;
+  animations[0].currentTime = 500;
   return [
     globalThis.__lmAnimationEvents,
+    firstSample,
     getComputedStyle(item).left,
-    item.getAnimations().length
+    animations.length
   ].join('|');
 })()
 "#,
         )
         .expect("animation midpoint state should be readable");
 
-    assert_eq!(result, "1|250px|1");
+    assert_eq!(result, "1|100px|250px|1");
 
     crate::live_stylesheet::reset_live_stylesheet_mutation_metrics_for_test();
     let observed = vm
@@ -1424,18 +1432,25 @@ getComputedStyle(document.querySelector('.animated')).animationName;
     );
     assert_eq!(
         vm.eval(
-            r#"[
-              __animationScanTargets.length,
-              new Set(__animationScanTargets).size,
-              __animationScanTargets.filter(target => target.classList.contains('animated')).length,
-              __animationScanTargets.filter(target => target.classList.contains('skeleton')).length,
-              getComputedStyle(document.querySelector('.animated')).left,
-              document.querySelector('.animated').getAnimations().length,
-              document.querySelector('.skeleton').getAnimations().length
-            ].join('|')"#,
+            r#"(() => {
+              const item = document.querySelector('.animated');
+              const animations = item.getAnimations();
+              const firstSample = getComputedStyle(item).left;
+              animations[0].currentTime = 500;
+              return [
+                __animationScanTargets.length,
+                new Set(__animationScanTargets).size,
+                __animationScanTargets.filter(target => target.classList.contains('animated')).length,
+                __animationScanTargets.filter(target => target.classList.contains('skeleton')).length,
+                firstSample,
+                getComputedStyle(item).left,
+                animations.length,
+                document.querySelector('.skeleton').getAnimations().length
+              ].join('|');
+            })()"#,
         )
         .expect("animation events and midpoint should remain observable"),
-        "64|64|32|32|10px|1|1"
+        "64|64|32|32|0px|10px|1|1"
     );
     assert_eq!(
         crate::live_stylesheet::live_stylesheet_css_text_projection_count_for_test(),
@@ -1482,7 +1497,7 @@ addEventListener('animationstart', event => {
 }
 
 #[test]
-fn raw_keyframe_scanner_respects_owner_media_changes() {
+fn keyframe_rules_follow_emulated_media_changes() {
     let mut vm = new_parsed_test_vm(
         "https://keyframe-owner-media.test/",
         r#"<!doctype html>
@@ -1511,7 +1526,7 @@ fn raw_keyframe_scanner_respects_owner_media_changes() {
         )
         .expect("screen animation state should evaluate"),
         "0px|0",
-        "a print-only keyframe rule must be invisible to the screen raw-CSS scanner",
+        "a print-only keyframe rule must be inactive on screen",
     );
 
     vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
@@ -1526,7 +1541,7 @@ fn raw_keyframe_scanner_respects_owner_media_changes() {
             })()"#,
         )
         .expect("print animation state should evaluate"),
-        "250px|1",
+        "100px|1",
         "the same retained source must become visible after switching to print",
     );
 
@@ -1540,12 +1555,12 @@ fn raw_keyframe_scanner_respects_owner_media_changes() {
         )
         .expect("restored screen animation state should evaluate"),
         "0px|0",
-        "leaving print must hide the raw keyframe source again",
+        "leaving print must hide the keyframe source again",
     );
 }
 
 #[test]
-fn raw_scanners_follow_live_owner_media_attribute_mutations() {
+fn keyframes_and_functions_follow_live_owner_media_mutations() {
     let mut vm = new_parsed_test_vm(
         "https://raw-scanner-owner-media-mutation.test/",
         r#"<!doctype html>
@@ -1576,20 +1591,20 @@ fn raw_scanners_follow_live_owner_media_attribute_mutations() {
     })()"#;
 
     assert_eq!(
-        vm.eval(probe).expect("initial raw scanner state"),
+        vm.eval(probe).expect("initial stylesheet state"),
         "0px|0|--owner-gated()",
     );
     vm.eval("document.getElementById('gated').media = 'screen'")
         .expect("owner media should become effective");
     assert_eq!(
-        vm.eval(probe).expect("effective raw scanner state"),
-        "40px|1|17px",
-        "owner media mutation must update both raw compatibility scanners",
+        vm.eval(probe).expect("effective stylesheet state"),
+        "20px|1|17px",
+        "owner media mutation must update both animation sampling and function resolution",
     );
     vm.eval("document.getElementById('gated').media = 'not all'")
         .expect("owner media should become ineffective");
     assert_eq!(
-        vm.eval(probe).expect("ineffective raw scanner state"),
+        vm.eval(probe).expect("ineffective stylesheet state"),
         "0px|0|--owner-gated()",
         "the retained source must not leak after a second owner media mutation",
     );
