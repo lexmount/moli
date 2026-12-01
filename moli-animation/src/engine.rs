@@ -49,11 +49,6 @@ impl<T: PlaybackState> Default for AnimationEngine<T> {
         }
     }
 }
-/// All states have been committed before this batch is returned to the host.
-pub struct Advance<T: PlaybackState> {
-    pub updates: Vec<AnimationUpdate<T>>,
-    pub next_wake: Option<Instant>,
-}
 pub struct AnimationUpdate<T: PlaybackState> {
     pub animation: Rc<RefCell<T>>,
     pub events: Vec<AnimationEvent>,
@@ -117,7 +112,8 @@ impl<T: PlaybackState> AnimationEngine<T> {
             .filter_map(|a| a.borrow().playback().next_deadline(now))
             .min()
     }
-    pub fn advance(&mut self, now: Instant) -> Advance<T> {
+    /// Commit all active states before returning their updates to the host.
+    pub fn advance(&mut self, now: Instant) -> Vec<AnimationUpdate<T>> {
         let mut updates = Vec::with_capacity(self.active.len());
         let active = std::mem::take(&mut self.active);
         for animation in active {
@@ -135,10 +131,7 @@ impl<T: PlaybackState> AnimationEngine<T> {
             }
             updates.push(AnimationUpdate { animation, events });
         }
-        Advance {
-            updates,
-            next_wake: self.next_deadline(now),
-        }
+        updates
     }
     /// Admissions also prune, so script-only animations do not depend on CSS
     /// reconciliation. Grow the threshold with live entries to amortize scans.

@@ -28,21 +28,16 @@ fn reverse_completion_retires_time_service_but_preserves_fill_sampling() {
     engine.advance(now + Duration::from_secs(1));
     let end = now + Duration::from_millis(1600);
     let batch = engine.advance(end);
-    assert!(batch.updates[0].events.iter().any(
+    assert!(batch[0].events.iter().any(
         |e| matches!(e,AnimationEvent::Playback(n) if n.kind==PlaybackNotificationKind::Finish)
     ));
-    assert_eq!(batch.next_wake, None);
+    assert_eq!(engine.next_deadline(end), None);
     assert!(!engine.is_active());
     let state = engine.sample(id, end + Duration::from_secs(10)).unwrap();
     assert_eq!(state.local_time, Some(0.0));
     assert_eq!(state.play_state, "finished");
     assert_eq!(state.progress.unwrap().fraction, 0.0);
-    assert!(
-        engine
-            .advance(end + Duration::from_secs(10))
-            .updates
-            .is_empty()
-    );
+    assert!(engine.advance(end + Duration::from_secs(10)).is_empty());
 }
 #[test]
 fn changing_rate_after_completion_preserves_the_bounded_current_time() {
@@ -79,13 +74,14 @@ fn negative_end_delay_wakes_at_the_effective_end_not_the_full_duration() {
     let mut engine = AnimationEngine::default();
     let animation = engine.create(state);
     let id = animation.borrow().id();
-    let started = engine.advance(now);
-    assert_eq!(started.next_wake, Some(now + Duration::from_millis(100)));
-    let finished = engine.advance(now + Duration::from_millis(100));
-    assert!(finished.updates[0].events.iter().any(
+    let end = now + Duration::from_millis(100);
+    engine.advance(now);
+    assert_eq!(engine.next_deadline(now), Some(end));
+    let finished = engine.advance(end);
+    assert!(finished[0].events.iter().any(
         |e| matches!(e,AnimationEvent::Playback(n) if n.kind==PlaybackNotificationKind::Finish)
     ));
-    assert_eq!(finished.next_wake, None);
+    assert_eq!(engine.next_deadline(end), None);
     assert_eq!(
         engine
             .sample(id, now + Duration::from_millis(250))
@@ -107,19 +103,20 @@ fn reverse_crosses_phase_boundaries_before_reaching_the_playback_end() {
     let _ = engine
         .command(id, AnimationCommand::Reverse, now + Duration::from_secs(1))
         .unwrap();
-    let reversed = engine.advance(now + Duration::from_secs(1));
-    assert_eq!(reversed.next_wake, Some(now + Duration::from_millis(1100)));
+    let reversed_at = now + Duration::from_secs(1);
+    let end_delay_boundary = now + Duration::from_millis(1100);
+    let start_delay_boundary = now + Duration::from_millis(1700);
+    let end = now + Duration::from_millis(1900);
+    engine.advance(reversed_at);
+    assert_eq!(engine.next_deadline(reversed_at), Some(end_delay_boundary));
+    engine.advance(end_delay_boundary);
     assert_eq!(
-        engine.advance(now + Duration::from_millis(1100)).next_wake,
-        Some(now + Duration::from_millis(1700))
+        engine.next_deadline(end_delay_boundary),
+        Some(start_delay_boundary)
     );
-    assert_eq!(
-        engine.advance(now + Duration::from_millis(1700)).next_wake,
-        Some(now + Duration::from_millis(1900))
-    );
-    assert_eq!(
-        engine.advance(now + Duration::from_millis(1900)).next_wake,
-        None
-    );
+    engine.advance(start_delay_boundary);
+    assert_eq!(engine.next_deadline(start_delay_boundary), Some(end));
+    engine.advance(end);
+    assert_eq!(engine.next_deadline(end), None);
     assert!(!engine.is_active());
 }

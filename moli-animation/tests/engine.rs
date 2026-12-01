@@ -42,15 +42,15 @@ fn sampling_finished_state_does_not_consume_overdue_notifications() {
         assert_eq!(sample.progress.unwrap().fraction, 1.0);
     }
     let batch = engine.advance(later);
-    assert_eq!(batch.updates.len(), 1);
+    assert_eq!(batch.len(), 1);
     assert_eq!(
-        phases(&batch.updates[0].events),
+        phases(&batch[0].events),
         [(PhaseEvent::Start, 0.0), (PhaseEvent::End, 1.0)]
     );
-    assert!(batch.updates[0].events.iter().any(|event|
+    assert!(batch[0].events.iter().any(|event|
         matches!(event, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Finish)));
-    assert_eq!(batch.next_wake, None);
-    assert!(engine.advance(later).updates.is_empty());
+    assert_eq!(engine.next_deadline(later), None);
+    assert!(engine.advance(later).is_empty());
     assert_eq!(engine.sample(id, later).unwrap().play_state, "finished");
 }
 
@@ -64,18 +64,20 @@ fn every_instance_is_committed_before_the_host_receives_a_batch() {
     engine.advance(now);
     let later = now + Duration::from_secs(1);
     let batch = engine.advance(later);
-    assert_eq!(batch.updates[0].animation.borrow().id(), a.borrow().id());
+    assert_eq!(batch[0].animation.borrow().id(), a.borrow().id());
     assert_eq!(b.borrow().committed_phase(), AnimationPhase::After);
-    // Simulate A's end callback changing B. The committed batch remains intact.
+    assert_eq!(engine.next_deadline(later), None);
+    // Simulate A's end callback rearming B after the batch was committed.
     assert!(
         engine
             .command(b_id, AnimationCommand::Seek(0.5), later)
             .is_ok()
     );
-    assert_eq!(phases(&batch.updates[1].events), [(PhaseEvent::End, 1.0)]);
+    assert!(engine.next_deadline(later).is_some());
+    assert_eq!(phases(&batch[1].events), [(PhaseEvent::End, 1.0)]);
     let next = engine.advance(later);
-    assert_eq!(phases(&next.updates[0].events), [(PhaseEvent::Start, 1.0)]);
-    assert!(next.updates[0].events.iter().any(|event|
+    assert_eq!(phases(&next[0].events), [(PhaseEvent::Start, 1.0)]);
+    assert!(next[0].events.iter().any(|event|
         matches!(event, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Reset)));
 }
 
@@ -89,18 +91,15 @@ fn repeated_admission_and_advance_do_not_duplicate_start_or_cancel() {
         engine.activate(&animation);
     }
     let batch = engine.advance(now);
-    assert_eq!(batch.updates.len(), 1);
-    assert_eq!(phases(&batch.updates[0].events), [(PhaseEvent::Start, 0.0)]);
-    assert!(engine.advance(now).updates[0].events.is_empty());
+    assert_eq!(batch.len(), 1);
+    assert_eq!(phases(&batch[0].events), [(PhaseEvent::Start, 0.0)]);
+    assert!(engine.advance(now)[0].events.is_empty());
     assert!(engine.command(id, AnimationCommand::Cancel, now).is_ok());
     let batch = engine.advance(now);
-    assert_eq!(
-        phases(&batch.updates[0].events),
-        [(PhaseEvent::Cancel, 0.0)]
-    );
+    assert_eq!(phases(&batch[0].events), [(PhaseEvent::Cancel, 0.0)]);
     assert!(!engine.is_active());
     assert!(engine.command(id, AnimationCommand::Cancel, now).is_ok());
-    assert!(engine.advance(now).updates[0].events.is_empty());
+    assert!(engine.advance(now)[0].events.is_empty());
 }
 
 #[test]
@@ -112,7 +111,8 @@ fn pause_seek_and_resume_rearm_the_same_id_without_sampling_side_effects() {
     engine.advance(now);
     let paused = now + Duration::from_millis(200);
     assert!(engine.command(id, AnimationCommand::Pause, paused).is_ok());
-    assert_eq!(engine.advance(paused).next_wake, None);
+    engine.advance(paused);
+    assert_eq!(engine.next_deadline(paused), None);
     assert!(!engine.is_active());
     let later = now + Duration::from_secs(100);
     assert_eq!(engine.sample(id, later).unwrap().local_time, Some(0.2));
@@ -124,9 +124,12 @@ fn pause_seek_and_resume_rearm_the_same_id_without_sampling_side_effects() {
     assert!(engine.command(id, AnimationCommand::Play, later).is_ok());
     assert!(engine.sample(id, later).unwrap().pending);
     let resumed = engine.advance(later);
-    assert!(resumed.updates[0].events.iter().any(|event|
+    assert!(resumed[0].events.iter().any(|event|
         matches!(event, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Ready)));
-    assert_eq!(resumed.next_wake, Some(later + Duration::from_millis(600)));
+    assert_eq!(
+        engine.next_deadline(later),
+        Some(later + Duration::from_millis(600))
+    );
     assert_eq!(
         engine
             .sample(id, later + Duration::from_millis(100))
@@ -144,14 +147,15 @@ fn infinite_playback_is_active_without_a_periodic_wake() {
     state.effect().unwrap().borrow_mut().iterations = f64::INFINITY;
     let animation = engine.create(state);
     let id = animation.borrow().id();
-    assert_eq!(engine.advance(now).next_wake, None);
+    engine.advance(now);
+    assert_eq!(engine.next_deadline(now), None);
     assert!(engine.is_active());
     let later = now + Duration::from_millis(100_250);
     assert_eq!(
         engine.sample(id, later).unwrap().progress.unwrap().fraction,
         0.25
     );
-    assert!(engine.advance(later).updates[0].events.is_empty());
+    assert!(engine.advance(later)[0].events.is_empty());
 }
 
 #[test]
@@ -193,7 +197,7 @@ fn cancellation_generations_reject_stale_ready_and_finished_records() {
     let animation = engine.create(effect(now));
     let id = animation.borrow().id();
     let finished = engine.advance(now + Duration::from_secs(2));
-    let notification = finished.updates[0]
+    let notification = finished[0]
         .events
         .iter()
         .find_map(|event| match event {
@@ -217,12 +221,13 @@ fn a_delayed_tick_crosses_signed_delay_boundaries_without_clock_reads() {
     let state = effect(now);
     state.effect().unwrap().borrow_mut().delay = CssTime::from_seconds(-0.5).unwrap();
     engine.create(state);
-    let batch = engine.advance(now + Duration::from_secs(1));
+    let later = now + Duration::from_secs(1);
+    let batch = engine.advance(later);
     assert_eq!(
-        phases(&batch.updates[0].events),
+        phases(&batch[0].events),
         [(PhaseEvent::Start, 0.5), (PhaseEvent::End, 1.0)]
     );
-    assert_eq!(batch.next_wake, None);
+    assert_eq!(engine.next_deadline(later), None);
 }
 
 #[test]
@@ -241,7 +246,8 @@ fn detached_timeline_keeps_pending_play_until_reattachment() {
     let animation = engine.create(state);
     let id = animation.borrow().id();
     assert!(engine.command(id, AnimationCommand::Play, now).is_ok());
-    assert_eq!(engine.advance(now).next_wake, None);
+    engine.advance(now);
+    assert_eq!(engine.next_deadline(now), None);
     let later = now + Duration::from_secs(100);
     assert_eq!(engine.sample(id, later).unwrap().local_time, Some(0.25));
     assert!(
@@ -254,9 +260,12 @@ fn detached_timeline_keeps_pending_play_until_reattachment() {
             .is_ok()
     );
     let batch = engine.advance(later);
-    assert!(batch.updates[0].events.iter().any(|event|
+    assert!(batch[0].events.iter().any(|event|
         matches!(event, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Ready)));
-    assert_eq!(batch.next_wake, Some(later + Duration::from_millis(750)));
+    assert_eq!(
+        engine.next_deadline(later),
+        Some(later + Duration::from_millis(750))
+    );
 }
 
 #[test]
