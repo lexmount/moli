@@ -8,7 +8,9 @@ pub(super) fn synchronize_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) {
-    if let Some(target) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT) {
+    if let Some(target) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT)
+        .or_else(|| css_transitions::owner(scope, animation))
+    {
         css_animations_for_element(scope, target);
     }
 }

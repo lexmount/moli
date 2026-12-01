@@ -25,6 +25,7 @@ use super::{CssAnimationPseudoElement, DomHandle, DomHost};
 
 #[derive(Clone, Copy)]
 pub(crate) struct CssAnimationPosition {
+    pub is_transition: bool,
     pub owner: DomHandle,
     pub pseudo_element: Option<CssAnimationPseudoElement>,
     pub index: usize,
@@ -32,6 +33,10 @@ pub(crate) struct CssAnimationPosition {
 
 impl CssAnimationPosition {
     pub(crate) fn compare(self, other: Self, host: &DomHost) -> Ordering {
+        let class_order = other.is_transition.cmp(&self.is_transition);
+        if class_order != Ordering::Equal {
+            return class_order;
+        }
         if self.owner == other.owner {
             return (self.pseudo_element, self.index).cmp(&(other.pseudo_element, other.index));
         }
@@ -44,6 +49,13 @@ pub(crate) struct ScriptAnimationSample {
     pub progress: f64,
     pub iteration: f64,
     pub effect: KeyframeEffectStyle,
+}
+
+pub(super) fn animation_base_url(host: &DomHost, handle: DomHandle) -> UrlExtraData {
+    host.owner_document_handle(handle)
+        .and_then(|document| host.document_base_url_for_handle(document))
+        .map(UrlExtraData::from)
+        .unwrap_or_else(|| UrlExtraData::from(url::Url::parse("about:blank").expect("static URL")))
 }
 
 pub(super) fn apply_script_animations<'dom>(

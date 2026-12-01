@@ -137,6 +137,7 @@ mod layout_snapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use layout_snapshot::PublishedFrameGeometry;
 mod css_animations;
+mod css_transitions;
 mod layout_state;
 mod live_ranges;
 mod main_document_lifecycle;
@@ -1257,6 +1258,7 @@ pub(crate) struct PageScriptHost {
     claimed_child_histories: HashMap<DomHandle, HashSet<child_frames::ChildHistoryIdentity>>,
     rendering_updates: rendering_updates::RenderingUpdateState,
     css_animation_events: css_animations::CssAnimationEvents,
+    css_transitions: css_transitions::CssTransitions,
     animation_playback_events: animation_playback_events::AnimationPlaybackEvents,
     expect_links: render_blocking_expect::ExpectLinkState,
     animation_frames: animation_frames::AnimationFrameState,

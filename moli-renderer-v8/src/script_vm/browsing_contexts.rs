@@ -66,6 +66,7 @@ impl ScriptVm {
         if state == crate::dom::native::DocumentReadyState::Complete {
             let mut host = self._context_host.borrow_mut();
             host.queue_realtime_font_readiness(host.document_handle());
+            host.seed_css_transition_styles(self.document_runtime.document_handle());
             host.record_svg_document_begin(self.document_runtime.document_handle());
         }
         Ok(())
