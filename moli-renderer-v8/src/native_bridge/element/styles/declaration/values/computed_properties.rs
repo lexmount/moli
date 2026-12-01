@@ -38,29 +38,17 @@ pub(super) fn computed_style_property_value_after_style_update(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
-    context: StyleComputationContext,
-    prepared_inputs: Option<&FullStyleWorldSnapshot>,
-    observation: Option<&dyn RetainedStyleObservation>,
-    prepared_style: Option<&StyloComputedStyleSnapshot>,
-    sample_animations: bool,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    if !computed_style_applies_with_observation(runtime, handle, observation) {
+    if !computed_style_applies_with_observation(runtime, handle, resolution.observation) {
         return String::new();
     }
-    let inputs = prepared_inputs;
-    let resolution = if let Some(observation) = observation {
-        StyleResolutionContext::observed(context, inputs, observation, handle, prepared_style)
-    } else if let Some(style) = prepared_style {
-        if let Some(inputs) = inputs {
-            StyleResolutionContext::retained(context, inputs, handle, style)
-        } else {
-            StyleResolutionContext::retained_without_inputs(context, handle, style)
-        }
-    } else if let Some(inputs) = inputs {
-        StyleResolutionContext::prepared(context, inputs)
-    } else {
-        StyleResolutionContext::independent(context)
-    };
+    let context = resolution.computation;
+    let inputs = resolution.inputs;
+    let prepared_style = resolution
+        .retained_style
+        .filter(|(retained_handle, _)| *retained_handle == handle)
+        .map(|(_, style)| style);
     if property == "direction" {
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
@@ -74,14 +62,6 @@ pub(super) fn computed_style_property_value_after_style_update(
             )
     {
         return matrix;
-    }
-    if sample_animations
-        && let Some(value) =
-            crate::native_bridge::element::sample_animation_property(runtime, handle, property)
-    {
-        return resolve_moli_computed_style_value(
-            runtime, handle, property, &value, context, resolution,
-        );
     }
     if property == "animation" {
         return computed_animation_shorthand_value(runtime, handle, context);
@@ -208,26 +188,6 @@ pub(super) fn computed_property_requires_stylesheet_sources(
         && style
             .and_then(|style| style.property_value(property))
             .is_some_and(|value| !dashed_no_arg_function_calls(&value).is_empty())
-}
-
-pub(super) fn computed_style_property_value_with_prepared_inputs(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    inputs: &FullStyleWorldSnapshot,
-    context: StyleComputationContext,
-    prepared_style: Option<&StyloComputedStyleSnapshot>,
-) -> String {
-    computed_style_property_value_after_style_update(
-        runtime,
-        handle,
-        property,
-        context,
-        Some(inputs),
-        None,
-        prepared_style,
-        true,
-    )
 }
 
 pub(super) fn computed_transform_matrix_value(value: &str) -> Option<String> {
