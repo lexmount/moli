@@ -3979,15 +3979,34 @@ fn page_state_capture_publishes_lightweight_document_metadata() {
     assert!(document.set_document_content_type("text/plain"));
     let dom_host = DomHost::from_dom(document);
     let mut page_vm = test_page_vm_with_loader_and_dom_host(&loader, dom_host);
+    let before = page_vm.capture_page_state().expect("initial metadata");
     page_vm
         .vm_mut()
         .eval("globalThis.mimeGetterCalls = 0; Object.defineProperty(document, 'contentType', { get() { ++mimeGetterCalls; return 'author/forged'; } });")
         .expect("replace the author-visible contentType getter");
+    page_vm
+        .vm_mut()
+        .eval(
+            "globalThis.detached = [document.createElement('iframe'), document.createElement('frame'), document.createElementNS('http://www.w3.org/2000/svg', 'iframe')];",
+        )
+        .expect("create detached native nodes");
 
     let state_capture = page_vm.capture_page_state().expect("page state capture");
     assert_eq!(state_capture.final_url, document_url);
     assert_eq!(state_capture.document_title, "metadata-title");
     assert_eq!(state_capture.document_content_type, "text/plain");
+    assert_eq!(before.performance_metric_snapshot.frame_count, Some(1.0));
+    assert_eq!(
+        state_capture.performance_metric_snapshot.frame_count,
+        Some(3.0)
+    );
+    assert_eq!(
+        state_capture.performance_metric_snapshot.node_count,
+        before
+            .performance_metric_snapshot
+            .node_count
+            .map(|count| count + 3.0),
+    );
 
     let requested_url = Url::parse("https://metadata-cache.test/request").expect("requested URL");
     let headers = vec![("Content-Type".to_owned(), b"image/png".to_vec())];
