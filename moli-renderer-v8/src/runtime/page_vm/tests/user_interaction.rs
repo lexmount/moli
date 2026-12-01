@@ -3,6 +3,7 @@ use super::*;
 use crate::page_task_queue::{
     PageUserInteractionTargetEffect, RendererOwnerWakeSource, RendererPageReadyDescriptor,
     RendererPageSchedulerTask, RendererPageUserInteractionTask,
+    RendererPageUserInteractionTaskKind,
 };
 
 fn take_next_user_interaction_task_for_authorization_test(
@@ -19,6 +20,85 @@ fn take_next_user_interaction_task_for_authorization_test(
         unreachable!("user-interaction descriptor must dequeue its own task")
     };
     Some(task)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn focus_check_coalesces_and_runs_for_the_exact_document_without_js_timers() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        for change in [
+            "",
+            "destination.hidden = false;",
+            r#"document.open(); document.write('<button id="replacement">new</button>');
+               document.close(); replacement.focus({preventScroll: true});"#,
+        ] {
+            let url = Url::parse("https://example.com/focus-check").unwrap();
+            let (mut page_vm, _resource_source, _owner_wake_rx) =
+                page_vm_with_bound_task_sources_and_owner_wake(&loader, url);
+            assert_eq!(
+                page_vm.vm_mut().eval(
+                    r#"
+document.body.innerHTML = '<button id="button">old</button><div id="destination" hidden></div>';
+globalThis.focusCheckEvents = [];
+window.setTimeout = () => focusCheckEvents.push('timer');
+button.addEventListener('blur', () => focusCheckEvents.push('blur'));
+button.addEventListener('focusin', () => destination.moveBefore(button, null));
+button.focus({preventScroll: true});
+JSON.stringify([document.activeElement === button, focusCheckEvents])
+"#,
+                )?,
+                "[true,[]]"
+            );
+            let task = take_next_user_interaction_task_for_authorization_test(&mut page_vm)
+                .expect("the active Document scheduled a focus check");
+            assert!(take_next_user_interaction_task_for_authorization_test(&mut page_vm).is_none());
+            if !change.is_empty() {
+                page_vm.vm_mut().eval(change)?;
+            }
+            let action = page_vm
+                .apply_selected_page_user_interaction_turn(task)?
+                .action;
+            assert_eq!(action.kind, RendererPageUserInteractionTaskKind::FocusCheck);
+            match change {
+                "" => {
+                    assert_eq!(
+                        action.target_effect,
+                        PageUserInteractionTargetEffect::AppliedToCurrentOwner
+                    );
+                    assert_eq!(
+                        page_vm.vm_mut().eval("JSON.stringify(focusCheckEvents)")?,
+                        r#"["blur"]"#
+                    );
+                }
+                "destination.hidden = false;" => {
+                    assert_eq!(
+                        action.target_effect,
+                        PageUserInteractionTargetEffect::NotAppliedToCurrentOwner
+                    );
+                    assert_eq!(
+                        page_vm.vm_mut().eval("document.activeElement === button")?,
+                        "true"
+                    );
+                }
+                _ => {
+                    assert!(matches!(
+                        action.target_effect,
+                        PageUserInteractionTargetEffect::DiscardedStaleOwner { .. }
+                    ));
+                    assert_eq!(
+                        page_vm
+                            .vm_mut()
+                            .eval("document.activeElement === replacement")?,
+                        "true"
+                    );
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("focus check should use the exact Document's user-interaction source");
 }
 
 #[tokio::test(flavor = "current_thread")]

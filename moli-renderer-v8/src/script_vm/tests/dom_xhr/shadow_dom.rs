@@ -4,6 +4,7 @@ mod split30_gethtml_derived_options;
 mod split30_slot_derived_options;
 
 use super::*;
+use crate::runtime::{PageSelectedTaskTestSelector, PageVmTaskExecutorTestHarness};
 
 #[test]
 fn shadow_adoption_retires_adopted_styles_in_both_documents() {
@@ -2523,10 +2524,10 @@ fn focus_pseudo_matches_wpt_shadow_host_matrix() {
     assert_eq!(result, "");
 }
 #[tokio::test]
-async fn focused_display_none_shadow_host_blurs_on_timer_task() {
+async fn focused_display_none_shadow_host_blurs_on_user_interaction_task() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    let mut vm =
-        new_storage_test_vm_with_loader("https://shadow-focus-display-none-blur.test/", &loader);
+    let url = url::Url::parse("https://shadow-focus-display-none-blur.test/").unwrap();
+    let mut vm = PageVmTaskExecutorTestHarness::new(url, &loader);
 
     let plain_sync_state = vm
         .eval(
@@ -2564,9 +2565,9 @@ async fn focused_display_none_shadow_host_blurs_on_timer_task() {
         .expect("plain display:none focus setup should evaluate");
 
     assert!(
-        vm.run_next_due_timer_callback_for_test(&loader)
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
             .await
-            .expect("plain display:none focus blur timer should run")
+            .expect("plain display:none focus check should run")
     );
 
     let plain_async_state = vm
@@ -2607,9 +2608,9 @@ async fn focused_display_none_shadow_host_blurs_on_timer_task() {
         .expect("delegated display:none focus setup should evaluate");
 
     assert!(
-        vm.run_next_due_timer_callback_for_test(&loader)
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
             .await
-            .expect("delegated display:none focus blur timer should run")
+            .expect("delegated display:none focus check should run")
     );
 
     let delegated_async_state = vm
@@ -2633,7 +2634,8 @@ async fn focused_display_none_shadow_host_blurs_on_timer_task() {
 #[tokio::test]
 async fn focused_display_none_blur_listener_sees_updated_focus_state() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
-    let mut vm = new_storage_test_vm_with_loader("https://shadow-focus-blur-order.test/", &loader);
+    let url = url::Url::parse("https://shadow-focus-blur-order.test/").unwrap();
+    let mut vm = PageVmTaskExecutorTestHarness::new(url, &loader);
 
     let sync_state = vm
         .eval(
@@ -2678,13 +2680,9 @@ async fn focused_display_none_blur_listener_sees_updated_focus_state() {
         .expect("display none focus setup should evaluate");
 
     assert!(
-        vm.apply_next_connected_style_event_body_for_test(),
-        "the inline setup stylesheet queues its own event body before focus-update work"
-    );
-    assert!(
-        vm.run_next_due_timer_callback_for_test(&loader)
+        vm.run_selected_task_executor_turn(PageSelectedTaskTestSelector::UserInteraction, &loader)
             .await
-            .expect("exact display-none focus blur timer should run")
+            .expect("exact display:none focus check should run")
     );
 
     let blur_state = vm
