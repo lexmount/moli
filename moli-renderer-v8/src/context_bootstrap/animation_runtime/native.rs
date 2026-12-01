@@ -772,7 +772,6 @@ pub(super) fn renew_finished_promise<'s>(
     let resolver = v8::PromiseResolver::new(scope).expect("Animation finished resolver");
     let promise = resolver.get_promise(scope);
     let unset = v8::Boolean::new(scope, false);
-    set_private_value(scope, object, ANIMATION_FINISHED_SLOT, promise.into());
     set_private_value(
         scope,
         object,
@@ -966,7 +965,6 @@ pub(super) fn sync_ready_promise<'s>(
         ANIMATION_READY_GENERATION_SLOT,
         generation.into(),
     );
-    set_private_value(scope, object, ANIMATION_READY_SLOT, promise.into());
     set_private_value(
         scope,
         object,
