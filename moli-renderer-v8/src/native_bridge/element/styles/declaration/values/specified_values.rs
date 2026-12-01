@@ -1678,16 +1678,16 @@ fn inline_border_side_component_shorthand_value(
 pub(super) fn computed_border_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let top = computed_border_side_shorthand_value(runtime, handle, BorderSide::Top, context);
+    let top = computed_border_side_shorthand_value(runtime, handle, BorderSide::Top, resolution);
     if top.is_empty() {
         return computed_style_default_value(runtime, handle, "border");
     }
     let sides = [
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Right, context),
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Bottom, context),
-        computed_border_side_shorthand_value(runtime, handle, BorderSide::Left, context),
+        computed_border_side_shorthand_value(runtime, handle, BorderSide::Right, resolution),
+        computed_border_side_shorthand_value(runtime, handle, BorderSide::Bottom, resolution),
+        computed_border_side_shorthand_value(runtime, handle, BorderSide::Left, resolution),
     ];
     if sides.iter().all(|side| side == &top) {
         top
@@ -1700,14 +1700,11 @@ pub(super) fn computed_border_side_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     side: BorderSide,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let width =
-        computed_style_property_value_with_context(runtime, handle, side.width_property(), context);
-    let style =
-        computed_style_property_value_with_context(runtime, handle, side.style_property(), context);
-    let color =
-        computed_style_property_value_with_context(runtime, handle, side.color_property(), context);
+    let width = resolution.computed_property(runtime, handle, side.width_property());
+    let style = resolution.computed_property(runtime, handle, side.style_property());
+    let color = resolution.computed_property(runtime, handle, side.color_property());
     serialize_border_side_components(&width, &style, &color).unwrap_or_default()
 }
 

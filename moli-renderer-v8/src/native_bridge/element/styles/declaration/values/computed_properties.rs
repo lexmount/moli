@@ -64,26 +64,24 @@ pub(super) fn computed_style_property_value_after_style_update(
         return matrix;
     }
     if property == "animation" {
-        return computed_animation_shorthand_value(runtime, handle, context);
+        return computed_animation_shorthand_value(runtime, handle, resolution);
     }
     if property == "animation-range" {
-        return computed_animation_range_shorthand_value(runtime, handle, context);
+        return computed_animation_range_shorthand_value(runtime, handle, resolution);
     }
     if property == "transition" {
-        return computed_transition_shorthand_value(runtime, handle, context);
+        return computed_transition_shorthand_value(runtime, handle, resolution);
     }
     if property == "flex-flow" {
-        let direction =
-            computed_style_property_value_with_context(runtime, handle, "flex-direction", context);
-        let wrap =
-            computed_style_property_value_with_context(runtime, handle, "flex-wrap", context);
+        let direction = resolution.computed_property(runtime, handle, "flex-direction");
+        let wrap = resolution.computed_property(runtime, handle, "flex-wrap");
         return format!("{direction} {wrap}");
     }
     if property == "text-decoration" {
-        return computed_text_decoration_shorthand_value(runtime, handle, context);
+        return computed_text_decoration_shorthand_value(runtime, handle, resolution);
     }
     if property == "text-emphasis" {
-        return computed_text_emphasis_shorthand_value(runtime, handle, context);
+        return computed_text_emphasis_shorthand_value(runtime, handle, resolution);
     }
     if property == "font" {
         return font::computed_shorthand(runtime, handle, resolution);
@@ -98,13 +96,13 @@ pub(super) fn computed_style_property_value_after_style_update(
         return computed_mask_shorthand_value(runtime, handle, resolution);
     }
     if property == "border" {
-        return computed_border_shorthand_value(runtime, handle, context);
+        return computed_border_shorthand_value(runtime, handle, resolution);
     }
     if let Some(side) = border_side_shorthand_property(property) {
-        return computed_border_side_shorthand_value(runtime, handle, side, context);
+        return computed_border_side_shorthand_value(runtime, handle, side, resolution);
     }
     if property == "-webkit-text-stroke" {
-        return computed_webkit_text_stroke_shorthand_value(runtime, handle, context);
+        return computed_webkit_text_stroke_shorthand_value(runtime, handle, resolution);
     }
     if matches!(property, "text-decoration-fill" | "text-decoration-stroke")
         && let Some(value) = computed_text_decoration_paint_value(runtime, handle, property)
@@ -114,17 +112,19 @@ pub(super) fn computed_style_property_value_after_style_update(
     if matches!(
         property,
         "animation-timing-function" | "transition-timing-function"
-    ) && let Some(value) = computed_timing_function_list_value(runtime, handle, property)
+    ) && let Some(value) =
+        computed_timing_function_list_value(runtime, handle, property, resolution)
     {
         return value;
     }
     if matches!(property, "animation-range-start" | "animation-range-end")
-        && let Some(value) = computed_animation_range_endpoint_value(runtime, handle, property)
+        && let Some(value) =
+            computed_animation_range_endpoint_value(runtime, handle, property, resolution)
     {
         return value;
     }
     if property == "text-decoration-line"
-        && let Some(value) = computed_inline_text_decoration_line_value(runtime, handle)
+        && let Some(value) = computed_inline_text_decoration_line_value(runtime, handle, resolution)
     {
         return value;
     }
@@ -139,7 +139,8 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
     if css_numeric_computed_property_rule(property).is_some()
-        && let Some(value) = computed_css_numeric_property_value(runtime, handle, property)
+        && let Some(value) =
+            computed_css_numeric_property_value(runtime, handle, property, resolution)
     {
         return value;
     }
@@ -203,17 +204,6 @@ fn computed_style_property_value_from_moli(
     property: &str,
 ) -> Option<String> {
     match property {
-        "animation-range-start" | "animation-range-end" => {
-            computed_animation_range_endpoint_value(runtime, handle, property)
-        }
-        "animation-delay"
-        | "animation-duration"
-        | "animation-iteration-count"
-        | "transition-delay"
-        | "transition-duration" => computed_css_numeric_property_value(runtime, handle, property),
-        "animation-timing-function" | "transition-timing-function" => {
-            computed_timing_function_list_value(runtime, handle, property)
-        }
         "bookmark-level" => Some(computed_non_inherited_css_keyword_property_value(
             runtime, handle, property, "none",
         )),
@@ -295,8 +285,10 @@ pub(super) fn computed_text_size_adjust_specified_value(
     if value.eq_ignore_ascii_case("none") {
         return Some("100%".to_owned());
     }
-    let percent =
-        resolve_css_percentage_only_with_context(value, css_numeric_context(runtime, handle))?;
+    let percent = resolve_css_percentage_only_with_context(
+        value,
+        css_numeric_context(runtime, handle, None),
+    )?;
     (percent >= 0.0).then(|| format_css_percent(percent))
 }
 
@@ -320,12 +312,10 @@ fn computed_non_inherited_css_keyword_property_value(
 fn computed_text_emphasis_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let style =
-        computed_style_property_value_with_context(runtime, handle, "text-emphasis-style", context);
-    let color =
-        computed_style_property_value_with_context(runtime, handle, "text-emphasis-color", context);
+    let style = resolution.computed_property(runtime, handle, "text-emphasis-style");
+    let color = resolution.computed_property(runtime, handle, "text-emphasis-color");
     format!("{style} {color}")
 }
 
@@ -374,20 +364,10 @@ fn computed_mask_shorthand_value(
 fn computed_webkit_text_stroke_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let width = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "-webkit-text-stroke-width",
-        context,
-    );
-    let color = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "-webkit-text-stroke-color",
-        context,
-    );
+    let width = resolution.computed_property(runtime, handle, "-webkit-text-stroke-width");
+    let color = resolution.computed_property(runtime, handle, "-webkit-text-stroke-color");
     format!("{width} {color}")
 }
 
@@ -433,34 +413,14 @@ pub(super) fn inline_text_decoration_shorthand_value(
 fn computed_text_decoration_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let line = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "text-decoration-line",
-        context,
-    );
-    let thickness = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "text-decoration-thickness",
-        context,
-    );
-    let style = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "text-decoration-style",
-        context,
-    );
-    let color = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "text-decoration-color",
-        context,
-    );
+    let line = resolution.computed_property(runtime, handle, "text-decoration-line");
+    let thickness = resolution.computed_property(runtime, handle, "text-decoration-thickness");
+    let style = resolution.computed_property(runtime, handle, "text-decoration-style");
+    let color = resolution.computed_property(runtime, handle, "text-decoration-color");
     let color_is_currentcolor =
-        computed_text_decoration_color_is_currentcolor(runtime, handle, context);
+        computed_text_decoration_color_is_currentcolor(runtime, handle, resolution);
     serialize_text_decoration_shorthand(&line, &thickness, &style, &color, color_is_currentcolor)
 }
 
@@ -496,18 +456,16 @@ fn serialize_text_decoration_shorthand(
 fn computed_text_decoration_color_is_currentcolor(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> bool {
     inline_style_entry_for_inline_style(runtime, handle, "text-decoration-color")
         .map(|entry| text_decoration_value_is_currentcolor(&entry.value))
         .or_else(|| {
-            raw_stylo_computed_style_value_with_context(
-                runtime,
-                handle,
-                "text-decoration-color",
-                context,
-            )
-            .map(|value| text_decoration_value_is_currentcolor(&value))
+            resolution
+                .observation
+                .and_then(|observation| observation.canonical_style_for(handle))
+                .and_then(|style| style.property_value("text-decoration-color"))
+                .map(|value| text_decoration_value_is_currentcolor(&value))
         })
         .unwrap_or(true)
 }
@@ -528,15 +486,16 @@ fn text_decoration_component_or_initial<'a>(value: &'a str, initial: &'static st
 fn computed_inline_text_decoration_line_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
     let entry = inline_style_entry_for_inline_style(runtime, handle, "text-decoration-line")?;
     match css_wide_keyword(&entry.value).as_deref() {
-        Some("inherit") => Some(inherited_computed_style_value(
-            runtime,
-            handle,
-            "text-decoration-line",
-            "none",
-        )),
+        Some("inherit") => Some(
+            inherited_style_parent(runtime, handle)
+                .map(|parent| resolution.computed_property(runtime, parent, "text-decoration-line"))
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "none".to_owned()),
+        ),
         Some(_) => Some("none".to_owned()),
         None => Some(entry.value),
     }
@@ -559,9 +518,10 @@ fn computed_animation_range_endpoint_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
     let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context(runtime, handle);
+    let context = css_numeric_context(runtime, handle, resolution.observation);
     let kind = match property {
         "animation-range-start" => AnimationRangeEndpointKind::Start,
         "animation-range-end" => AnimationRangeEndpointKind::End,
@@ -698,10 +658,11 @@ fn computed_css_numeric_property_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
     let rule = css_numeric_computed_property_rule(property)?;
     let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context(runtime, handle);
+    let context = css_numeric_context(runtime, handle, resolution.observation);
     let values = top_level_comma_separated_component_values(&entry.value)
         .unwrap_or_else(|| vec![entry.value]);
     let resolved = values
@@ -769,13 +730,20 @@ pub(super) fn css_numeric_computed_property_rule(
 fn css_numeric_context(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    observation: Option<&ComputedStyleRead<'_>>,
 ) -> moli_css_parse::CssNumericContext {
-    let read = ComputedStyleRead::new(runtime, handle);
+    let read;
+    let observation = if let Some(observation) = observation {
+        observation
+    } else {
+        read = ComputedStyleRead::new(runtime, handle);
+        &read
+    };
     css_numeric_context_with_viewport_and_resolution(
         runtime,
         handle,
-        read.context.viewport(),
-        read.resolution_context(),
+        observation.context.viewport(),
+        observation.resolution_context(),
     )
 }
 
@@ -916,23 +884,26 @@ fn normalize_css_number_for_serialization(value: f64) -> f64 {
 fn computed_animation_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
+    let components = |property, initial: &str| {
+        let value = resolution.computed_property(runtime, handle, property);
+        let value = if value.is_empty() || css_wide_keyword(&value).is_some() {
+            initial.to_owned()
+        } else {
+            value
+        };
+        top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value])
+    };
     serialize_animation_shorthand_from_longhands([
-        animation_longhand_components(runtime, handle, context, "animation-duration", "0s"),
-        animation_longhand_components(
-            runtime,
-            handle,
-            context,
-            "animation-timing-function",
-            "ease",
-        ),
-        animation_longhand_components(runtime, handle, context, "animation-delay", "0s"),
-        animation_longhand_components(runtime, handle, context, "animation-iteration-count", "1"),
-        animation_longhand_components(runtime, handle, context, "animation-direction", "normal"),
-        animation_longhand_components(runtime, handle, context, "animation-fill-mode", "none"),
-        animation_longhand_components(runtime, handle, context, "animation-play-state", "running"),
-        animation_longhand_components(runtime, handle, context, "animation-name", "none"),
+        components("animation-duration", "0s"),
+        components("animation-timing-function", "ease"),
+        components("animation-delay", "0s"),
+        components("animation-iteration-count", "1"),
+        components("animation-direction", "normal"),
+        components("animation-fill-mode", "none"),
+        components("animation-play-state", "running"),
+        components("animation-name", "none"),
     ])
 }
 
@@ -989,16 +960,10 @@ pub(super) fn inline_animation_range_shorthand_value(
 fn computed_animation_range_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    let start = computed_style_property_value_with_context(
-        runtime,
-        handle,
-        "animation-range-start",
-        context,
-    );
-    let end =
-        computed_style_property_value_with_context(runtime, handle, "animation-range-end", context);
+    let start = resolution.computed_property(runtime, handle, "animation-range-start");
+    let end = resolution.computed_property(runtime, handle, "animation-range-end");
     serialize_animation_range_shorthand(&start, &end)
 }
 
@@ -1107,22 +1072,6 @@ pub(crate) fn serialize_animation_shorthand_from_longhands(longhands: [Vec<Strin
         })
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn animation_longhand_components(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    context: StyleComputationContext,
-    property: &str,
-    initial: &str,
-) -> Vec<String> {
-    let value = computed_style_property_value_with_context(runtime, handle, property, context);
-    let value = if value.is_empty() || css_wide_keyword(&value).is_some() {
-        initial.to_owned()
-    } else {
-        value
-    };
-    top_level_comma_separated_component_values(&value).unwrap_or_else(|| vec![value])
 }
 
 fn animation_value_at<'a>(values: &'a [String], index: usize, initial: &'a str) -> &'a str {
@@ -1716,9 +1665,10 @@ fn computed_timing_function_list_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
     property: &str,
+    resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
     let entry = inline_style_entry_for_inline_style(runtime, handle, property)?;
-    let context = css_numeric_context(runtime, handle);
+    let context = css_numeric_context(runtime, handle, resolution.observation);
     let values = top_level_comma_separated_raw_component_values(&entry.value)
         .unwrap_or_else(|| vec![entry.value]);
     let resolved = values
@@ -2075,21 +2025,20 @@ pub(super) fn inline_transition_shorthand_value(
 fn computed_transition_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: StyleComputationContext,
+    resolution: StyleResolutionContext<'_>,
 ) -> String {
-    transition_shorthand_from_longhands(runtime, handle, Some(context))
+    transition_shorthand_from_longhands(runtime, handle, Some(resolution))
 }
 
 fn transition_shorthand_from_longhands(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    context: Option<StyleComputationContext>,
+    resolution: Option<StyleResolutionContext<'_>>,
 ) -> String {
     let mut longhands: [Vec<String>; 5] = Default::default();
-    if let Some(context) = context {
+    if let Some(resolution) = resolution {
         for (index, longhand) in transition_shorthand_longhands().iter().enumerate() {
-            let value =
-                computed_style_property_value_with_context(runtime, handle, longhand, context);
+            let value = resolution.computed_property(runtime, handle, longhand);
             let value = if value.is_empty() {
                 computed_style_default_value(runtime, handle, longhand)
             } else {

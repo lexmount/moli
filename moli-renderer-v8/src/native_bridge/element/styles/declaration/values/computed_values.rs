@@ -804,15 +804,6 @@ pub(super) fn raw_stylo_computed_style_value_with_inputs(
         .unwrap_or_default()
 }
 
-pub(super) fn raw_stylo_computed_style_value_with_context(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    property: &str,
-    context: StyleComputationContext,
-) -> Option<String> {
-    ComputedStyleRead::new_with_context(runtime, handle, context).raw_primary_property(property)
-}
-
 fn computed_inset_containing_block_size(
     runtime: &PageScriptHost,
     handle: DomHandle,

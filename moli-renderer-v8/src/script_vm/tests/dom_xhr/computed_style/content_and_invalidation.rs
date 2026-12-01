@@ -1004,6 +1004,48 @@ fn style_observation_resolves_page_environment_once_for_all_element_reads() {
 }
 
 #[test]
+fn computed_shorthands_reuse_the_style_observation_for_their_longhands() {
+    let mut vm = new_parsed_test_vm(
+        "https://style-observation-shorthands.test/",
+        r#"<!doctype html><div id="target" style="
+          display: flex; flex-flow: column wrap; border: 2px solid red;
+          text-decoration: underline; text-emphasis: dot red; -webkit-text-stroke: 1px blue;
+          animation: pulse 1s linear; animation-range: entry 2px exit 4px;
+          transition: opacity 2s linear;
+        ">x</div>"#,
+    );
+    vm.eval(
+        "globalThis.computed = getComputedStyle(document.getElementById('target')); computed.color",
+    )
+    .unwrap();
+    for (property, expected) in [
+        ("flex-flow", "column wrap"),
+        ("border", "2px solid rgb(255, 0, 0)"),
+        ("border-right", "2px solid rgb(255, 0, 0)"),
+        ("text-decoration", "underline"),
+        ("text-emphasis", "dot rgb(255, 0, 0)"),
+        ("-webkit-text-stroke", "1px rgb(0, 0, 255)"),
+        ("animation", "1s linear pulse"),
+        ("animation-range", "entry 2px exit 4px"),
+        ("transition", "opacity 2s linear"),
+    ] {
+        let before = vm
+            ._context_host
+            .borrow()
+            .style_observation_environment_resolutions_for_test();
+        let value = vm
+            .eval(&format!("computed.getPropertyValue('{property}')"))
+            .unwrap();
+        assert_eq!(value, expected, "{property}");
+        let after = vm
+            ._context_host
+            .borrow()
+            .style_observation_environment_resolutions_for_test();
+        assert_eq!(after - before, 1, "{property}");
+    }
+}
+
+#[test]
 fn style_observation_refreshes_dirty_element_without_materializing_a_world_update() {
     let mut vm = new_parsed_test_vm(
         "https://style-observation-dirty-element.test/",
