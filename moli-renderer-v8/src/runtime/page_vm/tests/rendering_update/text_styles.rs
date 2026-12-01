@@ -339,6 +339,159 @@ document.body.innerHTML = `
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn vertical_alignment_and_decorations_follow_line_relative_sides() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-line-sides.html")?,
+        );
+        let fixture = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        ));
+        let font = base64::engine::general_purpose::STANDARD.encode(fixture);
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}); }}
+html, body {{ margin: 0; background: white; }}
+div {{ position: absolute; top: 0; width: 80px; height: 160px; font: 16px/16px MoliCJK; }}
+.rl {{ left: 20px; writing-mode: vertical-rl; }}
+.lr {{ left: 140px; writing-mode: vertical-lr; }}
+.under, .over {{ text-decoration-color: red; text-decoration-thickness: 2px; }}
+.under {{ top: 76px; text-decoration-line: underline; }}
+.over {{ top: 124px; text-decoration-line: overline; }}
+</style>`;
+document.body.innerHTML = `
+<div class=rl id=rl><span>中</span><span style="vertical-align:8px">中</span><span style="vertical-align:-8px">中</span></div>
+<div class=lr id=lr><span>中</span><span style="vertical-align:8px">中</span><span style="vertical-align:-8px">中</span></div>
+<div class="rl under" id=under-rl>中文</div>
+<div class="lr under" id=under-lr>中文</div>
+<div class="rl over" id=over-rl>中文</div>
+<div class="lr over" id=over-lr>中文</div>
+`;
+"#,
+        ))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 180, 1.0))?
+            .expect("vertical line paint");
+        assert!(snapshot.fragments.iter().any(|fragment| {
+            matches!(fragment, moli_layout::PaintFragment::GlyphRun(run)
+                if snapshot.font(run.font).unwrap().font.data.as_ref() == fixture)
+        }));
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(['rl', 'lr'].map(mode => {
+                const center = element => {
+                    const range = document.createRange();
+                    range.setStart(element.firstChild, 0);
+                    range.setEnd(element.firstChild, 1);
+                    const rect = range.getBoundingClientRect();
+                    return rect.x + rect.width / 2;
+                };
+                const [plain, raised, lowered] =
+                    Array.from(document.getElementById(mode).children, center);
+                return [[raised - plain, lowered - plain],
+                    ['under-', 'over-'].map(prefix => center(document.getElementById(prefix + mode)))];
+            }))"#,
+        )?;
+        let geometry: [([f64; 2], [f64; 2]); 2] = serde_json::from_str(&geometry)?;
+        for (index, mode) in ["rl", "lr"].into_iter().enumerate() {
+            let (shifts, [under_center, over_center]) = geometry[index];
+            assert_eq!(shifts, [8.0, -8.0], "{mode} Range baseline shifts");
+            let (left, right) = [(0, 110), (110, 240)][index];
+            let ink_columns = |top, height, color| {
+                (left..right)
+                    .filter(|&x| {
+                        (top..top + height).any(|y| {
+                            let offset = (y * image.width as usize + x) * 4;
+                            image.rgba[offset..offset + 4] == color
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let [plain, raised, lowered] =
+                [0, 16, 32].map(|top| ink_columns(top, 16, [0, 0, 0, 255])[0] as i32);
+            assert_eq!([raised - plain, lowered - plain], [8, -8], "{mode} painted shifts");
+            let underline = ink_columns(76, 32, [255, 0, 0, 255]);
+            let overline = ink_columns(124, 32, [255, 0, 0, 255]);
+            assert!((*underline.last().expect("underline ink") as f64) < under_center, "{mode}");
+            assert!((*overline.first().expect("overline ink") as f64) > over_center, "{mode}");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical line-relative alignment and decoration paint");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_text_effects_reaching_the_viewport_survive_culling() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-text-effects-culling.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}); }}
+html, body {{ margin: 0; background: white; scrollbar-width: none; }}
+div {{ position: absolute; width: 16px; height: 64px; font: 16px/16px MoliCJK; }}
+#underline {{ left: 200px; top: 20px; writing-mode: vertical-rl;
+    text-decoration: underline red; text-decoration-thickness: 2px; text-underline-offset: 150px; }}
+#shadow {{ left: 12px; top: 200px; writing-mode: vertical-lr; text-shadow: 0 -150px blue; }}
+</style>`;
+document.body.innerHTML = '<div id=underline>中文</div><div id=shadow>中文</div>';
+"#,
+        ))?;
+        page.vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let mut capture = |size| -> anyhow::Result<_> {
+            let snapshot = page
+                .vm_mut()
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(size, size, 1.0))?
+                .expect("vertical text effects");
+            Ok(moli_paint::raster_snapshot(&snapshot)?)
+        };
+        let large = capture(320)?;
+        let small = capture(100)?;
+        let reference = large
+            .rgba
+            .chunks_exact(large.width as usize * 4)
+            .take(small.height as usize)
+            .flat_map(|row| &row[..small.width as usize * 4])
+            .copied()
+            .collect::<Vec<_>>();
+        let pixels = reference.as_chunks::<4>().0;
+        assert!(pixels.contains(&[255, 0, 0, 255]));
+        assert!(pixels.contains(&[0, 0, 255, 255]));
+        assert!(
+            small.rgba == reference,
+            "underline and shadow must match the large capture"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical text effects viewport culling");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn floated_min_width_text_aligns_in_the_constrained_content_box() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

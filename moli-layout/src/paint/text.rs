@@ -407,15 +407,13 @@ impl TextRunPaint {
 
         let metrics = run.font_metrics();
         let (x, baseline, decoration_transform) = if let Some(vertical) = self.vertical {
+            let block_baseline = self.logical_offset.y + glyph_run.baseline() + vertical_offset;
             (
                 self.logical_offset.x + glyph_run.offset(),
-                self.logical_offset.y
-                    + glyph_run.baseline()
-                    + vertical_offset
-                    + (metrics.ascent - metrics.descent) * 0.5,
+                (metrics.ascent - metrics.descent) * 0.5,
                 self.transform
                     .concatenate(LayoutTransform2D::translation(self.origin_x, self.origin_y))
-                    .concatenate(vertical.transform()),
+                    .concatenate(vertical.line_transform(block_baseline)),
             )
         } else {
             (
