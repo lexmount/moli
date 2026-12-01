@@ -18,6 +18,38 @@ pub enum RendererInspectorResponseDelivery {
     SessionSink,
 }
 
+/// Native bindings requested by an internal WebDriver script adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RendererWebDriverScriptBindings {
+    ClassicResult,
+    BidiCall,
+}
+
+/// The Inspector command payload and its trusted execution options.
+#[derive(Debug)]
+pub struct RendererInspectorProtocolRequest<Json = String> {
+    pub json: Json,
+    pub webdriver_script_bindings: Option<RendererWebDriverScriptBindings>,
+}
+
+impl<Json> From<Json> for RendererInspectorProtocolRequest<Json> {
+    fn from(json: Json) -> Self {
+        Self {
+            json,
+            webdriver_script_bindings: None,
+        }
+    }
+}
+
+impl RendererInspectorProtocolRequest {
+    pub fn as_borrowed(&self) -> RendererInspectorProtocolRequest<&str> {
+        RendererInspectorProtocolRequest {
+            json: &self.json,
+            webdriver_script_bindings: self.webdriver_script_bindings,
+        }
+    }
+}
+
 static NEXT_RENDERER_DEVTOOLS_AGENT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static NEXT_RENDERER_AGENT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_RENDERER_DEVTOOLS_COMMAND_ID: AtomicU64 = AtomicU64::new(1);

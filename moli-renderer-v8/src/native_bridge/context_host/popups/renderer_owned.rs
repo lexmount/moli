@@ -286,6 +286,12 @@ impl PageScriptHost {
             ) => moli_page_types::DocumentActivity::new(false, false),
             _ => moli_page_types::DocumentActivity::default(),
         };
+        let viewport_surface = match self.browser_context_runtime.auxiliary_navigation_owner() {
+            Some(AuxiliaryNavigationOwner::Browser) => {
+                self.browser_context_runtime.default_viewport_surface()
+            }
+            _ => self.viewport_surface(),
+        };
         let env = crate::runtime::PageVmEnvConfig {
             window_identity: crate::runtime::RendererPageWindowIdentity::new(
                 name.clone(),
@@ -314,7 +320,7 @@ impl PageScriptHost {
                 script_execution_disabled: !policy.sandbox.allows_scripts,
                 debugger_enabled: self.dom_debugger_state.debugger_pauses_enabled(),
                 navigator_overrides: self.navigator_overrides().clone(),
-                viewport_surface: self.viewport_surface(),
+                viewport_surface,
                 ..Default::default()
             },
             network_offline: false,

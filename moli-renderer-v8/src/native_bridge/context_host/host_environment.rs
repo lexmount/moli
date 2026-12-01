@@ -457,8 +457,9 @@ impl PageScriptHost {
             .expect("main Document must have an owner before its resource loader is installed");
         let owner = crate::native_bridge::WindowDocumentOwner::Frame(owner);
         self.document_resource_loaders.register(owner, loader);
-        unsafe { &mut *self.document_runtime }
-            .bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
+        let runtime = unsafe { &mut *self.document_runtime };
+        runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
+        runtime.invalidate_document_cookie_cache();
     }
 
     /// Replaces only the transport view of the already-registered main
@@ -476,6 +477,7 @@ impl PageScriptHost {
             crate::native_bridge::WindowDocumentOwner::Frame(owner),
             loader,
         );
+        self.invalidate_document_cookie_cache();
     }
 
     /// Installs the storage-partition and browsing-context Web Storage stores.
@@ -517,14 +519,6 @@ impl PageScriptHost {
             .filter(|binding| binding.execution_context_name.is_none())
             .map(|binding| binding.name.clone())
             .collect()
-    }
-
-    pub(crate) fn browser_cookie_enabled(&self) -> bool {
-        unsafe {
-            (&*self.document_runtime)
-                .host_document()
-                .browser_cookie_enabled()
-        }
     }
 
     pub(crate) fn web_storage_store(&self) -> SharedWebStorageStore {
@@ -683,6 +677,9 @@ impl PageScriptHost {
     }
 
     pub(crate) fn retire_all_document_resource_loaders(&mut self) {
+        if self.current_document_resource_loader().is_some() {
+            self.invalidate_document_cookie_cache();
+        }
         let retired = self.document_resource_loaders.retire_all();
         for loader in retired {
             let registry_id = loader.load_diagnostics().registry_id;
@@ -986,7 +983,7 @@ impl PageScriptHost {
     pub(crate) fn document_ready_state_for_handle(&self, document: DomHandle) -> String {
         self.dom_host()
             .document_ready_state_for_handle(document)
-            .unwrap_or_else(|| self.host_document().ready_state())
+            .unwrap_or_else(|| self.document_ready_state())
             .as_str()
             .to_owned()
     }

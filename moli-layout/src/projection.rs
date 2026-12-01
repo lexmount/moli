@@ -408,15 +408,17 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         for (source, computed) in styles {
             let &id = world.source_mapping.get(&source)?;
             let old = &world.boxes[id];
-            let next = crate::ResolvedLayoutStyle::from_stylo(computed);
             if old.element_semantics.as_ref().is_none_or(|element| {
                 element.namespace != crate::LayoutNamespace::Html
                     || element.category != crate::LayoutElementCategory::Generic
             }) || crate::table::is_table_root(old.kind)
                 || old.kind.is_internal_table_box()
                 || old.kind == crate::LayoutBoxKind::TableCaption
-                || !old.style.can_repaint_with(&next)
             {
+                return None;
+            }
+            let next = crate::ResolvedLayoutStyle::from_stylo_for_repaint(computed, &old.style);
+            if !old.style.can_repaint_with(&next) {
                 return None;
             }
             let containing_role = |style: &crate::ResolvedLayoutStyle| {
@@ -1758,6 +1760,84 @@ where
 #[cfg(test)]
 mod dependency_tests {
     use super::*;
+
+    #[test]
+    fn repaint_preserves_shared_numeric_styles_and_applies_new_paint() {
+        use crate::{
+            LayoutBoxKind, LayoutElementCategory, LayoutElementSemantics, LayoutNamespace,
+            LayoutNumericStyleCache, PaintColor,
+        };
+        use style::{
+            properties::{ComputedValues, style_structs::Font},
+            servo_arc::Arc,
+            values::computed::{Color, Display},
+        };
+
+        let initial = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let mut computed = (*initial).clone();
+        computed.mutate_box().set_display(Display::Block);
+        let computed = Arc::new(computed);
+        let mut cache = LayoutNumericStyleCache::default();
+        let mut box_for = |source: usize| {
+            LayoutWorld::new_box(
+                Some(source),
+                None,
+                None,
+                source.to_string(),
+                None,
+                Some(LayoutElementSemantics::new(
+                    LayoutNamespace::Html,
+                    "div",
+                    LayoutElementCategory::Generic,
+                    None,
+                )),
+                None,
+                LayoutBoxKind::PrincipalBlock,
+                cache.project(computed.clone()),
+                None,
+            )
+        };
+        let mut world = LayoutWorld::new(box_for(0), false);
+        let first = world.root;
+        let second = world.boxes.insert(box_for(1));
+        drop(cache);
+        world.source_mapping.extend([(0, first), (1, second)]);
+        let mut retained = RetainedLayoutWorld {
+            world,
+            viewport: LayoutViewport::new(100, 100, 1.0),
+            reusable_layout: true,
+            frames: HashMap::new(),
+            paint: None,
+        };
+        let numeric = retained.world.boxes[first].style.taffy.clone();
+        assert!(std::ptr::eq(
+            numeric.as_ref(),
+            retained.world.boxes[second].style.taffy.as_ref()
+        ));
+
+        let mut painted = (*computed).clone();
+        painted
+            .mutate_background()
+            .set_background_color(Color::BLACK);
+        let painted = Arc::new(painted);
+        assert!(retained.update_repaint_styles(vec![(0, painted.clone()), (1, painted)]));
+        for id in [first, second] {
+            let style = &retained.world.boxes[id].style;
+            assert!(std::ptr::eq(numeric.as_ref(), style.taffy.as_ref()));
+            assert_eq!(
+                style.background_color(),
+                PaintColor::new(0.0, 0.0, 0.0, 1.0)
+            );
+        }
+
+        let mut grid = (*computed).clone();
+        grid.mutate_box().set_display(Display::Grid);
+        assert!(!retained.update_repaint_styles(vec![(0, Arc::new(grid))]));
+        assert!(std::ptr::eq(
+            numeric.as_ref(),
+            retained.world.boxes[first].style.taffy.as_ref()
+        ));
+    }
 
     #[test]
     fn sticky_resolves_a_scroll_space_outside_its_layout_parent_chain() {

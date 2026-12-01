@@ -1698,11 +1698,13 @@ async fn document_replacement_does_not_reuse_stale_body_wrapper_for_new_input_ha
             "returnByValue": true,
             "expression": r#"(() => {
                 const input = document.querySelector('#chooser');
-                const rawNodeId = 1;
                 return [
                     typeof __moliHostResolveNodeById,
                     typeof __moliHostResolveNodeIdForObject,
-                    __moliHostResolveBackendNodeIdForObject(rawNodeId) === null,
+                    typeof __moliHostResolveBackendNodeIdForObject,
+                    typeof __moliHostChildFrameOwnerBackendNodeIdForWindow,
+                    typeof __moliHostLightweightPopupIdForObject,
+                    typeof __moliHostBidiWindowRemoteValue,
                     typeof __moliHostQuerySelector,
                     typeof __moliHostQuerySelectorAll,
                     typeof __moliHostMatches,
@@ -1721,7 +1723,7 @@ async fn document_replacement_does_not_reuse_stale_body_wrapper_for_new_input_ha
     assert_eq!(
         utility_surface["result"]["result"]["value"],
         json!(
-            "undefined|undefined|true|undefined|undefined|undefined|undefined|true|HTMLInputElement|string|file|true"
+            "undefined|undefined|undefined|undefined|undefined|undefined|undefined|undefined|undefined|undefined|true|HTMLInputElement|string|file|true"
         )
     );
 

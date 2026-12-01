@@ -2449,7 +2449,7 @@ fn prepare_devtools_set_viewport_for_browser_contexts(
         let browser_context = conn
             .browser_context_by_id_mut(&browser_context_id)
             .expect("resolved browser context must remain addressable");
-        browser_context.default_emulated_device_metrics = Some(metrics.clone());
+        browser_context.set_default_emulated_device_metrics(metrics.clone());
         pending.extend(start_browser_context_default_device_metrics_page_commands(
             browser_context,
             &metrics,

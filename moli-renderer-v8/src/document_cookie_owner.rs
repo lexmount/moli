@@ -1,6 +1,6 @@
 use url::Url;
 
-use super::host::HostDocumentState;
+use super::document_cookie::DocumentCookieFacade;
 use super::{
     DocumentCookieCacheSnapshot, DocumentCookieCacheStatus, DocumentCookieCapabilitySnapshot,
     DocumentCookieFacadeTelemetrySnapshot, DocumentCookieFirstOperation,
@@ -207,27 +207,14 @@ fn document_cookie_write_capability_snapshot(
     }
 }
 
-impl HostDocumentState {
-    pub(super) fn set_cookie_store(&mut self, cookie_store: SharedBrowserCookieStore) {
-        self.cookie_store = Some(cookie_store);
-        self.invalidate_cookie_cache();
-    }
-
-    pub(super) fn clear_cookie_store(&mut self) {
-        if self.cookie_store.take().is_some() {
-            self.invalidate_cookie_cache();
-        }
-    }
-    pub(super) fn document_cookie_owner_snapshot(&self) -> DocumentCookieOwnerSnapshot {
-        self.document_cookie_owner_snapshot_for_url(self.url())
-    }
-
+impl DocumentCookieFacade {
     pub(super) fn document_cookie_owner_snapshot_for_url(
         &self,
+        store: Option<&SharedBrowserCookieStore>,
         url: &Url,
     ) -> DocumentCookieOwnerSnapshot {
-        let capability = self.document_cookie_capability_snapshot();
-        let cache = self.document_cookie_cache_snapshot_for_url(url);
+        let capability = self.document_cookie_capability_snapshot(store.is_some());
+        let cache = self.document_cookie_cache_snapshot_for_url(store, url);
         let browser_context = self.document_cookie_browser_context_snapshot();
         let telemetry = self.document_cookie_telemetry_snapshot();
         let backend_connection_state = document_cookie_backend_connection_state(&cache);

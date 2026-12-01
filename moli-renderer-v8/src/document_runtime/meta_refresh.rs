@@ -80,8 +80,7 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         effects: &DomMutationEffects,
     ) {
-        let candidates =
-            meta_refresh_navigations_from_mutation(self.dom_host(), effects, self.document_url());
+        let candidates = meta_refresh_navigations_from_mutation(self.dom_host(), effects);
         self.finish_meta_refresh_mutation_candidates(scope, host_ptr, candidates);
     }
 
@@ -141,7 +140,6 @@ impl DocumentRuntime {
 pub(super) fn meta_refresh_navigations_from_mutation(
     dom_host: &DomHost,
     effects: &DomMutationEffects,
-    document_url: &Url,
 ) -> Vec<MetaRefreshMutationCandidate> {
     let document_handle = dom_host.document_handle();
     let mut handles = Vec::new();
@@ -174,6 +172,9 @@ pub(super) fn meta_refresh_navigations_from_mutation(
     if handles.is_empty() {
         return Vec::new();
     }
+    let document_url = dom_host
+        .document_url()
+        .expect("document mutations require a main Document");
     handles
         .into_iter()
         .filter_map(|handle| {

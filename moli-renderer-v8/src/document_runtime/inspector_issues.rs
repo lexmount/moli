@@ -29,7 +29,7 @@ impl DocumentRuntime {
             selectors::matching::QuirksMode::LimitedQuirks => true,
             selectors::matching::QuirksMode::Quirks => false,
         };
-        let url = self.host_document().url();
+        let url = self.document_url();
         if url.as_str().is_empty() || url.as_str() == "about:blank" {
             return;
         }

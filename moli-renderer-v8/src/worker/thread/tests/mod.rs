@@ -1,5 +1,7 @@
 mod abort_signal_events;
 mod callback_execution;
+#[cfg(feature = "devtools")]
+mod deep_serialization;
 mod error_reporting_guard;
 mod geometry_matrix_constructor_union;
 #[cfg(feature = "devtools")]

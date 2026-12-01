@@ -26,6 +26,7 @@ use crate::renderer::RendererRuntimeInspectorResponseSender;
 use crate::{RendererDevToolsPageCommand, RendererDevToolsPageReply};
 use anyhow::Result;
 use anyhow::anyhow;
+use moli_page_types::RendererInspectorProtocolRequest;
 use serde_json::Value;
 
 impl Page {
@@ -249,7 +250,7 @@ impl Page {
         inspector_session_id: Option<String>,
         inspector_route: RendererInspectorCommandRoute,
         owner_context_resolution_action: Option<String>,
-        raw_json: String,
+        request: RendererInspectorProtocolRequest,
         deferred_response: RendererRuntimeInspectorResponseSender,
     ) -> Result<PendingRuntimeInspectorCommandDispatch> {
         match inspector_route {
@@ -262,7 +263,7 @@ impl Page {
                             RendererInspectorCommandRoute::MainThread,
                         ),
                         owner_context_resolution_action,
-                        raw_json,
+                        request,
                         deferred_response,
                     ),
                 );
@@ -274,6 +275,10 @@ impl Page {
                         "an IO Inspector command cannot require Page owner context resolution"
                     ));
                 }
+                anyhow::ensure!(
+                    request.webdriver_script_bindings.is_none(),
+                    "private WebDriver script bindings require the Main Inspector route"
+                );
                 let route = self.handle.enqueue_runtime_inspector_io_command(
                     RendererInspectorCommandEnvelope::new_io(
                         RendererInspectorIngressTicket::new(
@@ -281,7 +286,7 @@ impl Page {
                             inspector_session_id,
                             RendererInspectorCommandRoute::Io,
                         ),
-                        raw_json,
+                        request.json,
                         Some(deferred_response),
                     ),
                 );

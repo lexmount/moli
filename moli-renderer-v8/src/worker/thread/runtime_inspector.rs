@@ -403,6 +403,19 @@ impl WorkerInspectorClient {
 }
 
 impl v8::inspector::V8InspectorClientImpl for WorkerInspectorClient {
+    fn deep_serialize<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        _max_depth: i32,
+        _parameters: Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
+        let object = v8::Local::<v8::Object>::try_from(value).ok()?;
+        v8::tc_scope!(let scope, scope);
+        moli_webapi_declare::web_api_object_type(scope, object)?;
+        crate::common_runtime::opaque_platform_object()
+    }
+
     #[cfg(feature = "devtools")]
     fn run_message_loop_on_pause(&self, _context_group_id: i32) {
         self._executor.run_pause_loop();

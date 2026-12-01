@@ -208,7 +208,7 @@ impl PageVm {
                 // Capture both from the live document in this handler turn.
                 // Browser admission metadata may precede a queued history update.
                 Ok(RendererPageReply::SerializedDocument {
-                    url: self.vm().document_runtime.host_document().url().to_string(),
+                    url: self.vm().document_runtime.document_url().to_string(),
                     html: self.serialize_html(options)?,
                 })
             }

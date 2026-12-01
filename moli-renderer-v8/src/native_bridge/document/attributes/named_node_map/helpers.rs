@@ -1,9 +1,13 @@
+use super::super::attribute_node::{
+    attr_metadata_from_native_attribute, native_attr_object_from_snapshot,
+};
 use super::cache::NAMED_NODE_MAP_ELEMENT_SLOT;
 use super::*;
 use crate::dom::native::Node;
 use crate::native_bridge::document::{
-    detached_attribute_name, detached_attributes_map, detached_map_has,
-    read_detached_native_attribute_names, read_detached_native_attribute_snapshot,
+    DetachedNativeAttributeSnapshot, detached_attribute_name, detached_attributes_map,
+    detached_map_has, read_detached_native_attribute_names,
+    read_detached_native_attribute_snapshot,
 };
 use crate::util::get_private_object;
 
@@ -90,39 +94,26 @@ fn fallback_named_node_map_attribute_names<'s>(
     out
 }
 
-pub(super) struct IndexedAttribute {
-    name: String,
-    value: String,
-    namespace_uri: Option<String>,
-    prefix: Option<String>,
-    local_name: String,
-}
-
 fn live_indexed_attribute(
     scope: &mut v8::PinScope<'_, '_>,
     element: v8::Local<'_, v8::Object>,
     index: usize,
-) -> Option<IndexedAttribute> {
+) -> Option<DetachedNativeAttributeSnapshot> {
     let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, element).ok()?;
     let runtime = unsafe { &*runtime_ptr };
     let element = runtime.dom_host().node(handle).and_then(Node::as_element)?;
-    let attribute = element.attributes().get(index)?;
-    Some(IndexedAttribute {
-        name: attribute.name(),
-        value: attribute.value().to_owned(),
-        namespace_uri: (!attribute.namespace().is_empty())
-            .then(|| attribute.namespace().to_owned()),
-        prefix: attribute.prefix().map(str::to_owned),
-        local_name: attribute.local_name().to_owned(),
-    })
+    element
+        .attributes()
+        .get(index)
+        .map(attr_metadata_from_native_attribute)
 }
 
 fn detached_indexed_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
     index: usize,
-) -> Option<IndexedAttribute> {
-    let attribute = read_detached_native_attribute_snapshot(scope, element)?
+) -> Option<DetachedNativeAttributeSnapshot> {
+    read_detached_native_attribute_snapshot(scope, element)?
         .into_iter()
         .filter(|attribute| {
             !is_synthetic_detached_style_attribute(
@@ -132,14 +123,7 @@ fn detached_indexed_attribute<'s>(
                 &attribute.value,
             )
         })
-        .nth(index)?;
-    Some(IndexedAttribute {
-        name: attribute.name,
-        value: attribute.value,
-        namespace_uri: attribute.namespace_uri,
-        prefix: attribute.prefix,
-        local_name: attribute.local_name,
-    })
+        .nth(index)
 }
 
 fn is_synthetic_detached_style_name<'s>(
@@ -165,23 +149,9 @@ fn indexed_attribute<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     element: v8::Local<'s, v8::Object>,
     index: usize,
-) -> Option<IndexedAttribute> {
+) -> Option<DetachedNativeAttributeSnapshot> {
     live_indexed_attribute(scope, element, index)
         .or_else(|| detached_indexed_attribute(scope, element, index))
-}
-
-fn indexed_attribute_cache_key(attribute: &IndexedAttribute) -> String {
-    format!(
-        "__indexed:{}\u{0}{}\u{0}{}\u{0}{}",
-        attribute.namespace_uri.as_deref().unwrap_or_default(),
-        attribute.prefix.as_deref().unwrap_or_default(),
-        attribute.local_name,
-        attribute.name
-    )
-}
-
-fn indexed_attribute_can_alias_qualified_name(attribute: &IndexedAttribute) -> bool {
-    attribute.namespace_uri.is_none() || attribute.prefix.is_some()
 }
 
 fn indexed_attribute_object<'s>(
@@ -190,48 +160,7 @@ fn indexed_attribute_object<'s>(
     index: usize,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let attribute = indexed_attribute(scope, element, index)?;
-    let cache = live_attr_cache_object(scope, element)?;
-    let cache_key = indexed_attribute_cache_key(&attribute);
-    let namespace_key =
-        namespace_attr_cache_key(attribute.namespace_uri.as_deref(), &attribute.local_name);
-    // Qualified names are not unique across namespaces. Only canonical keys
-    // identify an Attr; the name alias is an exposed lookup projection.
-    if let Some(attr) = object_property_as_object(scope, cache, &cache_key)
-        .or_else(|| object_property_as_object(scope, cache, &namespace_key))
-    {
-        if let Some(state) = attr_state_object(scope, attr) {
-            let _ = state.set(scope, v8str(scope, "ownerElement").into(), element.into());
-            let _ = state.set(
-                scope,
-                v8str(scope, "value").into(),
-                v8_string(scope, &attribute.value)
-                    .map(Into::<v8::Local<'_, v8::Value>>::into)
-                    .unwrap_or_else(|| v8::String::empty(scope).into()),
-            );
-        }
-        set_attr_cache_entry(scope, cache, &cache_key, attr);
-        if indexed_attribute_can_alias_qualified_name(&attribute) {
-            set_attr_cache_entry(scope, cache, &attribute.name, attr);
-        }
-        set_attr_cache_entry(scope, cache, &namespace_key, attr);
-        return Some(attr);
-    }
-    let attr = new_attr_object(
-        scope,
-        &attribute.name,
-        &attribute.value,
-        Some(element),
-        None,
-        attribute.namespace_uri.as_deref(),
-        attribute.prefix.as_deref(),
-        &attribute.local_name,
-    )?;
-    set_attr_cache_entry(scope, cache, &cache_key, attr);
-    if indexed_attribute_can_alias_qualified_name(&attribute) {
-        set_attr_cache_entry(scope, cache, &attribute.name, attr);
-    }
-    set_attr_cache_entry(scope, cache, &namespace_key, attr);
-    Some(attr)
+    native_attr_object_from_snapshot(scope, element, &attribute)
 }
 
 fn fallback_attribute_node_for_index<'s>(

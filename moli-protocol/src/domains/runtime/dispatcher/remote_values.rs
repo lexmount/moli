@@ -184,6 +184,16 @@ pub(crate) fn export_devtools_script_result_handles(
     let Some(value) = devtools_script_result_remote_value_mut(result) else {
         return;
     };
+    export_devtools_remote_value_handles(conn, owner, value, realm, group);
+}
+
+pub(crate) fn export_devtools_remote_value_handles(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    value: &mut DevToolsRemoteValue,
+    realm: Option<&DevToolsRealmId>,
+    group: Option<&str>,
+) {
     let Some(realm) = realm.or(value.realm.as_ref()) else {
         return;
     };
@@ -203,85 +213,135 @@ pub(crate) fn export_devtools_script_result_handles(
     }
 }
 
+/// Convert only Inspector-produced node descriptors, including those inside
+/// generic JS results. Register their renderer identities with the command's
+/// protocol owner before publishing the result or channel event.
+pub(crate) fn export_native_bidi_nodes(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    value: &mut DevToolsRemoteValue,
+) {
+    let Some(deep) = value.deep_serialized_value.as_mut() else {
+        return;
+    };
+    let root_backend_node_id = deep
+        .pointer("/value/backendNodeId")
+        .and_then(value_as_backend_id);
+    let mut pending = vec![&mut *deep];
+    let mut node_references = std::collections::HashMap::new();
+    let mut duplicates = Vec::new();
+    while let Some(remote) = pending.pop() {
+        match remote.get("type").and_then(Value::as_str) {
+            Some("node") => {
+                let Some(remote) = remote.as_object_mut() else {
+                    continue;
+                };
+                let reference = remote
+                    .get("weakLocalObjectReference")
+                    .and_then(Value::as_u64);
+                let Some(payload) = remote.get_mut("value").and_then(Value::as_object_mut) else {
+                    if let Some(reference) = reference {
+                        duplicates.push((reference, remote));
+                    }
+                    continue;
+                };
+                if let Some(backend_id) = payload
+                    .remove("backendNodeId")
+                    .as_ref()
+                    .and_then(value_as_backend_id)
+                {
+                    let frame = payload.remove("ownerFrameId");
+                    let kind = match (
+                        payload.get("nodeType").and_then(Value::as_u64),
+                        payload.contains_key("mode"),
+                    ) {
+                        (Some(1), _) => WebDriverNodeKind::Element,
+                        (Some(11), true) => WebDriverNodeKind::ShadowRoot,
+                        _ => WebDriverNodeKind::Other,
+                    };
+                    let shared_id =
+                        webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
+                    conn.register_native_bidi_node_reference(
+                        owner,
+                        shared_id.clone(),
+                        backend_id,
+                        frame.as_ref().and_then(Value::as_str),
+                        kind,
+                    );
+                    remote.insert("sharedId".to_owned(), Value::String(shared_id));
+                    if let Some(reference) = reference {
+                        node_references.insert(reference, backend_id);
+                    }
+                }
+                if let Some(Value::Object(payload)) = remote.get_mut("value") {
+                    for (key, child) in payload {
+                        match key.as_str() {
+                            "shadowRoot" => pending.push(child),
+                            "children" => {
+                                pending.extend(child.as_array_mut().into_iter().flatten())
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some("array" | "set" | "map" | "object" | "nodelist" | "htmlcollection") => {
+                let paired = matches!(
+                    remote.get("type").and_then(Value::as_str),
+                    Some("map" | "object")
+                );
+                if let Some(items) = remote.get_mut("value").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if paired {
+                            pending.extend(item.as_array_mut().into_iter().flatten());
+                        } else {
+                            pending.push(item);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // The worklist can visit a duplicate before the full description.
+    for (reference, remote) in duplicates {
+        if let Some(&backend_id) = node_references.get(&reference) {
+            let shared_id =
+                webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
+            remote.insert("sharedId".to_owned(), Value::String(shared_id));
+        }
+    }
+    if deep.get("type").and_then(Value::as_str) == Some("node")
+        && let Some(payload) = deep.get("value")
+    {
+        value.backend_node_id = root_backend_node_id;
+        value.shared_id = deep.get("sharedId").and_then(Value::as_str).map(Into::into);
+        value.remote_subtype = Some("node".to_owned());
+        value.node_value = Some(payload.clone());
+    }
+}
+
+fn value_as_backend_id(value: &Value) -> Option<u32> {
+    let id = u32::try_from(value.as_u64()?).ok()?;
+    moli_page_types::is_renderer_backend_node_id(id).then_some(id)
+}
+
 pub(super) fn materialize_devtools_script_window_remote_value(
     result: &mut AutomationResult,
     target: &DevToolsRuntimeTarget,
 ) {
-    let Some(target_window_context_id) = target.window_context_id.clone() else {
+    if target.window_context_id.is_none() {
+        return;
+    }
+    let Some(value) = devtools_script_result_remote_value_mut(result) else {
         return;
     };
-    let Some(candidate) = devtools_window_remote_candidate(result) else {
-        return;
-    };
-    let window_context_id = if let Some(window_remote) =
-        deep_serialized_bidi_window_remote_result(candidate.deep_serialized_value.as_ref())
+    if let Some(serialized) = value.deep_serialized_value.as_ref()
+        && serialized.get("type").and_then(Value::as_str) == Some("window")
+        && let Some(context) = serialized.pointer("/value/context").and_then(Value::as_str)
     {
-        match window_remote {
-            BidiWindowRemoteResult::TargetWindow => Some(target_window_context_id),
-            BidiWindowRemoteResult::Context(window_context_id) => Some(window_context_id),
-        }
-    } else {
-        None
-    };
-    let Some(window_context_id) = window_context_id else {
-        return;
-    };
-    if let Some(value) = devtools_script_result_remote_value_mut(result) {
-        value.window_context = Some(Box::new(window_context_id));
+        value.window_context = Some(Box::new(DevToolsTargetId::from(context)));
     }
-}
-
-pub(super) fn deep_serialized_bidi_window_remote_result(
-    value: Option<&Value>,
-) -> Option<BidiWindowRemoteResult> {
-    let value = value?;
-    if value.get("type").and_then(Value::as_str) == Some("window") {
-        return value
-            .get("value")
-            .and_then(|value| value.get("context"))
-            .and_then(Value::as_str)
-            .map(|context| BidiWindowRemoteResult::Context(DevToolsTargetId::from(context)));
-    }
-    let properties = value.get("value").and_then(Value::as_array)?;
-    let marker = deep_serialized_property(properties, "__moliBidiRemoteValue")?;
-    if deep_serialized_bool_value(marker) != Some(true) {
-        return None;
-    }
-    let type_value = deep_serialized_property(properties, "type")?;
-    if deep_serialized_string_value(type_value).as_deref() != Some("window") {
-        return None;
-    }
-    if let Some(target_window) = deep_serialized_property(properties, "targetWindow")
-        && deep_serialized_bool_value(target_window) == Some(true)
-    {
-        return Some(BidiWindowRemoteResult::TargetWindow);
-    }
-    let context = deep_serialized_property(properties, "context")?;
-    deep_serialized_string_value(context)
-        .map(|context| BidiWindowRemoteResult::Context(DevToolsTargetId::from(context)))
-}
-
-pub(super) fn deep_serialized_bool_value(value: &Value) -> Option<bool> {
-    let object = value.as_object()?;
-    (object.get("type").and_then(Value::as_str) == Some("boolean"))
-        .then(|| object.get("value")?.as_bool())
-        .flatten()
-}
-
-pub(super) fn deep_serialized_string_value(value: &Value) -> Option<String> {
-    let object = value.as_object()?;
-    (object.get("type").and_then(Value::as_str) == Some("string"))
-        .then(|| object.get("value")?.as_str().map(str::to_owned))
-        .flatten()
-}
-
-pub(super) fn devtools_window_remote_candidate(
-    result: &AutomationResult,
-) -> Option<DevToolsWindowRemoteCandidate> {
-    let value = devtools_script_result_remote_value(result)?;
-    Some(DevToolsWindowRemoteCandidate {
-        deep_serialized_value: value.deep_serialized_value.clone(),
-    })
 }
 
 pub(super) async fn devtools_probe_remote_value_using(

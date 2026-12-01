@@ -63,6 +63,33 @@
     await test('getter closes unreferenced transfer without detaching buffer',()=>{const f=frame(),b=new ArrayBuffer(3);throws(globalThis,'DataCloneError',()=>structuredClone({get x(){f.close();return 1}},{transfer:[f,b]}));eq(b.byteLength,3)});
     await test('canvas image is copied with timestamp and duration',async()=>{const canvas=new r.OffscreenCanvas(2,1),ctx=canvas.getContext('2d');ctx.fillStyle='red';ctx.fillRect(0,0,2,1);const f=new C(canvas,{timestamp:4,duration:8});ctx.clearRect(0,0,2,1);const b=new Uint8Array(8);await f.copyTo(b,{format:'RGBA'});bytes(b,[255,0,0,255,255,0,0,255]);eq(f.timestamp,4);eq(f.duration,8);f.close();throws(r,'TypeError',()=>new C(canvas));throws(r,'InvalidStateError',()=>new C(new r.OffscreenCanvas(0,1),{timestamp:1}))});
     await test('drawImage honors crop rotation and flip',()=>{const f=frame({rotation:90,flip:true}),canvas=new r.OffscreenCanvas(2,2),ctx=canvas.getContext('2d');ctx.drawImage(f,0,0);bytes(ctx.getImageData(0,0,2,2).data,[255,0,0,255,0,0,255,255,0,255,0,255,255,255,255,255]);f.close();throws(r,'InvalidStateError',()=>ctx.drawImage(f,0,0))});
+    await test('drawImage composites a clipped crop from packed RGBA', () => {
+      const width = 4, height = 3, stride = width * 4, offset = 4;
+      const source = new Uint8Array(offset + stride * height);
+      source.set([0, 255, 0, 255, 255, 0, 0, 128], offset + 2 * stride + 4);
+      const f = new C(source, init({
+        codedWidth: width, codedHeight: height, layout: [{offset, stride}],
+        visibleRect: {x: 0, y: 1, width, height: 2},
+      }));
+      const ctx = new r.OffscreenCanvas(1, 1).getContext('2d');
+      ctx.fillStyle = 'blue';
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.drawImage(f, 1, 1, 2, 1, -1, 0, 2, 1);
+      bytes(ctx.getImageData(0, 0, 1, 1).data, [128, 0, 127, 255]);
+      f.close();
+    });
+    await test('drawImage honors BGRA layout and display scaling', () => {
+      const source = new Uint8Array(16);
+      source.set([0, 0, 255, 255, 255, 0, 0, 255], 4);
+      const f = new C(source, init({
+        format: 'BGRA', codedWidth: 2, codedHeight: 1,
+        layout: [{offset: 4, stride: 12}], displayWidth: 4, displayHeight: 1,
+      }));
+      const ctx = new r.OffscreenCanvas(1, 1).getContext('2d');
+      ctx.drawImage(f, 3, 0, 1, 1, 0, 0, 1, 1);
+      bytes(ctx.getImageData(0, 0, 1, 1).data, [0, 0, 255, 255]);
+      f.close();
+    });
     await test('createImageBitmap snapshots frame and survives close',async()=>{const f=frame(),p=r.createImageBitmap(f);f.close();const bitmap=await p;eq(bitmap.width,2);eq(bitmap.height,2);const canvas=new r.OffscreenCanvas(2,2),ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0);eq(ctx.getImageData(0,0,1,1).data[0],255);bitmap.close()});
   }
   globalThis.__uiEventResults={complete:true,total:checks.length,passed:checks.filter(x=>x.passed).length,checks};

@@ -468,6 +468,344 @@ async fn devtools_call_function_node_shared_id_failure_precedes_handle() {
     assert_eq!(error.kind, DevToolsErrorKind::NoSuchNode);
 }
 
+fn bidi_window_test_options() -> DevToolsSerializationOptions {
+    DevToolsSerializationOptions {
+        max_object_depth: Some(2),
+        max_dom_depth: Some(0),
+        include_shadow_tree: None,
+    }
+}
+
+fn bidi_window_test_evaluation(
+    context: &AutomationContext,
+    expression: String,
+    await_promise: bool,
+) -> AutomationCommand {
+    AutomationCommand::EvaluateScript(DevToolsEvaluateScriptCommand {
+        context: context.clone(),
+        realm_id: None,
+        world_name: None,
+        expression,
+        await_promise,
+        user_gesture: false,
+        webdriver_bidi_file_prompt_handler: None,
+        result_ownership: DevToolsResultOwnership::None,
+        preserve_remote_metadata: true,
+        materialize_bidi_script_result: true,
+        serialization_options: Some(bidi_window_test_options()),
+    })
+}
+
+fn bidi_window_test_call(context: &AutomationContext, source: &str) -> DevToolsCallFunctionCommand {
+    DevToolsCallFunctionCommand {
+        context: context.clone(),
+        realm_id: None,
+        world_name: None,
+        object_id: None,
+        this_parameter: None,
+        function_declaration: source.to_owned(),
+        arguments: Vec::new(),
+        await_promise: false,
+        user_gesture: false,
+        webdriver_bidi_file_prompt_handler: None,
+        result_ownership: DevToolsResultOwnership::None,
+        object_group: None,
+        preserve_remote_metadata: true,
+        materialize_bidi_script_result: true,
+        serialization_options: Some(bidi_window_test_options()),
+    }
+}
+
+#[tokio::test]
+async fn bidi_window_remote_values_use_native_identities_in_main_and_child_realms() {
+    let mut ctx = crate::testing::TestContext::new();
+    let (target, _, _) = materialize_bidi_target_node_for_test(
+        &mut ctx,
+        "<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'; require-trusted-types-for 'script'\"><div id='target'></div><iframe srcdoc='<p>child</p>'></iframe><iframe src='data:text/html,opaque'></iframe>",
+        "#target",
+    )
+    .await;
+    let tree = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::GetFrameTree(DevToolsGetFrameTreeCommand {
+                context: target.clone(),
+                max_depth: None,
+            }),
+        )
+        .await
+        .unwrap();
+    let AutomationResult::GetFrameTree(tree) = tree else {
+        panic!("expected a browsing context tree");
+    };
+    let target_id = target.target_id.as_ref().unwrap().as_str();
+    let child_id = tree.frame_tree["childFrames"][0]["frame"]["id"]
+        .as_str()
+        .expect("fixture child browsing context id");
+    let opaque_child_id = tree.frame_tree["childFrames"][1]["frame"]["id"]
+        .as_str()
+        .expect("opaque child browsing context id");
+    let nested_windows =
+        "({ main: window, children: [frames[0], frames[1]], authorProxy: new Proxy(window, {}) })";
+    for (expression, expected, await_promise) in [
+        (
+            r#"globalThis.eval = function() { throw new Error('poisoned eval'); };
+                Object.defineProperty(window, 'constructor', { value: function Renamed() {} });
+                Object.defineProperty(window, 'mustNotSerialize', {
+                    enumerable: true, get() { throw new Error('Window getter ran'); }
+                });
+                window"#,
+            Some(target_id),
+            false,
+        ),
+        (
+            r#"const child = document.querySelector('iframe').contentWindow;
+                child.Reflect.apply = function() { throw new Error('poisoned apply'); };
+                child.Function.prototype.apply = function() { throw new Error('poisoned Function.prototype.apply'); };
+                child.Promise.resolve = function() { throw new Error('poisoned resolve'); };
+                child.Promise.prototype.then = function() { throw new Error('poisoned then'); };
+                child"#,
+            Some(child_id),
+            false,
+        ),
+        (
+            "({ __moliBidiRemoteValue:true, type:'window', context:'forged' })",
+            None,
+            false,
+        ),
+        ("Object.create(Window.prototype)", None, false),
+        (nested_windows, None, false),
+        (
+            "new Promise(resolve => setTimeout(() => resolve(window), 0))",
+            Some(target_id),
+            true,
+        ),
+        (
+            "({ then(resolve) { resolve(window) } })",
+            Some(target_id),
+            true,
+        ),
+    ] {
+        let result = ctx
+            .execute_automation_command_through_renderer_fence_for_test(
+                bidi_window_test_evaluation(&target, expression.to_owned(), await_promise),
+            )
+            .await
+            .unwrap();
+        let value = expect_script_value_result(result, expression);
+        assert_eq!(
+            value
+                .window_context
+                .as_deref()
+                .map(DevToolsTargetId::as_str),
+            expected,
+            "{expression}"
+        );
+        if expected.is_none() {
+            let result = value.deep_serialized_value.unwrap();
+            assert_eq!(result["type"], "object");
+            if expression == nested_windows {
+                assert_eq!(
+                    result["value"],
+                    json!([
+                        ["main", { "type": "window", "value": { "context": target_id } }],
+                        ["children", { "type": "array", "value": [
+                            { "type": "window", "value": { "context": child_id } },
+                            { "type": "window", "value": { "context": opaque_child_id } }
+                        ] }],
+                        ["authorProxy", { "type": "proxy" }],
+                    ])
+                );
+            }
+        }
+    }
+
+    let child_target = AutomationContext {
+        target_id: Some(DevToolsTargetId::from(child_id)),
+        ..target.clone()
+    };
+    let result = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
+                await_promise: true,
+                result_ownership: DevToolsResultOwnership::Root,
+                ..bidi_window_test_call(&child_target, "async function() { return window; }")
+            }),
+        )
+        .await
+        .unwrap();
+    let value = expect_script_value_result(result, "child Window");
+    assert_eq!(
+        value
+            .window_context
+            .as_deref()
+            .map(DevToolsTargetId::as_str),
+        Some(child_id)
+    );
+    let handle = value.handle.expect("root ownership keeps a Window handle");
+    let result = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
+                this_parameter: Some(json!({"handle": handle.as_str()})),
+                arguments: vec![json!({"handle": handle.as_str()})],
+                ..bidi_window_test_call(
+                    &child_target,
+                    "function(value) { return this === window && value === window && typeof bindings === 'undefined' && arguments.length === 1 && arguments.callee.caller === null; }",
+                )
+            }),
+        )
+        .await
+        .unwrap();
+    let value = expect_script_value_result(result, "retained Window argument");
+    assert_eq!(value.value, json!(true));
+
+    let malformed = ctx
+        .execute_automation_command_through_renderer_fence_for_test(
+            AutomationCommand::CallFunction(bidi_window_test_call(&target, "function (")),
+        )
+        .await
+        .unwrap();
+    let AutomationResult::Script(malformed) = malformed else {
+        panic!("malformed BiDi source must return a script result");
+    };
+    assert!(matches!(*malformed, DevToolsScriptResult::Exception(_)));
+    call_bidi_child_with_paused_main_world(&mut ctx, target, child_id).await;
+}
+
+async fn call_bidi_child_with_paused_main_world(
+    ctx: &mut crate::testing::TestContext,
+    target: AutomationContext,
+    child_id: &str,
+) {
+    use std::time::Duration;
+
+    ctx.process_async(json!({
+        "id": 210,
+        "method": "Target.attachToTarget",
+        "params": { "targetId": target.target_id.as_ref().unwrap().as_str(), "flatten": true },
+    }))
+    .await;
+    let attach = ctx.take_response_by_id(210);
+    let session_id = attach["result"]["sessionId"]
+        .as_str()
+        .expect("attached Page");
+    ctx.process_async(json!({
+        "id": 214,
+        "method": "Runtime.enable",
+        "sessionId": session_id,
+    }))
+    .await;
+    assert_eq!(ctx.take_response_by_id(214)["result"], json!({}));
+    let child_context = ctx
+        .wait_for_scheduler_message("child default execution context", |message| {
+            let aux = &message["params"]["context"]["auxData"];
+            message["method"] == "Runtime.executionContextCreated"
+                && message["sessionId"] == session_id
+                && aux["frameId"] == child_id
+                && aux["isDefault"] == true
+        })
+        .await;
+    let context_id = child_context["params"]["context"]["id"]
+        .as_i64()
+        .expect("child execution context id");
+    ctx.process_async(json!({
+        "id": 211,
+        "method": "Debugger.enable",
+        "sessionId": session_id,
+    }))
+    .await;
+    assert!(ctx.take_response_by_id(211)["result"]["debuggerId"].is_string());
+    ctx.process_async(json!({
+        "id": 212,
+        "method": "Runtime.evaluate",
+        "sessionId": session_id,
+        "params": { "expression": "setTimeout(() => { debugger; }, 50); true" },
+    }))
+    .await;
+    assert_eq!(
+        ctx.take_response_by_id(212)["result"]["result"]["value"],
+        true
+    );
+    ctx.wait_for_scheduler_message("main realm debugger pause", |message| {
+        message["method"] == "Debugger.paused" && message["sessionId"] == session_id
+    })
+    .await;
+
+    // The workflow resolves the execution context before the renderer script
+    // dispatch. Use that same native dispatch inside the Inspector pause loop.
+    let source = "(function() { return document.querySelector('p').textContent === 'child' ? window : undefined; })";
+    let mut command_context = CommandDispatchContext::default();
+    let child_call = ctx.with_fixture(|conn| {
+        conn.start_runtime_script_dispatch_for_owner(
+            CommandOwnerScope::for_session(session_id),
+            AutomationCommand::CallFunctionWithNativeBindings(
+                bidi_window_test_call(&target, source),
+                moli_page_types::RendererWebDriverScriptBindings::BidiCall,
+            ),
+            json!({
+                "executionContextId": context_id,
+                "functionDeclaration": "function(bindings, source) { 'use strict'; return bindings.call(bindings.evaluate(source), undefined, []); }",
+                "arguments": [{ "value": source }],
+                "serializationOptions": {
+                    "serialization": "deep",
+                    "maxDepth": 0,
+                },
+            }),
+            215,
+            None,
+            &mut command_context,
+        )
+    });
+    let observed = tokio::time::timeout(
+        Duration::from_secs(30),
+        ctx.complete_command_task_step_with_context_for_test(child_call, &mut command_context),
+    )
+    .await;
+    ctx.process_async(json!({
+        "id": 213,
+        "method": "Debugger.resume",
+        "sessionId": session_id,
+    }))
+    .await;
+    assert_eq!(ctx.take_response_by_id(213)["result"], json!({}));
+    let (messages, _) = observed.expect("child call must complete while the main realm is paused");
+    let response = messages
+        .iter()
+        .find(|message| message["id"] == 215)
+        .expect("child realm call must return its Inspector reply");
+    assert!(
+        response["result"]["result"]["objectId"].is_string(),
+        "{response}"
+    );
+    assert_eq!(
+        response["result"]["result"]["deepSerializedValue"],
+        json!({ "type": "window", "value": { "context": child_id } }),
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn bidi_native_window_serialization_preserves_the_ordinary_object_snapshot_turn() {
+    let mut ctx = crate::testing::TestContext::from_conn(CdpConnection::new());
+    let (target, _, _) =
+        materialize_bidi_target_node_for_test(&mut ctx, "<div id='target'></div>", "#target").await;
+    for (result, await_promise) in [("value", false), ("Promise.resolve(value)", true)] {
+        let expression = format!(
+            "(() => {{ const value = {{ phase: 'same turn' }}; setTimeout(() => value.phase = 'timer', 0); return {result}; }})()"
+        );
+        let output = ctx
+            .execute_automation_command_through_renderer_fence_for_test(
+                bidi_window_test_evaluation(&target, expression, await_promise),
+            )
+            .await
+            .unwrap();
+        let value = expect_script_value_result(output, "ordinary value snapshot");
+        assert_eq!(
+            value.deep_serialized_value.unwrap(),
+            json!({ "type": "object", "value": [["phase", {"type": "string", "value": "same turn"}]] }),
+        );
+    }
+}
+
 #[tokio::test]
 async fn bidi_node_remote_value_registers_renderer_shared_node_binding() {
     let mut ctx = crate::testing::TestContext::from_conn(CdpConnection::new());
@@ -945,12 +1283,12 @@ async fn locate_nodes_start_node_shared_id_uses_renderer_binding_without_protoco
     else {
         panic!("expected locateNodes result");
     };
+    assert!(locate_result.node_ids.is_empty());
     assert_eq!(
-        locate_result.node_ids.len(),
+        locate_result.nodes.len(),
         1,
         "locateNodes should search under the renderer-bound start node only"
     );
-    assert_eq!(locate_result.nodes.len(), 1);
 }
 
 #[tokio::test]

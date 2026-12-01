@@ -17,6 +17,7 @@ use crate::CallbackScope;
 use crate::Context;
 use crate::Isolate;
 use crate::Local;
+use crate::Object;
 use crate::PinScope;
 use crate::StackTrace;
 use crate::String;
@@ -52,7 +53,7 @@ unsafe extern "C" {
     this: *mut RawChannel,
   );
 
-  fn v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+  fn moli_v8_inspector_client_construct(
     buf: *mut MaybeUninit<RawV8InspectorClient>,
   );
 
@@ -191,6 +192,10 @@ unsafe extern "C" {
   fn v8_inspector__V8ContextInfo__executionContextId(
     context: *const Context,
   ) -> int;
+  fn v8_inspector__V8Inspector__contextById(
+    this: *mut RawV8Inspector,
+    context_id: int,
+  ) -> *const Context;
   fn v8_inspector__V8Inspector__resetContextGroup(
     this: *mut RawV8Inspector,
     contextGroupId: int,
@@ -344,6 +349,37 @@ unsafe extern "C" fn v8_inspector__V8InspectorClient__BASE__consoleAPIMessage(
         stack_trace,
       );
   }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn moli_v8_inspector_deep_serialize(
+  this: *mut RawV8InspectorClient,
+  context: Local<Context>,
+  value: Local<Value>,
+  max_depth: int,
+  parameters: *const Object,
+  payload: &mut *const Value,
+  success: &mut bool,
+) -> *mut StringBuffer {
+  // V8 owns the enclosing handle scope through consumption of the result.
+  let scope = pin!(unsafe { CallbackScope::new(context) });
+  let mut scope = scope.init();
+  let parameters = unsafe { Local::from_raw(parameters) };
+  let client = unsafe { V8InspectorClientHeap::from_raw(this) };
+  let result = client.imp.deep_serialize(&mut scope, value, max_depth, parameters);
+  let buffer = match result {
+    Some(DeepSerializationResult::Value { kind, value }) => {
+      *payload = value.map_or(std::ptr::null(), |value| &*value);
+      *success = true;
+      kind
+    }
+    Some(DeepSerializationResult::Error(message)) => {
+      *success = false;
+      message
+    }
+    None => return std::ptr::null_mut(),
+  };
+  buffer.into_raw()
 }
 
 #[unsafe(no_mangle)]
@@ -620,6 +656,15 @@ impl V8InspectorClient {
   }
 }
 
+/// An embedder-defined Inspector deep serialization result.
+pub enum DeepSerializationResult<'s> {
+  Value {
+    kind: UniqueRef<StringBuffer>,
+    value: Option<Local<'s, Value>>,
+  },
+  Error(UniqueRef<StringBuffer>),
+}
+
 #[allow(unused_variables)]
 pub trait V8InspectorClientImpl {
   fn run_message_loop_on_pause(&self, context_group_id: i32) {}
@@ -641,6 +686,19 @@ pub trait V8InspectorClientImpl {
     column_number: u32,
     stack_trace: &mut V8StackTrace,
   ) {
+  }
+
+  /// Serializes an embedder object. Return `None` to use V8's built-in
+  /// serializer. The Inspector binds requested handles to the original value.
+  /// Use a [`crate::TryCatch`] when operations can leave a pending exception.
+  fn deep_serialize<'s>(
+    &self,
+    scope: &mut PinScope<'s, '_>,
+    value: Local<'s, Value>,
+    max_depth: i32,
+    parameters: Option<Local<'s, Object>>,
+  ) -> Option<DeepSerializationResult<'s>> {
+    None
   }
 
   /// Returns a custom Chrome DevTools Protocol `Runtime.RemoteObject` subtype
@@ -723,7 +781,7 @@ impl V8InspectorClient {
       let heap =
         Box::into_raw(Box::new(MaybeUninit::<V8InspectorClientHeap>::uninit()));
       let raw = &raw mut (*heap.cast::<V8InspectorClientHeap>()).raw;
-      v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+      moli_v8_inspector_client_construct(
         raw.cast::<MaybeUninit<RawV8InspectorClient>>(),
       );
       let imp_ptr = &raw mut (*heap.cast::<V8InspectorClientHeap>()).imp;
@@ -1414,6 +1472,24 @@ impl V8Inspector {
         origin,
         aux_data,
       );
+    }
+  }
+
+  /// Find a context currently reported to this Inspector.
+  ///
+  /// # Safety
+  ///
+  /// The active scope must belong to the isolate that owns this Inspector.
+  pub unsafe fn context_by_id<'s>(
+    &self,
+    _scope: &mut PinScope<'s, '_>,
+    context_id: i32,
+  ) -> Option<Local<'s, Context>> {
+    unsafe {
+      Local::from_raw(v8_inspector__V8Inspector__contextById(
+        self.raw(),
+        context_id,
+      ))
     }
   }
 

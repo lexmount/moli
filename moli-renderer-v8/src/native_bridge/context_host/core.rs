@@ -749,7 +749,6 @@ impl PageScriptHost {
                 runtime.has_main_document_runtime_route(),
                 "document.open() must replace every main Document task capability"
             );
-            runtime.start_root_document_parser_stream();
         }
         self.dom_agent_state
             .reset_for_document_replacement(transition.current_owner().document_id);
@@ -2531,11 +2530,43 @@ impl PageScriptHost {
     ) -> Option<u32> {
         let identity_handle = self.dom_host().document_identity_handle(handle)?;
         let document_id = self.document_id_for_backend_node_identity_handle(identity_handle)?;
-        Some(
-            self.backend_node_registry
-                .borrow_mut()
-                .id_for_node(document_id, handle),
+        Some(self.renderer_backend_node_id_for_document(document_id, handle))
+    }
+
+    pub(crate) fn renderer_backend_node_id_for_document(
+        &self,
+        document_id: crate::frame_owner_model::DocumentId,
+        handle: DomHandle,
+    ) -> u32 {
+        self.backend_node_registry
+            .borrow_mut()
+            .id_for_node(document_id, handle)
+    }
+
+    pub(crate) fn renderer_backend_node_id_for_object<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        document_id: crate::frame_owner_model::DocumentId,
+        object: v8::Local<'s, v8::Object>,
+    ) -> Option<u32> {
+        crate::runtime::backend_node_id_for_object(
+            &self.backend_node_registry,
+            scope,
+            document_id,
+            object,
         )
+    }
+
+    pub(crate) fn renderer_backend_node_id_for_detached_document(
+        &self,
+        document_id: crate::frame_owner_model::DocumentId,
+        handle: DomHandle,
+        tree_document: DomHandle,
+        creator_document: DomHandle,
+    ) -> u32 {
+        self.backend_node_registry
+            .borrow_mut()
+            .id_for_detached_document_node(document_id, handle, tree_document, creator_document)
     }
 
     pub(crate) fn renderer_dom_agent_state(&self) -> crate::runtime::RendererDomAgentState {

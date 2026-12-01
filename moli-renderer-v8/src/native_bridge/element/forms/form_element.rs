@@ -575,7 +575,7 @@ fn form_owner_document_url(runtime: &PageScriptHost, handle: DomHandle) -> Strin
         .and_then(|document_handle| runtime.dom_host().node(document_handle))
         .and_then(Node::as_document)
         .map(|document| document.url().to_string())
-        .unwrap_or_else(|| runtime.host_document().url().to_string())
+        .unwrap_or_else(|| runtime.document_url().to_string())
 }
 
 pub(in crate::native_bridge) fn form_target_setter_function<'s>(

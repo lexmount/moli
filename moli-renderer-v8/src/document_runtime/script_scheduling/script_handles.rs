@@ -22,13 +22,7 @@ impl DocumentRuntime {
                 self.document_scripting_enabled(),
             )
         };
-        plan_script_start(
-            &mut self.dom_host,
-            &self.document,
-            node,
-            host_script_handle,
-            options,
-        )
+        plan_script_start(&mut self.dom_host, node, host_script_handle, options)
     }
 
     pub(crate) fn prepare_runtime_script_start_commit(

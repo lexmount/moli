@@ -12,7 +12,68 @@ use crate::conn::{CommandOwnerScope, PreparedRuntimePageQuery};
 #[error("missing execution context")]
 struct RuntimeNodeContextUnavailable;
 
+impl crate::conn::CdpConnection {
+    pub(crate) fn register_native_bidi_node_reference(
+        &mut self,
+        owner: &CommandOwnerScope,
+        shared_id: String,
+        backend_node_id: u32,
+        frame_id: Option<&str>,
+        kind: crate::automation::WebDriverNodeKind,
+    ) {
+        ProtocolWorkflowState::new(self).register_webdriver_node_reference(
+            owner,
+            shared_id,
+            backend_node_id,
+            frame_id,
+            kind,
+        );
+    }
+
+    pub(crate) fn runtime_exported_backend_node_id(
+        &mut self,
+        owner: &CommandOwnerScope,
+        shared_id: &str,
+    ) -> Result<Option<u32>, crate::automation::DevToolsError> {
+        let reference = self
+            .target_devtools_session_state_for_owner(owner)
+            .and_then(|state| state.webdriver_node_references.get(shared_id))
+            .cloned();
+        let Some(reference) = reference else {
+            return Ok(None);
+        };
+        let context = crate::automation::AutomationContext {
+            protocol: crate::automation::FrontendProtocol::WebDriverBidi,
+            session_id: owner.session_id().map(Into::into),
+            target_id: Some(reference.target_id.as_str().into()),
+            browser_context_id: None,
+        };
+        let residence = self.document_residence_identity_for_devtools_context(&context);
+        let document = self
+            .browsing_context_owner(&reference.browsing_context_id)
+            .and_then(|frame| frame.document);
+        if residence.as_ref() != Some(&reference.page_residence)
+            || document != reference.frame_document
+        {
+            return Err(crate::automation::DevToolsError::new(
+                crate::automation::DevToolsErrorKind::NoSuchNode,
+                "DOM reference belongs to a replaced Document",
+            ));
+        }
+        Ok(Some(reference.backend_node_id))
+    }
+}
+
 impl ProtocolWorkflowState<'_> {
+    pub(crate) fn runtime_exported_backend_node_id(
+        self,
+        owner: &CommandOwnerScope,
+        shared_id: &str,
+    ) -> Result<Option<u32>, crate::automation::DevToolsError> {
+        self.connection
+            .runtime_exported_backend_node_id(owner, shared_id)
+    }
+
     pub(crate) fn register_webdriver_node_reference(
         self,
         owner: &CommandOwnerScope,
@@ -294,6 +355,14 @@ impl ProtocolWorkflowState<'_> {
             realm,
             group,
         );
+    }
+
+    pub(crate) fn export_runtime_script_nodes(
+        self,
+        owner: &CommandOwnerScope,
+        value: &mut crate::automation::DevToolsRemoteValue,
+    ) {
+        crate::domains::runtime::export_native_bidi_nodes(self.connection, owner, value);
     }
 
     pub(crate) fn register_runtime_node_reference(

@@ -65,6 +65,26 @@ impl RendererDomAgentState {
     }
 
     #[cfg(feature = "devtools")]
+    pub(crate) fn backend_node_object_for_id<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        backend_node_id: u32,
+    ) -> Option<(DocumentId, v8::Local<'s, v8::Object>)> {
+        self.backend_nodes
+            .borrow()
+            .object_for_id(scope, backend_node_id)
+    }
+
+    pub(crate) fn backend_node_detached_document(
+        &self,
+        backend_node_id: u32,
+    ) -> Option<(DomHandle, DomHandle)> {
+        self.backend_nodes
+            .borrow()
+            .detached_document_for_id(backend_node_id)
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn retain_detached_backend_node_resolution(&self, backend_node_id: u32) -> bool {
         self.backend_nodes
             .borrow_mut()

@@ -116,18 +116,15 @@ impl DocumentRuntime {
         stylesheet_task_sender: crate::page_task_queue::RendererPageStylesheetTaskSender,
         main_parser_continuation_sender: crate::page_task_queue::RendererPageMainParserContinuationSender,
     ) -> Self {
-        let document_url = dom_host
-            .dom()
-            .final_url()
-            .expect("parsed native dom must retain a document url")
-            .clone();
-        let document = HostDocumentState::new(document_url);
+        let cookie_facade = DocumentCookieFacade::new(
+            dom_host
+                .document_url()
+                .expect("a DocumentRuntime requires a main Document")
+                .clone(),
+        );
         let mut dom_host = LiveRuntimeDomHost::from_dom_host(dom_host);
         let stylesheet_lifecycle = StylesheetLifecycleState::new(stylesheet_task_sender);
-        // Sync the DomHost's document node readyState with HostDocumentState's
-        // initial "loading". Without this, the DomHost keeps its default "complete"
-        // (from NativeDom Document::new) and scripts see the wrong readyState.
-        let _ = dom_host.set_document_ready_state(document.ready_state());
+        let _ = dom_host.set_document_ready_state(DocumentReadyState::Loading);
         let parser_boundary_lifecycle_tx = page_task_parser_boundary_injection_tx.clone();
         Self {
             dom_host,
@@ -137,7 +134,7 @@ impl DocumentRuntime {
             parked_live_shadow_root_bindings: None,
             selector_engine: QueryEngine,
             selector_debug: SelectorDebugCounters::default(),
-            document,
+            cookie_facade,
             timing: Default::default(),
             script_execution_control: Default::default(),
             author_styles_disabled: false,
@@ -266,7 +263,7 @@ impl DocumentRuntime {
                 parked_live_shadow_root_bindings: _,
             selector_engine: _,
             selector_debug: _,
-            document: _,
+            cookie_facade: _,
             timing: _,
             script_execution_control: _,
             author_styles_disabled: _,

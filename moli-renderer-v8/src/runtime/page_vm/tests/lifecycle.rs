@@ -1996,9 +1996,7 @@ fn pending_cross_document_navigation_cancels_queued_dcl_before_dispatch() {
                 Ok::<_, anyhow::Error>((
                     page_vm
                         .vm()
-                        .document_runtime
-                        .host_document()
-                        .ready_state()
+                        .document_runtime.document_ready_state()
                         .to_owned(),
                     page_vm.drain_document_lifecycle_events(),
                 ))
@@ -2797,7 +2795,7 @@ async fn runtime_document_close_response_does_not_wait_for_replacement_lifecycle
                 let messages = page_vm
                     .dispatch_frontend_runtime_protocol_message_for_inspector_session_with_deferred_response(
                         None,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "id": call_id,
                             "method": "Runtime.evaluate",
                             "params": {
@@ -2805,7 +2803,7 @@ async fn runtime_document_close_response_does_not_wait_for_replacement_lifecycle
                                 "returnByValue": true,
                             },
                         })
-                        .to_string(),
+                        .to_string().as_str().into(),
                         crate::runtime::RendererRuntimeInspectorResponseSender::new(
                             call_id,
                             response_tx,
@@ -4484,7 +4482,7 @@ fn domcontentloaded_stage_does_not_wait_for_media_response() {
             Ok(result) => result.expect("DOMContentLoaded lifecycle should run"),
             Err(_) => panic!(
                 "DOMContentLoaded waited for media: ready_state={}, dcl_dispatched={}, pending_load_delays={}",
-                page_vm.vm().document_runtime.host_document().ready_state(),
+                page_vm.vm().document_runtime.document_ready_state(),
                 page_vm
                     .vm()
                     .document_runtime

@@ -276,8 +276,12 @@ pub(in crate::native_bridge) fn build_collection_wrapper<'s>(
         ),
         "static collection wrapper must expose its length field"
     );
-    for (index, item_global) in items.iter().enumerate() {
-        let item = v8::Local::new(scope, item_global);
+    let items: Vec<_> = items
+        .iter()
+        .map(|item| v8::Local::new(scope, item))
+        .collect();
+    store_collection_snapshot(scope, wrapper, &items);
+    for (index, item) in items.into_iter().enumerate() {
         assert!(
             wrapper
                 .set_index(scope, index as u32, item)
@@ -338,7 +342,7 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
         let host = unsafe { &mut *runtime_ptr };
         host.native_bridge_mut().static_handle_collection_store()
     };
-    let collection_id = collections.borrow_mut().register(handles.to_vec());
+    let collection_id = collections.borrow_mut().register(handles);
     // Mutation records create short-lived snapshots frequently. Release the
     // native handle vector when its wrapper dies, without retaining the host.
     crate::v8_finalizer::track_context_owned_v8_finalizer(scope, wrapper, move || {

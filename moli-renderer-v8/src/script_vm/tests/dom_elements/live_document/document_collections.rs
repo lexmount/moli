@@ -159,6 +159,43 @@ fn live_document_cookie_getter_returns_string_when_cookie_store_is_empty() {
 }
 
 #[test]
+fn live_document_cookie_follows_current_resource_backend() {
+    let url = Url::parse("https://example.com/").unwrap();
+    let mut vm = new_storage_test_vm(url.as_str());
+    let initial = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let replacement = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let store_generations =
+        [(&initial, "initial"), (&replacement, "replacement")].map(|(client, value)| {
+            let store = client.cookie_store();
+            let mut store = store.lock().unwrap();
+            store.store_response_headers(
+                &url,
+                &[(
+                    "Set-Cookie".into(),
+                    format!("backend={value}; Path=/").into_bytes(),
+                )],
+            );
+            store.document_cookie_generation()
+        });
+    assert_eq!(store_generations[0], store_generations[1]);
+
+    vm.replace_document_resource_runtime(&initial);
+    assert_eq!(vm.eval("document.cookie").unwrap(), "backend=initial");
+    vm.exec("document.open(); document.close();", None).unwrap();
+    assert_eq!(vm.eval("document.cookie").unwrap(), "backend=initial");
+
+    vm.replace_document_resource_runtime(&replacement);
+    assert_eq!(vm.eval("document.cookie").unwrap(), "backend=replacement");
+
+    vm.retire_document_resource_authorities();
+    assert_eq!(
+        vm.eval("[navigator.cookieEnabled, document.cookie].join('|')")
+            .unwrap(),
+        "false|"
+    );
+}
+
+#[test]
 fn live_document_cookie_write_uses_prototype_accessor_without_creating_own_property() {
     let mut vm = new_storage_test_vm("https://example.com/");
 

@@ -125,7 +125,6 @@ impl DocumentRuntime {
             let dom_host = self.dom_host.borrow_mut();
             apply_runtime_mutation_effects_to_dom_host(
                 &mut self.mutations,
-                &self.document,
                 self.script_lifecycle.scripts_mut(),
                 &mut self.events,
                 scope,
@@ -300,7 +299,6 @@ impl DocumentRuntime {
             let dom_host = self.dom_host.borrow_mut();
             apply_runtime_mutation_effects_to_dom_host(
                 &mut self.mutations,
-                &self.document,
                 self.script_lifecycle.scripts_mut(),
                 &mut self.events,
                 scope,

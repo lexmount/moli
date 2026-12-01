@@ -287,7 +287,7 @@ mod tests {
                     RendererInspectorCommandRoute::MainThread,
                 ),
                 None,
-                r#"{"id":1,"method":"Runtime.evaluate"}"#.to_owned(),
+                r#"{"id":1,"method":"Runtime.evaluate"}"#.to_owned().into(),
                 RendererRuntimeInspectorResponseSender::new(1, response_tx),
             ),
         );

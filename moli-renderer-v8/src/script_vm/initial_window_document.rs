@@ -154,8 +154,6 @@ impl ScriptVm {
                     );
                     host.register_main_document_resource_loader(&loader);
                     vm.document_runtime
-                        .set_cookie_store(loader.request_client().cookie_store());
-                    vm.document_runtime
                         .set_service_worker_connected_link_context(
                             host.browser_context_runtime(),
                             host.service_worker_client_id(),

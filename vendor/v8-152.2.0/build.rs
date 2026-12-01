@@ -458,6 +458,9 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
     // units with the same compiler family as upstream V8.
     build.prefer_clang_cl_over_msvc(true);
   }
+  if inspector_archive_uses_custom_libcxx() {
+    build.define("MOLI_V8_CUSTOM_LIBCXX", None);
+  }
   // These definitions change V8's public header ABI and must match the
   // prebuilt archive (or the GN configuration used for a source build).
   if env::var("CARGO_FEATURE_V8_ENABLE_POINTER_COMPRESSION").is_ok() {
@@ -1894,17 +1897,34 @@ fn copy_archive_to(url: &str, dst_path: &Path) -> Result<(), String> {
   Ok(())
 }
 
-fn print_link_flags() {
-  println!("cargo:rustc-link-lib=static=rusty_v8");
-  let should_dyn_link_libcxx = env::var("CARGO_FEATURE_USE_CUSTOM_LIBCXX")
-    .is_err()
-    || env::var("GN_ARGS").is_ok_and(|gn_args| {
+fn inspector_archive_uses_custom_libcxx() -> bool {
+  if env_bool("V8_FROM_SOURCE") {
+    let args = fs::read_to_string(build_dir().join("gn_out/args.gn"))
+      .expect("read GN configuration for the Inspector client ABI");
+    return args.lines().any(|line| {
+      line.split_once('=').is_some_and(|(key, value)| {
+        key.trim() == "use_custom_libcxx" && value.trim() == "true"
+      })
+    });
+  }
+
+  // The upstream release filenames do not distinguish the libc++ feature.
+  // A custom archive uses the same library selection as print_link_flags.
+  env::var_os("RUSTY_V8_ARCHIVE").is_none() || uses_custom_libcxx()
+}
+
+fn uses_custom_libcxx() -> bool {
+  env::var_os("CARGO_FEATURE_USE_CUSTOM_LIBCXX").is_some()
+    && !env::var("GN_ARGS").is_ok_and(|gn_args| {
       gn_args
         .split_whitespace()
-        .any(|ba| ba == "use_custom_libcxx=false")
-    });
+        .any(|arg| arg == "use_custom_libcxx=false")
+    })
+}
 
-  if should_dyn_link_libcxx {
+fn print_link_flags() {
+  println!("cargo:rustc-link-lib=static=rusty_v8");
+  if !uses_custom_libcxx() {
     // Based on https://github.com/alexcrichton/cc-rs/blob/fba7feded71ee4f63cfe885673ead6d7b4f2f454/src/lib.rs#L2462
     if let Ok(stdlib) = env::var("CXXSTDLIB") {
       if !stdlib.is_empty() {

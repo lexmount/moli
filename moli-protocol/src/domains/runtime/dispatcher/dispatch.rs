@@ -587,7 +587,7 @@ pub(super) fn try_start_pending_runtime_binding_command(
                 cmd,
                 &owner_scope,
                 action_label,
-                cmd.json.to_owned(),
+                cmd.json.to_owned().into(),
                 task.response_delivery,
             )
         }
@@ -672,22 +672,23 @@ pub(super) fn start_pending_runtime_context_resolved_inspector_dispatch_with_del
     cmd: &Cmd<'_>,
     owner: &CommandOwnerScope,
     action: &'static str,
-    inspector_json: String,
+    request: RendererInspectorProtocolRequest,
     response_delivery: RendererInspectorResponseDelivery,
 ) -> Result<PendingRuntimeProtocolMessageDispatch> {
     if let Some(command_id) = cmd.id {
-        let descriptor = cmd.renderer_command_descriptor(inspector_json, response_delivery);
+        let descriptor = cmd.renderer_command_descriptor(request.json, response_delivery);
         conn.start_runtime_protocol_message_with_context_resolution_for_owner_with_deferred_response(
             owner,
             action,
             descriptor,
             command_id,
+            request.webdriver_script_bindings,
         )
     } else {
         conn.start_runtime_protocol_message_with_context_resolution_for_owner(
             owner,
             action,
-            inspector_json,
+            request.json,
         )
     }
 }
@@ -801,7 +802,7 @@ pub(super) fn start_devtools_runtime_command(
         conn,
         cmd,
         command,
-        inspector_json,
+        inspector_json.into(),
         wait_for_deferred_reply,
         response_delivery,
         owner_scope,
@@ -812,7 +813,7 @@ pub(super) fn start_devtools_runtime_command_for_owner(
     conn: &mut CdpConnection,
     cmd: &Cmd<'_>,
     command: AutomationCommand,
-    inspector_json: String,
+    request: RendererInspectorProtocolRequest,
     wait_for_deferred_reply: bool,
     response_delivery: RendererInspectorResponseDelivery,
     owner_scope: CommandOwnerScope,
@@ -853,7 +854,7 @@ pub(super) fn start_devtools_runtime_command_for_owner(
         cmd,
         &owner_scope,
         action_label,
-        inspector_json,
+        request,
         response_delivery,
     ) {
         Ok(pending) => pending,

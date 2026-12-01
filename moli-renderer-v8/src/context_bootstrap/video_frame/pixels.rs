@@ -1,5 +1,7 @@
 //! CPU pixel export and display geometry; raw plane copies bypass conversion.
 
+use std::ops::Range;
+
 use super::{PixelFormat, Rect, VideoFrameInfo};
 use crate::context_bootstrap::video_color_space::{
     VideoColorPrimaries as Primaries, VideoMatrixCoefficients as Matrix,
@@ -13,6 +15,37 @@ pub(super) enum RgbColorSpace {
     Srgb,
     #[webidl(token = "display-p3")]
     DisplayP3,
+}
+
+fn has_srgb_encoding(info: &VideoFrameInfo) -> bool {
+    info.format.rgb()
+        && matches!(info.color_space.primaries, None | Some(Primaries::Bt709))
+        && matches!(
+            info.color_space.transfer,
+            None | Some(Transfer::Iec61966_2_1)
+        )
+}
+
+pub(super) fn packed_rgba_range(info: &VideoFrameInfo, byte_length: usize) -> Option<Range<usize>> {
+    let visible = info.visible;
+    if info.format != PixelFormat::Rgba
+        || !has_srgb_encoding(info)
+        || info.needs_orientation()
+        || (visible.width, visible.height) != (info.display_width, info.display_height)
+    {
+        return None;
+    }
+    let plane = info.layout.first()?;
+    let row_bytes = (visible.width as usize).checked_mul(4)?;
+    let stride = plane.stride as usize;
+    if stride != row_bytes {
+        return None;
+    }
+    let start = (plane.offset as usize)
+        .checked_add((visible.y as usize).checked_mul(stride)?)?
+        .checked_add((visible.x as usize).checked_mul(4)?)?;
+    let end = start.checked_add(moli_canvas::byte_len(visible.width, visible.height)?)?;
+    (end <= byte_length).then_some(start..end)
 }
 
 fn allocate(scope: &mut v8::PinScope<'_, '_>, size: usize) -> Option<Vec<u8>> {
@@ -63,6 +96,7 @@ pub(super) fn convert(
     let specs = info.format.planes();
     let depth = info.format.depth();
     let max = ((1u32 << depth) - 1) as f64;
+    let identity_color = matches!(destination, RgbColorSpace::Srgb) && has_srgb_encoding(info);
     for y in 0..rect.height {
         for x in 0..rect.width {
             let sx = x + rect.x;
@@ -126,13 +160,6 @@ pub(super) fn convert(
                     },
                 )
             };
-            let identity_color = info.format.rgb()
-                && matches!(destination, RgbColorSpace::Srgb)
-                && matches!(info.color_space.primaries, None | Some(Primaries::Bt709))
-                && matches!(
-                    info.color_space.transfer,
-                    None | Some(Transfer::Iec61966_2_1)
-                );
             if !identity_color {
                 let transfer = info.color_space.transfer.unwrap_or(if info.format.rgb() {
                     Transfer::Iec61966_2_1
@@ -232,25 +259,30 @@ pub(super) fn render(
     } else {
         (h, w)
     };
-    let mut rotated = allocate(scope, pixels.len())?;
-    for y in 0..h {
-        for x in 0..w {
-            let (mut dx, dy) = match info.rotation {
-                90 => (h - 1 - y, x),
-                180 => (w - 1 - x, h - 1 - y),
-                270 => (y, w - 1 - x),
-                _ => (x, y),
-            };
-            if info.flip {
-                dx = rw - 1 - dx;
+    let pixels = if info.needs_orientation() {
+        let mut rotated = allocate(scope, pixels.len())?;
+        for y in 0..h {
+            for x in 0..w {
+                let (mut dx, dy) = match info.rotation {
+                    90 => (h - 1 - y, x),
+                    180 => (w - 1 - x, h - 1 - y),
+                    270 => (y, w - 1 - x),
+                    _ => (x, y),
+                };
+                if info.flip {
+                    dx = rw - 1 - dx;
+                }
+                let from = (y as usize * w as usize + x as usize) * 4;
+                let to = (dy as usize * rw as usize + dx as usize) * 4;
+                rotated[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
             }
-            let from = (y as usize * w as usize + x as usize) * 4;
-            let to = (dy as usize * rw as usize + dx as usize) * 4;
-            rotated[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
         }
-    }
+        rotated
+    } else {
+        pixels
+    };
     if (rw, rh) == (info.display_width, info.display_height) {
-        return Some((rotated, rw, rh));
+        return Some((pixels, rw, rh));
     }
     let size = (info.display_width as usize)
         .checked_mul(info.display_height as usize)?
@@ -260,7 +292,7 @@ pub(super) fn render(
         &mut scaled,
         info.display_width,
         info.display_height,
-        &rotated,
+        &pixels,
         rw,
         rh,
         moli_canvas::DrawImageBlit::new(

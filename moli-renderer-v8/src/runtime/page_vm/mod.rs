@@ -4042,7 +4042,7 @@ impl PageVm {
         let output_us = output_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
-        let final_url = self.vm().document_runtime.host_document().url().clone();
+        let final_url = self.vm().document_runtime.document_url().clone();
         let document_title = self.vm().document_runtime.dom_host().dom().document_title();
         let document_content_type = self
             .vm()
@@ -4858,7 +4858,19 @@ impl PageVm {
             && self
                 .dom_agent_state
                 .backend_node_resolves_while_detached(backend_node_id);
-        if still_current || retained_detached {
+        let detached_document_current = current_document_id.is_none()
+            && self
+                .dom_agent_state
+                .backend_node_detached_document(backend_node_id)
+                .is_some_and(|(tree_document, creator_document)| {
+                    self.vm().inspector_detached_node_is_current(
+                        handle,
+                        tree_document,
+                        creator_document,
+                        key.document_id,
+                    )
+                });
+        if still_current || retained_detached || detached_document_current {
             return Some(key);
         }
 

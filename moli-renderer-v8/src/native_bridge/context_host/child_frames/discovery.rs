@@ -128,7 +128,7 @@ impl PageScriptHost {
         document
             .map(|document| self.document_base_url_for_handle(document))
             .or_else(|| self.dom_host().document_base_url())
-            .unwrap_or_else(|| self.host_document().url().clone())
+            .unwrap_or_else(|| self.document_url().clone())
     }
 
     pub(crate) fn document_url_for_child_context(&self, handle: DomHandle) -> Url {
@@ -140,7 +140,7 @@ impl PageScriptHost {
         document
             .map(|document| self.document_url_for_handle(document))
             .or_else(|| self.dom_host().document_url().cloned())
-            .unwrap_or_else(|| self.host_document().url().clone())
+            .unwrap_or_else(|| self.document_url().clone())
     }
 
     pub(in crate::native_bridge::context_host) fn resolve_child_browsing_context_url(

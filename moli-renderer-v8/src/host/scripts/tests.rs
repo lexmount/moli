@@ -15,7 +15,7 @@ use crate::{
     frame_owner_model::{DocumentId, FrameDocumentTaskOwner, FrameSchedulerLaneId, LocalWindowId},
     parser::HtmlParser,
     {
-        host::{HostDocumentState, ScriptEventKind, ScriptEventTask},
+        host::{ScriptEventKind, ScriptEventTask},
         page_task_queue::{
             PageTask, PostParsePageOwnedWork, RendererPageMainDocumentRuntimeAction,
             WindowScriptFailureReportTask,
@@ -341,7 +341,6 @@ fn prepared_runtime_script_start_captures_document_and_base_urls_at_prepare_time
     );
     assert!(dom_host.append_child(head, script), "script should connect");
 
-    let mut document_state = HostDocumentState::new(initial_url);
     let mut scripts = HostScriptScheduler::default();
     scripts.register_script_handle_with_source(
         "dynamic-script-handle",
@@ -349,9 +348,10 @@ fn prepared_runtime_script_start_captures_document_and_base_urls_at_prepare_time
         ScriptHandleSource::RuntimeOwned,
     );
 
-    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, script);
-    document_state
-        .set_url(Url::parse("https://mutated.test/other/").expect("mutated test url should parse"));
+    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, script);
+    assert!(dom_host.set_document_url(
+        Url::parse("https://mutated.test/other/").expect("mutated test url should parse")
+    ));
 
     assert_eq!(
         prepared
@@ -414,10 +414,8 @@ fn scripting_disabled_runtime_scripts_commit_skip_without_queueing_work() {
         }
         assert!(dom_host.append_child(body, script), "{label}");
 
-        let document_state = HostDocumentState::new(url);
         let plan = plan_script_start(
             &mut dom_host,
-            &document_state,
             script,
             &format!("disabled-{label}"),
             ScriptElementLoaderOptions::with_scripting_enabled(false),
@@ -526,8 +524,7 @@ fn legacy_event_mismatch_commits_started_and_restores_parser_state() {
     assert!(dom_host.append_child(body, script));
     assert!(dom_host.set_script_parser_inserted_for_prepare(script, true));
     assert!(dom_host.set_script_force_async(script, false));
-    let document_state = HostDocumentState::new(url);
-    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, script);
+    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, script);
     assert!(matches!(
         prepared.decision,
         RuntimeScriptStartDecision::Skip {
@@ -553,7 +550,7 @@ fn legacy_event_mismatch_commits_started_and_restores_parser_state() {
             .script_already_started()
     );
     assert!(dom_host.set_attribute(script, "event", "onload"));
-    let retried = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, script);
+    let retried = PreparedRuntimeScriptStart::analyze(&mut dom_host, script);
     assert!(matches!(
         retried.decision,
         RuntimeScriptStartDecision::Skip {
@@ -612,7 +609,6 @@ fn runtime_script_start_uses_language_attribute_when_type_is_absent() {
         "<!doctype html><html><head></head><body><script language='javascript'>window.ok = true;</script><script language=' javascript '>window.bad = true;</script></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document.clone());
-    let document_state = HostDocumentState::new(url);
     let handles: Vec<_> = document
         .nodes()
         .iter()
@@ -620,13 +616,13 @@ fn runtime_script_start_uses_language_attribute_when_type_is_absent() {
         .map(|node| node.id())
         .collect();
 
-    let first = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, handles[0]);
+    let first = PreparedRuntimeScriptStart::analyze(&mut dom_host, handles[0]);
     assert!(matches!(
         first.decision,
         RuntimeScriptStartDecision::ExecuteInlineClassic { .. }
     ));
 
-    let second = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, handles[1]);
+    let second = PreparedRuntimeScriptStart::analyze(&mut dom_host, handles[1]);
     assert!(matches!(
         second.decision,
         RuntimeScriptStartDecision::Skip {
@@ -644,7 +640,6 @@ fn runtime_script_start_applies_legacy_for_event_gate() {
         "<!doctype html><html><head></head><body><script for=' window ' event=' onload '>window.ok = true;</script><script for='window' event='onclick'>window.bad = true;</script></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document.clone());
-    let document_state = HostDocumentState::new(url);
     let handles: Vec<_> = document
         .nodes()
         .iter()
@@ -652,13 +647,13 @@ fn runtime_script_start_applies_legacy_for_event_gate() {
         .map(|node| node.id())
         .collect();
 
-    let first = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, handles[0]);
+    let first = PreparedRuntimeScriptStart::analyze(&mut dom_host, handles[0]);
     assert!(matches!(
         first.decision,
         RuntimeScriptStartDecision::ExecuteInlineClassic { .. }
     ));
 
-    let second = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, handles[1]);
+    let second = PreparedRuntimeScriptStart::analyze(&mut dom_host, handles[1]);
     assert!(matches!(
         second.decision,
         RuntimeScriptStartDecision::Skip {
@@ -676,7 +671,6 @@ fn runtime_svg_script_ignores_html_only_classification_attributes() {
         "<!doctype html><html><head></head><body></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document.clone());
-    let document_state = HostDocumentState::new(url);
     let body = document.document_body_handle().expect("body should exist");
     let script = dom_host
         .create_element_ns(Some("http://www.w3.org/2000/svg"), "script")
@@ -702,7 +696,7 @@ fn runtime_svg_script_ignores_html_only_classification_attributes() {
         "SVG script should connect"
     );
 
-    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, &document_state, script);
+    let prepared = PreparedRuntimeScriptStart::analyze(&mut dom_host, script);
 
     assert!(matches!(
         prepared.decision,
@@ -718,7 +712,6 @@ fn runtime_script_start_uses_direct_text_children_only() {
         "<!doctype html><html><head></head><body></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document.clone());
-    let document_state = HostDocumentState::new(url);
     let body = document.document_body_handle().expect("body should exist");
     let script = dom_host.create_element("script");
     let span = dom_host.create_element("span");
@@ -731,7 +724,6 @@ fn runtime_script_start_uses_direct_text_children_only() {
     assert_eq!(
         prepare_script_start(
             &mut dom_host,
-            &document_state,
             &mut scripts,
             script,
             "nested-text-script-handle",
@@ -754,7 +746,6 @@ fn runtime_script_start_uses_direct_text_children_only() {
     );
     let source = prepare_script_start(
         &mut dom_host,
-        &document_state,
         &mut scripts,
         script,
         "nested-text-script-handle",
@@ -963,8 +954,6 @@ fn runtime_preparation_capture_uses_live_document_base_url() {
         "<!doctype html><html><head></head><body></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document.clone());
-    let mut document_state = HostDocumentState::new(url);
-    document_state.set_ready_state(DocumentReadyState::Interactive);
     assert!(
         dom_host.set_document_ready_state(DocumentReadyState::Loading),
         "live dom readyState should switch back to loading"
@@ -985,7 +974,7 @@ fn runtime_preparation_capture_uses_live_document_base_url() {
     );
     assert!(dom_host.append_child(head, script), "script should connect");
 
-    let captured = RuntimeScriptPreparationContext::capture(&dom_host, &document_state, script);
+    let captured = RuntimeScriptPreparationContext::capture(&dom_host, script);
 
     assert_eq!(
         captured.base_url,
@@ -1011,12 +1000,11 @@ fn runtime_preparation_only_captures_nonceable_script_nonces() {
         "<!doctype html><html><head></head><body></body></html>".to_owned(),
     );
     let mut dom_host = DomHost::from_dom(document);
-    let document_state = HostDocumentState::new(url);
 
     let safe_script = dom_host.create_element("script");
     assert!(dom_host.set_attribute(safe_script, "nonce", "abc"));
     assert_eq!(
-        RuntimeScriptPreparationContext::capture(&dom_host, &document_state, safe_script)
+        RuntimeScriptPreparationContext::capture(&dom_host, safe_script)
             .fetch_metadata
             .nonce
             .as_deref(),
@@ -1027,7 +1015,7 @@ fn runtime_preparation_only_captures_nonceable_script_nonces() {
     assert!(dom_host.set_attribute(nonnonceable_script, "nonce", "abc"));
     assert!(dom_host.set_attribute(nonnonceable_script, "data-marker", "value<ScRiPt"));
     assert_eq!(
-        RuntimeScriptPreparationContext::capture(&dom_host, &document_state, nonnonceable_script,)
+        RuntimeScriptPreparationContext::capture(&dom_host, nonnonceable_script)
             .fetch_metadata
             .nonce,
         None,
@@ -1127,7 +1115,6 @@ fn parser_created_datablock_prepare_consumes_parser_inserted_state() {
         .expect("parsed script should exist");
     let mut dom_host = DomHost::from_dom(document);
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url);
 
     assert!(
         dom_host
@@ -1146,7 +1133,6 @@ fn parser_created_datablock_prepare_consumes_parser_inserted_state() {
 
     let prepared = prepare_script_start(
         &mut dom_host,
-        &document_state,
         &mut scripts,
         script,
         "parser-created-data-block-handle",
@@ -1195,12 +1181,10 @@ fn parser_created_external_script_reactivation_keeps_in_order_prepare_position()
         .expect("parsed script should exist");
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     assert_eq!(
         prepare_script_start(
             &mut dom_host,
-            &document_state,
             &mut scripts,
             original,
             "original-script-handle",
@@ -1223,14 +1207,8 @@ fn parser_created_external_script_reactivation_keeps_in_order_prepare_position()
         "marker should connect after the original script"
     );
 
-    prepare_script_start(
-        &mut dom_host,
-        &document_state,
-        &mut scripts,
-        marker,
-        "marker-script-handle",
-    )
-    .expect("marker prepare should queue");
+    prepare_script_start(&mut dom_host, &mut scripts, marker, "marker-script-handle")
+        .expect("marker prepare should queue");
     let _ = dom_host.remove_attribute_effects(original, "type");
     assert!(
         dom_host.set_script_force_async(original, false),
@@ -1243,7 +1221,6 @@ fn parser_created_external_script_reactivation_keeps_in_order_prepare_position()
     );
     prepare_script_start(
         &mut dom_host,
-        &document_state,
         &mut scripts,
         original,
         "original-script-handle",
@@ -1276,12 +1253,10 @@ fn parser_created_external_script_reactivation_without_async_false_stays_async()
         .expect("parsed script should exist");
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     assert_eq!(
         prepare_script_start(
             &mut dom_host,
-            &document_state,
             &mut scripts,
             original,
             "original-script-handle",
@@ -1304,14 +1279,8 @@ fn parser_created_external_script_reactivation_without_async_false_stays_async()
         "marker should connect after the original script"
     );
 
-    prepare_script_start(
-        &mut dom_host,
-        &document_state,
-        &mut scripts,
-        marker,
-        "marker-script-handle",
-    )
-    .expect("marker prepare should queue");
+    prepare_script_start(&mut dom_host, &mut scripts, marker, "marker-script-handle")
+        .expect("marker prepare should queue");
     let _ = dom_host.remove_attribute_effects(original, "type");
     let empty_text = dom_host.create_text_node("");
     assert!(
@@ -1320,7 +1289,6 @@ fn parser_created_external_script_reactivation_without_async_false_stays_async()
     );
     prepare_script_start(
         &mut dom_host,
-        &document_state,
         &mut scripts,
         original,
         "original-script-handle",
@@ -1345,7 +1313,6 @@ fn prepare_script_start_invalid_external_src_queues_error_and_commits_start() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1355,14 +1322,8 @@ fn prepare_script_start_invalid_external_src_queues_error_and_commits_start() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("invalid external source should queue an error"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("invalid external source should queue an error"),
         None
     );
     assert!(
@@ -1391,14 +1352,8 @@ fn prepare_script_start_invalid_external_src_queues_error_and_commits_start() {
         "fixed src should set"
     );
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("already-started script should remain inert"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("already-started script should remain inert"),
         None
     );
     let batch = scripts.drain_dynamic_scripts();
@@ -1416,7 +1371,6 @@ fn prepare_script_start_empty_src_queues_async_error() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(dom_host.set_attribute(script, "src", ""));
@@ -1425,7 +1379,6 @@ fn prepare_script_start_empty_src_queues_async_error() {
     assert_eq!(
         prepare_script_start(
             &mut dom_host,
-            &document_state,
             &mut scripts,
             script,
             "empty-src-script-handle",
@@ -1466,7 +1419,6 @@ fn prepare_module_empty_src_queues_top_level_load_failure() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url);
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(dom_host.set_attribute(script, "type", "module"));
@@ -1476,7 +1428,6 @@ fn prepare_module_empty_src_queues_top_level_load_failure() {
     assert_eq!(
         prepare_script_start(
             &mut dom_host,
-            &document_state,
             &mut scripts,
             script,
             "empty-module-src-script-handle",
@@ -1506,7 +1457,6 @@ fn prepare_script_start_invalid_importmap_src_queues_error_and_commits_start() {
     let mut dom_host = DomHost::from_dom(document.clone());
     let queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
     let mut scripts = page_bound_script_scheduler(&queue);
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1520,14 +1470,8 @@ fn prepare_script_start_invalid_importmap_src_queues_error_and_commits_start() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("invalid external importmap should queue an error"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("invalid external importmap should queue an error"),
         None
     );
     assert_eq!(
@@ -1558,14 +1502,8 @@ fn prepare_script_start_invalid_importmap_src_queues_error_and_commits_start() {
         "fixed importmap src should set"
     );
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("already-started importmap should remain inert"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("already-started importmap should remain inert"),
         None
     );
     let batch = scripts.drain_dynamic_scripts();
@@ -1581,7 +1519,6 @@ fn prepare_script_start_registers_inline_importmap_without_script_queue() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1596,14 +1533,8 @@ fn prepare_script_start_registers_inline_importmap_without_script_queue() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("inline importmap registration should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("inline importmap registration should succeed"),
         None
     );
     assert_eq!(
@@ -1640,7 +1571,6 @@ fn invalid_inline_importmap_reports_failure_without_script_queue() {
     let mut dom_host = DomHost::from_dom(document.clone());
     let queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
     let mut scripts = page_bound_script_scheduler(&queue);
-    let document_state = HostDocumentState::new(url);
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(dom_host.set_attribute(script, "type", "importmap"));
@@ -1649,14 +1579,8 @@ fn invalid_inline_importmap_reports_failure_without_script_queue() {
     assert!(dom_host.append_child(head, script));
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("invalid map reports asynchronously"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("invalid map reports asynchronously"),
         None
     );
     assert!(matches!(
@@ -1680,7 +1604,6 @@ fn prepare_script_start_nomodule_commits_skip_and_blocks_later_restart() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url);
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1694,14 +1617,8 @@ fn prepare_script_start_nomodule_commits_skip_and_blocks_later_restart() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("nomodule prepare should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("nomodule prepare should succeed"),
         None
     );
     assert!(
@@ -1730,14 +1647,8 @@ fn prepare_script_start_nomodule_commits_skip_and_blocks_later_restart() {
         "removing nomodule should mutate"
     );
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("already-started prepare should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("already-started prepare should succeed"),
         None
     );
     let batch = scripts.drain_dynamic_scripts();
@@ -1757,7 +1668,6 @@ fn prepare_script_start_external_importmap_commits_error_without_script_work() {
     let mut dom_host = DomHost::from_dom(document.clone());
     let queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
     let mut scripts = page_bound_script_scheduler(&queue);
-    let document_state = HostDocumentState::new(url);
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1771,14 +1681,8 @@ fn prepare_script_start_external_importmap_commits_error_without_script_work() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("external importmap prepare should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("external importmap prepare should succeed"),
         None
     );
     assert!(
@@ -1826,7 +1730,6 @@ fn prepare_script_start_committed_queue_stays_inert_across_src_mutation() {
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1836,14 +1739,8 @@ fn prepare_script_start_committed_queue_stays_inert_across_src_mutation() {
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("initial queue should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("initial queue should succeed"),
         None
     );
     assert!(
@@ -1852,14 +1749,8 @@ fn prepare_script_start_committed_queue_stays_inert_across_src_mutation() {
     );
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("already-committed prepare should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("already-committed prepare should succeed"),
         None
     );
 
@@ -1887,7 +1778,6 @@ fn prepare_script_start_reservation_blocks_orphaned_queue_entry_when_commit_is_d
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url.clone());
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1897,14 +1787,8 @@ fn prepare_script_start_reservation_blocks_orphaned_queue_entry_when_commit_is_d
     assert!(dom_host.append_child(head, script), "script should connect");
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("initial queue should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("initial queue should succeed"),
         None
     );
     assert!(
@@ -1917,14 +1801,8 @@ fn prepare_script_start_reservation_blocks_orphaned_queue_entry_when_commit_is_d
     );
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("committed scheduler state should deny restart"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("committed scheduler state should deny restart"),
         None
     );
 
@@ -1945,7 +1823,6 @@ fn prepare_script_start_committed_inline_execution_stays_inert_after_reattach() 
     );
     let mut dom_host = DomHost::from_dom(document.clone());
     let mut scripts = HostScriptScheduler::default();
-    let document_state = HostDocumentState::new(url);
     let head = document.document_head_handle().expect("head should exist");
     let script = dom_host.create_element("script");
     assert!(
@@ -1954,15 +1831,9 @@ fn prepare_script_start_committed_inline_execution_stays_inert_after_reattach() 
     );
     assert!(dom_host.append_child(head, script), "script should connect");
 
-    let source = prepare_script_start(
-        &mut dom_host,
-        &document_state,
-        &mut scripts,
-        script,
-        "dynamic-script-handle",
-    )
-    .expect("inline classic should prepare")
-    .expect("inline classic should execute");
+    let source = prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle")
+        .expect("inline classic should prepare")
+        .expect("inline classic should execute");
     assert_eq!(source, "window.reattachShouldNotRerun = true;");
 
     assert!(dom_host.remove_child(head, script), "script should detach");
@@ -1972,14 +1843,8 @@ fn prepare_script_start_committed_inline_execution_stays_inert_after_reattach() 
     );
 
     assert_eq!(
-        prepare_script_start(
-            &mut dom_host,
-            &document_state,
-            &mut scripts,
-            script,
-            "dynamic-script-handle",
-        )
-        .expect("reattach prepare should succeed"),
+        prepare_script_start(&mut dom_host, &mut scripts, script, "dynamic-script-handle",)
+            .expect("reattach prepare should succeed"),
         None
     );
     assert_eq!(

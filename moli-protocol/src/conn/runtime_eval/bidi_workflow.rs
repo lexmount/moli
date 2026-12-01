@@ -492,7 +492,7 @@ impl PreparedBidiChannelDispatch {
             .with_abandoned_object_group_cleanup(reply_group.clone());
         let command_owner = owner.command_owner();
         let pending = conn.start_runtime_protocol_message_with_context_resolution_for_owner_with_deferred_response(
-            command_owner, action, descriptor, command_id,
+            command_owner, action, descriptor, command_id, None,
         )?;
         let correlation = conn
             .target_devtools_session_state_for_owner(command_owner)

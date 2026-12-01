@@ -124,9 +124,15 @@ impl RuntimeWorkflow {
 
     async fn execute_with_references(
         &mut self,
-        mut command: AutomationCommand,
+        command: AutomationCommand,
         references: RuntimeReferenceInput,
     ) -> Result<AutomationResult, DevToolsError> {
+        let (mut command, script_bindings) = match command {
+            AutomationCommand::CallFunctionWithNativeBindings(call, bindings) => {
+                (AutomationCommand::CallFunction(call), Some(bindings))
+            }
+            command => (command, None),
+        };
         match command {
             AutomationCommand::GetRealms(command) => {
                 return execute_devtools_get_realms_command_using(self, command).await;
@@ -185,7 +191,9 @@ impl RuntimeWorkflow {
                     state.resolve_runtime_automation_handles(&owner, &mut command, realm.as_ref())
                 })??;
             }
-            let response = self.native(target.clone(), command).await;
+            let response = self
+                .native_with_script_bindings(target.clone(), command, script_bindings)
+                .await;
             if let Some(lease) = remapped_nodes {
                 // Cleanup follows the original Page even if the script navigated;
                 // checking the current scope would reject its accepted result.
@@ -215,14 +223,6 @@ impl RuntimeWorkflow {
                     return Ok(result);
                 }
             }
-            materialize_devtools_script_dom_collection_remote_value_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
             materialize_devtools_script_deep_serialized_root_value_using(
                 self,
                 &mut result,
@@ -230,22 +230,21 @@ impl RuntimeWorkflow {
                 &target,
             )
             .await;
-            materialize_devtools_script_node_remote_value_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
-            materialize_devtools_script_deep_serialized_node_remote_values_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
+            if is_bidi && let Some(value) = devtools_script_result_remote_value_mut(&mut result) {
+                self.state(|state| state.export_runtime_script_nodes(&owner, value))?;
+            }
+            if devtools_script_result_remote_value(&result)
+                .is_some_and(|value| value.node_value.is_none())
+            {
+                materialize_devtools_script_node_remote_value_using(
+                    self,
+                    &mut result,
+                    options.as_ref(),
+                    &target,
+                    realm.as_ref(),
+                )
+                .await;
+            }
             materialize_devtools_script_window_remote_value(&mut result, &target);
             if is_bidi && matches!(references, RuntimeReferenceInput::Frontend) {
                 self.register_result(&owner, &mut result, realm.as_ref())?;
@@ -269,6 +268,16 @@ impl RuntimeWorkflow {
         target: DevToolsRuntimeTarget,
         command: AutomationCommand,
     ) -> Result<Value, DevToolsError> {
+        self.native_with_script_bindings(target, command, None)
+            .await
+    }
+
+    async fn native_with_script_bindings(
+        &mut self,
+        target: DevToolsRuntimeTarget,
+        command: AutomationCommand,
+        mut script_bindings: Option<RendererWebDriverScriptBindings>,
+    ) -> Result<Value, DevToolsError> {
         let owner = CommandOwnerScope::for_route(target.route.clone());
         let mut listeners = Vec::new();
         let (command, mut params) = match command {
@@ -285,11 +294,15 @@ impl RuntimeWorkflow {
                     ))
                     .await?;
                 }
+                if command.materialize_bidi_script_result && target.window_context_id.is_some() {
+                    script_bindings = Some(RendererWebDriverScriptBindings::BidiCall);
+                }
                 let params = devtools_call_function_params_using(
                     self,
                     &owner,
                     &command,
                     target.execution_context_id,
+                    script_bindings,
                 )
                 .await
                 .map_err(workflow_error)?;
@@ -324,6 +337,12 @@ impl RuntimeWorkflow {
                 .map(str::to_owned)
         } else {
             None
+        };
+        let command = match (command, script_bindings) {
+            (AutomationCommand::CallFunction(call), Some(bindings)) => {
+                AutomationCommand::CallFunctionWithNativeBindings(call, bindings)
+            }
+            (command, _) => command,
         };
         let id = self.command_id;
         let scope = self.scope.clone();
@@ -503,26 +522,6 @@ impl RuntimeWorkflow {
         )
         .await?;
         Ok(AutomationResult::NodeReference(shared_id))
-    }
-
-    pub(in crate::domains::runtime) fn export_node_reference(
-        &mut self,
-        owner: &CommandOwnerScope,
-        object_id: &str,
-        realm: Option<&DevToolsRealmId>,
-    ) -> Option<String> {
-        let group = self.operation_group.clone();
-        self.state(|state| {
-            state.register_runtime_node_reference(
-                owner,
-                object_id.to_owned(),
-                realm.cloned(),
-                None,
-                group.as_deref(),
-            )
-        })
-        .ok()
-        .flatten()
     }
 
     pub(in crate::domains::runtime) fn register_node_reference(

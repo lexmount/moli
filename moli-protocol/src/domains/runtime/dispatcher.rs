@@ -22,7 +22,10 @@ use moli_core::page::{
     RendererCommandTurnOutput, RendererDomBidiNodeBindingResolution, RendererRuntimeCommandOutput,
     RendererRuntimeInspectorMessage,
 };
-use moli_page_types::RendererInspectorResponseDelivery;
+use moli_page_types::{
+    RendererInspectorProtocolRequest, RendererInspectorResponseDelivery,
+    RendererWebDriverScriptBindings,
+};
 
 use crate::conn::{
     BackgroundCommandResponsePayload, BackgroundCommandResponsePayloadRef, BackgroundProtocolEvent,
@@ -67,10 +70,9 @@ enum LocateNodesStartNodeInput {
 use super::{
     bidi_nodes::{
         BidiNodeSerializationOptions, bidi_node_remote_value_from_deep_serialized_remote_value,
-        bidi_node_remote_value_from_snapshot, bidi_node_remote_value_shared_id,
-        bidi_node_serialization_options, bidi_node_shared_id_for_snapshot,
-        bidi_node_snapshot_for_shared_id_using, bidi_node_value_from_snapshot,
-        devtools_serialization_options_for_node_probe,
+        bidi_node_remote_value_shared_id, bidi_node_serialization_options,
+        bidi_node_shared_id_for_snapshot, bidi_node_snapshot_for_shared_id_using,
+        bidi_node_value_from_snapshot,
     },
     bindings::{
         AddBindingParams, persist_runtime_binding_definition_for_owner,
@@ -93,7 +95,8 @@ mod node_values;
 mod page_completion;
 mod remote_values;
 pub(crate) use remote_values::{
-    export_devtools_script_result_handles, resolve_protocol_neutral_runtime_handles,
+    export_devtools_remote_value_handles, export_devtools_script_result_handles,
+    export_native_bidi_nodes, resolve_protocol_neutral_runtime_handles,
     validate_protocol_neutral_node_references,
 };
 mod runtime_command_flow;
@@ -150,10 +153,6 @@ pub(in crate::domains::runtime) struct DevToolsRuntimeTarget {
 enum DevToolsRuntimeCommandResultKind {
     Script,
     Empty,
-}
-
-struct DevToolsWindowRemoteCandidate {
-    deep_serialized_value: Option<Value>,
 }
 
 pub(crate) enum RuntimeCommandTaskStep {
@@ -1328,12 +1327,15 @@ pub(crate) fn devtools_deep_serialization_options_json(
         options["maxDepth"] = json!(max_depth);
     }
     let mut additional_parameters = serde_json::Map::new();
-    if let Some(max_dom_depth) = serialization_options.max_dom_depth {
-        additional_parameters.insert(
-            "maxNodeDepth".to_owned(),
-            json!(max_dom_depth.min(i32::MAX as u64)),
-        );
-    }
+    additional_parameters.insert(
+        "maxNodeDepth".to_owned(),
+        json!(
+            serialization_options
+                .max_dom_depth
+                .unwrap_or(i32::MAX as u64)
+                .min(i32::MAX as u64)
+        ),
+    );
     if let Some(include_shadow_tree) = serialization_options.include_shadow_tree.as_deref() {
         additional_parameters.insert("includeShadowTree".to_owned(), json!(include_shadow_tree));
     }
@@ -1347,53 +1349,6 @@ struct BidiLocalValueDescriptorContext<'a> {
     remote_object_ids: &'a mut Vec<String>,
     preload_channel_handoffs: Option<&'a mut Vec<BidiPreloadChannelHandoff>>,
     preload_channel_error: Option<anyhow::Error>,
-}
-
-enum BidiWindowRemoteResult {
-    TargetWindow,
-    Context(DevToolsTargetId),
-}
-
-#[derive(Clone, Debug)]
-struct DeepSerializedNodeCandidatePath {
-    json_pointer: String,
-    js_path: Vec<Value>,
-}
-
-struct DeepSerializedNodeCandidateFrame<'a> {
-    value: &'a Value,
-    json_pointer: String,
-    js_path: Vec<Value>,
-    remaining_tree_depth: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BidiDomCollectionProbe {
-    kind: BidiDomCollectionKind,
-    length: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BidiDomCollectionKind {
-    HtmlCollection,
-    NodeList,
-}
-
-impl BidiDomCollectionKind {
-    fn as_bidi_type(self) -> &'static str {
-        match self {
-            Self::HtmlCollection => "htmlcollection",
-            Self::NodeList => "nodelist",
-        }
-    }
-
-    fn from_bidi_type(value: &str) -> Option<Self> {
-        match value {
-            "htmlcollection" => Some(Self::HtmlCollection),
-            "nodelist" => Some(Self::NodeList),
-            _ => None,
-        }
-    }
 }
 
 pub(crate) fn prepare_page_runtime_command_completion(
@@ -1576,10 +1531,6 @@ mod protocol_neutral_tests {
         assert_internal_runtime_enable_retains_output_fence(true).await;
     }
 
-    use super::super::bidi_nodes::{
-        BidiIncludeShadowTree, BidiNodeSerializationOptions,
-        devtools_serialization_options_for_node_probe,
-    };
     use super::{
         DevToolsRuntimeTarget, RuntimeCommandTaskStep,
         apply_shared_worker_runtime_completion_projection,
@@ -1591,8 +1542,8 @@ mod protocol_neutral_tests {
         start_devtools_runtime_command,
     };
     use crate::automation::{
-        AutomationResult, DevToolsErrorKind, DevToolsLocateNodesLocator, DevToolsRemoteHandleId,
-        DevToolsRemoteValue, DevToolsScriptException, DevToolsScriptResult, DevToolsTargetId,
+        AutomationResult, DevToolsErrorKind, DevToolsLocateNodesLocator, DevToolsRemoteValue,
+        DevToolsScriptException, DevToolsScriptResult, DevToolsTargetId,
     };
 
     fn worker_context_created_event(context_id: i64) -> RuntimeExecutionContextEvent {
@@ -1612,16 +1563,6 @@ mod protocol_neutral_tests {
     fn deeply_nested_plain_value(mut value: Value, depth: usize) -> Value {
         for _ in 0..depth {
             value = json!({ "child": [value] });
-        }
-        value
-    }
-
-    fn deeply_nested_deep_serialized_array(mut value: Value, depth: usize) -> Value {
-        for _ in 0..depth {
-            value = json!({
-                "type": "array",
-                "value": [value],
-            });
         }
         value
     }
@@ -1674,41 +1615,6 @@ mod protocol_neutral_tests {
                 &mut references,
             );
             assert!(references.is_empty());
-        });
-    }
-
-    #[test]
-    fn deep_serialized_candidate_paths_use_protocol_depth_cap() {
-        run_deep_protocol_value_test("deep-serialized-candidate-depth-cap", || {
-            let value = json!({
-                "type": "array",
-                "value": [
-                    {
-                        "type": "object",
-                        "value": [],
-                    },
-                ],
-            });
-            let paths = super::collect_deep_serialized_node_candidate_paths(&value);
-            assert_eq!(paths.len(), 1);
-            assert_eq!(paths[0].json_pointer, "/value/0");
-            assert_eq!(
-                paths[0].js_path,
-                vec![json!({
-                    "kind": "index",
-                    "index": 0,
-                })]
-            );
-
-            let deep_value = deeply_nested_deep_serialized_array(
-                json!({
-                    "type": "object",
-                    "value": [],
-                }),
-                MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH + 8,
-            );
-            let paths = super::collect_deep_serialized_node_candidate_paths(&deep_value);
-            assert!(paths.is_empty());
         });
     }
 
@@ -1770,7 +1676,10 @@ mod protocol_neutral_tests {
                 ["parent", {"type": "object", "internalId": "WINDOW-1"}],
                 ["top", {"type": "object", "internalId": "WINDOW-1"}],
                 ["frames", {"type": "object", "internalId": "WINDOW-1"}],
-                ["document", {"type": "node"}]
+                ["document", {"type": "node"}],
+                ["__moliBidiRemoteValue", {"type": "boolean", "value": true}],
+                ["type", {"type": "string", "value": "window"}],
+                ["context", {"type": "string", "value": "CHILD"}]
             ]
         }));
         let mut shape_only_result =
@@ -1786,17 +1695,13 @@ mod protocol_neutral_tests {
         };
         assert_eq!(
             value.window_context, None,
-            "a Window-shaped deep serialization must not be guessed into the current context without the renderer BiDi window marker"
+            "a Window-shaped deep serialization must not be guessed into the current context without the native Window type"
         );
 
         let mut marked_window = DevToolsRemoteValue::from_json_value(Value::Null);
         marked_window.deep_serialized_value = Some(json!({
-            "type": "object",
-            "value": [
-                ["__moliBidiRemoteValue", {"type": "boolean", "value": true}],
-                ["type", {"type": "string", "value": "window"}],
-                ["context", {"type": "string", "value": "CHILD"}]
-            ]
+            "type": "window",
+            "value": { "context": "CHILD" }
         }));
         let mut marked_result =
             AutomationResult::Script(Box::new(DevToolsScriptResult::Value(marked_window)));
@@ -1816,20 +1721,6 @@ mod protocol_neutral_tests {
                 .map(DevToolsTargetId::as_str),
             Some("CHILD")
         );
-    }
-
-    #[test]
-    fn node_probe_serialization_options_keep_unbounded_dom_depth_unbounded() {
-        let options =
-            devtools_serialization_options_for_node_probe(&BidiNodeSerializationOptions {
-                value_depth: -1,
-                snapshot_depth: -1,
-                include_shadow_tree: BidiIncludeShadowTree::All,
-            });
-
-        assert_eq!(options.max_object_depth, Some(0));
-        assert_eq!(options.max_dom_depth, None);
-        assert_eq!(options.include_shadow_tree.as_deref(), Some("all"));
     }
 
     #[test]
@@ -1900,38 +1791,29 @@ mod protocol_neutral_tests {
     }
 
     #[test]
-    fn locate_nodes_deep_serialized_records_use_backend_node_id() {
+    fn locate_nodes_uses_native_shared_ids_and_preserves_duplicate_results() {
         let backend_node_id = moli_core::page::RENDERER_BACKEND_NODE_ID_START + 42;
+        let shared_id = super::webdriver_bidi_node_shared_id_for_backend_node_id(backend_node_id);
         let value = json!({
             "type": "array",
             "value": [
                 {
-                    "type": "object",
-                    "value": [
-                        ["backendNodeId", { "type": "number", "value": backend_node_id }],
-                        ["node", {
-                            "type": "node",
-                            "sharedId": "NODE-1",
-                            "value": {
-                                "nodeType": 1,
-                                "localName": "button"
-                            }
-                        }]
-                    ]
-                }
-            ]
+                    "type": "node",
+                    "weakLocalObjectReference": 1,
+                    "sharedId": shared_id.as_str(),
+                    "value": { "nodeType": 1, "localName": "button" },
+                },
+                { "type": "node", "weakLocalObjectReference": 1 },
+            ],
         });
-
         let nodes = super::locate_nodes_remote_values_from_deep_serialized_array(&value)
             .expect("locateNodes deepSerializedValue should parse");
-
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].backend_node_id, Some(backend_node_id));
-        assert_eq!(nodes[0].node_id, None);
-        assert_eq!(
-            nodes[0].shared_id,
-            Some(DevToolsRemoteHandleId::from("NODE-1"))
-        );
+        assert_eq!(nodes.len(), 2);
+        for node in nodes {
+            assert_eq!(node.backend_node_id, Some(backend_node_id));
+            assert_eq!(node.node_id, None);
+            assert_eq!(node.shared_id.as_ref(), Some(&shared_id));
+        }
     }
 
     #[test]
@@ -2104,7 +1986,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(declaration.contains("new Date(value.value)"));
         assert!(declaration.contains("new Map"));
         assert!(declaration.contains("new RegExp"));
@@ -2189,7 +2071,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(declaration.contains("value.value === 'NaN'"));
         assert!(declaration.contains("BigInt(value.value)"));
 
@@ -2270,7 +2152,7 @@ mod protocol_neutral_tests {
         assert!(automation_command_has_bidi_script_channel_arguments(
             &AutomationCommand::CallFunction(command.clone())
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(!declaration.contains("__moliBidiScriptMessageQueue"));
         assert!(!declaration.contains("__moliBidiScriptMessageValues"));
         assert!(!declaration.contains("__moliBidiEmitScriptMessage"));
@@ -2337,7 +2219,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 2);
+        let declaration = devtools_call_function_declaration(&command, true, 2, false);
         assert!(declaration.contains("const __primaryArgs = args.slice(0, 2);"));
         assert!(declaration.contains("const __remoteReferences = args.slice(2);"));
         assert!(declaration.contains("__moliBidiRemoteReference"));

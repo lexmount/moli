@@ -1,6 +1,6 @@
 pub(in crate::native_bridge::document) use self::detached_document_all_item_callback as detached_document_all_call_callback;
 use crate::native_bridge::collections::{
-    STATIC_COLLECTION_LENGTH_SLOT, initialize_collection_identity,
+    STATIC_COLLECTION_LENGTH_SLOT, initialize_collection_identity, store_collection_snapshot,
 };
 use crate::native_bridge::document::DETACHED_NATIVE_NODE_LIST_HANDLES_SLOT;
 use crate::native_bridge::identity::CollectionKind;
@@ -324,6 +324,8 @@ fn install_detached_collection_members<'s>(
     values: &[v8::Local<'s, v8::Object>],
     named: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<()> {
+    let items: Vec<_> = values.iter().map(|&value| value.into()).collect();
+    store_collection_snapshot(scope, target, &items);
     for (index, value) in values.iter().enumerate() {
         define_collection_value_property(
             scope,

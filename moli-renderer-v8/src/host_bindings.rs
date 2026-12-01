@@ -1,72 +1,75 @@
-use std::{convert::TryFrom, ffi::c_void};
-
-use anyhow::anyhow;
-
-use crate::dom::NodeId;
-use anyhow::Result;
+use anyhow::{Context as _, Result, anyhow, ensure};
+use moli_page_types::RendererWebDriverScriptBindings;
 use moli_webapi_declare::WebApiObject;
 
-use super::{
-    native_bridge::PageScriptHost,
-    util::{v8_string, v8str},
+use crate::{
+    context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
+    dom::NodeId,
+    script_execution::{call_function, execute_compiled_script},
+    util::{
+        context_host_ptr_from_context_slot, get_private_value, set_private_value, v8_string, v8str,
+    },
 };
-use crate::{context_bootstrap::CHILD_BROWSING_CONTEXT_HANDLE_SLOT, util::get_private_value};
 
-#[derive(WebApiObject)]
+const WEBDRIVER_SCRIPT_FACTORY: &str = "__moliWebDriverScriptFactory";
+
+#[derive(Default, WebApiObject)]
 #[webapi(plain)]
-struct HostBindingsDeclaration<'scope> {
-    external: v8::Local<'scope, v8::External>,
-
-    #[webapi(
-        method = "__moliHostResolveBackendNodeIdForObject",
-        callback = host_resolve_backend_node_id_for_object_callback,
-        data = self.external
-    )]
-    resolve_backend_node_id_for_object: (),
-    #[webapi(
-        method = "__moliHostChildFrameOwnerBackendNodeIdForWindow",
-        callback = host_child_frame_owner_backend_node_id_for_window_callback,
-        data = self.external
-    )]
-    child_frame_owner_backend_node_id_for_window: (),
-    #[webapi(
-        method = "__moliHostLightweightPopupIdForObject",
-        callback = host_lightweight_popup_id_for_object_callback,
-        data = self.external
-    )]
-    lightweight_popup_id_for_object: (),
-    #[webapi(
-        method = "__moliHostBidiWindowRemoteValue",
-        callback = host_bidi_window_remote_value_callback,
-        data = self.external,
-        readonly,
-        dont_delete
-    )]
-    bidi_window_remote_value: (),
+struct ClassicResultBindings {
+    #[webapi(method = "backendNodeId", callback = host_resolve_backend_node_id_for_object_callback)]
+    backend_node_id: (),
+    #[webapi(method = "frameOwnerBackendNodeId", callback = host_child_frame_owner_backend_node_id_for_window_callback)]
+    frame_owner_backend_node_id: (),
+    #[webapi(method = "popupId", callback = host_lightweight_popup_id_for_object_callback)]
+    popup_id: (),
 }
 
-pub(super) fn install_host_bindings(
-    scope: &mut v8::PinScope<'_, '_>,
-    context_host: &mut PageScriptHost,
-) -> Result<()> {
-    let external = v8::External::new(scope, context_host as *mut PageScriptHost as *mut c_void);
+pub(crate) fn install_webdriver_script_factory(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
+    // Capture mutable realm intrinsics before author code. The single private
+    // factory allocates helpers only for commands that need them.
+    let source = v8str(scope, include_str!("webdriver_script_helpers.js"));
+    let factory = v8::Script::compile(scope, source, None)
+        .and_then(|script| execute_compiled_script(scope, script))
+        .filter(|value| value.is_function())
+        .context("failed to initialize the private WebDriver script factory")?;
     let global = scope.get_current_context().global(scope);
-    HostBindingsDeclaration::new(external)
-        .initialize(scope, global)
-        .map_err(|error| anyhow!("failed to initialize host bindings: {error}"))
+    set_private_value(scope, global, WEBDRIVER_SCRIPT_FACTORY, factory);
+    Ok(())
 }
 
-fn context_host_ptr_from_callback_data(
-    data: v8::Local<'_, v8::Value>,
-) -> std::result::Result<*mut PageScriptHost, String> {
-    let external = v8::Local::<v8::External>::try_from(data)
-        .map_err(|_| "host callback missing external context data".to_owned())?;
-    let host_ptr = external.value() as *mut PageScriptHost;
-    if host_ptr.is_null() {
-        return Err("host callback context pointer was null".to_owned());
+pub(crate) fn webdriver_script_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bindings: RendererWebDriverScriptBindings,
+) -> Result<v8::Local<'s, v8::Object>> {
+    let object = match bindings {
+        RendererWebDriverScriptBindings::ClassicResult => {
+            ClassicResultBindings::default().bind(scope)
+        }
+        RendererWebDriverScriptBindings::BidiCall => Ok(v8::Object::new(scope)),
     }
-
-    Ok(host_ptr)
+    .map_err(|error| anyhow!("failed to bind native WebDriver script helpers: {error}"))?;
+    let null = v8::null(scope);
+    ensure!(
+        object.set_prototype(scope, null.into()) == Some(true),
+        "failed to initialize the private WebDriver bindings object"
+    );
+    let global = scope.get_current_context().global(scope);
+    let factory = get_private_value(scope, global, WEBDRIVER_SCRIPT_FACTORY)
+        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
+        .context("private WebDriver script factory is unavailable")?;
+    let receiver = v8::undefined(scope);
+    let classic = v8::Boolean::new(
+        scope,
+        bindings == RendererWebDriverScriptBindings::ClassicResult,
+    );
+    call_function(
+        scope,
+        factory,
+        receiver.into(),
+        &[object.into(), classic.into()],
+    )
+    .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+    .context("failed to create private WebDriver script helpers")
 }
 
 fn host_child_frame_owner_backend_node_id_for_window_callback<'s>(
@@ -78,11 +81,11 @@ fn host_child_frame_owner_backend_node_id_for_window_callback<'s>(
         rv.set_null();
         return;
     };
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
+    let Some(host_ptr) = context_host_ptr_from_context_slot(scope.get_current_context()) else {
         rv.set_null();
         return;
     };
-    let host = unsafe { &mut *host_ptr };
+    let host = unsafe { &*host_ptr };
     let Some(backend_node_id) = host.renderer_backend_node_id_for_live_handle(owner_node_id) else {
         rv.set_null();
         return;
@@ -135,78 +138,23 @@ fn host_lightweight_popup_id_for_object_callback(
     }
 }
 
-fn host_bidi_window_remote_value_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let global = scope.get_current_context().global(scope);
-    if args.get(0).strict_equals(global.into()) {
-        let result = v8::Object::new(scope);
-        let _ = result.set(
-            scope,
-            v8str(scope, "__moliBidiRemoteValue").into(),
-            v8::Boolean::new(scope, true).into(),
-        );
-        let Some(window_type) = v8_string(scope, "window") else {
-            rv.set_null();
-            return;
-        };
-        let _ = result.set(scope, v8str(scope, "type").into(), window_type.into());
-        let _ = result.set(
-            scope,
-            v8str(scope, "targetWindow").into(),
-            v8::Boolean::new(scope, true).into(),
-        );
-        rv.set(result.into());
-        return;
-    }
-
-    let Some(owner_node_id) = child_frame_owner_node_id_from_window(scope, args.get(0)) else {
-        rv.set_null();
-        return;
-    };
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
-        rv.set_null();
-        return;
-    };
-    let host = unsafe { &mut *host_ptr };
-    let Some(frame_id) = host.child_browsing_context_frame_id_by_owner_node_id(owner_node_id)
-    else {
-        rv.set_null();
-        return;
-    };
-
-    let result = v8::Object::new(scope);
-    let _ = result.set(
-        scope,
-        v8str(scope, "__moliBidiRemoteValue").into(),
-        v8::Boolean::new(scope, true).into(),
-    );
-    let Some(window_type) = v8_string(scope, "window") else {
-        rv.set_null();
-        return;
-    };
-    let _ = result.set(scope, v8str(scope, "type").into(), window_type.into());
-    let Some(context) = v8_string(scope, &frame_id) else {
-        rv.set_null();
-        return;
-    };
-    let _ = result.set(scope, v8str(scope, "context").into(), context.into());
-    rv.set(result.into());
-}
-
 fn host_resolve_backend_node_id_for_object_callback(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments<'_>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(host_ptr) = context_host_ptr_from_callback_data(args.data()) else {
+    let Some(host_ptr) = context_host_ptr_from_context_slot(scope.get_current_context()) else {
         rv.set_null();
         return;
     };
-    let host = unsafe { &mut *host_ptr };
-    let Some(handle) = crate::native_bridge::callback_value_dom_handle(scope, args.get(0)) else {
+    let host = unsafe { &*host_ptr };
+    let Some(handle) = v8::Local::<v8::Object>::try_from(args.get(0))
+        .ok()
+        .and_then(|object| {
+            crate::native_bridge::node_runtime_and_handle_from_object(scope, object).ok()
+        })
+        .and_then(|(owner, handle)| std::ptr::eq(owner, host_ptr).then_some(handle))
+    else {
         rv.set_null();
         return;
     };

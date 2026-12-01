@@ -326,6 +326,10 @@ async def _run_worker_job(
     with log_path.open("wb", buffering=0) as log_stream:
         environment = _worker_environment()
         environment["MOLI_SMOKE_WORKER_TIMEOUT_SECONDS"] = str(timeout_seconds)
+        if job.browser == "chromium" and job.group.name == "playwright-compat":
+            # These screenshot fixtures use no font resources. Chromium can
+            # leave document.fonts.ready pending before Playwright captures them.
+            environment["PW_TEST_SCREENSHOT_NO_FONTS_READY"] = "1"
         process = await asyncio.create_subprocess_exec(
             *_worker_argv(job, result_path),
             cwd=str(REPO_ROOT),

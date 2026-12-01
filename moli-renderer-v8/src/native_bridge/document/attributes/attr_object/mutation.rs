@@ -8,7 +8,7 @@ use crate::util::v8_string_from_utf16_units;
 
 impl<'s> AttrReference<'s> {
     pub fn set_value(&self, scope: &mut v8::PinScope<'s, '_>, value: DomStringValue) {
-        let Some(owner) = self.owner_element(scope) else {
+        let Some(owner) = self.owner_element_from_state(scope) else {
             self.store_value(scope, &value);
             return;
         };

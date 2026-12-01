@@ -485,17 +485,10 @@ impl DocumentRuntime {
         self.run_pending_parser_post_step_runtime_work(scope, host_ptr);
     }
 
-    pub(crate) fn start_root_document_parser_stream(&mut self) {
-        debug_assert!(
-            self.root_document_parser.is_none(),
-            "opening a root document must discard the previous parser stream first"
-        );
-        let parser = DocumentParserSession::start_open_live_document(
-            self.document_url().clone(),
-            self.document_handle(),
-            self.document_scripting_enabled(),
-        );
-        self.root_document_parser = Some(parser);
+    pub(crate) fn document_write_stream_is_open(&self) -> bool {
+        self.root_document_parser
+            .as_ref()
+            .is_some_and(|parser| parser.lifetime() == DocumentParserLifetime::Open)
     }
 
     pub(crate) fn close_root_document_parser_stream(
@@ -503,23 +496,11 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) -> bool {
-        if self.root_document_parser.is_none() {
+        let Some(parser) = self.root_document_parser.as_mut() else {
             return false;
-        }
-        if self
-            .root_document_parser
-            .as_ref()
-            .is_some_and(|parser| parser.lifetime() != DocumentParserLifetime::Closing)
-        {
-            let closed = self.document.close_live_document_stream();
-            debug_assert!(
-                closed,
-                "a live root parser must own an open document stream"
-            );
-            self.root_document_parser
-                .as_mut()
-                .expect("root document parser existence was checked")
-                .request_close();
+        };
+        if parser.lifetime() == DocumentParserLifetime::Open {
+            parser.request_close();
         }
         let _ = self.finish_root_document_parser_stream_if_ready(scope, host_ptr);
         true
@@ -2694,7 +2675,7 @@ mod tests {
             HtmlParser::SCRIPTING_ENABLED.parse(document_url, "<!doctype html>".to_owned());
         let mut runtime = DocumentRuntime::new(&document);
 
-        runtime.start_root_document_parser_stream();
+        runtime.open_document();
 
         let parser = runtime
             .root_document_parser

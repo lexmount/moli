@@ -13,7 +13,7 @@ pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest, PageScriptHost,
     PageScriptHostTaskCapabilities, PendingScrollObservableEffects, PostParseAutofocusAdmission,
     ServiceWorkerWindowOwner, SharedResourceTimingBufferRegistry, caller_can_access_window,
-    contexts_can_script_access as window_contexts_allow_access,
+    contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{
@@ -31,6 +31,7 @@ mod helpers;
 mod history_queue;
 pub(crate) mod history_traversal;
 pub(super) mod identity;
+pub(crate) mod inspector_nodes;
 pub(crate) mod named_access;
 mod node;
 pub(crate) mod pointer_lock;
@@ -63,6 +64,7 @@ pub(crate) use active_child_window::{
 pub(crate) use child_window_surface::CALLBACK_ERROR_WINDOW_HANDLE_SLOT;
 pub(crate) use collections::{
     build_static_handle_node_list_wrapper, install_collection_template_bindings,
+    serialize_collection,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::DetachedChildBrowsingContextDocumentSnapshot;
@@ -102,7 +104,7 @@ pub(crate) use node::{
     current_or_live_delegate_node_arg_handle, node_or_foreign_arg_handle_allow_detached,
     node_owner_document_relevant_context, node_relevant_context,
     node_runtime_and_handle_from_object, node_runtime_and_handle_from_object_or_detached,
-    object_is_node_wrapper_or_detached, receiver_has_detached_state, validate_pre_insert_handles,
+    receiver_has_detached_state, validate_pre_insert_handles,
 };
 pub(crate) use node::{install_character_data_template_bindings, install_node_template_bindings};
 

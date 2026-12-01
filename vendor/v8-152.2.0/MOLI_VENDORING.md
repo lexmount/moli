@@ -31,6 +31,11 @@ Moli extensions:
   support used by Moli's browsing-context lifecycle.
 - `src/inspector_context_ext.cc` and `src/inspector_session_ext.cc` expose the
   inspector context/session operations required by Moli's CDP implementation.
+- `src/inspector_client_ext.cc` exposes the Inspector deep serialization
+  callback. Rust exchanges opaque pointers and V8 locals with the C++ bridge.
+  The bridge matches Chromium's register return for Inspector-owned pointers
+  when the local standard library uses an indirect return. The
+  `inspector_deep_serialization` test exercises this with the linked archive.
 - `src/module_ext.cc` exposes the synthetic-module export hook used to write
   V8's uninitialized binding sentinel for Wasm `v128` namespace cells.
 - `src/wasm_ext.cc` exposes compile-time imports for JS string builtins and

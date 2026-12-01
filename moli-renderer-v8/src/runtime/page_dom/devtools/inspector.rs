@@ -5,7 +5,7 @@ use crate::runtime::page_surface::{
 };
 use crate::runtime::page_vm::PageVmRuntimeCommandOutputScope;
 use moli_page_types::{
-    RendererDomDebuggerEventListenerBreakpoint,
+    RendererDomDebuggerEventListenerBreakpoint, RendererInspectorProtocolRequest,
     renderer_inspector_protocol_configuration_command_from_message,
 };
 
@@ -30,12 +30,12 @@ impl PageVm {
     pub(crate) fn dispatch_frontend_runtime_protocol_message_for_inspector_session_with_deferred_response(
         &mut self,
         inspector_session_id: Option<&str>,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         deferred_response: RendererRuntimeInspectorResponseSender,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         self.dispatch_runtime_protocol_message_with_command_output(
             inspector_session_id,
-            raw_json,
+            request,
             deferred_response,
         )
     }
@@ -67,14 +67,17 @@ impl PageVm {
         &mut self,
         inspector_session_id: Option<&str>,
         action: &str,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         deferred_response: RendererRuntimeInspectorResponseSender,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         let prepared_json =
-            self.prepare_runtime_protocol_message_with_context_resolution(action, raw_json)?;
+            self.prepare_runtime_protocol_message_with_context_resolution(action, request.json)?;
         self.dispatch_runtime_protocol_message_with_command_output(
             inspector_session_id,
-            &prepared_json,
+            RendererInspectorProtocolRequest {
+                json: &prepared_json,
+                webdriver_script_bindings: request.webdriver_script_bindings,
+            },
             deferred_response,
         )
     }
@@ -82,7 +85,7 @@ impl PageVm {
     fn dispatch_runtime_protocol_message_with_command_output(
         &mut self,
         inspector_session_id: Option<&str>,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         mut deferred_response: RendererRuntimeInspectorResponseSender,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         ensure!(
@@ -101,7 +104,7 @@ impl PageVm {
         if let Some(owner_wake) = self.runtime_hooks.owner_wake() {
             deferred_response = deferred_response.defer_publication_to_page_owner(owner_wake);
         }
-        let protocol_configuration_command = serde_json::from_str::<Value>(raw_json)
+        let protocol_configuration_command = serde_json::from_str::<Value>(request.json)
             .ok()
             .and_then(|message| {
                 renderer_inspector_protocol_configuration_command_from_message(&message)
@@ -127,7 +130,7 @@ impl PageVm {
             .vm_mut()
             .dispatch_inspector_protocol_message_for_session_with_deferred_response_and_command_output(
                 inspector_session_id,
-                raw_json,
+                request,
                 deferred_response,
                 recorder.clone(),
             );
@@ -890,7 +893,12 @@ impl PageVm {
         object_group: Option<&str>,
     ) -> Result<RendererRuntimeRemoteObjectResolution> {
         let Some(handle) = self.live_handle_for_backend_node_id(backend_node_id) else {
-            return Ok(RendererRuntimeRemoteObjectResolution::MissingNode);
+            return self.vm_mut().wrap_attr_for_inspector(
+                inspector_session_id,
+                backend_node_id,
+                execution_context_id,
+                object_group.unwrap_or(""),
+            );
         };
         let remote_object = self.resolve_runtime_object_for_live_handle(
             inspector_session_id,

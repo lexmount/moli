@@ -456,6 +456,12 @@ mod numeric;
 pub use numeric::LayoutNumericStyleCache;
 pub(crate) use numeric::NumericLayoutStyle;
 
+enum NumericStyleStorage<'a> {
+    New,
+    Intern(&'a mut LayoutNumericStyleCache),
+    Reuse(&'a NumericLayoutStyle),
+}
+
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
 pub struct ResolvedLayoutStyle {
@@ -584,12 +590,19 @@ impl ResolvedLayoutStyle {
     /// Converts one retained Stylo style while preserving its allocation for
     /// the full lifetime of the pass-local Taffy projection.
     pub fn from_stylo(computed: ServoArc<ComputedValues>) -> Self {
-        Self::from_stylo_with_cache(computed, None)
+        Self::from_stylo_with_storage(computed, NumericStyleStorage::New)
     }
 
-    fn from_stylo_with_cache(
+    pub(crate) fn from_stylo_for_repaint(
         computed: ServoArc<ComputedValues>,
-        cache: Option<&mut LayoutNumericStyleCache>,
+        previous: &Self,
+    ) -> Self {
+        Self::from_stylo_with_storage(computed, NumericStyleStorage::Reuse(&previous.taffy))
+    }
+
+    fn from_stylo_with_storage(
+        computed: ServoArc<ComputedValues>,
+        storage: NumericStyleStorage<'_>,
     ) -> Self {
         let display = LayoutDisplay::from(&*computed);
         let background_color = stylo_background_color(&computed);
@@ -838,9 +851,16 @@ impl ResolvedLayoutStyle {
                 bottom: taffy::LengthPercentageAuto::auto(),
             };
         }
-        let taffy = match cache {
-            Some(cache) => cache.intern(taffy, Some(computed.clone())),
-            None => NumericLayoutStyle::new(taffy, Some(computed.clone())),
+        let taffy = match storage {
+            NumericStyleStorage::Intern(cache) => cache.intern(taffy, Some(computed.clone())),
+            NumericStyleStorage::Reuse(previous)
+                if previous.is_shared() && previous.matches_values(&taffy) =>
+            {
+                previous.clone()
+            }
+            NumericStyleStorage::New | NumericStyleStorage::Reuse(_) => {
+                NumericLayoutStyle::new(taffy, Some(computed.clone()))
+            }
         };
         Self {
             computed: Some(computed),
@@ -1667,7 +1687,8 @@ impl ResolvedLayoutStyle {
         let (Some(old), Some(new)) = (&self.computed, &next.computed) else {
             return false;
         };
-        self.taffy.as_ref() == next.taffy.as_ref()
+        (std::ptr::eq(self.taffy.as_ref(), next.taffy.as_ref())
+            || self.taffy.as_ref() == next.taffy.as_ref())
             && self.display == next.display
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events
@@ -1675,7 +1696,7 @@ impl ResolvedLayoutStyle {
             && self.scrollbar_gutter == next.scrollbar_gutter
             && self.scrollbar_colors == next.scrollbar_colors
             && self.generated_content == next.generated_content
-            && old.clone_background_image() == new.clone_background_image()
+            && old.background_image_equals(new)
             && old.get_border().border_image_source == new.get_border().border_image_source
     }
 

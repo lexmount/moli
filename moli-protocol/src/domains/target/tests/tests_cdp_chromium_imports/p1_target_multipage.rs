@@ -736,6 +736,95 @@ async fn rust_cdp_chromium_target_get_target_info_unknown_target_errors() {
     ctx.expect_error(260_020, -31998, "UnknownTargetId");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_uses_context_viewport_before_and_after_initial_navigation() {
+    use crate::automation::{
+        AutomationCommand, AutomationContext, AutomationResult, DevToolsDevicePixelRatioSetting,
+        DevToolsSetViewportCommand, DevToolsViewportSetting, FrontendProtocol,
+    };
+
+    let mut ctx = TestContext::new();
+    ctx.enable_background_navigation_scheduler_for_test();
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let context_id = "BID-popup-viewport";
+            let opener_id = "TID-popup-viewport-opener";
+            load_bc_with_titled_page_async(&mut ctx, context_id, opener_id, "<main>opener</main>")
+                .await;
+            assert_eq!(
+                ctx.execute_automation_command_through_renderer_fence_for_test(
+                    AutomationCommand::SetViewport(DevToolsSetViewportCommand {
+                        context: AutomationContext {
+                            protocol: FrontendProtocol::WebDriverBidi,
+                            session_id: None,
+                            target_id: None,
+                            browser_context_id: None,
+                        },
+                        browser_context_ids: vec![context_id.into()],
+                        viewport: DevToolsViewportSetting::Dimensions {
+                            width: 900,
+                            height: 700,
+                        },
+                        device_pixel_ratio: DevToolsDevicePixelRatioSetting::Scale(2.0),
+                        screen_width: None,
+                        screen_height: None,
+                    }),
+                )
+                .await
+                .expect("set the context-wide viewport"),
+                AutomationResult::Empty,
+            );
+            let opener_session = attach_to_target(&mut ctx, 1, None, opener_id).await;
+            ctx.process_async(json!({
+                "id": 2,
+                "sessionId": opener_session,
+                "method": "Emulation.setDeviceMetricsOverride",
+                "params": {"width": 640, "height": 480, "deviceScaleFactor": 1, "mobile": false},
+            }))
+            .await;
+            ctx.expect_result(2, json!({}), Some(&opener_session));
+
+            let url = "data:text/html,viewport-popup";
+            let initial = evaluate_return_by_value(
+                &mut ctx,
+                &opener_session,
+                3,
+                format!(
+                    r#"(() => {{
+                        const popup = window.open('{url}', '_blank');
+                        return [innerWidth, innerHeight, popup.innerWidth,
+                                popup.innerHeight, popup.devicePixelRatio];
+                    }})()"#
+                ),
+            )
+            .await;
+            assert_eq!(
+                initial["result"]["result"]["value"],
+                json!([640, 480, 900, 700, 2])
+            );
+            let created = ctx
+                .wait_for_scheduler_message("popup creation", |message| {
+                    message["method"] == "Target.targetCreated"
+                        && message["params"]["targetInfo"]["openerId"] == opener_id
+                })
+                .await;
+            let target_id = created["params"]["targetInfo"]["targetId"]
+                .as_str()
+                .expect("popup target id");
+            wait_for_committed_popup_url(&mut ctx, target_id, url).await;
+            let popup_session = attach_to_target(&mut ctx, 4, None, target_id).await;
+            let committed = evaluate_return_by_value(
+                &mut ctx,
+                &popup_session,
+                5,
+                "[innerWidth, innerHeight, devicePixelRatio]",
+            )
+            .await;
+            assert_eq!(committed["result"]["result"]["value"], json!([900, 700, 2]));
+        })
+        .await;
+}
+
 // Chromium source:
 // third_party/blink/web_tests/http/tests/inspector-protocol/target/target-setAutoAttach-windowOpen.js
 #[tokio::test(flavor = "multi_thread")]

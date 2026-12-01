@@ -38,6 +38,62 @@ fn animation_constructor_values_use_their_window_realm() {
 }
 
 #[test]
+fn animation_accessors_reject_incompatible_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-receiver.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const rejects = call => {
+                try { call(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            };
+            const members = ['playState', 'pending', 'ready', 'finished', 'effect', 'timeline'];
+            members.every(name => {
+                const {get, set} = Object.getOwnPropertyDescriptor(Animation.prototype, name);
+                return rejects(() => get.call({})) && (!set || rejects(() => set.call({}, null)));
+            });
+            "#,
+        )
+        .unwrap(),
+        "true",
+    );
+}
+
+#[test]
+fn animation_effect_setter_validates_before_changing_the_active_animation() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-effect-assignment.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const target = document.querySelector('div');
+            const effect = new KeyframeEffect(target, [], 10_000);
+            const animation = new Animation(effect);
+            animation.play();
+            let rejected = false;
+            try {
+                animation.effect = {};
+            } catch (error) {
+                rejected = error instanceof TypeError;
+            }
+            const retained = animation.effect === effect && target.getAnimations()[0] === animation;
+            animation.effect = null;
+            JSON.stringify([
+                rejected, retained, animation.effect === null, target.getAnimations().length === 0,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true]",
+    );
+}
+
+#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",

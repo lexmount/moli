@@ -377,10 +377,12 @@ IndexedDB/structured-clone-transaction-state.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone-transaction-state.any.js?moli-wpt-any=window
 IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?1-20=&moli-wpt-any=window
+IndexedDB/structured-clone.any.js?101-last=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?21-40=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?41-60=&moli-wpt-any=window
+IndexedDB/structured-clone.any.js?61-80=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?61-80=&moli-wpt-any=window
 IndexedDB/structured-clone.any.js?81-100=&moli-wpt-any=dedicatedworker
 IndexedDB/structured-clone.any.js?81-100=&moli-wpt-any=window
@@ -435,6 +437,7 @@ IndexedDB/writer-starvation.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/writer-starvation.any.js?moli-wpt-any=window
 accessibility/crashtests/activedescendant-crash.html
 accessibility/crashtests/add-detached-node.html
+accessibility/crashtests/animated-textarea.html
 accessibility/crashtests/append-image-using-illegal-map.html
 accessibility/crashtests/aria-hidden-with-select.html
 accessibility/crashtests/aria-modal-aria-hidden.html
@@ -495,11 +498,13 @@ autoplay-policy-detection/autoplaypolicy.html
 autoplay-policy-detection/autoplaypolicy_media_element.html
 captured-mouse-events/captured-mouse-event-constructor-inherited.html
 captured-mouse-events/captured-mouse-event-constructor.html
+clear-site-data/navigation-insecure.html
 clear-site-data/resource.html
 clipboard-apis/clipboard-events-synthetic.html
 clipboard-apis/data-transfer-file-list-change-reference-updates.html
 clipboard-apis/dataTransfer-clearData.html
 clipboard-apis/drag-multiple-urls.html
+close-watcher/frame-removal.html
 compat/css-style-declaration-alias-enumeration.html
 compat/historical.html
 compat/webkit-box-removing-triggering-anonymous-merge.html
@@ -3071,6 +3076,7 @@ css/css-shadow/part/host-part-003.html
 css/css-shadow/part/host-part-nesting.html
 css/css-shadow/part/host-stylesheet.html
 css/css-shadow/part/inner-host.html
+css/css-shadow/part/interaction-with-pseudo-elements.html
 css/css-shadow/part/invalidation-change-exportparts-forward.html
 css/css-shadow/part/invalidation-change-part-name-forward.html
 css/css-shadow/part/invalidation-change-part-name-idl-domtokenlist.html
@@ -3637,6 +3643,8 @@ css/css-values/attr-crash.html
 css/css-values/attr-cycle.html
 css/css-values/attr-invalidation.html
 css/css-values/attr-length-specified.html
+css/css-values/attr-pseudo-elem-invalidation-2.html
+css/css-values/attr-pseudo-elem-invalidation.html
 css/css-values/attr-revert-rule.html
 css/css-values/attr-serialization.html
 css/css-values/attr-universal-selector.html
@@ -3792,6 +3800,7 @@ css/css-variables/variable-definition.html
 css/css-variables/variable-empty-name-reserved.html
 css/css-variables/variable-exponential-blowup.html
 css/css-variables/variable-first-letter.html
+css/css-variables/variable-first-line.html
 css/css-variables/variable-invalidation.html
 css/css-variables/variable-pseudo-element.html
 css/css-variables/variable-recalc-with-initial.html
@@ -3825,6 +3834,7 @@ css/cssom-view/GetBoundingRect.html
 css/cssom-view/HTMLImageElement-x-and-y-ignore-transforms.html
 css/cssom-view/MediaQueryList-addListener-removeListener.html
 css/cssom-view/MediaQueryList-change-event-matches-value.html
+css/cssom-view/MediaQueryList-extends-EventTarget-interop.html
 css/cssom-view/MediaQueryList-extends-EventTarget.html
 css/cssom-view/MediaQueryListEvent.html
 css/cssom-view/Screen-pixelDepth-Screen-colorDepth001.html
@@ -3899,6 +3909,8 @@ css/cssom-view/parsing/scroll-behavior-valid.html
 css/cssom-view/position-sticky-root-scroller-with-scroll-behavior.html
 css/cssom-view/pt-to-px-width.html
 css/cssom-view/range-bounding-client-rect-with-display-contents.html
+css/cssom-view/resize-event-on-initial-layout-001.html
+css/cssom-view/resize-event-on-initial-layout-002.html
 css/cssom-view/screenLeftTop.html
 css/cssom-view/scroll-back-to-initial-position.html
 css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html
@@ -4017,7 +4029,6 @@ css/cssom/cssstyledeclaration-mutationrecord-003.html
 css/cssom/cssstyledeclaration-mutationrecord-004.html
 css/cssom/cssstyledeclaration-mutationrecord-005.html
 css/cssom/cssstyledeclaration-nested.html
-css/cssom/cssstyledeclaration-properties.html
 css/cssom/cssstyledeclaration-registered-custom-properties.html
 css/cssom/cssstyledeclaration-removeProperty-all.html
 css/cssom/cssstyledeclaration-setter-attr.html
@@ -4078,7 +4089,6 @@ css/cssom/medialist-interfaces-002.html
 css/cssom/medialist-interfaces-004.html
 css/cssom/mediaquery-sort-dedup.html
 css/cssom/overflow-serialization.html
-css/cssom/page-descriptors.html
 css/cssom/preferred-stylesheet-order.html
 css/cssom/preferred-stylesheet-reversed-order.html
 css/cssom/property-accessors.html
@@ -6417,6 +6427,7 @@ html/browsers/browsing-the-web/history-traversal/hashchange_event.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigate-parent-while-child-loading.html
 html/browsers/browsing-the-web/history-traversal/history-traversal-navigates-multiple-frames.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-basic.html
+html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-cross-origin.html
 html/browsers/browsing-the-web/history-traversal/persisted-user-state-restoration/scroll-restoration-navigation-samedoc.html
 html/browsers/browsing-the-web/history-traversal/popstate_event.html
 html/browsers/browsing-the-web/history-traversal/same-url.html
@@ -6618,6 +6629,7 @@ html/browsers/sandboxing/sandbox-inherited-from-initiator-frame.html
 html/browsers/sandboxing/sandbox-inherited-from-initiator-response.html
 html/browsers/sandboxing/sandbox-javascript-window-open.html
 html/browsers/sandboxing/sandbox-new-execution-context.html
+html/browsers/sandboxing/window-open-blank-from-different-initiator.html
 html/browsers/the-window-object/Document-defaultView.html
 html/browsers/the-window-object/Window-document.html
 html/browsers/the-window-object/accessing-other-browsing-contexts/indexed-browsing-contexts-03.html
@@ -6855,6 +6867,7 @@ html/infrastructure/fetching-resources/crossorigin-enumerated-ascii-case-insensi
 html/infrastructure/safe-passing-of-structured-data/cross-origin-transfer-resizable-arraybuffer.html
 html/infrastructure/safe-passing-of-structured-data/structured-cloning-error-extra.html
 html/infrastructure/safe-passing-of-structured-data/structuredclone_0.html
+html/infrastructure/safe-passing-of-structured-data/transfer-videoframe.html
 html/infrastructure/terminology/plugins/text-plain.html
 html/infrastructure/urls/base-url/document-base-uri-synthetic-document.html
 html/infrastructure/urls/terminology-0/document-base-url.html
@@ -6863,6 +6876,7 @@ html/interaction/focus/document-level-focus-apis/document-level-apis.html
 html/interaction/focus/focus-after-attach-shadow-crash.html
 html/interaction/focus/focus-file-input.html
 html/interaction/focus/focus-management/focus-event-targets-simple.html
+html/interaction/focus/focus-management/focus-events.html
 html/interaction/focus/focused-element-move-documents-crash.html
 html/interaction/focus/focusgroup/tentative/ax-role-inference-item-elementinternals-nested.html
 html/interaction/focus/focusgroup/tentative/ax-role-inference-item-elementinternals-owner-implied.html
@@ -6890,6 +6904,7 @@ html/interaction/focus/the-autofocus-attribute/queue-non-focusable.html
 html/interaction/focus/the-autofocus-attribute/skip-another-top-level-browsing-context.html
 html/interaction/focus/the-autofocus-attribute/skip-non-focusable.html
 html/interaction/focus/the-autofocus-attribute/skip-not-fully-active.html
+html/interaction/focus/the-autofocus-attribute/spin-by-blocking-style-sheet.html
 html/links/icon/empty-href-crash.html
 html/links/icon/no-load-event.html
 html/links/manifest/link-relationship/link-rel-manifest.html
@@ -7121,6 +7136,7 @@ html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller-n
 html/semantics/embedded-content/the-img-element/image-loading-lazy-in-scroller.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-in-viewport-dynamic.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-move-into-script-disabled-iframe.html
+html/semantics/embedded-content/the-img-element/image-loading-lazy-multicol.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-multiple-times.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-negative-margin.html
 html/semantics/embedded-content/the-img-element/image-loading-lazy-relevant-mutations.html
@@ -7142,6 +7158,7 @@ html/semantics/embedded-content/the-img-element/not-rendered-below-viewport-imag
 html/semantics/embedded-content/the-img-element/not-rendered-dimension-getter.html
 html/semantics/embedded-content/the-img-element/not-rendered-image-loading-lazy.html
 html/semantics/embedded-content/the-img-element/null-image-source.html
+html/semantics/embedded-content/the-img-element/picture-loading-lazy.html
 html/semantics/embedded-content/the-img-element/remove-element-and-scroll.html
 html/semantics/embedded-content/the-img-element/scrolling-below-viewport-image-lazy-loading-in-iframe.html
 html/semantics/embedded-content/the-img-element/sizes/sizes-auto-resize-observer-removes-auto.html
@@ -7758,6 +7775,8 @@ html/semantics/scripting-1/the-script-element/json-module/parse-error.html
 html/semantics/scripting-1/the-script-element/json-module/script-element-json-src.html
 html/semantics/scripting-1/the-script-element/json-module/valid-content-type.html
 html/semantics/scripting-1/the-script-element/load-error-events-1.html
+html/semantics/scripting-1/the-script-element/load-error-events-2.html
+html/semantics/scripting-1/the-script-element/load-error-events-3.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-1.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-2.html
 html/semantics/scripting-1/the-script-element/microtasks/evaluation-order-3.html
@@ -7848,6 +7867,8 @@ html/semantics/scripting-1/the-script-element/script-onload-insertion-point.html
 html/semantics/scripting-1/the-script-element/script-onload-string.html
 html/semantics/scripting-1/the-script-element/script-referrerpolicy-idl.html
 html/semantics/scripting-1/the-script-element/script-supports.html
+html/semantics/scripting-1/the-script-element/script-text-modifications-csp.html
+html/semantics/scripting-1/the-script-element/script-text-modifications.html
 html/semantics/scripting-1/the-script-element/script-text.html
 html/semantics/scripting-1/the-script-element/script-type-and-language-empty.html
 html/semantics/scripting-1/the-script-element/script-type-and-language-js.html
@@ -8222,6 +8243,7 @@ html/webappapis/animation-frames/cancel-invoked.html
 html/webappapis/animation-frames/cancel-pending.html
 html/webappapis/animation-frames/same-dispatch-time.html
 html/webappapis/animation-frames/spurious-frame-callbacks-optimization.html
+html/webappapis/dynamic-markup-insertion/closing-the-input-stream/document-close-with-pending-script.html
 html/webappapis/dynamic-markup-insertion/document-write/001.html
 html/webappapis/dynamic-markup-insertion/document-write/002.html
 html/webappapis/dynamic-markup-insertion/document-write/003.html
@@ -8453,12 +8475,16 @@ import-maps/script-supports-importmap.html
 import-maps/static-after-innerText.html
 import-maps/static-integrity.html
 inert/inert-and-contenteditable.html
+inert/inert-canvas-fallback-content.html
 inert/inert-computed-style.html
 inert/inert-does-not-match-disabled-selector.html
+inert/inert-in-shadow-dom.html
 inert/inert-inlines-around-selection-range-in-contenteditable.html
 inert/inert-node-is-unselectable.html
+inert/inert-on-slots.html
 inert/inert-with-modal-dialog-001.html
 inert/inert-with-modal-dialog-002.html
+inert/nested-inert-unfocusable.html
 infrastructure/assumptions/cookie.html
 infrastructure/assumptions/document-fonts-ready.html
 infrastructure/assumptions/html-elements.html
@@ -9159,7 +9185,6 @@ selection/shadow-dom/tentative/Selection-isCollapsed.html
 selection/shadow-dom/tentative/Selection-later-become-slotted-content.html
 selection/textcontrols/onselectionchange-content-attribute.html
 selection/textcontrols/selectionchange-bubble.html
-selection/textcontrols/selectionchange-on-shadow-dom.html
 selection/textcontrols/selectionchange.html
 selection/toString-ff-bug-001.html
 selection/toString-user-select-none.html
@@ -9177,6 +9202,7 @@ service-workers/service-worker/claim-affect-other-registration.https.html
 service-workers/service-worker/claim-fetch.https.html
 service-workers/service-worker/claim-not-using-registration.https.html
 service-workers/service-worker/claim-shared-worker-fetch.https.html
+service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
 service-workers/service-worker/clients-get-cross-origin.https.html
@@ -9198,12 +9224,15 @@ service-workers/service-worker/fetch-event-network-error.https.html
 service-workers/service-worker/fetch-event-referrer-policy.https.html
 service-workers/service-worker/fetch-event-respond-with-argument.https.html
 service-workers/service-worker/fetch-event-respond-with-body-loaded-in-chunk.https.html
+service-workers/service-worker/fetch-event-respond-with-custom-response.https.html
 service-workers/service-worker/fetch-event-respond-with-partial-stream.https.html
 service-workers/service-worker/fetch-event-respond-with-readable-stream-chunk.https.html
+service-workers/service-worker/fetch-event-respond-with-readable-stream.https.html
 service-workers/service-worker/fetch-event-respond-with-response-body-with-invalid-chunk.https.html
 service-workers/service-worker/fetch-event-respond-with-stops-propagation.https.html
 service-workers/service-worker/fetch-event-throws-after-respond-with.https.html
 service-workers/service-worker/fetch-request-no-freshness-headers.https.html
+service-workers/service-worker/fetch-request-redirect.https.html
 service-workers/service-worker/fetch-request-xhr.https.html
 service-workers/service-worker/fetch-response-xhr.https.html
 service-workers/service-worker/getregistration.https.html
@@ -9239,6 +9268,7 @@ service-workers/service-worker/registration-basic.https.html
 service-workers/service-worker/registration-end-to-end.https.html
 service-workers/service-worker/registration-events.https.html
 service-workers/service-worker/registration-iframe.https.html
+service-workers/service-worker/registration-schedule-job.https.html
 service-workers/service-worker/rejections.https.html
 service-workers/service-worker/request-end-to-end.https.html
 service-workers/service-worker/respond-with-body-accessed-response.https.html
@@ -9248,6 +9278,7 @@ service-workers/service-worker/state.https.html
 service-workers/service-worker/uncontrolled-page.https.html
 service-workers/service-worker/unregister-controller.https.html
 service-workers/service-worker/unregister.https.html
+service-workers/service-worker/update-result.https.html
 service-workers/service-worker/websocket-in-service-worker.https.html
 service-workers/service-worker/websocket.https.html
 service-workers/service-worker/webvtt-cross-origin.https.html
@@ -9838,9 +9869,10 @@ trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
 trusted-types/trusted-types-navigation.html?01-05
-trusted-types/trusted-types-navigation.html?06-10
+trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
 trusted-types/trusted-types-navigation.html?21-25
+trusted-types/trusted-types-navigation.html?36-last
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html

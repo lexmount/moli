@@ -42,9 +42,9 @@ use crate::runtime_binding_data::{build_runtime_binding_data, runtime_binding_ca
 use crate::script_provenance::CompiledStringProvenance;
 use crate::types::ScriptObservableOutput;
 use anyhow::{Context, Result, anyhow};
-use moli_page_types::DevToolsSessionKey;
 #[cfg(feature = "devtools")]
 use moli_page_types::RendererDomDebuggerDomBreakpointType;
+use moli_page_types::{DevToolsSessionKey, RendererInspectorProtocolRequest};
 #[cfg(feature = "devtools")]
 use moli_page_types::{
     RendererDomDebuggerEventListenerBreakpoint, RendererDomDebuggerXhrBreakpoint,
@@ -1347,7 +1347,7 @@ impl ScriptVm {
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         self.dispatch_inspector_protocol_message_for_session_with_optional_deferred_response(
             PageInspectorSessionTarget::Frontend(inspector_session_id),
-            raw_json,
+            raw_json.into(),
             None,
             None,
             None,
@@ -1371,7 +1371,7 @@ impl ScriptVm {
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         self.dispatch_inspector_protocol_message_for_session_with_optional_deferred_response(
             PageInspectorSessionTarget::Frontend(inspector_session_id),
-            raw_json,
+            raw_json.into(),
             None,
             None,
             Some(internal_call_id),
@@ -1435,6 +1435,22 @@ impl ScriptVm {
             .map(|snapshot| snapshot.document_id)
     }
 
+    pub(super) fn inspector_detached_node_is_current(
+        &self,
+        handle: DomHandle,
+        tree_document: DomHandle,
+        creator_document: DomHandle,
+        creator_id: DocumentId,
+    ) -> bool {
+        let host = self._context_host.borrow();
+        host.document_id_for_backend_node_identity_handle(creator_document) == Some(creator_id)
+            && host
+                .dom_host()
+                .document_identity_handle(handle)
+                .and_then(|identity| host.dom_host().owner_document_handle(identity))
+                == Some(tree_document)
+    }
+
     pub(super) fn outer_html_for_live_node_handle(
         &self,
         handle: DomHandle,
@@ -1468,13 +1484,13 @@ impl ScriptVm {
     pub(super) fn dispatch_inspector_protocol_message_for_session_with_deferred_response_and_command_output(
         &mut self,
         inspector_session_id: Option<&str>,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         deferred_response: RendererRuntimeInspectorResponseSender,
         command_output: crate::runtime::RendererRuntimeCommandOutputRecorder,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         self.dispatch_inspector_protocol_message_for_session_with_optional_deferred_response(
             PageInspectorSessionTarget::Frontend(inspector_session_id),
-            raw_json,
+            request,
             Some(deferred_response),
             Some(command_output),
             None,
@@ -1488,7 +1504,7 @@ impl ScriptVm {
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         self.dispatch_inspector_protocol_message_for_session_with_optional_deferred_response(
             PageInspectorSessionTarget::InternalRuntimeEvaluate,
-            raw_json,
+            raw_json.into(),
             Some(deferred_response),
             None,
             None,
@@ -1751,14 +1767,14 @@ impl ScriptVm {
     fn dispatch_inspector_protocol_message_for_session_with_optional_deferred_response(
         &mut self,
         target: PageInspectorSessionTarget<'_>,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         deferred_response: Option<RendererRuntimeInspectorResponseSender>,
         command_output: Option<crate::runtime::RendererRuntimeCommandOutputRecorder>,
         internal_dispatch_call_id: Option<i32>,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
         let context_ptr = self.ensure_main_world()?.context_ptr();
-        let user_gesture = runtime_protocol_message_user_gesture(raw_json);
-        let file_prompt_handler = runtime_protocol_message_file_prompt_handler(raw_json);
+        let user_gesture = runtime_protocol_message_user_gesture(request.json);
+        let file_prompt_handler = runtime_protocol_message_file_prompt_handler(request.json);
         if user_gesture {
             self._context_host
                 .borrow_mut()
@@ -1783,7 +1799,7 @@ impl ScriptVm {
         let result = self.dispatch_inspector_protocol_message_with_current_activation(
             context_ptr,
             target,
-            raw_json,
+            request,
             deferred_response,
             command_output,
             internal_dispatch_call_id,
@@ -1821,11 +1837,15 @@ impl ScriptVm {
         &mut self,
         context_ptr: *const v8::Global<v8::Context>,
         target: PageInspectorSessionTarget<'_>,
-        raw_json: &str,
+        request: RendererInspectorProtocolRequest<&str>,
         deferred_response: Option<RendererRuntimeInspectorResponseSender>,
         command_output: Option<crate::runtime::RendererRuntimeCommandOutputRecorder>,
         internal_dispatch_call_id: Option<i32>,
     ) -> Result<Vec<RendererRuntimeInspectorMessage>> {
+        let RendererInspectorProtocolRequest {
+            json: raw_json,
+            webdriver_script_bindings: webdriver_bindings,
+        } = request;
         let timing_started = moli_trace::cdp_nav_timing_enabled().then(Instant::now);
         let inspector_window_dispatch_scope =
             runtime_protocol_message_window_dispatch_target(raw_json)
@@ -1847,6 +1867,7 @@ impl ScriptVm {
                 let _animation_sample = crate::script_execution::freeze_animation_time(scope);
                 let previous_window_dispatch_scope = inspector_window_dispatch_scope
                     .map(|owner| enter_inspector_window_dispatch_scope(scope, owner));
+                let native_inspector = webdriver_bindings.map(|_| inspector.native_inspector());
                 let messages = page_inspector.with_protocol_dispatch_session(
                     inspector,
                     target,
@@ -1878,6 +1899,21 @@ impl ScriptVm {
                             scope,
                             replay_global_snapshots,
                         );
+                        let private_call = webdriver_bindings
+                            .map(|bindings| {
+                                PreparedWebDriverScript::prepare(
+                                    scope,
+                                    native_inspector
+                                        .as_ref()
+                                        .and_then(|inspector| inspector.get())
+                                        .expect("the Inspector session has a native backend"),
+                                    session,
+                                    context,
+                                    raw_json,
+                                    bindings,
+                                )
+                            })
+                            .transpose()?;
                         let snap = outbound.len();
                         if let Some(command_output) = command_output.clone() {
                             outbound.begin_runtime_command_output(command_output);
@@ -1906,7 +1942,9 @@ impl ScriptVm {
                         // callback even if they settle in this same owner turn.
                         let dispatch_response_capture = outbound.capture_dispatch_responses();
                         let dispatch_started = timing_started.map(|_| Instant::now());
-                        if let Err(error) = with_scoped_inspector_microtasks(scope, || {
+                        if let Some(private_call) = private_call {
+                            private_call.dispatch(scope);
+                        } else if let Err(error) = with_scoped_inspector_microtasks(scope, || {
                             dispatch_with_runtime_defaults(session, raw_json, &outbound)
                         }) {
                             outbound.discard_messages_after(snap);
@@ -2239,7 +2277,6 @@ impl ScriptVmPageRealmBootstrap {
         context_host
             .borrow_mut()
             .register_main_document_resource_loader(&initial_document_loader);
-        document_runtime.set_cookie_store(initial_document_loader.request_client().cookie_store());
         assert_eq!(
             document_runtime.has_main_document_runtime_route(),
             page_runtime_wake_tx.has_main_document_runtime_route(),

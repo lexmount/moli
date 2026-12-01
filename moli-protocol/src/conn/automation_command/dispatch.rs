@@ -259,6 +259,7 @@ fn prepare_automation_workflow(
         command @ (AutomationCommand::GetRealms(_)
         | AutomationCommand::EvaluateScript(_)
         | AutomationCommand::CallFunction(_)
+        | AutomationCommand::CallFunctionWithNativeBindings(_, _)
         | AutomationCommand::TerminateExecution(_)
         | AutomationCommand::LocateNodes(_)
         | AutomationCommand::GetOrCreateNodeReference(_)

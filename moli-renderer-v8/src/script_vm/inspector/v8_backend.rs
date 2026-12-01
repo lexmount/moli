@@ -90,6 +90,8 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
 
 struct RendererInspectorSessionExecutorLocal {
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
+    #[cfg(feature = "devtools")]
+    native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
     target: RendererDevToolsTargetHandle,
     route_id: RendererInspectorSessionExecutorRouteId,
     page_targets: RendererInspectorPageTargets,
@@ -155,6 +157,7 @@ impl Drop for RendererInspectorSessionExecutorRegistration {
 impl RendererInspectorSessionExecutorLocal {
     fn new(
         isolate: v8::UnsafeRawIsolatePtr,
+        #[cfg(feature = "devtools")] native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
         target: RendererDevToolsTargetHandle,
         route_id: RendererInspectorSessionExecutorRouteId,
         page_targets: RendererInspectorPageTargets,
@@ -163,6 +166,8 @@ impl RendererInspectorSessionExecutorLocal {
         debug_assert_eq!(target.io_ref().route_id(), Some(route_id));
         let session_executor = Rc::new(Self {
             isolate: UnsafeCell::new(isolate),
+            #[cfg(feature = "devtools")]
+            native_inspector,
             target,
             route_id,
             page_targets,
@@ -360,7 +365,7 @@ impl RendererInspectorSessionExecutorLocal {
         if command.nested_dispatch() == RendererDevToolsMainNestedDispatch::NativeInspectorSession {
             self.dispatch_native_main_command_to_session(command, session);
         } else {
-            self.dispatch_main_command_to_session(command, session);
+            self.dispatch_main_command_to_session(context_group_id, command, session);
         }
     }
 
@@ -495,6 +500,7 @@ impl RendererInspectorSessionExecutorLocal {
     #[cfg(feature = "devtools")]
     fn dispatch_main_command_to_session(
         &self,
+        context_group_id: i32,
         mut command: RendererInspectorMainCommand,
         session: Option<RendererInspectorSessionRoute>,
     ) {
@@ -516,17 +522,73 @@ impl RendererInspectorSessionExecutorLocal {
             command.pause_effect(),
             Some(command.response().call_id()),
         );
-        let (_, raw_json, response) = command.into_protocol_parts();
+        let (_, request, response) = command.into_protocol_parts();
+        let raw_json = request.json;
+        let private_call = request
+            .webdriver_script_bindings
+            .map(|bindings| {
+                self.prepare_webdriver_script(context_group_id, &v8_session, &raw_json, bindings)
+            })
+            .transpose();
+        let private_call = match private_call {
+            Ok(private_call) => private_call,
+            Err(error) => {
+                let response = session.outbound.route_frontend_response(response);
+                send_inspector_dispatch_error(Some(response), &error.to_string());
+                first_dispatch.release();
+                return;
+            }
+        };
         session
             .outbound
             .register_frontend_response_callback(response);
         first_dispatch.release();
-        v8_session.dispatch_protocol_message(v8::inspector::StringView::from(raw_json.as_bytes()));
+        if let Some(private_call) = private_call {
+            // The nested pause loop already runs inside this isolate on its
+            // owner thread. The prepared call enters the target realm.
+            let isolate =
+                unsafe { v8::Isolate::ref_from_raw_isolate_ptr_mut(&mut *self.isolate.get()) };
+            let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+            private_call.dispatch(&mut scope.init());
+        } else {
+            v8_session
+                .dispatch_protocol_message(v8::inspector::StringView::from(raw_json.as_bytes()));
+        }
         self.target.pause_ref().record_v8_state_update(
             session.agent_token,
             session.session_key,
             V8InspectorSessionState::from_bytes(v8_session.state()),
         );
+    }
+
+    #[cfg(feature = "devtools")]
+    fn prepare_webdriver_script<'session>(
+        &self,
+        context_group_id: i32,
+        session: &'session v8::inspector::V8InspectorSession,
+        raw_json: &str,
+        bindings: moli_page_types::RendererWebDriverScriptBindings,
+    ) -> anyhow::Result<super::PreparedWebDriverScript<'session>> {
+        use anyhow::Context as _;
+        let inspector = self.native_inspector.upgrade();
+        let inspector = inspector
+            .as_ref()
+            .and_then(|inspector| inspector.get())
+            .context("Inspector backend is not available")?;
+        let context = self
+            .page_targets
+            .default_context_for_group(context_group_id)
+            .context("Inspector context group has no live default realm")?;
+        // This always runs on the paused Inspector isolate.
+        let isolate =
+            unsafe { v8::Isolate::ref_from_raw_isolate_ptr_mut(&mut *self.isolate.get()) };
+        let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        super::PreparedWebDriverScript::prepare(
+            scope, inspector, session, context, raw_json, bindings,
+        )
     }
 
     #[cfg(feature = "devtools")]
@@ -769,6 +831,7 @@ fn create_inspector_context<'s>(
             "an Inspector context must retain its Page executor"
         );
     }
+    context.set_slot(Rc::new(context_group_id));
     let unique_id = unique_id_state.capture_context_unique_id(|| {
         inspector.context_created(
             context,
@@ -804,6 +867,22 @@ impl RendererInspectorClient {
 }
 
 impl v8::inspector::V8InspectorClientImpl for RendererInspectorClient {
+    fn deep_serialize<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        max_depth: i32,
+        parameters: Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
+        super::remote_objects::deep_serialize(
+            scope,
+            value,
+            &self.context_registry,
+            max_depth,
+            parameters,
+        )
+    }
+
     fn value_subtype<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -911,6 +990,12 @@ pub(in crate::script_vm) struct RendererInspectorIsolateBackend {
 }
 
 impl RendererInspectorIsolateBackend {
+    pub(in crate::script_vm) fn native_inspector(
+        &self,
+    ) -> Rc<OnceCell<v8::inspector::V8Inspector>> {
+        Rc::clone(&self.inspector)
+    }
+
     fn inspector(&self) -> &v8::inspector::V8Inspector {
         self.inspector.get_or_init(|| {
             let client =
@@ -957,8 +1042,11 @@ impl RendererInspectorIsolateBackend {
             #[cfg(feature = "devtools")]
             context_registry.clone(),
         );
+        let inspector = Rc::new(OnceCell::new());
         let session_executor = RendererInspectorSessionExecutorLocal::new(
             isolate_ptr,
+            #[cfg(feature = "devtools")]
+            Rc::downgrade(&inspector),
             target.clone(),
             route_id,
             page_targets.clone(),
@@ -971,7 +1059,7 @@ impl RendererInspectorIsolateBackend {
         );
         Self {
             identity,
-            inspector: Rc::new(OnceCell::new()),
+            inspector,
             isolate_ptr,
             context_registry,
             unique_id_state,

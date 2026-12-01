@@ -33,6 +33,11 @@ int v8_inspector__V8ContextInfo__executionContextId(
       ptr_to_local(&context));
 }
 
+const v8::Context* v8_inspector__V8Inspector__contextById(
+    v8_inspector::V8Inspector* inspector, int context_id) {
+  return maybe_local_to_ptr(inspector->contextById(context_id));
+}
+
 void v8_inspector__V8Inspector__resetContextGroup(
     v8_inspector::V8Inspector* inspector, int context_group_id) {
   inspector->resetContextGroup(context_group_id);

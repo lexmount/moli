@@ -27,6 +27,7 @@ use super::{
 
 mod bridge_callbacks;
 mod builders;
+mod inspector_members;
 mod iteration;
 mod live_handlers;
 mod options_collection;
@@ -54,6 +55,8 @@ pub(super) use builders::{
 pub(crate) use builders::{
     build_static_handle_node_list_wrapper, install_collection_template_bindings,
 };
+pub(crate) use inspector_members::serialize_collection;
+pub(in crate::native_bridge) use inspector_members::store_collection_snapshot;
 pub(in crate::native_bridge) use shared::array_index_property_name;
 // Keep these re-exports visible only inside `collections`; sibling modules use `super::*`
 // without leaking collection-private helpers to the broader native_bridge surface.
@@ -71,7 +74,11 @@ pub(in crate::native_bridge::collections) fn collection_kind_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<CollectionKind> {
-    match moli_webapi_declare::web_api_object_type(scope, object)?.name() {
+    collection_kind_from_interface(moli_webapi_declare::web_api_object_type(scope, object)?.name())
+}
+
+fn collection_kind_from_interface(interface: &str) -> Option<CollectionKind> {
+    match interface {
         "NodeList" => Some(CollectionKind::NodeList),
         "HTMLCollection" => Some(CollectionKind::HtmlCollection),
         "HTMLFormControlsCollection" => Some(CollectionKind::FormControlsCollection),

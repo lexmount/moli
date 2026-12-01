@@ -5,6 +5,7 @@
 //! Context must not independently root its host or its callback graph.
 
 mod callback_registry;
+mod inspector_values;
 
 pub(crate) use callback_registry::{
     CallbackRegistrationId, CallbackRegistrationKind, CallbackResidence,
@@ -12,6 +13,7 @@ pub(crate) use callback_registry::{
 };
 
 pub(crate) use callback_registry::CallbackRegistry;
+pub(crate) use inspector_values::opaque_platform_object;
 
 use std::{
     cell::{Cell, RefCell},

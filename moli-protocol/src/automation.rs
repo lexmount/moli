@@ -11,6 +11,7 @@ pub use moli_cookie_jar::{StoredCookieDomainMatch, StoredCookiePartitionFilter};
 use moli_core::page::{
     DomScrollIntoViewRect, SelectedFile, SubresourceResourceType, is_renderer_backend_node_id,
 };
+pub use moli_page_types::RendererWebDriverScriptBindings;
 use moli_protocol_cdp::{CdpTargetKindWire, CdpTargetType};
 use serde_json::{Value, json};
 
@@ -99,10 +100,14 @@ pub fn webdriver_bidi_node_shared_id_for_backend_node_id(
 }
 
 pub fn is_webdriver_bidi_node_shared_id(shared_id: &str) -> bool {
+    webdriver_bidi_backend_node_id(shared_id).is_some()
+}
+
+pub(crate) fn webdriver_bidi_backend_node_id(shared_id: &str) -> Option<u32> {
     shared_id
         .strip_prefix(WEBDRIVER_BIDI_RENDERER_NODE_SHARED_ID_PREFIX)
         .and_then(|id| id.parse::<u32>().ok())
-        .is_some_and(is_renderer_backend_node_id)
+        .filter(|id| is_renderer_backend_node_id(*id))
 }
 
 #[cfg(test)]
@@ -220,6 +225,7 @@ pub enum AutomationCommand {
     GetRealms(DevToolsGetRealmsCommand),
     EvaluateScript(DevToolsEvaluateScriptCommand),
     CallFunction(DevToolsCallFunctionCommand),
+    CallFunctionWithNativeBindings(DevToolsCallFunctionCommand, RendererWebDriverScriptBindings),
     TerminateExecution(DevToolsTerminateExecutionCommand),
     ReleaseObjects(DevToolsReleaseObjectsCommand),
     CreateTarget(DevToolsCreateTargetCommand),
@@ -308,7 +314,8 @@ impl AutomationCommand {
             AutomationCommand::TraverseHistory(command) => &command.context,
             AutomationCommand::GetRealms(command) => &command.context,
             AutomationCommand::EvaluateScript(command) => &command.context,
-            AutomationCommand::CallFunction(command) => &command.context,
+            AutomationCommand::CallFunction(command)
+            | AutomationCommand::CallFunctionWithNativeBindings(command, _) => &command.context,
             AutomationCommand::TerminateExecution(command) => &command.context,
             AutomationCommand::ReleaseObjects(command) => &command.context,
             AutomationCommand::CreateTarget(command) => &command.context,
@@ -397,7 +404,8 @@ impl AutomationCommand {
             AutomationCommand::EvaluateScript(command) => {
                 command.webdriver_bidi_file_prompt_handler = handler;
             }
-            AutomationCommand::CallFunction(command) => {
+            AutomationCommand::CallFunction(command)
+            | AutomationCommand::CallFunctionWithNativeBindings(command, _) => {
                 command.webdriver_bidi_file_prompt_handler = handler;
             }
             _ => {}

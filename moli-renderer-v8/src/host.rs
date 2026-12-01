@@ -5,9 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moli_cookie_jar::SharedBrowserCookieStore;
-use url::Url;
-
 use crate::dom::native::NativeNodeId;
 
 use super::{
@@ -26,7 +23,7 @@ mod scripts;
 mod timers;
 mod window_callbacks;
 
-pub use self::document::*;
+pub(crate) use self::document::*;
 use self::document::{EVENT_STOP_IMMEDIATE_SLOT, EVENT_STOP_PROPAGATION_SLOT};
 #[cfg(feature = "devtools")]
 pub(crate) use self::events::EventListenerInspectorSnapshot;

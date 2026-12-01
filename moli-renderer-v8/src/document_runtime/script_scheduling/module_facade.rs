@@ -64,7 +64,7 @@ impl DocumentRuntime {
         &mut self,
         source: &str,
     ) -> std::result::Result<(), String> {
-        let base_url = self.document.url().clone();
+        let base_url = self.document_url().clone();
         self.register_import_map_source_with_base_url(source, &base_url)
     }
 
