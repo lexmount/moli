@@ -3,6 +3,15 @@ use std::collections::HashMap;
 
 const ELEMENT_CSS_ANIMATIONS_SLOT: &str = "__moliElementCssAnimations";
 
+pub(super) fn synchronize_animation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) {
+    if let Some(target) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT) {
+        css_animations_for_element(scope, target);
+    }
+}
+
 pub(super) fn registered_animations<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -58,20 +67,6 @@ pub(super) fn synchronize<'s>(
         }
     }
     animations.reverse();
-    for (animation, retained) in previous.into_iter().zip(retained) {
-        if retained {
-            continue;
-        }
-        element_registry::unregister(scope, animation);
-        cancel_animation_clock(scope, animation);
-        set_private_value(
-            scope,
-            animation,
-            CSS_ANIMATION_TARGET_SLOT,
-            v8::null(scope).into(),
-        );
-        set_animation_play_state(scope, animation, "idle");
-    }
     let values = animations
         .iter()
         .copied()
@@ -79,5 +74,26 @@ pub(super) fn synchronize<'s>(
         .collect::<Vec<_>>();
     let array = v8::Array::new_with_elements(scope, &values);
     set_private_value(scope, target, ELEMENT_CSS_ANIMATIONS_SLOT, array.into());
+
+    // Publish the new association before settling promises. Resolving a ready
+    // promise can read an author-defined then property on the animation.
+    let mut ready = Vec::new();
+    for (animation, retained) in previous.into_iter().zip(retained) {
+        if retained {
+            continue;
+        }
+        if cancel_animation(scope, animation) {
+            ready.push(animation);
+        }
+        set_private_value(
+            scope,
+            animation,
+            CSS_ANIMATION_TARGET_SLOT,
+            v8::null(scope).into(),
+        );
+    }
+    for animation in ready {
+        AnimationPromise::Ready.resolve(scope, animation);
+    }
     animations
 }

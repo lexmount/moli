@@ -66,9 +66,7 @@ pub(super) fn associated_animation<'s>(
     effect: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let animation = get_private_object(scope, effect, ANIMATION_SLOT)?;
-    if let Some(target) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT) {
-        css_animations_for_element(scope, target);
-    }
+    css_registry::synchronize_animation(scope, animation);
     Some(animation)
 }
 
