@@ -3074,6 +3074,11 @@ where
             },
         );
 
+        let line_writing_mode = if vertical {
+            parent_writing_mode
+        } else {
+            taffy::WritingMode::HorizontalTb
+        };
         let (line_metrics, line_placements) = if inputs.run_mode == RunMode::PerformLayout {
             let (placements, metrics) = build_inline_line_placements(
                 context,
@@ -3081,7 +3086,7 @@ where
                 &atomic_baseline_ascents,
                 &structural_edge_contributions,
                 &float_line_clearances,
-                vertical,
+                line_writing_mode,
             );
             (metrics, Some(placements))
         } else {
@@ -3092,7 +3097,7 @@ where
                     &atomic_baseline_ascents,
                     &structural_edge_contributions,
                     &float_line_clearances,
-                    vertical,
+                    line_writing_mode,
                 ),
                 None,
             )
