@@ -27,8 +27,8 @@ use moli_protocol::{
 };
 use moli_protocol_webdriver_bidi::{
     BidiCommandOutcome, BidiConnectionState, BidiDevToolsCommandDispatch, BidiErrorCode,
-    BidiEventSourceHookPlan, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,
-    bidi_response_from_devtools_error, bidi_response_from_devtools_result,
+    BidiEventSource, BidiEventSourceHookPlan, BidiInputCommand, BidiInputCommandDispatch,
+    BidiSessionRegistry, bidi_response_from_devtools_error, bidi_response_from_devtools_result,
     bidi_user_context_from_browser_context_id, error_response, success_response,
 };
 use moli_protocol_webdriver_classic::{
@@ -425,6 +425,7 @@ impl BidiSocketActor {
         &mut self,
         ready: BidiSubscriptionReady,
     ) -> bool {
+        self.bidi.settle_bidi_event_source_installations();
         let events = self
             .bidi
             .complete_bidi_realm_replay(&ready.subscription_id, ready.inventory);
@@ -1119,7 +1120,6 @@ async fn handle_bidi_socket_message(
         command_params.as_ref(),
         &command_output.response,
     );
-    subscriptions.retire_runtime_installations(&command_hook_plan);
     let defer_current_response = pending_navigation_candidate.is_some()
         && bidi_response_is_missing_automation_command_result(&command_output.response)
         && sources_include_auth_required_pause(&command_output.event_sources);
@@ -1438,34 +1438,30 @@ async fn try_append_bidi_event_source_hook_plan_events(
         }
     }
     if plan.runtime_events_disabled() {
+        bidi.record_bidi_runtime_events_closed();
         let runtime_disable_result =
             disable_bidi_runtime_protocol_sources(scheduler, receivers).await;
-        let runtime_disable_output = materialize_bidi_event_source_hook_output(
+        materialize_bidi_event_source_hook_output(
             scheduler,
             bidi,
             events,
             runtime_disable_result,
             None,
         )?;
-        if !runtime_disable_output.is_empty() {
-            bidi.record_bidi_runtime_events_closed();
-        }
     }
     if let Some(contexts) = plan.runtime_disabled_contexts() {
         for context in contexts {
+            bidi.record_bidi_runtime_event_source_closed(context);
             let runtime_disable_result = scheduler
                 .disable_runtime_listener_for_target(receivers, context)
                 .await;
-            let runtime_disable_output = materialize_bidi_event_source_hook_output(
+            materialize_bidi_event_source_hook_output(
                 scheduler,
                 bidi,
                 events,
                 runtime_disable_result,
                 Some(context),
             )?;
-            if !runtime_disable_output.is_empty() {
-                bidi.record_bidi_runtime_event_source_closed(context);
-            }
         }
     }
     if plan
@@ -1604,8 +1600,14 @@ fn admit_context_created_event_sources(
 ) {
     let plan = bidi.context_created_event_source_hook_plan(events);
     for context in plan.runtime_contexts().unwrap_or_default() {
-        if scheduler.publish_runtime_listener_for_target(context) {
-            bidi.record_bidi_runtime_event_source_opened(context);
+        if bidi.needs_bidi_event_source_installation(BidiEventSource::Runtime, Some(context))
+            && let Some(receipt) = scheduler.publish_bidi_runtime_listener(Some(context))
+        {
+            bidi.record_bidi_event_source_installation(
+                BidiEventSource::Runtime,
+                Some(context),
+                receipt,
+            );
         }
     }
     for context in plan.network_contexts().unwrap_or_default() {

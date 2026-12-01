@@ -11,7 +11,7 @@ mod events;
 mod types;
 
 pub use connection::BidiConnectionState;
-pub use event_manager::BidiEventSourceHookPlan;
+pub use event_manager::{BidiEventSource, BidiEventSourceHookPlan};
 pub use types::{
     BidiCommand, BidiCommandOutcome, BidiDevToolsCommandContext, BidiDevToolsCommandDispatch,
     BidiError, BidiErrorCode, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,

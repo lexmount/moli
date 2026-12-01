@@ -10,7 +10,7 @@ use crate::conn::{
     PreparedCommandWorkflow,
 };
 
-type WorkflowCompletion = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+type WorkflowCompletion = Rc<RefCell<Option<Box<dyn FnOnce(bool)>>>>;
 
 pub(super) type SharedProtocolWorkflowResult = Rc<RefCell<Option<CompletedCommandWorkflow>>>;
 
@@ -46,7 +46,7 @@ impl PendingProtocolWorkflow {
         }
     }
 
-    pub(super) fn on_completion(mut self, completion: Box<dyn FnOnce()>) -> Self {
+    pub(super) fn on_completion(mut self, completion: Box<dyn FnOnce(bool)>) -> Self {
         self.completion = Some(Rc::new(RefCell::new(Some(completion))));
         self
     }
@@ -68,7 +68,9 @@ impl PendingProtocolWorkflow {
         };
         let mut context = std::mem::take(&mut *self.context.borrow_mut());
         let mut plan = completed.finish(conn, &mut context);
-        if let Some(Err(error)) = plan.take_command_status() {
+        let status = plan.take_command_status();
+        let succeeded = !matches!(status, Some(Err(_)));
+        if let Some(Err(error)) = status {
             tracing::warn!(?error, "renderer protocol workflow failed");
         }
         super::super::dispatch::append_command_output_plan(
@@ -78,7 +80,10 @@ impl PendingProtocolWorkflow {
             None,
             None,
         );
-        let on_delivery = self.completion.and_then(|completion| completion.take());
+        let on_delivery = self
+            .completion
+            .and_then(|completion| completion.take())
+            .map(|complete| Box::new(move || complete(succeeded)) as Box<dyn FnOnce()>);
         let events = conn.finish_protocol_output_projection(context, self.target_id, on_delivery);
         CdpTurnOutcome::new_with_protocol_events(events, conn.take_scheduler_events())
     }

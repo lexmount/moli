@@ -1,8 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use crate::user_context::bidi_user_context_from_browser_context_id;
 use moli_protocol::{
     automation::{AutomationEvent, DevToolsJavaScriptDialogHandlers, DevToolsUserPromptHandler},
+    conn::EventSourceInstallation,
     frame_index::{FrameIndex, FrameRecord},
 };
 use serde_json::{Value, json};
@@ -20,15 +21,16 @@ use crate::responses::{error_response, success_response};
 use crate::user_context::DEFAULT_BIDI_USER_CONTEXT;
 
 use super::event_manager::{
-    BidiEventSourceHookPlan, BidiEventSourceHookScope, BidiEventSourceOwnership,
+    BidiEventSource, BidiEventSourceHookPlan, BidiEventSourceHookScope, BidiEventSourceOwnership,
     is_bidi_download_event_name, is_bidi_network_event_name, is_bidi_runtime_source_event_name,
 };
 use super::events::{BidiBrowsingContextEventState, BidiDownloadEventState, BidiLogEventState};
 use super::types::{
     BidiCommand, BidiCommandOutcome, BidiDevToolsCommandContext, BidiDevToolsCommandDispatch,
     BidiError, BidiErrorCode, BidiInputCommand, BidiInputCommandDispatch, BidiSessionRegistry,
-    BidiSubscription, bidi_event_subscribed_channels, bidi_message_with_channel,
-    is_automation_command, is_event_subscribed_by, is_known_session_command, parse_bidi_command,
+    BidiSubscription, bidi_event_context, bidi_event_subscribed_channels, bidi_event_user_context,
+    bidi_message_with_channel, is_automation_command, is_event_subscribed_by,
+    is_known_session_command, parse_bidi_command,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub struct BidiConnectionState {
     web_socket_url: Option<String>,
     next_subscription_number: u64,
     subscriptions: Vec<BidiSubscription>,
-    announced_realms: BTreeMap<String, BTreeSet<String>>,
+    announced_realms: BTreeMap<String, BTreeMap<Option<String>, RealmEventScope>>,
     realm_replays: BTreeMap<String, BTreeSet<String>>,
     browsing_context_events: BidiBrowsingContextEventState,
     download_events: BidiDownloadEventState,
@@ -49,6 +51,12 @@ pub struct BidiConnectionState {
     frame_index: FrameIndex,
     known_user_contexts: BTreeSet<String>,
     unhandled_prompt_behavior: BidiUnhandledPromptBehavior,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RealmEventScope {
+    context: Option<String>,
+    user_context: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1347,16 +1355,55 @@ impl BidiConnectionState {
         self.contexts_for_bidi_event(method)
     }
 
-    pub fn runtime_contexts_for_bidi_subscription(&self, id: &str) -> Option<Vec<String>> {
-        let subscription = self
-            .subscriptions
-            .iter()
-            .find(|subscription| subscription.id == id)?;
-        let event = subscription
-            .events
-            .iter()
-            .find(|name| is_bidi_runtime_source_event_name(name))?;
-        self.contexts_for_bidi_event_matching(event, |subscription| subscription.id == id)
+    pub fn record_bidi_event_source_installation(
+        &mut self,
+        source: BidiEventSource,
+        context: Option<&str>,
+        receipt: EventSourceInstallation,
+    ) {
+        self.event_source_ownership
+            .install(source, context, receipt);
+    }
+
+    pub fn needs_bidi_event_source_installation(
+        &self,
+        source: BidiEventSource,
+        context: Option<&str>,
+    ) -> bool {
+        self.event_source_ownership
+            .needs_installation(source, context, false)
+    }
+
+    pub fn settle_bidi_event_source_installations(&mut self) {
+        self.event_source_ownership.settle_installations();
+    }
+
+    pub fn bidi_event_source_installations_for_subscription(
+        &self,
+        id: &str,
+    ) -> Vec<EventSourceInstallation> {
+        let Some(subscription) = self.subscriptions.iter().find(|sub| sub.id == id) else {
+            return Vec::new();
+        };
+        let mut receipts = Vec::new();
+        for (source, matches_event) in [
+            (
+                BidiEventSource::Runtime,
+                is_bidi_runtime_source_event_name as fn(&str) -> bool,
+            ),
+            (BidiEventSource::Network, is_bidi_network_event_name),
+        ] {
+            if let Some(event) = subscription.events.iter().find(|name| matches_event(name))
+                && let Some(contexts) =
+                    self.contexts_for_bidi_event_matching(event, |sub| sub.id == id)
+            {
+                receipts.extend(
+                    self.event_source_ownership
+                        .pending_installations(source, &contexts),
+                );
+            }
+        }
+        receipts
     }
 
     pub fn begin_bidi_realm_replay(&mut self, subscription: &str) {
@@ -1406,9 +1453,19 @@ impl BidiConnectionState {
             .collect::<BTreeSet<_>>();
         self.realm_replays
             .retain(|id, _| active.contains(id.as_str()));
-        self.announced_realms.retain(|_, subscriptions| {
-            subscriptions.retain(|id| active.contains(id.as_str()));
-            !subscriptions.is_empty()
+        self.announced_realms.retain(|_, channels| {
+            channels.retain(|channel, scope| {
+                self.subscriptions.iter().any(|sub| {
+                    sub.channel == *channel
+                        && sub.matches_event(
+                            "script.realmCreated",
+                            scope.context.as_deref(),
+                            scope.user_context.as_deref(),
+                            &self.frame_index,
+                        )
+                })
+            });
+            !channels.is_empty()
         });
     }
 
@@ -1430,34 +1487,37 @@ impl BidiConnectionState {
                 Some(self.subscribed_bidi_event_messages_with_context(event, context))
             }
             "script.realmCreated" => {
-                let scoped = context
-                    .filter(|_| bidi_event_context(event).is_none())
-                    .map(|context| bidi_event_with_matching_context(event, context));
-                let matching_event = scoped.as_ref().unwrap_or(event);
-                let mut channels = BTreeMap::<Option<String>, bool>::new();
-                for sub in &self.subscriptions {
-                    if replay_channel.is_some_and(|channel| channel != &sub.channel)
-                        || !is_event_subscribed_by(
-                            std::slice::from_ref(sub),
-                            matching_event,
-                            &self.frame_index,
-                        )
-                    {
-                        continue;
-                    }
+                let context = bidi_event_context(event).or(context);
+                let user_context = bidi_event_user_context(event, context, &self.frame_index);
+                let channels = self
+                    .subscriptions
+                    .iter()
+                    .filter_map(|sub| {
+                        (replay_channel.is_none_or(|channel| channel == &sub.channel)
+                            && sub.matches_event(
+                                "script.realmCreated",
+                                context,
+                                user_context,
+                                &self.frame_index,
+                            ))
+                        .then_some(&sub.channel)
+                    })
+                    .collect::<BTreeSet<_>>();
+                let mut output = Vec::new();
+                if !channels.is_empty() {
                     let announced = self.announced_realms.entry(realm.to_owned()).or_default();
-                    *channels.entry(sub.channel.clone()).or_default() |=
-                        !announced.insert(sub.id.clone());
+                    for channel in channels {
+                        if let Entry::Vacant(entry) = announced.entry(channel.clone()) {
+                            entry.insert(RealmEventScope {
+                                context: context.map(str::to_owned),
+                                user_context: user_context.map(str::to_owned),
+                            });
+                            output
+                                .push(bidi_message_with_channel(event.clone(), channel.as_deref()));
+                        }
+                    }
                 }
-                Some(
-                    channels
-                        .into_iter()
-                        .filter(|(_, announced)| !announced)
-                        .map(|(channel, _)| {
-                            bidi_message_with_channel(event.clone(), channel.as_deref())
-                        })
-                        .collect(),
-                )
+                Some(output)
             }
             _ => None,
         }
@@ -1580,8 +1640,11 @@ impl BidiConnectionState {
                 let contexts = contexts
                     .iter()
                     .filter(|context| {
-                        !self.event_source_ownership.runtime_context_opened(context)
-                            && !self.context_is_subscribed_to_any_runtime_source_event(context)
+                        self.event_source_ownership.needs_installation(
+                            BidiEventSource::Runtime,
+                            Some(context),
+                            self.context_is_subscribed_to_any_runtime_source_event(context),
+                        )
                     })
                     .cloned()
                     .collect::<BTreeSet<_>>();
@@ -1599,7 +1662,13 @@ impl BidiConnectionState {
             BidiEventSourceHookScope::Contexts(contexts) => {
                 let contexts = contexts
                     .iter()
-                    .filter(|context| !self.context_is_subscribed_to_any_network_event(context))
+                    .filter(|context| {
+                        self.event_source_ownership.needs_installation(
+                            BidiEventSource::Network,
+                            Some(context),
+                            self.context_is_subscribed_to_any_network_event(context),
+                        )
+                    })
                     .cloned()
                     .collect::<BTreeSet<_>>();
                 (!contexts.is_empty()).then_some(BidiEventSourceHookScope::Contexts(contexts))
@@ -1627,9 +1696,11 @@ impl BidiConnectionState {
     }
 
     fn new_global_runtime_hook_scope(&self) -> Option<BidiEventSourceHookScope> {
-        if self.event_source_ownership.runtime_global_opened()
-            || self.has_global_runtime_source_subscription()
-        {
+        if !self.event_source_ownership.needs_installation(
+            BidiEventSource::Runtime,
+            None,
+            self.has_global_runtime_source_subscription(),
+        ) {
             return None;
         }
         let known_contexts = self.known_top_level_contexts();
@@ -1639,15 +1710,22 @@ impl BidiConnectionState {
         let contexts = known_contexts
             .into_iter()
             .filter(|context| {
-                !self.event_source_ownership.runtime_context_opened(context)
-                    && !self.context_is_subscribed_to_any_runtime_source_event(context)
+                self.event_source_ownership.needs_installation(
+                    BidiEventSource::Runtime,
+                    Some(context),
+                    self.context_is_subscribed_to_any_runtime_source_event(context),
+                )
             })
             .collect::<BTreeSet<_>>();
         (!contexts.is_empty()).then_some(BidiEventSourceHookScope::Contexts(contexts))
     }
 
     fn new_global_network_hook_scope(&self) -> Option<BidiEventSourceHookScope> {
-        if self.has_global_network_subscription() {
+        if !self.event_source_ownership.needs_installation(
+            BidiEventSource::Network,
+            None,
+            self.has_global_network_subscription(),
+        ) {
             return None;
         }
         let known_contexts = self.known_top_level_contexts();
@@ -1656,7 +1734,13 @@ impl BidiConnectionState {
         }
         let contexts = known_contexts
             .into_iter()
-            .filter(|context| !self.context_is_subscribed_to_any_network_event(context))
+            .filter(|context| {
+                self.event_source_ownership.needs_installation(
+                    BidiEventSource::Network,
+                    Some(context),
+                    self.context_is_subscribed_to_any_network_event(context),
+                )
+            })
             .collect::<BTreeSet<_>>();
         (!contexts.is_empty()).then_some(BidiEventSourceHookScope::Contexts(contexts))
     }
@@ -2136,16 +2220,6 @@ impl BidiConnectionState {
         self.forget_bidi_context_mapping(context);
         events
     }
-}
-
-fn bidi_event_context(event: &Value) -> Option<&str> {
-    let params = event.get("params")?;
-    params.get("context").and_then(Value::as_str).or_else(|| {
-        params
-            .get("source")
-            .and_then(|source| source.get("context"))
-            .and_then(Value::as_str)
-    })
 }
 
 fn is_bidi_runtime_event_with_owner_context(event: &Value) -> bool {

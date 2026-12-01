@@ -161,7 +161,7 @@ impl PendingProtocolSchedulerWork {
         conn: &mut CdpConnection,
         workflow: PreparedCommandWorkflow,
         target_id: Option<String>,
-        complete: impl FnOnce() + 'static,
+        complete: impl FnOnce(bool) + 'static,
     ) {
         let pending = super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id)
             .on_completion(Box::new(complete));

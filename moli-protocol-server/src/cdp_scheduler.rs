@@ -1131,6 +1131,7 @@ impl CdpScheduler {
             .expect("live protocol actor state")
     }
 
+    #[cfg(test)]
     pub(crate) fn publish_runtime_listener_for_target(&mut self, target_id: &str) -> bool {
         let admitted = self
             .state
@@ -1143,7 +1144,7 @@ impl CdpScheduler {
     pub(crate) fn publish_bidi_runtime_listener(
         &mut self,
         target_id: Option<&str>,
-    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    ) -> Option<moli_protocol::conn::EventSourceInstallation> {
         let receipt = self
             .state
             .with_state(|state| state.publish_bidi_runtime_listener(target_id))
@@ -1154,7 +1155,7 @@ impl CdpScheduler {
 
     pub(crate) fn publish_bidi_root_network_listener(
         &mut self,
-    ) -> tokio::sync::oneshot::Receiver<()> {
+    ) -> moli_protocol::conn::EventSourceInstallation {
         let receipt = self
             .state
             .with_state(|state| state.publish_bidi_root_network_listener())

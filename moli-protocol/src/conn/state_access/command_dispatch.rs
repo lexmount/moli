@@ -12,6 +12,29 @@ use crate::conn::{
 };
 use crate::domains::command_output::CommandOutputPlan;
 
+/// Shared receipt for one installation, resolved at its output delivery turn.
+#[derive(Debug, Clone)]
+pub struct EventSourceInstallation(tokio::sync::watch::Receiver<Option<bool>>);
+
+impl PartialEq for EventSourceInstallation {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.same_channel(&other.0)
+    }
+}
+
+impl Eq for EventSourceInstallation {}
+
+impl EventSourceInstallation {
+    pub fn result(&self) -> Option<bool> {
+        let result = *self.0.borrow();
+        result.or_else(|| self.0.has_changed().is_err().then_some(false))
+    }
+
+    pub async fn wait(mut self) {
+        let _ = self.0.wait_for(Option::is_some).await;
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 enum DeferredProtocolReplyError {
     #[error("RuntimeDeferredInspectorReplyMissingCommandId")]
@@ -782,7 +805,7 @@ impl ProtocolWorkflowState<'_> {
     pub fn publish_bidi_runtime_listener(
         mut self,
         target_id: Option<&str>,
-    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    ) -> Option<EventSourceInstallation> {
         let command = match target_id {
             Some(target) => self.connection.prepare_runtime_listener_for_target(
                 target,
@@ -794,7 +817,7 @@ impl ProtocolWorkflowState<'_> {
         Some(self.publish_bidi_event_source_hook(command, target_id))
     }
 
-    pub fn publish_bidi_root_network_listener(mut self) -> tokio::sync::oneshot::Receiver<()> {
+    pub fn publish_bidi_root_network_listener(mut self) -> EventSourceInstallation {
         let command = self.prepare_internal_bidi_hook("Network.enable");
         self.publish_bidi_event_source_hook(command, None)
     }
@@ -814,18 +837,18 @@ impl ProtocolWorkflowState<'_> {
         self,
         command: PreparedProtocolCommand,
         target_id: Option<&str>,
-    ) -> tokio::sync::oneshot::Receiver<()> {
-        let (done, receipt) = tokio::sync::oneshot::channel();
+    ) -> EventSourceInstallation {
+        let (done, receipt) = tokio::sync::watch::channel(None);
         let workflow = command.into_workflow(self.connection.protocol_state_access());
         crate::conn::PendingProtocolSchedulerWork::publish_workflow_with_completion(
             self.connection,
             workflow,
             target_id.map(str::to_owned),
-            move || {
-                let _ = done.send(());
+            move |succeeded| {
+                let _ = done.send(Some(succeeded));
             },
         );
-        receipt
+        EventSourceInstallation(receipt)
     }
 
     pub fn publish_bidi_realm_inventory(
@@ -850,7 +873,7 @@ impl ProtocolWorkflowState<'_> {
             self.connection,
             workflow,
             None,
-            move || {
+            move |_| {
                 let realms = match result.take() {
                     Some(Ok(AutomationResult::Realms(result))) => result.realms,
                     _ => Vec::new(),

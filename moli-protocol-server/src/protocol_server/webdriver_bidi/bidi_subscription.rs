@@ -1,25 +1,20 @@
-use std::collections::BTreeMap;
-
 use futures_util::{
     FutureExt, StreamExt,
-    future::{LocalBoxFuture, Shared, join_all},
+    future::{LocalBoxFuture, join_all},
     stream::FuturesUnordered,
 };
 use moli_protocol::automation::{
     AutomationContext, DevToolsSessionId, DevToolsTargetId, FrontendProtocol,
 };
 use moli_protocol_webdriver_bidi::{
-    BidiConnectionState, BidiEventSourceHookPlan, script_realm_created_event,
+    BidiConnectionState, BidiEventSource, BidiEventSourceHookPlan, script_realm_created_event,
 };
 use serde_json::Value;
 
 use super::{CdpScheduler, apply_bidi_non_runtime_source_hooks};
 
-type RuntimeInstallation = Shared<LocalBoxFuture<'static, ()>>;
-
 #[derive(Default)]
 pub(super) struct BidiSubscriptionWork {
-    runtime_installations: BTreeMap<Option<String>, RuntimeInstallation>,
     pending: FuturesUnordered<LocalBoxFuture<'static, BidiSubscriptionReady>>,
 }
 
@@ -30,17 +25,6 @@ pub(in crate::protocol_server) struct BidiSubscriptionReady {
 }
 
 impl BidiSubscriptionWork {
-    pub(super) fn retire_runtime_installations(&mut self, plan: &BidiEventSourceHookPlan) {
-        // A later subscription must use the next installation. Earlier
-        // subscribers still own their copies of this receipt.
-        if plan.runtime_events_disabled() {
-            self.runtime_installations.remove(&None);
-        }
-        for context in plan.runtime_disabled_contexts().unwrap_or_default() {
-            self.runtime_installations.remove(&Some(context.clone()));
-        }
-    }
-
     pub(super) fn start(
         &mut self,
         scheduler: &mut CdpScheduler,
@@ -56,55 +40,37 @@ impl BidiSubscriptionWork {
             .session_id()
             .expect("accepted BiDi subscription owns a session")
             .to_owned();
-        self.runtime_installations
-            .retain(|_, installation| installation.peek().is_none());
-        let mut network = None;
+        bidi.settle_bidi_event_source_installations();
         if let Some(plan) = plan {
             if let Some(contexts) = plan.runtime_contexts() {
                 for target in scoped_contexts(contexts) {
-                    if self.runtime_installations.contains_key(&target) {
-                        continue;
-                    }
-                    if let Some(receipt) =
-                        scheduler.publish_bidi_runtime_listener(target.as_deref())
+                    if bidi.needs_bidi_event_source_installation(BidiEventSource::Runtime, target)
+                        && let Some(receipt) = scheduler.publish_bidi_runtime_listener(target)
                     {
-                        match &target {
-                            Some(target) => bidi.record_bidi_runtime_event_source_opened(target),
-                            None => bidi.record_bidi_runtime_events_opened(),
-                        }
-                        let installation = async move {
-                            let _ = receipt.await;
-                        }
-                        .boxed_local()
-                        .shared();
-                        self.runtime_installations.insert(target, installation);
+                        bidi.record_bidi_event_source_installation(
+                            BidiEventSource::Runtime,
+                            target,
+                            receipt,
+                        );
                     }
                 }
             }
             if plan
                 .network_contexts()
                 .is_some_and(|contexts| contexts.is_empty())
+                && bidi.needs_bidi_event_source_installation(BidiEventSource::Network, None)
             {
-                network = Some(scheduler.publish_bidi_root_network_listener());
+                bidi.record_bidi_event_source_installation(
+                    BidiEventSource::Network,
+                    None,
+                    scheduler.publish_bidi_root_network_listener(),
+                );
             }
             apply_bidi_non_runtime_source_hooks(scheduler, bidi, plan);
         }
-        let listeners = bidi
-            .runtime_contexts_for_bidi_subscription(&subscription_id)
-            .map(|scope| {
-                self.runtime_installations
-                    .iter()
-                    .filter(|(target, _)| {
-                        target
-                            .as_ref()
-                            .is_none_or(|target| scope.is_empty() || scope.contains(target))
-                    })
-                    .map(|(_, installation)| installation.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let listeners = bidi.bidi_event_source_installations_for_subscription(&subscription_id);
         let replay_scope = bidi.realm_replay_contexts_for_bidi_subscription(&subscription_id);
-        if listeners.is_empty() && network.is_none() && replay_scope.is_none() {
+        if listeners.is_empty() && replay_scope.is_none() {
             return false;
         }
         if replay_scope.is_some() {
@@ -113,20 +79,17 @@ impl BidiSubscriptionWork {
         let owner = scheduler.bidi_realm_inventory_owner();
         self.pending.push(
             async move {
-                join_all(listeners).await;
-                if let Some(network) = network {
-                    let _ = network.await;
-                }
+                join_all(listeners.into_iter().map(|receipt| receipt.wait())).await;
                 let mut inventory = Vec::new();
                 if let Some(scope) = replay_scope {
                     let receipts = scoped_contexts(&scope).filter_map(|target| {
                         let context = AutomationContext {
                             protocol: FrontendProtocol::WebDriverBidi,
                             session_id: Some(DevToolsSessionId::from(session_id.clone())),
-                            target_id: target.as_deref().map(DevToolsTargetId::from),
+                            target_id: target.map(DevToolsTargetId::from),
                             browser_context_id: None,
                         };
-                        Some((target, owner(context)?))
+                        Some((target.map(str::to_owned), owner(context)?))
                     });
                     for (target, receipt) in receipts.collect::<Vec<_>>() {
                         if let Ok(realms) = receipt.await {
@@ -159,8 +122,8 @@ impl BidiSubscriptionWork {
     }
 }
 
-fn scoped_contexts(contexts: &[String]) -> impl Iterator<Item = Option<String>> {
+fn scoped_contexts(contexts: &[String]) -> impl Iterator<Item = Option<&str>> {
     std::iter::once(None)
         .filter(|_| contexts.is_empty())
-        .chain(contexts.iter().cloned().map(Some))
+        .chain(contexts.iter().map(|context| Some(context.as_str())))
 }

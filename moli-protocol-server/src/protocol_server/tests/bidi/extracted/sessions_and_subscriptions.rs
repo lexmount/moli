@@ -942,6 +942,77 @@ async fn websocket_bidi_scoped_subscription_replays_after_cancelling_pending_glo
 }
 
 #[tokio::test]
+async fn websocket_bidi_realm_replay_preserves_continuous_channel_coverage() {
+    let mut page = SubscriptionTestPage::new().await;
+    let other = send_bidi_command(
+        &mut page.socket,
+        4,
+        "browsingContext.create",
+        json!({"type": "tab"}),
+    )
+    .await["result"]["context"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let realm_count = |messages: &[serde_json::Value], context: &str| {
+        messages
+            .iter()
+            .filter(|message| {
+                message["method"] == "script.realmCreated"
+                    && message["goog:channel"] == "overlap"
+                    && message["params"]["context"] == context
+            })
+            .count()
+    };
+    let subscribe = |id, contexts: Option<&str>| {
+        let mut params = json!({"events": ["script.realmCreated"]});
+        if let Some(context) = contexts {
+            params["contexts"] = json!([context]);
+        }
+        json!({"id": id, "method": "session.subscribe", "goog:channel": "overlap", "params": params})
+    };
+    let mut subscriptions = Vec::new();
+    for id in [10, 11] {
+        queue_subscription_test_commands(&mut page.socket, [subscribe(id, Some(&page.context))])
+            .await;
+        let messages = receive_subscription_test_responses(&mut page.socket, &[id]).await;
+        assert_eq!(realm_count(&messages, &page.context), usize::from(id == 10));
+        subscriptions.push(messages.last().unwrap()["result"]["subscription"].clone());
+    }
+    assert_ne!(subscriptions[0], subscriptions[1]);
+    let removed = send_bidi_command(
+        &mut page.socket,
+        12,
+        "session.unsubscribe",
+        json!({"subscriptions": [subscriptions[0]]}),
+    )
+    .await;
+    assert_eq!(removed["type"], "success");
+
+    queue_subscription_test_commands(&mut page.socket, [subscribe(13, None)]).await;
+    let expanded = receive_subscription_test_responses(&mut page.socket, &[13]).await;
+    assert_eq!(realm_count(&expanded, &other), 1, "{expanded:?}");
+    assert_eq!(realm_count(&expanded, &page.context), 0, "{expanded:?}");
+
+    // Leave the channel subscribed to the other context while coverage of
+    // this page lapses, then subscribe to the page again.
+    queue_subscription_test_commands(&mut page.socket, [subscribe(14, Some(&other))]).await;
+    receive_subscription_test_responses(&mut page.socket, &[14]).await;
+    let removed = send_bidi_command(
+        &mut page.socket,
+        15,
+        "session.unsubscribe",
+        json!({"subscriptions": [subscriptions[1], expanded.last().unwrap()["result"]["subscription"]]}),
+    )
+    .await;
+    assert_eq!(removed["type"], "success");
+    queue_subscription_test_commands(&mut page.socket, [subscribe(16, Some(&page.context))]).await;
+    let resumed = receive_subscription_test_responses(&mut page.socket, &[16]).await;
+    assert_eq!(realm_count(&resumed, &page.context), 1, "{resumed:?}");
+    assert_eq!(realm_count(&resumed, &other), 0, "{resumed:?}");
+}
+
+#[tokio::test]
 async fn websocket_bidi_session_subscribe_replays_existing_script_realm_created_by_user_context() {
     // Derived from Chromium/WPT
     // webdriver/tests/bidi/session/subscribe/user_contexts.py userContext filtering semantics.

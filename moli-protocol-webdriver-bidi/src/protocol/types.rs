@@ -4,6 +4,7 @@ use moli_protocol::automation::{
     AutomationCommand, AutomationContext, DevToolsBrowserContextId, DevToolsSessionId,
     DevToolsTargetId, FrontendProtocol,
 };
+use moli_protocol::frame_index::FrameIndex;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,22 +237,39 @@ pub(super) fn is_event_subscribed_by(
 pub(super) fn bidi_event_subscribed_channels(
     subscriptions: &[BidiSubscription],
     event: &Value,
-    frame_index: &moli_protocol::frame_index::FrameIndex,
+    frame_index: &FrameIndex,
 ) -> BTreeSet<Option<String>> {
     let Some(method) = event.get("method").and_then(Value::as_str) else {
         return BTreeSet::new();
     };
-    let params = event.get("params");
-    let context = params
-        .and_then(|params| params.get("context"))
-        .and_then(Value::as_str)
-        .or_else(|| {
-            params
-                .and_then(|params| params.get("source"))
-                .and_then(|source| source.get("context"))
-                .and_then(Value::as_str)
-        });
-    let user_context = params
+    let context = bidi_event_context(event);
+    let user_context = bidi_event_user_context(event, context, frame_index);
+    subscriptions
+        .iter()
+        .filter(|subscription| {
+            subscription.matches_event(method, context, user_context, frame_index)
+        })
+        .map(|subscription| subscription.channel.clone())
+        .collect()
+}
+
+pub(super) fn bidi_event_context(event: &Value) -> Option<&str> {
+    let params = event.get("params")?;
+    params.get("context").and_then(Value::as_str).or_else(|| {
+        params
+            .get("source")
+            .and_then(|source| source.get("context"))
+            .and_then(Value::as_str)
+    })
+}
+
+pub(super) fn bidi_event_user_context<'a>(
+    event: &'a Value,
+    context: Option<&str>,
+    frame_index: &'a FrameIndex,
+) -> Option<&'a str> {
+    event
+        .get("params")
         .and_then(|params| params.get("userContext"))
         .and_then(Value::as_str)
         .or_else(|| {
@@ -262,29 +280,28 @@ pub(super) fn bidi_event_subscribed_channels(
                     )
                 })
             })
-        });
-    subscriptions
-        .iter()
-        .filter(|subscription| {
-            subscription.events.contains(method)
-                && if !subscription.contexts.is_empty() {
-                    context.is_some_and(|context| {
-                        bidi_context_subscription_matches(
-                            context,
-                            &subscription.contexts,
-                            frame_index,
-                        )
-                    })
-                } else if !subscription.user_contexts.is_empty() {
-                    user_context.is_some_and(|user_context| {
-                        subscription.user_contexts.contains(user_context)
-                    })
-                } else {
-                    true
-                }
         })
-        .map(|subscription| subscription.channel.clone())
-        .collect()
+}
+
+impl BidiSubscription {
+    pub(super) fn matches_event(
+        &self,
+        method: &str,
+        context: Option<&str>,
+        user_context: Option<&str>,
+        frame_index: &FrameIndex,
+    ) -> bool {
+        self.events.contains(method)
+            && if !self.contexts.is_empty() {
+                context.is_some_and(|context| {
+                    bidi_context_subscription_matches(context, &self.contexts, frame_index)
+                })
+            } else if !self.user_contexts.is_empty() {
+                user_context.is_some_and(|user_context| self.user_contexts.contains(user_context))
+            } else {
+                true
+            }
+    }
 }
 
 fn bidi_context_subscription_matches(
