@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
-use crate::exception_reporting::invoke_callback;
+use crate::abort_signal_route::{AbortAlgorithm, invoke_abort_algorithms};
 use crate::util::{get_private_value, set_private_value, v8str};
 use crate::webidl;
 
@@ -31,7 +31,7 @@ pub(super) struct WorkerAbortStore {
 pub(super) struct WorkerAbortSignalState {
     signal: Option<crate::util::RealmObjectHandle>,
     aborted: bool,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
+    abort_algorithms: Vec<AbortAlgorithm>,
     // None for a source; Some (including empty) for a dependent signal's ordered roots.
     source_signals: Option<Vec<u32>>,
     dependent_signals: Vec<u32>,
@@ -180,7 +180,7 @@ impl WorkerAbortStore {
         };
         state
             .abort_algorithms
-            .push(v8::Global::new(scope, algorithm));
+            .push(AbortAlgorithm::new(scope, algorithm));
         true
     }
 
@@ -196,10 +196,9 @@ impl WorkerAbortStore {
         let Some(state) = self.signal_state_mut(signal_id) else {
             return false;
         };
-        state.abort_algorithms.retain(|candidate| {
-            let candidate = v8::Local::new(scope, candidate);
-            !candidate.strict_equals(algorithm.into())
-        });
+        state
+            .abort_algorithms
+            .retain(|candidate| !candidate.prepare(scope).strict_equals(algorithm.into()));
         true
     }
 
@@ -256,7 +255,13 @@ fn abort_worker_signal<'s>(
         set_private_value(scope, signal, WORKER_ABORT_SIGNAL_REASON_SLOT, reason);
         // The local dispatch snapshot keeps the source and dependents alive.
         // A completed registry retains neither their objects nor their reasons.
-        state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+        if state
+            .signal
+            .as_ref()
+            .is_some_and(crate::util::RealmObjectHandle::is_strong)
+        {
+            state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+        }
         let dependent_signals = state.dependent_signals.clone();
 
         // Mark the complete dependency list before callbacks can reenter abort().
@@ -275,14 +280,40 @@ fn abort_worker_signal<'s>(
                 .and_then(|signal| signal.to_local(scope))
             {
                 set_private_value(scope, signal, WORKER_ABORT_SIGNAL_REASON_SLOT, reason);
-                state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+                if state
+                    .signal
+                    .as_ref()
+                    .is_some_and(crate::util::RealmObjectHandle::is_strong)
+                {
+                    state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+                }
                 signals_to_abort.push((dependent_signal_id, signal));
             }
         }
         signals_to_abort
     };
+    // Complete the dependency snapshot even if a source's IteratorClose
+    // throws. Dependents were already marked aborted and cannot be retried.
+    let mut first_error = None;
     for (signal_id, signal) in signals_to_abort {
-        run_worker_abort_steps(store, scope, signal, signal_id, reason);
+        let error = {
+            v8::tc_scope!(let scope, scope);
+            if run_worker_abort_steps(store, scope, signal, signal_id, reason) {
+                None
+            } else {
+                let Some(error) = scope.exception() else {
+                    return;
+                };
+                scope.reset();
+                Some(error)
+            }
+        };
+        if first_error.is_none() {
+            first_error = error;
+        }
+    }
+    if let Some(error) = first_error {
+        scope.throw_exception(error);
     }
 }
 
@@ -292,35 +323,43 @@ fn run_worker_abort_steps<'s>(
     signal: v8::Local<'s, v8::Object>,
     signal_id: u32,
     reason: v8::Local<'s, v8::Value>,
-) {
+) -> bool {
     let abort_algorithms = {
         let mut store = store.borrow_mut();
         let Some(state) = store.signal_state_mut(signal_id) else {
-            return;
+            return true;
         };
         std::mem::take(&mut state.abort_algorithms)
+            .into_iter()
+            .map(|algorithm| algorithm.prepare(scope))
+            .collect()
     };
     reject_worker_fetches_for_signal(scope, signal_id, reason);
-    invoke_worker_abort_algorithms(scope, signal, reason, abort_algorithms);
-    // Snapshot listeners after earlier signals and abort algorithms.
-    abort_signal_events::dispatch_abort(scope, signal);
-}
-
-fn invoke_worker_abort_algorithms<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    signal: v8::Local<'s, v8::Object>,
-    reason: v8::Local<'s, v8::Value>,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
-) {
-    for algorithm in abort_algorithms {
-        let algorithm = v8::Local::new(scope, &algorithm);
-        let _ = invoke_callback(
+    let error = {
+        v8::tc_scope!(let scope, scope);
+        if invoke_abort_algorithms(
             scope,
             "Worker AbortSignal abort algorithm",
-            algorithm,
-            signal.into(),
-            &[reason],
-        );
+            signal,
+            reason,
+            abort_algorithms,
+        ) {
+            None
+        } else {
+            let Some(error) = scope.exception() else {
+                return false;
+            };
+            scope.reset();
+            Some(error)
+        }
+    };
+    // Dispatch reads the shared listener registry after all abort algorithms.
+    abort_signal_events::dispatch_abort(scope, signal);
+    if let Some(error) = error {
+        scope.throw_exception(error);
+        false
+    } else {
+        true
     }
 }
 
@@ -587,20 +626,21 @@ pub(crate) fn worker_abort_signal_any_callback<'s>(
     let Some(parsed) = webidl::parse_args::<abort_signal::AnyArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(store) = worker_abort_store(scope) else {
+    if let Some(signal) = new_worker_dependent_abort_signal(scope, &parsed.signals) {
+        rv.set(signal.into());
+    } else {
         rv.set_null();
-        return;
-    };
-    let Some(signal) = create_signal(scope, &mut store.borrow_mut(), false, None) else {
-        rv.set_null();
-        return;
-    };
-    let Some(composite_signal_id) = WorkerAbortStore::signal_id_from_object(scope, signal) else {
-        rv.set_null();
-        return;
-    };
-    let signals = parsed.signals;
-    for source_signal in &signals {
+    }
+}
+
+pub(crate) fn new_worker_dependent_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signals: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let store = worker_abort_store(scope)?;
+    let signal = create_signal(scope, &mut store.borrow_mut(), false, None)?;
+    let composite_signal_id = WorkerAbortStore::signal_id_from_object(scope, signal)?;
+    for source_signal in signals {
         let Some(source_signal_id) = WorkerAbortStore::signal_id_from_object(scope, *source_signal)
         else {
             continue;
@@ -616,16 +656,15 @@ pub(crate) fn worker_abort_signal_any_callback<'s>(
             continue;
         };
         abort_worker_signal(&store, scope, signal, reason);
-        rv.set(signal.into());
-        return;
+        return Some(signal);
     }
     store.borrow_mut().set_signal_sources(
         composite_signal_id,
         signals
-            .into_iter()
-            .filter_map(|signal| WorkerAbortStore::signal_id_from_object(scope, signal)),
+            .iter()
+            .filter_map(|signal| WorkerAbortStore::signal_id_from_object(scope, *signal)),
     );
-    rv.set(signal.into());
+    Some(signal)
 }
 
 pub(crate) fn worker_abort_signal_aborted_getter_function<'s>(

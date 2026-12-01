@@ -58,8 +58,7 @@ struct AbortSignalState {
     signal: Option<crate::util::RealmObjectHandle>,
     aborted: bool,
     detached: bool,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
-    linked_target_listeners: Vec<AbortLinkedTargetListener>,
+    abort_steps: Vec<AbortStep>,
     // None for a source; Some (including empty) for a dependent signal's ordered roots.
     source_signals: Option<Vec<u32>>,
     dependent_signals: Vec<u32>,
@@ -72,9 +71,18 @@ struct AbortLinkedTargetListener {
     capture: bool,
 }
 
-struct AbortSignalDispatch {
-    algorithms: Vec<v8::Global<v8::Function>>,
-    linked_target_listeners: Vec<AbortLinkedTargetListener>,
+enum AbortStep {
+    Algorithm(crate::abort_signal_route::AbortAlgorithm),
+    RemoveListener(AbortLinkedTargetListener),
+}
+
+enum PreparedAbortStep<'s> {
+    Algorithm(v8::Local<'s, v8::Function>),
+    RemoveListener(AbortLinkedTargetListener),
+}
+
+struct AbortSignalDispatch<'s> {
+    steps: Vec<PreparedAbortStep<'s>>,
     dispatch_event: bool,
 }
 
@@ -83,8 +91,7 @@ impl AbortStore {
         self.detached = true;
         for state in self.signals.values_mut() {
             state.detached = true;
-            state.abort_algorithms.clear();
-            state.linked_target_listeners.clear();
+            state.abort_steps.clear();
         }
     }
 
@@ -105,8 +112,7 @@ impl AbortStore {
             }
             handle.retain_in_realm(scope);
             state.detached = true;
-            state.abort_algorithms.clear();
-            state.linked_target_listeners.clear();
+            state.abort_steps.clear();
         }
     }
 
@@ -311,9 +317,9 @@ impl AbortStore {
         if state.detached {
             return false;
         }
-        state
-            .abort_algorithms
-            .push(v8::Global::new(scope, algorithm));
+        state.abort_steps.push(AbortStep::Algorithm(
+            crate::abort_signal_route::AbortAlgorithm::new(scope, algorithm),
+        ));
         true
     }
 
@@ -329,9 +335,11 @@ impl AbortStore {
         let Some(state) = self.signal_state_mut(signal_id) else {
             return false;
         };
-        state.abort_algorithms.retain(|candidate| {
-            let candidate = v8::Local::new(scope, candidate);
-            !candidate.strict_equals(algorithm.into())
+        state.abort_steps.retain(|step| match step {
+            AbortStep::Algorithm(candidate) => {
+                !candidate.prepare(scope).strict_equals(algorithm.into())
+            }
+            AbortStep::RemoveListener(_) => true,
         });
         true
     }
@@ -352,20 +360,21 @@ impl AbortStore {
             return;
         };
         state
-            .linked_target_listeners
-            .push(AbortLinkedTargetListener {
+            .abort_steps
+            .push(AbortStep::RemoveListener(AbortLinkedTargetListener {
                 target,
                 event_type: event_type.to_owned(),
                 callback_id,
                 capture,
-            });
+            }));
     }
 
     pub(super) fn unregister_target_listener(&mut self, callback_id: super::EventCallbackId) {
         for state in self.signals.values_mut() {
-            state
-                .linked_target_listeners
-                .retain(|linked| linked.callback_id != callback_id);
+            state.abort_steps.retain(|step| match step {
+                AbortStep::RemoveListener(linked) => linked.callback_id != callback_id,
+                AbortStep::Algorithm(_) => true,
+            });
         }
     }
 
@@ -388,7 +397,13 @@ impl AbortStore {
         // The dispatch snapshot roots this signal through all synchronous abort
         // steps. Its stored reason may reference the signal or a captured stack;
         // the completed registry must not turn that V8 graph into a Rust root.
-        state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+        if state
+            .signal
+            .as_ref()
+            .is_some_and(crate::util::RealmObjectHandle::is_strong)
+        {
+            state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+        }
         let dependent_signals = state.dependent_signals.clone();
         // Publish every reason before any author callback can reenter abort.
         let mut signals = vec![(signal_id, signal)];
@@ -406,18 +421,36 @@ impl AbortStore {
                 .and_then(|signal| signal.to_local(scope))
             {
                 Self::publish_signal_abort(scope, signal, reason);
-                state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+                if state
+                    .signal
+                    .as_ref()
+                    .is_some_and(crate::util::RealmObjectHandle::is_strong)
+                {
+                    state.signal = Some(crate::util::RealmObjectHandle::weak(scope, signal));
+                }
                 signals.push((dependent_signal_id, signal));
             }
         }
         Some(signals)
     }
 
-    fn take_signal_abort_steps(&mut self, signal_id: u32) -> Option<AbortSignalDispatch> {
+    fn take_signal_abort_steps<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        signal_id: u32,
+    ) -> Option<AbortSignalDispatch<'s>> {
         let state = self.signal_state_mut(signal_id)?;
+        let steps = std::mem::take(&mut state.abort_steps)
+            .into_iter()
+            .map(|step| match step {
+                AbortStep::Algorithm(algorithm) => {
+                    PreparedAbortStep::Algorithm(algorithm.prepare(scope))
+                }
+                AbortStep::RemoveListener(linked) => PreparedAbortStep::RemoveListener(linked),
+            })
+            .collect();
         Some(AbortSignalDispatch {
-            algorithms: std::mem::take(&mut state.abort_algorithms),
-            linked_target_listeners: std::mem::take(&mut state.linked_target_listeners),
+            steps,
             dispatch_event: !state.detached,
         })
     }
@@ -472,27 +505,55 @@ pub(crate) fn abort_signal<'s>(
     let Some(signals) = signals else {
         return;
     };
+    // Complete the snapshot even if IteratorClose throws: every dependent
+    // is already marked aborted and cannot be retried.
+    let mut first_error = None;
     for (signal_id, signal) in signals {
         let dispatch = unsafe { &mut *host_ptr }
             .native_bridge_mut()
             .abort
-            .take_signal_abort_steps(signal_id);
+            .take_signal_abort_steps(scope, signal_id);
         let Some(dispatch) = dispatch else {
             continue;
         };
-        event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms);
-        for linked in dispatch.linked_target_listeners {
-            unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
-                linked.target,
-                &linked.event_type,
-                linked.callback_id,
-                linked.capture,
-            );
+        for step in dispatch.steps {
+            match step {
+                PreparedAbortStep::RemoveListener(linked) => {
+                    unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
+                        linked.target,
+                        &linked.event_type,
+                        linked.callback_id,
+                        linked.capture,
+                    );
+                }
+                PreparedAbortStep::Algorithm(algorithm) => {
+                    let error = {
+                        v8::tc_scope!(let scope, scope);
+                        if event::invoke_abort_algorithm(scope, signal, reason, algorithm) {
+                            None
+                        } else {
+                            let Some(error) = scope.exception() else {
+                                // V8 termination cannot resume author execution.
+                                return;
+                            };
+                            scope.reset();
+                            Some(error)
+                        }
+                    };
+                    if first_error.is_none() {
+                        first_error = error;
+                    }
+                }
+            }
         }
-        // Snapshot listeners after earlier signals and abort algorithms.
+        // All registered steps, including listener removal, precede this event.
+        // A capturable IteratorClose exception must not skip its dispatch.
         if dispatch.dispatch_event {
             abort_signal_events::dispatch_abort(scope, signal);
         }
+    }
+    if let Some(error) = first_error {
+        scope.throw_exception(error);
     }
 }
 
