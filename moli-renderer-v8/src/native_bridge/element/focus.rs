@@ -10,8 +10,8 @@ use super::forms::{
     text_control_value_dom_string,
 };
 use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
-use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
-use super::styles::{ComputedStyleRead, StyleObservation};
+use super::rendered_state::{ElementBoxState, ElementRenderedState};
+use super::styles::ComputedStyleRead;
 use super::{
     construct_element_focus_event, construct_interest_event, dispatch_popover_show_events,
     dispatch_public_event, resolved_reflected_element_attribute_handle,
@@ -65,121 +65,6 @@ pub(crate) fn contenteditable_editing_host(
         .contenteditable_editing_host(handle)
 }
 
-fn initial_caret_can_descend(element: &Element) -> bool {
-    !element.has_attribute("inert")
-        && element.content_editable_state() != ContentEditableState::False
-        && !matches!(
-            element.local_name(),
-            "br" | "img"
-                | "input"
-                | "textarea"
-                | "select"
-                | "iframe"
-                | "object"
-                | "embed"
-                | "canvas"
-                | "video"
-                | "audio"
-                | "hr"
-                | "svg"
-                | "math"
-        )
-}
-
-fn initial_caret_text_offset(
-    text: &str,
-    white_space: ComputedWhiteSpaceCollapseKind,
-) -> Option<u32> {
-    if text.is_empty() {
-        return None;
-    }
-    if matches!(
-        white_space,
-        ComputedWhiteSpaceCollapseKind::Preserve | ComputedWhiteSpaceCollapseKind::BreakSpaces
-    ) {
-        return Some(0);
-    }
-    // Only CSS collapsible ASCII characters can precede this candidate, so
-    // their byte count also gives the DOM UTF-16 offset. NBSP and other Unicode
-    // spacing characters remain caret candidates.
-    text.char_indices()
-        .find(|&(_, ch)| match ch {
-            ' ' | '\t' | '\u{000c}' => false,
-            '\r' | '\n' => white_space == ComputedWhiteSpaceCollapseKind::PreserveBreaks,
-            _ => true,
-        })
-        .map(|(offset, _)| u32::try_from(offset).unwrap_or(u32::MAX))
-}
-
-pub(crate) fn initial_contenteditable_caret(
-    runtime: &PageScriptHost,
-    target: DomHandle,
-) -> (DomHandle, u32) {
-    let dom_host = runtime.dom_host();
-    let dom = dom_host.dom();
-    let mut styles = StyleObservation::new(runtime);
-    let mut current = dom.first_child(target);
-    while let Some(handle) = current {
-        let node = dom.node(handle).expect("an editing descendant exists");
-        let mut descend = false;
-        if let Some(text) = node.as_text() {
-            let parent = dom
-                .parent_node(handle)
-                .expect("an editing descendant has a parent");
-            let style = ElementRenderedStyle::read_in_scope(&mut styles, parent);
-            if style.visibility_visible
-                && let Some(offset) =
-                    initial_caret_text_offset(text.data(), style.white_space_collapse)
-            {
-                return (handle, offset);
-            }
-        } else if let Some(element) = node.as_element() {
-            let can_descend = initial_caret_can_descend(element);
-            let style = ElementRenderedStyle::read_in_scope(&mut styles, handle);
-            if style.display != ComputedDisplayKind::None && !style.hides_contents {
-                let visible = style.visibility_visible;
-                if !can_descend {
-                    if visible {
-                        let parent = dom
-                            .parent_node(handle)
-                            .expect("an editing descendant has a parent");
-                        return (
-                            parent,
-                            u32::try_from(dom_host.child_index(parent, handle).unwrap())
-                                .unwrap_or(u32::MAX),
-                        );
-                    }
-                } else if visible
-                    && dom.first_child(handle).is_none()
-                    && matches!(
-                        style.display,
-                        ComputedDisplayKind::Block
-                            | ComputedDisplayKind::ListItem
-                            | ComputedDisplayKind::TableCell
-                    )
-                {
-                    return (handle, 0);
-                } else {
-                    descend = true;
-                }
-            }
-        }
-        if descend && let Some(child) = dom.first_child(handle) {
-            current = Some(child);
-            continue;
-        }
-        let mut cursor = handle;
-        current = loop {
-            if let Some(sibling) = dom.next_sibling(cursor) {
-                break Some(sibling);
-            }
-            match dom.parent_node(cursor) {
-                Some(parent) if parent != target => cursor = parent,
-                _ => break None,
-            }
-        };
-    }
-    (target, 0)
 pub(super) fn is_focusable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host().dom();
     if !dom.node(handle).is_some_and(Node::is_connected)
@@ -223,11 +108,8 @@ fn svg_element_is_non_renderable(element: &Element) -> bool {
 fn focus_target_is_available(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     let dom = runtime.dom_host();
     if dom.is_inert_in_document(handle)
-        || std::iter::successors(Some(handle), |&node| dom.flat_tree_parent(node)).any(|node| {
-            dom.node(node)
-                .and_then(Node::as_element)
-                .is_some_and(svg_element_is_non_renderable)
-        })
+        || std::iter::successors(Some(handle), |&node| dom.flat_tree_parent(node))
+            .any(|node| dom.element(node).is_some_and(svg_element_is_non_renderable))
     {
         return false;
     }
@@ -492,12 +374,20 @@ pub(crate) fn reset_document_navigation_focus(
     if let Some(target) = target {
         update_focus(scope, runtime_ptr, Some(target));
     } else {
-        let viewport = match endpoint {
-            PendingWindowMessageEndpoint::ChildWindow(container) => Some(container),
-            _ => None,
-        };
-        unsafe { &mut *runtime_ptr }.note_document_focused_area(document, None);
-        update_focus_with_selection(scope, runtime_ptr, viewport, SelectionBehaviorOnFocus::Preserve);
+        let runtime = unsafe { &mut *runtime_ptr };
+        let previous = runtime.active_element_handle();
+        runtime.note_document_focused_area(document, None);
+        transition_focus(
+            scope,
+            runtime_ptr,
+            previous,
+            FocusDestination::viewport(endpoint),
+            SelectionBehaviorOnFocus::Preserve,
+        );
+        let runtime = unsafe { &mut *runtime_ptr };
+        if runtime.is_focused_window(endpoint) && runtime.active_element_handle().is_none() {
+            runtime.select_focused_document_viewport(document);
+        }
     }
     unsafe { &mut *runtime_ptr }.set_sequential_focus_starting_point(document, focus_target);
 }
@@ -723,6 +613,14 @@ struct FocusDestination {
 }
 
 impl FocusDestination {
+    fn viewport(window: PendingWindowMessageEndpoint) -> Self {
+        Self {
+            element: None,
+            window,
+            frame_owner: None,
+        }
+    }
+
     fn element(runtime: &PageScriptHost, element: Option<DomHandle>) -> Self {
         Self {
             element,
@@ -776,7 +674,11 @@ pub(crate) fn focus_window_document(
         scope,
         runtime_ptr,
         previous,
-        FocusDestination { element: local_area, window, frame_owner: None },
+        FocusDestination {
+            element: local_area,
+            window,
+            frame_owner: None,
+        },
         SelectionBehaviorOnFocus::Preserve,
     );
     let runtime = unsafe { &mut *runtime_ptr };
@@ -807,7 +709,8 @@ pub(crate) fn dispatch_system_focus_change(
         if !runtime.document_is_fully_active(document) {
             return false;
         }
-        let Some(event) = super::construct_simple_event(scope, event_type, false, false, false) else {
+        let Some(event) = super::construct_simple_event(scope, event_type, false, false, false)
+        else {
             return false;
         };
         runtime
@@ -841,7 +744,14 @@ pub(crate) fn dispatch_system_focus_change(
             {
                 break;
             }
-            if let Some(event) = construct_element_focus_event(scope, runtime_ptr, element, event_type, None, bubbles) {
+            if let Some(event) = construct_element_focus_event(
+                scope,
+                runtime_ptr,
+                element,
+                event_type,
+                None,
+                bubbles,
+            ) {
                 let _ = dispatch_public_event(scope, runtime_ptr, element, event);
                 dispatched = true;
             }
@@ -897,34 +807,6 @@ fn update_focus_with_selection(
     transition_focus(scope, runtime_ptr, previous, destination, selection)
 }
 
-pub(crate) fn reset_focus_from_previous_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    previous: DomHandle,
-) {
-    let runtime = unsafe { &mut *runtime_ptr };
-    if runtime.dom_host().active_element_raw() != Some(previous) {
-        return;
-    }
-    let document = runtime.dom_host().owner_document_handle(previous);
-    if let Some(document) = document {
-        // Let any subsequent author focus change during blur take precedence.
-        runtime.clear_document_focused_area_on_removal(document, previous);
-    }
-    runtime.clear_focused_window(
-        PendingWindowMessageEndpoint::ChildWindow(previous),
-        document,
-    );
-    let destination = FocusDestination::element(runtime, None);
-    transition_focus(
-        scope,
-        runtime_ptr,
-        Some(previous),
-        destination,
-        SelectionBehaviorOnFocus::Preserve,
-    );
-}
-
 fn transition_focus(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -952,11 +834,14 @@ fn transition_focus(
     // still owns that focused element. Its element blur then runs in that Window.
     let window_before_blur =
         destination.frame_owner.is_some() && previous == destination.frame_owner;
-    let previous_document = previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
+    let previous_document =
+        previous.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
     if (destination_handle.is_none() && source_window == destination.window)
         || previous_document == destination_document
     {
         runtime.mark_focus_changed(previous, None);
+    } else if let Some(document) = previous_document {
+        runtime.clear_local_focus_on_document_exit(document);
     }
     if window_before_blur {
         PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
@@ -990,8 +875,8 @@ fn transition_focus(
         }
         let runtime = unsafe { &mut *runtime_ptr };
         let focused = runtime.is_focused_window(destination.window);
-        if focused {
-            runtime.mark_focus_changed(None, Some(frame));
+        if focused && let Some(document) = destination_document {
+            runtime.select_focused_document_viewport(document);
         }
         return focused;
     }
@@ -1946,7 +1831,8 @@ pub(in crate::native_bridge) fn node_focus_callback<'s>(
         return;
     };
     if runtime.allows_script_focus(scope, document)
-        && let Err(error) = focus_element_with_options(scope, runtime_ptr, handle, options.prevent_scroll)
+        && let Err(error) =
+            focus_element_with_options(scope, runtime_ptr, handle, options.prevent_scroll)
     {
         throw_focus_layout_error(scope, error);
     }

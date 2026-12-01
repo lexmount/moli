@@ -255,6 +255,11 @@ impl DocumentRuntime {
                 continue;
             };
             let removal_profile = TreeMutationSourceProfile {
+                // The ordinary removal steps still clear active focus. A
+                // connected move can carry the current blur's common ancestor.
+                preserve_blurring_focus: self.dom_host.is_connected(parent)
+                    && self.dom_host.owner_document_handle(root)
+                        == self.dom_host.owner_document_handle(parent),
                 observers: if fragment || (profile.suppresses_observers() && old_parent == parent) {
                     TreeMutationObserverPolicy::Suppress
                 } else {
@@ -300,7 +305,13 @@ impl DocumentRuntime {
         let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
         let prepublished_removals =
             self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child);
-        let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
+        let mut effects = if source_profile.preserve_blurring_focus {
+            let _guard = self.enter_structural_mutation();
+            self.dom_host
+                .remove_child_effects_for_reinsertion(parent, child)
+        } else {
+            self.remove_child_effects_in_structural_scope(parent, child)
+        };
         if effects.did_change() {
             self.apply_tree_focus_removal_plan(host_ptr, &removal_plan.focus_removal);
         }
