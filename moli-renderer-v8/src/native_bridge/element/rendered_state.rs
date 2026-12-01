@@ -160,6 +160,19 @@ pub(crate) fn element_is_being_rendered(runtime: &PageScriptHost, handle: DomHan
     ElementRenderedState::read(runtime, handle).box_state() == ElementBoxState::Box
 }
 
+pub(crate) fn rendered_style_for_animation_commit(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
+    let mut observation = StyleObservation::new(runtime);
+    if ElementRenderedState::read_in_scope(&mut observation, handle).box_state()
+        == ElementBoxState::NoBox
+    {
+        return None;
+    }
+    observation.read(handle).computed_values()
+}
+
 pub(crate) fn rendered_text_sources(
     scope: &mut StyleObservation<'_>,
     document: DomHandle,

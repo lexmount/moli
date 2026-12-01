@@ -112,14 +112,6 @@ fn active_css_animation_translate_x_with_resolution(
     Some((from + to) / 2.0)
 }
 
-pub(crate) fn active_css_animation_transform_value(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Option<String> {
-    let read = ComputedStyleRead::new(runtime, handle);
-    active_css_animation_transform_value_with_resolution(runtime, handle, read.resolution_context())
-}
-
 pub(super) fn active_css_animation_transform_value_with_resolution(
     runtime: &PageScriptHost,
     handle: DomHandle,

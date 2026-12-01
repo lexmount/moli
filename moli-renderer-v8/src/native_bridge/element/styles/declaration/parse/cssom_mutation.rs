@@ -1,7 +1,8 @@
 use super::*;
 use crate::css_style::{CssomStyleAttribute, InlineStyleParseContext};
 use moli_css_parse::{CssDeclarationBlock, CssSetResult, ParsedCssomProperty};
-use style::moli_declaration_block::style_context;
+use style::{moli_declaration_block::style_context, properties::PropertyDeclaration};
+use style_traits::ToCss;
 
 pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
     scope: &mut v8::PinScope<'_, '_>,
@@ -94,6 +95,48 @@ pub(in crate::native_bridge::element::styles) fn set_inline_style_property(
         true,
     );
     true
+}
+
+pub(crate) fn commit_animation_style_declarations(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    declarations: Vec<PropertyDeclaration>,
+) {
+    let mut properties = declarations
+        .into_iter()
+        .filter_map(|declaration| {
+            let mut value = String::new();
+            declaration.to_css(&mut value).ok()?;
+            Some((declaration.id().to_css_string(), value))
+        })
+        .collect::<Vec<_>>();
+    if properties.is_empty() {
+        return;
+    }
+    properties.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return;
+    };
+    let base_url = runtime.element_inline_style_base_url(handle);
+    let url_data = UrlExtraData::from(base_url);
+    let quirks_mode = QuirksMode::NoQuirks;
+    let context = style_context(&url_data, quirks_mode);
+    let mut state = runtime
+        .element_inline_style_declaration_state(handle)
+        .as_deref()
+        .cloned()
+        .unwrap_or_default();
+    let mut changed = false;
+    for (name, value) in properties {
+        let result = state.block.set_property_in_context(&name, &value, false, &context);
+        changed |= matches!(result, CssSetResult::ChangedPropertySet | CssSetResult::ModifiedExisting);
+    }
+    if changed {
+        state.parse_context.get_or_insert(InlineStyleParseContext { document, url_data, quirks_mode });
+        commit_inline_style_declaration(scope, runtime_ptr, handle, state, None, true);
+    }
 }
 
 pub(in crate::native_bridge::element::styles) fn set_inline_style_css_text(

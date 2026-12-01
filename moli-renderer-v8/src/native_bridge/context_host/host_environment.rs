@@ -1863,6 +1863,24 @@ impl PageScriptHost {
             .css_keyframes_from_current_observation(self.dom_host(), handle, animation)
     }
 
+    pub(crate) fn committed_animation_style(
+        &self,
+        handle: DomHandle,
+        base: &style::properties::ComputedValues,
+        lower: &[crate::style_engine::ScriptAnimationSample],
+        effect: &moli_webapi::animation::KeyframeEffectStyle,
+        timing: Option<(f64, f64)>,
+    ) -> Option<Vec<style::properties::animated_properties::AnimationValue>> {
+        self.style_engine.committed_animation_style(
+            self.dom_host(),
+            handle,
+            base,
+            lower,
+            effect,
+            timing,
+        )
+    }
+
     pub(crate) fn animated_property_from_current_observation(
         &self,
         handle: DomHandle,
