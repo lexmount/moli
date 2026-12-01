@@ -548,7 +548,8 @@ impl BackgroundMainDocumentBodyCompletion {
                 let encoded_data_length = body.len();
                 network::record_completed_main_document_response_body(
                     conn,
-                    &self.state,
+                    self.state.session_id.as_deref(),
+                    self.state.request_id.as_deref(),
                     self.synthetic,
                     &body,
                 );

@@ -1,7 +1,5 @@
 use moli_protocol_cdp_defs::LocalCdpEvent;
 use parking_lot::{Mutex, MutexGuard};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::automation::AutomationEvent;
@@ -17,7 +15,6 @@ use super::{
 #[derive(Clone)]
 pub(crate) struct MainDocumentProgressGate {
     queue: MainDocumentProgressQueueHandle,
-    streaming_body: Option<Rc<RefCell<Option<StreamingMainDocumentProgress>>>>,
 }
 
 impl std::fmt::Debug for MainDocumentProgressGate {
@@ -34,6 +31,12 @@ pub(crate) struct MainDocumentProgressBackgroundEventBarrier<'a> {
 
 pub(super) struct MainDocumentProgressDrain {
     output_queue: MainDocumentProgressOutputQueue,
+    body_completion: MainDocumentBodyCompletion,
+}
+
+enum MainDocumentBodyCompletion {
+    Buffered,
+    Streaming(Option<Box<StreamingMainDocumentProgress>>),
 }
 
 #[derive(Clone)]
@@ -149,14 +152,12 @@ impl MainDocumentProgressGate {
     }
 
     pub(super) fn from_queue(queue: MainDocumentProgressQueueHandle) -> Self {
-        Self {
-            queue,
-            streaming_body: None,
-        }
+        Self { queue }
     }
 
-    pub(super) fn with_streaming_body(mut self, body: StreamingMainDocumentProgress) -> Self {
-        self.streaming_body = Some(Rc::new(RefCell::new(Some(body))));
+    pub(super) fn with_streaming_body(self, body: StreamingMainDocumentProgress) -> Self {
+        self.queue.lock_drain().body_completion =
+            MainDocumentBodyCompletion::Streaming(Some(Box::new(body)));
         self
     }
 
@@ -173,11 +174,16 @@ impl MainDocumentProgressGate {
     }
 
     fn record_captured_body(&self, conn: &mut CdpConnection) {
-        let captured = self.streaming_body.as_ref().and_then(|streaming_body| {
-            let mut progress = streaming_body.borrow_mut();
-            let body = progress.as_ref()?.take_captured_body()?;
-            Some((progress.take().expect("one capture owner"), body))
-        });
+        let captured = {
+            let mut transaction = self.queue.lock_drain();
+            match &mut transaction.body_completion {
+                MainDocumentBodyCompletion::Buffered => None,
+                MainDocumentBodyCompletion::Streaming(progress) => progress
+                    .as_ref()
+                    .and_then(|progress| progress.take_captured_body())
+                    .map(|body| (progress.take().expect("transaction owns the capture"), body)),
+            }
+        };
         if let Some((progress, body)) = captured
             && let Some(event) = progress.record_captured_body(conn, body)
         {
@@ -192,7 +198,7 @@ impl MainDocumentProgressGate {
     }
 
     pub(super) fn expose_body_captured_by_navigation(&self, conn: &mut CdpConnection) {
-        if self.streaming_body.is_some() {
+        if self.is_streaming() {
             self.record_captured_body(conn);
             let mut drain = self.queue.lock_drain();
             if drain.output_queue.response_received_emitted {
@@ -210,12 +216,19 @@ impl MainDocumentProgressGate {
         // A buffered response is ready before the native commit. Streaming
         // navigation still owns its request and header prefix, which may be
         // carried by the command that started the request.
-        if self.streaming_body.is_none() {
+        if !self.is_streaming() {
             self.drain_visible_until_into_background_events(
                 MainDocumentProgressOutputBoundary::ResponseMetadataVisible,
                 out,
             );
         }
+    }
+
+    fn is_streaming(&self) -> bool {
+        matches!(
+            self.queue.lock_drain().body_completion,
+            MainDocumentBodyCompletion::Streaming(_)
+        )
     }
 
     fn drain_visible_until_into_background_events(
@@ -276,7 +289,10 @@ impl MainDocumentProgressDrain {
     pub(super) fn new() -> Self {
         let mut output_queue = MainDocumentProgressOutputQueue::new();
         output_queue.mark_output_visible_until(MainDocumentProgressPhase::RequestStarted);
-        Self { output_queue }
+        Self {
+            output_queue,
+            body_completion: MainDocumentBodyCompletion::Buffered,
+        }
     }
 
     #[cfg(test)]
