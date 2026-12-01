@@ -52,7 +52,7 @@ unsafe extern "C" {
     this: *mut RawChannel,
   );
 
-  fn v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+  fn v8_inspector__V8InspectorClient__MOLI__CONSTRUCT(
     buf: *mut MaybeUninit<RawV8InspectorClient>,
   );
 
@@ -723,7 +723,7 @@ impl V8InspectorClient {
       let heap =
         Box::into_raw(Box::new(MaybeUninit::<V8InspectorClientHeap>::uninit()));
       let raw = &raw mut (*heap.cast::<V8InspectorClientHeap>()).raw;
-      v8_inspector__V8InspectorClient__BASE__CONSTRUCT(
+      v8_inspector__V8InspectorClient__MOLI__CONSTRUCT(
         raw.cast::<MaybeUninit<RawV8InspectorClient>>(),
       );
       let imp_ptr = &raw mut (*heap.cast::<V8InspectorClientHeap>()).imp;
