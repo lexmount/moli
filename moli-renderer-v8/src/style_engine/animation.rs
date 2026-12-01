@@ -14,11 +14,13 @@ use std::{
     time::Duration,
 };
 use style::{
+    computed_value_flags::ComputedValueFlags,
     context::{CascadeInputs, TreeCountingCaches},
     custom_properties::{
         Name, PropertyDependencyLookup, custom_property_dependencies_ready,
         substitute_with_property_lookup,
     },
+    device::Device,
     dom::{AttributeTracker, DummyElementContext, ElementContext, TElement, TNode},
     properties::{
         CSSWideKeyword, ComputedValues, CustomDeclaration, CustomDeclarationValue, Importance,
@@ -40,6 +42,12 @@ use style::{
 };
 
 mod dependencies;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct AnimationStyleContext<'a> {
+    pub(crate) parent: Option<&'a Arc<ComputedValues>>,
+    pub(crate) device: Option<&'a Device>,
+}
 
 pub(crate) struct TransitionDeclaration {
     pub(crate) property: OwnedPropertyDeclarationId,
@@ -316,6 +324,35 @@ impl MoliStyleEngine {
         })
     }
 
+    pub(crate) fn animation_device_for_root_style(
+        &self,
+        document: DomHandle,
+        root: &Arc<ComputedValues>,
+    ) -> Option<Device> {
+        if !root
+            .flags
+            .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
+        {
+            return None;
+        }
+        let world = self.world_for_document(document);
+        world.document_state.with_retained_style_system(|retained| {
+            let current = retained.stylist.device();
+            if current.has_root_style(root) {
+                return None;
+            }
+            let key = &retained.key;
+            let device = super::stylesheet::new_style_device_with_viewport(
+                key.style_viewport(),
+                key.environment,
+                key.quirks_mode,
+            );
+            device.set_body_text_color(current.body_text_color());
+            device.update_root_font_relative_state(root);
+            Some(device)
+        })
+    }
+
     pub(crate) fn project_animation_values(
         &self,
         host: &DomHost,
@@ -323,8 +360,9 @@ impl MoliStyleEngine {
         handle: DomHandle,
         base: &Arc<ComputedValues>,
         values: &[EffectSample],
-        parent_override: Option<&Arc<ComputedValues>>,
+        inputs: AnimationStyleContext<'_>,
     ) -> Arc<ComputedValues> {
+        let parent_override = inputs.parent;
         if values.is_empty() && parent_override.is_none() {
             return base.clone();
         }
@@ -333,6 +371,7 @@ impl MoliStyleEngine {
             world.document_state.with_retained_style_system(|retained| {
                 let _thread = super::computed::StyloLayoutThreadStateGuard::enter();
                 let stylist = &retained.stylist;
+                let device = inputs.device.unwrap_or_else(|| stylist.device());
                 let parent = adapter.element(host, handle).and_then(|e| {
                     if base.pseudo().is_some() {
                         e.borrow_data().map(|data| data.styles.primary().clone())
@@ -357,7 +396,8 @@ impl MoliStyleEngine {
                 // overrides and dependencies such as em/currentColor together.
                 let inherited_base = if parent_changed {
                     let guard = adapter.shared_lock().read();
-                    stylist.cascade_style_and_visited(
+                    stylist.cascade_style_and_visited_with_device(
+                        device,
                         adapter.element(host, handle),
                         base.pseudo().as_ref(),
                         &CascadeInputs::new_from_style(base),
@@ -381,7 +421,7 @@ impl MoliStyleEngine {
                         element
                     });
                 let mut builder = StyleBuilder::for_derived_style(
-                    stylist.device(),
+                    device,
                     Some(stylist),
                     base,
                     parent.map(|v| &**v),
@@ -512,7 +552,8 @@ impl MoliStyleEngine {
                             .unwrap_or(rules),
                     );
                 }
-                let sampled_style = stylist.cascade_style_and_visited(
+                let sampled_style = stylist.cascade_style_and_visited_with_device(
+                    device,
                     adapter.element(host, handle),
                     base.pseudo().as_ref(),
                     &inputs,
