@@ -449,21 +449,34 @@ fn transition_parent_sample(
         current = parent;
     }
     let mut sampled = None;
-    for (parent, base) in ancestors.into_iter().rev() {
+    for (parent, canonical) in ancestors.into_iter().rev() {
         let retained = state
             .document(owner)
             .and_then(|document| document.before_change_styles.get(&parent).cloned());
+        let previous = if before {
+            retained
+                .as_deref()
+                .map(|snapshot| snapshot.canonical.computed_values())
+                .or_else(|| {
+                    state.document(owner).and_then(|document| {
+                        document
+                            .before_styles
+                            .get(&parent)
+                            .map(StyloComputedStyleSnapshot::computed_values)
+                    })
+                })
+        } else {
+            None
+        };
+        let base = previous.as_ref().unwrap_or(&canonical);
         let live_samples;
-        let (base, values) = if let Some(retained) = retained.as_deref() {
-            // The after-change base inherits from the current cascade, with
-            // the previous CSS animations and without any CSS transitions.
+        let values = if let Some(retained) = retained.as_deref() {
+            // After-change uses the previous CSS animations and excludes
+            // the previous CSS transitions.
             if before {
-                (
-                    retained.canonical.computed_values(),
-                    retained.samples.as_slice(),
-                )
+                retained.samples.as_slice()
             } else {
-                (base, animation_origin_samples(&retained.samples))
+                animation_origin_samples(&retained.samples)
             }
         } else {
             let mut effects = effects_for_element(runtime, parent);
@@ -473,28 +486,18 @@ fn transition_parent_sample(
                 });
             }
             live_samples = sample_effect_values(runtime, &effects, now);
-            let base = if before {
-                state
-                    .document(owner)
-                    .and_then(|state| {
-                        state
-                            .before_styles
-                            .get(&parent)
-                            .map(StyloComputedStyleSnapshot::computed_values)
-                    })
-                    .unwrap_or(base)
-            } else {
-                base
-            };
-            (base, live_samples.as_slice())
+            live_samples.as_slice()
         };
-        if values.is_empty() && sampled.is_none() {
+        // A child's recascade may need a previous parent style even when
+        // the parent has no effects of its own.
+        if values.is_empty() && sampled.is_none() && style::servo_arc::Arc::ptr_eq(base, &canonical)
+        {
             continue;
         }
         sampled = Some(runtime.project_animation_values_with_parent(
             document,
             parent,
-            &base,
+            base,
             values,
             sampled.as_ref(),
         ));
