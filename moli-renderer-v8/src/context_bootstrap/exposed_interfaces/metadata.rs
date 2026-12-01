@@ -53,6 +53,8 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "Headers",
     "Request",
     "ReportBody",
+    "CSPViolationReportBody",
+    "ReportingObserver",
     "Response",
     "ProgressEvent",
     "XMLHttpRequestEventTarget",
@@ -366,10 +368,13 @@ impl ExposedInterfaceMetadata {
     }
 
     pub(super) fn is_supported_by(self, profile: TemplateBuildProfile) -> bool {
-        // Native WorkerNavigator factories need these prototypes independently
-        // of whether their interface objects are exposed on the worker global.
+        // WorkerNavigator factories and reports use intrinsic prototypes even
+        // in Worker realms that omit the corresponding global constructor.
         let worker_factory_intrinsic = profile != TemplateBuildProfile::Window
-            && matches!(self.name, "ServiceWorkerContainer" | "ServiceWorker");
+            && matches!(
+                self.name,
+                "ServiceWorkerContainer" | "ServiceWorker" | "CSPViolationReportBody"
+            );
         (self.exposure.contains(profile.realm_kind()) || worker_factory_intrinsic)
             && profile.supports_name(self.name)
     }
@@ -476,7 +481,7 @@ pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation
 
 fn exposure_for_name(name: &str) -> ExposureSet {
     match name {
-        "ServiceWorkerContainer" => ExposureSet::WINDOW_ONLY,
+        "ServiceWorkerContainer" | "CSPViolationReportBody" => ExposureSet::WINDOW_ONLY,
         "ServiceWorker" => ExposureSet::WINDOW_AND_SERVICE_WORKER,
         "FileSystemSyncAccessHandle" => ExposureSet::DEDICATED_WORKER_ONLY,
         "RTCEncodedAudioFrame"

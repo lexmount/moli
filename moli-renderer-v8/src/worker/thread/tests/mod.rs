@@ -1574,6 +1574,7 @@ mod lazy_storage;
 mod lifecycle;
 mod message_port_transfer;
 mod modules;
+mod reporting_observer;
 mod strict_script_mime;
 
 mod network;

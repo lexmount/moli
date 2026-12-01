@@ -2273,6 +2273,7 @@ mod css_keyframes_receivers;
 mod device_events;
 mod document_location_materialization;
 mod document_svg_root;
+mod reporting_observer;
 
 mod svg_length_native_receivers;
 

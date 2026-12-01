@@ -67,15 +67,21 @@ impl<'s> PerformanceObserverRegistration<'s> {
     }
 
     pub(super) fn activate(&self, scope: &mut v8::PinScope<'s, '_>) -> bool {
-        self.common
-            .callbacks
-            .activate_performance_observer(scope, self.id, self.observer)
+        self.common.callbacks.activate_observer(
+            scope,
+            self.id,
+            self.observer,
+            CallbackRegistrationKind::PerformanceObserver,
+        )
     }
 
     pub(super) fn deactivate(&self, scope: &mut v8::PinScope<'s, '_>) {
-        self.common
-            .callbacks
-            .deactivate_performance_observer(scope, self.id, self.observer);
+        self.common.callbacks.deactivate_observer(
+            scope,
+            self.id,
+            self.observer,
+            CallbackRegistrationKind::PerformanceObserver,
+        );
     }
 
     pub(super) fn prepare_delivery(
@@ -113,9 +119,11 @@ pub(super) fn active_performance_observers<'s>(
 ) -> Vec<v8::Local<'s, v8::Object>> {
     CommonRuntimeState::from_context(timeline_context)
         .map(|common| {
-            common
-                .callbacks
-                .active_performance_observers(scope, timeline_context)
+            common.callbacks.active_observers(
+                scope,
+                timeline_context,
+                CallbackRegistrationKind::PerformanceObserver,
+            )
         })
         .unwrap_or_default()
 }

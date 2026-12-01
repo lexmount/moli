@@ -137,6 +137,13 @@ pub(super) fn install_observer_template_bindings<'s>(
                 scope, template, spec_name,
             );
         }
+        "ReportingObserver" => {
+            let proto = template.prototype_template(scope);
+            super::reporting_observer::ReportingObserverPrototypeDeclaration::initialize_prototype_template(scope, proto);
+        }
+        "ReportBody" | "CSPViolationReportBody" => {
+            super::reporting_observer::records::install_body_template(scope, template, spec_name);
+        }
         "PerformanceObserver" => {
             let proto = template.prototype_template(scope);
             PerformanceObserverTemplateMethodsDeclaration::initialize_prototype_template(

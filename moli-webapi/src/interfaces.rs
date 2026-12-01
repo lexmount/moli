@@ -106,6 +106,7 @@ interfaces! {
     PerformanceServerTiming;
     Report;
     ReportBody;
+    CSPViolationReportBody: ReportBody;
     ReportingObserver;
     SpeechSynthesisErrorEvent: SpeechSynthesisEvent;
     SpeechSynthesisEvent: Event;
