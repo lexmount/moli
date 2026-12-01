@@ -11,7 +11,7 @@ use super::navigation_events::{
 use super::*;
 use crate::context_bootstrap::navigation_entry::wrappers as entry_wrappers;
 use crate::native_bridge::element::{
-    focus_autofocus_delegate, scroll_to_url_fragment_or_top, update_focus,
+    process_post_parse_autofocus, scroll_to_url_fragment_or_top, update_focus,
 };
 use crate::{native_bridge::NavigationAttemptId, util::get_private_value};
 use moli_webapi_declare::WebApiObject;
@@ -282,7 +282,7 @@ pub(super) fn reset_navigation_focus_if_unchanged<'s>(
         return;
     }
     update_focus(scope, host_ptr, None);
-    focus_autofocus_delegate(scope, host_ptr);
+    let _ = process_post_parse_autofocus(scope, host_ptr);
 }
 
 const NAVIGATION_FINISH_RESOLVE_SLOT: &str = "__lmNavigationFinishResolve";

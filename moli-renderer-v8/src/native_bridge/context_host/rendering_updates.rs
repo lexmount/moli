@@ -32,7 +32,7 @@ pub(super) struct PendingEnvironmentChange {
 pub(crate) enum PostParseAutofocusAdmission {
     /// The exact lifecycle owner was replaced before admission.
     StaleOwner,
-    /// The Document already processed autofocus or has no candidates.
+    /// Focus already exists or the Document has no eligible candidate.
     NotNeeded,
     /// One exact rendering-update entry owns the pending flush.
     Published,
@@ -61,10 +61,7 @@ impl PageScriptHost {
         if !self.main_document_task_owner_is_current(owner) {
             return PostParseAutofocusAdmission::StaleOwner;
         }
-        if !self
-            .dom_host()
-            .has_pending_autofocus(self.document_handle())
-        {
+        if !super::super::element::post_parse_autofocus_is_pending(self) {
             return PostParseAutofocusAdmission::NotNeeded;
         }
         let target = WindowDocumentTaskTarget::new(
@@ -388,11 +385,7 @@ impl PageScriptHost {
         let scope = &mut v8::ContextScope::new(scope, resolved.context);
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
-        let focused = super::super::element::process_post_parse_autofocus(
-            scope,
-            host_ptr,
-            resolved.document_handle,
-        );
+        let focused = super::super::element::process_post_parse_autofocus(scope, host_ptr);
         dispatch_scope.restore(scope, previous_scope);
         focused
     }

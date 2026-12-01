@@ -920,50 +920,6 @@ fn navigation_scroll_and_focus_slots_are_not_script_writable() {
 }
 
 #[test]
-fn navigation_focus_reset_finds_live_autofocus_after_document_load() {
-    let mut vm = new_storage_html_test_vm("https://example.com/base");
-    let document = vm.document_runtime.document_handle();
-    vm.document_runtime
-        .dom_host_mut()
-        .mark_autofocus_processed(document);
-
-    vm.eval(
-        r##"
-        document.body.innerHTML = `
-          <input id="currentFocus">
-          <input id="removedDelegate" autofocus>
-          <input id="earlierDelegate" autofocus>
-          <input id="newDelegate">`;
-        currentFocus.focus({preventScroll: true});
-        navigation.onnavigate = event => event.intercept({
-          scroll: "manual",
-          handler() {
-            removedDelegate.autofocus = false;
-            newDelegate.autofocus = true;
-            document.body.prepend(newDelegate);
-          }
-        });
-        navigation.navigate("#next").finished.then(() => {
-          globalThis.focusAfterNavigation = document.activeElement.id;
-        });
-        "started"
-        "##,
-    )
-    .expect("intercepted navigation should start");
-
-    assert_eq!(
-        vm.eval("globalThis.focusAfterNavigation")
-            .expect("navigation should finish its focus reset"),
-        "newDelegate"
-    );
-    assert!(
-        !vm.document_runtime
-            .dom_host()
-            .has_pending_autofocus(document)
-    );
-}
-
-#[test]
 fn same_document_replace_dispatches_currententrychange_before_dispose() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 

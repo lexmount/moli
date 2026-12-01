@@ -483,8 +483,9 @@ impl DomHost {
         let mut stack = vec![root];
         while let Some(handle) = stack.pop() {
             let owner_document = self.node(handle).and_then(Node::owner_document);
-            self.dom
-                .set_node_tree_scope(handle, owner_document, true, true);
+            if let Some(node) = self.node_mut(handle) {
+                node.set_tree_scope(owner_document, true, true);
+            }
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -516,8 +517,9 @@ impl DomHost {
         while let Some(handle) = stack.pop() {
             let owner_document = self.node(handle).and_then(Node::owner_document);
             self.dom.set_dialog_modal(handle, false);
-            self.dom
-                .set_node_tree_scope(handle, owner_document, false, false);
+            if let Some(node) = self.node_mut(handle) {
+                node.set_tree_scope(owner_document, false, false);
+            }
             if self.shadow_root_handle(handle).is_some() {
                 if let Some(document) = self.tree_scope_owner_document_for_shadow_host(handle) {
                     touched_documents.insert(document);
@@ -857,12 +859,6 @@ impl DomHost {
             .collect::<Vec<_>>();
         for child in document_children {
             self.dom.detach_from_parent(child);
-        }
-        if let Some(document) = self
-            .node_mut(self.document_handle())
-            .and_then(|node| node.data_mut().as_document_mut())
-        {
-            document.reset_autofocus();
         }
         self.update_document_target_from_url(self.document_handle());
     }
