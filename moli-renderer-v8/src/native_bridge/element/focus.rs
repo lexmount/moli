@@ -1,6 +1,8 @@
 use crate::dom::native::{ContentEditableState, Element, FocusSupport, Node};
 
-use super::super::{PageScriptHost, document, node::node_runtime_and_handle_from_args};
+use super::super::{
+    PageScriptHost, PendingWindowMessageEndpoint, document, node::node_runtime_and_handle_from_args,
+};
 use super::forms::{
     dispatch_text_control_event, form_control_is_effectively_disabled, text_control_value,
 };
@@ -449,20 +451,40 @@ fn dispatch_pending_text_control_change_if_needed(
     }
 }
 
+#[derive(Clone, Copy)]
+struct FocusDestination {
+    element: Option<DomHandle>,
+    window: PendingWindowMessageEndpoint,
+    frame_owner: Option<DomHandle>,
+}
+
+impl FocusDestination {
+    fn element(runtime: &PageScriptHost, element: Option<DomHandle>) -> Self {
+        Self {
+            element,
+            window: element
+                .and_then(|handle| runtime.window_endpoint_for_focus_target(handle))
+                .unwrap_or_else(|| runtime.focused_window_endpoint()),
+            frame_owner: None,
+        }
+    }
+
+    fn parent_viewport(runtime: &PageScriptHost, frame: DomHandle) -> Option<Self> {
+        let document = runtime.dom_host().owner_document_handle(frame)?;
+        Some(Self {
+            element: None,
+            window: runtime.window_endpoint_for_document(document)?,
+            frame_owner: Some(frame),
+        })
+    }
+}
+
 pub(crate) fn update_focus(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) -> bool {
-    let runtime = unsafe { &mut *runtime_ptr };
-    let previous = runtime.active_element_handle();
-    update_focus_from_previous(
-        scope,
-        runtime_ptr,
-        previous,
-        next,
-        FocusSelection::Initialize,
-    )
+    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Initialize)
 }
 
 #[cfg(feature = "devtools")]
@@ -473,8 +495,27 @@ pub(crate) fn update_focus_preserving_selection(
     runtime_ptr: *mut PageScriptHost,
     next: Option<DomHandle>,
 ) {
-    let previous = unsafe { &*runtime_ptr }.active_element_handle();
-    update_focus_from_previous(scope, runtime_ptr, previous, next, FocusSelection::Preserve);
+    update_focus_with_selection(scope, runtime_ptr, next, FocusSelection::Preserve);
+}
+
+fn update_focus_with_selection(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    next: Option<DomHandle>,
+    selection: FocusSelection,
+) -> bool {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let previous = runtime.active_element_handle();
+    if next.is_none()
+        && let Some(previous) = previous
+    {
+        runtime.clear_focused_window(
+            PendingWindowMessageEndpoint::ChildWindow(previous),
+            runtime.dom_host().owner_document_handle(previous),
+        );
+    }
+    let destination = FocusDestination::element(runtime, next);
+    transition_focus(scope, runtime_ptr, previous, destination, selection)
 }
 
 pub(crate) fn reset_focus_from_previous_handle(
@@ -482,64 +523,103 @@ pub(crate) fn reset_focus_from_previous_handle(
     runtime_ptr: *mut PageScriptHost,
     previous: DomHandle,
 ) {
-    if unsafe { &*runtime_ptr }.dom_host().active_element_raw() != Some(previous) {
+    let runtime = unsafe { &mut *runtime_ptr };
+    if runtime.dom_host().active_element_raw() != Some(previous) {
         return;
     }
-    update_focus_from_previous(
+    runtime.clear_focused_window(
+        PendingWindowMessageEndpoint::ChildWindow(previous),
+        runtime.dom_host().owner_document_handle(previous),
+    );
+    let destination = FocusDestination::element(runtime, None);
+    transition_focus(
         scope,
         runtime_ptr,
         Some(previous),
-        None,
+        destination,
         FocusSelection::Preserve,
     );
 }
 
-fn update_focus_from_previous(
+fn transition_focus(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     previous: Option<DomHandle>,
-    mut next: Option<DomHandle>,
+    destination: FocusDestination,
     selection: FocusSelection,
 ) -> bool {
-    if previous == next {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let source_window = runtime.focused_window_endpoint();
+    if previous == destination.element && source_window == destination.window {
         return true;
     }
-    let runtime = unsafe { &mut *runtime_ptr };
-    let next_document = next.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
+    let destination_handle = destination.element.or(destination.frame_owner);
+    let destination_document =
+        destination_handle.and_then(|handle| runtime.dom_host().owner_document_handle(handle));
+    let source_frame = if destination.frame_owner.is_some() {
+        runtime.focused_frame_owner()
+    } else {
+        None
+    };
+    // Blurring a frame element can return Window focus to the document that
+    // still owns that focused element. Its element blur then runs in that Window.
+    let window_before_blur =
+        destination.frame_owner.is_some() && previous == destination.frame_owner;
     runtime.mark_focus_changed();
-    if let Some(previous_handle) = previous {
-        if next.is_none() {
-            runtime.unfocus_frame_owner(previous_handle);
+    if window_before_blur {
+        PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
+        let runtime = unsafe { &*runtime_ptr };
+        if !runtime.is_focused_window(destination.window)
+            || runtime.active_element_handle() != previous
+        {
+            return false;
         }
-        next = clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous_handle, next);
     }
+    let next = if let Some(previous) = previous {
+        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous, destination.element)
+    } else {
+        destination.element
+    };
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
         return false;
     }
-    let Some(next_handle) = next.filter(|&handle| {
-        runtime.dom_host().owner_document_handle(handle) == next_document
+    if let Some(frame) = destination.frame_owner {
+        if !window_before_blur
+            && (runtime.focused_frame_owner() != source_frame
+                || runtime.dom_host().owner_document_handle(frame) != destination_document
+                || !destination_document.is_some_and(|doc| runtime.document_is_fully_active(doc)))
+        {
+            return false;
+        }
+        runtime.clear_element_focus(None);
+        if !window_before_blur {
+            PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
+        }
+        return unsafe { &*runtime_ptr }.is_focused_window(destination.window);
+    }
+    let Some(next) = next.filter(|&handle| {
+        runtime.dom_host().owner_document_handle(handle) == destination_document
             && (previous.is_none() || is_focusable(runtime, handle))
     }) else {
         runtime.clear_element_focus(None);
         return false;
     };
-    let window_with_callbacks =
-        PageScriptHost::focus_window_for_element(scope, runtime_ptr, next_handle);
+    let window_callbacks = PageScriptHost::focus_window(scope, runtime_ptr, destination.window);
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
         return false;
     }
-    if window_with_callbacks.is_some_and(|window| {
-        !runtime.is_focused_window(window)
-            || runtime.dom_host().owner_document_handle(next_handle) != next_document
-            || !is_focusable(runtime, next_handle)
-    }) {
+    if window_callbacks
+        && (!runtime.is_focused_window(destination.window)
+            || runtime.dom_host().owner_document_handle(next) != destination_document
+            || !is_focusable(runtime, next))
+    {
         runtime.clear_element_focus(None);
         return false;
     }
-    runtime.set_element_focus(next_handle);
-    dispatch_element_focus_events(scope, runtime_ptr, previous, next_handle, selection)
+    runtime.set_element_focus(next);
+    dispatch_element_focus_events(scope, runtime_ptr, previous, next, selection)
 }
 
 fn clear_element_focus_and_dispatch_blur(
@@ -567,48 +647,6 @@ fn clear_element_focus_and_dispatch_blur(
     }
     dispatch_interest_event_if_needed(scope, runtime_ptr, previous, "loseinterest");
     next
-}
-
-fn blur_focused_frame(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    frame: DomHandle,
-) {
-    let runtime = unsafe { &mut *runtime_ptr };
-    let Some(focused_frame) = runtime.focused_frame_owner() else {
-        return;
-    };
-    let Some(document) = runtime.dom_host().owner_document_handle(frame) else {
-        return;
-    };
-    let Some(parent_window) = runtime.window_endpoint_for_document(document) else {
-        return;
-    };
-    runtime.mark_focus_changed();
-    let active = runtime.active_element_handle();
-    if active == Some(frame) {
-        // The focused element belongs to the receiving document. Change
-        // Windows before dispatching that document's element blur.
-        PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
-        let runtime = unsafe { &*runtime_ptr };
-        if runtime.is_focused_window(parent_window) && runtime.active_element_handle() == active {
-            clear_element_focus_and_dispatch_blur(scope, runtime_ptr, frame, None);
-        }
-        return;
-    }
-    if let Some(active) = active {
-        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, active, None);
-    }
-    let runtime = unsafe { &mut *runtime_ptr };
-    if runtime.active_element_handle().is_some()
-        || runtime.focused_frame_owner() != Some(focused_frame)
-        || runtime.dom_host().owner_document_handle(frame) != Some(document)
-        || !runtime.document_is_fully_active(document)
-    {
-        return;
-    }
-    runtime.clear_element_focus(None);
-    PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
 }
 
 fn dispatch_element_focus_events(
@@ -1503,7 +1541,15 @@ pub(in crate::native_bridge) fn node_blur_callback<'s>(
     if (dom.is_html_element_named(handle, "iframe") || dom.is_html_element_named(handle, "frame"))
         && runtime.focus_is_in_frame(handle)
     {
-        blur_focused_frame(scope, runtime_ptr, handle);
+        if let Some(destination) = FocusDestination::parent_viewport(runtime, handle) {
+            transition_focus(
+                scope,
+                runtime_ptr,
+                runtime.active_element_handle(),
+                destination,
+                FocusSelection::Preserve,
+            );
+        }
         rv.set_undefined();
         return;
     }

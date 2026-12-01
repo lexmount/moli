@@ -41,7 +41,7 @@ impl PageScriptHost {
         .then_some(handle)
     }
 
-    fn window_endpoint_for_focus_target(
+    pub(crate) fn window_endpoint_for_focus_target(
         &self,
         handle: DomHandle,
     ) -> Option<PendingWindowMessageEndpoint> {
@@ -58,15 +58,8 @@ impl PageScriptHost {
         self.focused_window == window
     }
 
-    /// Complete the Window transition before installing the element focus.
-    /// Return the requested endpoint when Window callbacks ran.
-    pub(crate) fn focus_window_for_element(
-        scope: &mut v8::PinScope<'_, '_>,
-        runtime_ptr: *mut Self,
-        handle: DomHandle,
-    ) -> Option<PendingWindowMessageEndpoint> {
-        let next = unsafe { &*runtime_ptr }.window_endpoint_for_focus_target(handle)?;
-        Self::focus_window(scope, runtime_ptr, next).then_some(next)
+    pub(crate) fn focused_window_endpoint(&self) -> PendingWindowMessageEndpoint {
+        self.focused_window
     }
 
     pub(crate) fn focus_window(
@@ -124,22 +117,19 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn unfocus_frame_owner(&mut self, handle: DomHandle) {
-        if self.focused_window == PendingWindowMessageEndpoint::ChildWindow(handle) {
-            self.focused_window = self
-                .dom_host()
-                .owner_document_handle(handle)
-                .and_then(|document| self.window_endpoint_for_document(document))
-                .unwrap_or(PendingWindowMessageEndpoint::TopWindow);
-            self.focused_window_notified = true;
+    /// Release the specified Window without dispatching events.
+    pub(crate) fn clear_focused_window(
+        &mut self,
+        endpoint: PendingWindowMessageEndpoint,
+        fallback_document: Option<DomHandle>,
+    ) {
+        if self.focused_window != endpoint {
+            return;
         }
-    }
-
-    pub(super) fn clear_focused_window(&mut self, endpoint: PendingWindowMessageEndpoint) {
-        if self.focused_window == endpoint {
-            self.focused_window = PendingWindowMessageEndpoint::TopWindow;
-            self.focused_window_notified = true;
-        }
+        self.focused_window = fallback_document
+            .and_then(|document| self.window_endpoint_for_document(document))
+            .unwrap_or(PendingWindowMessageEndpoint::TopWindow);
+        self.focused_window_notified = true;
     }
 
     pub(crate) fn window_endpoint_for_document(
