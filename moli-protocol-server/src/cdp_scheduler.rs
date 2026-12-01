@@ -2135,14 +2135,45 @@ impl CdpScheduler {
                     self.queues
                         .work_queue(queue)
                         .iter()
-                        .position(|work| match work {
-                            QueuedWork::Protocol(work) => self.work_is_ready(work, &state, true),
-                            QueuedWork::CdpReply(reply) => reply.is_ready(&self.queues, &state),
-                        })
+                        .position(|work| self.queued_work_is_ready(work, &state))
                         .map(|index| ReadyProtocolTurn::Work(queue, index))
                 })
             })
             .expect("live protocol actor state")
+    }
+
+    fn queued_work_is_ready(
+        &self,
+        work: &QueuedWork,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+    ) -> bool {
+        match work {
+            QueuedWork::Protocol(work) => self.work_is_ready(work, state, true),
+            QueuedWork::CdpReply(reply) => reply.is_ready(&self.queues, state),
+        }
+    }
+
+    fn try_advance_ready_cdp_reply_delivery(&mut self) -> Option<ProtocolAdapterSchedulerAdvance> {
+        let queue = WorkQueue::BrowserOutput;
+        let index = self
+            .state
+            .with_state(|state| {
+                let work = self.queues.work_queue(queue);
+                // Make progress toward a deliverable reply using the existing
+                // Browser output order, including any earlier ready work.
+                let has_ready_reply = work.iter().any(|work| match work {
+                    QueuedWork::CdpReply(reply) => reply.is_ready(&self.queues, &state),
+                    QueuedWork::Protocol(_) => false,
+                });
+                if has_ready_reply {
+                    work.iter()
+                        .position(|work| self.queued_work_is_ready(work, &state))
+                } else {
+                    None
+                }
+            })
+            .expect("live protocol actor state")?;
+        Some(self.complete_ready_turn(ReadyProtocolTurn::Work(queue, index)))
     }
 
     pub(crate) async fn complete_interleaved_scheduler_input(
