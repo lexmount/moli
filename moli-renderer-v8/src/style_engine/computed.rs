@@ -17,6 +17,7 @@ use style::{
     invalidation::element::restyle_hints::RestyleHint,
     properties::{
         ComputedValues, Importance, PropertyDeclarationBlock, PropertyId, ShorthandId,
+        animated_properties::AnimationValue,
         longhands::{
             text_wrap_mode::computed_value::T as StyloTextWrapMode,
             visibility::computed_value::T as ComputedVisibility,
@@ -195,6 +196,33 @@ impl CssAnimationTiming {
 }
 
 impl MoliStyleEngine {
+    pub(crate) fn committed_animation_style(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+        base: &ComputedValues,
+        lower: &[ScriptAnimationSample],
+        effect: &moli_webapi::animation::KeyframeEffectStyle,
+        timing: Option<(f64, f64)>,
+    ) -> Option<Vec<AnimationValue>> {
+        let world = self.active_owner_document_world(host, handle)?;
+        let url = UrlExtraData::from(
+            host.document_base_url_for_handle(host.owner_document_handle(handle)?)?,
+        );
+        self.dom_adapter.with_bound_host(host, |adapter| {
+            let element = adapter.element(host, handle)?;
+            install_shadow_cascade_data_for_resolution(&world, adapter);
+            with_resolution_context(&world, adapter, |mut resolution| {
+                Some(resolution.with_stylo(|context| {
+                    context.thread_local.current_dom_depth = element.as_node().depth();
+                    script_animation::committed_script_animation_values(
+                        context, element, base, &url, lower, effect, timing,
+                    )
+                }))
+            })
+        })
+    }
+
     /// Project animation names from a completed style observation, resolving
     /// keyframes in the same retained cascade and TreeScope as the element.
     pub(crate) fn css_animations_from_current_observation(

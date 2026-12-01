@@ -1,8 +1,9 @@
 use style::{
     Atom,
-    properties::{ComputedValues, LonghandId, PropertyId},
+    properties::{ComputedValues, LonghandId, PropertyDeclaration, PropertyId},
     servo_arc::Arc as ServoArc,
 };
+use style_traits::ToCss;
 
 use super::style_object_computation_context;
 
@@ -25,10 +26,10 @@ use super::declaration::{
     parse_style_property_entries_for_cssom_fallback_write,
     parse_style_property_entries_for_cssom_write, set_inline_style_property_with_pdb_storage,
     set_style_entries_if_changed_with_inline_base_url, set_style_entries_with_inline_base_url,
-    shorthand_longhands, style_base_url, style_entries_for_style_object,
+    shorthand_longhands, style_base_url, style_entries, style_entries_for_style_object,
     style_property_name_at_with_context, style_property_names_with_context,
     style_property_priority, style_property_value, style_runtime_and_handle_from_object,
-    supported_declared_property,
+    supported_declared_property, try_commit_inline_animation_properties,
 };
 use super::public_layout::{live_style_read_context, read_live_style_property};
 use super::style_object_forces_empty_computed;
@@ -111,6 +112,73 @@ pub(crate) fn set_typed_style_property_from_object<'s>(
             typed_values,
         },
     );
+}
+
+pub(crate) fn commit_animation_style_declarations(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    declarations: Vec<PropertyDeclaration>,
+) {
+    let mut properties = declarations
+        .into_iter()
+        .filter_map(|declaration| {
+            let mut value = String::new();
+            declaration.to_css(&mut value).ok()?;
+            Some((declaration.id().to_css_string(), value))
+        })
+        .collect::<Vec<_>>();
+    if properties.is_empty() {
+        return;
+    }
+    properties.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    let runtime = unsafe { &*runtime_ptr };
+    let inline_base = runtime.existing_element_inline_style_base_url(handle);
+    let url = inline_base
+        .clone()
+        .unwrap_or_else(|| style_base_url(runtime, handle));
+    if try_commit_inline_animation_properties(scope, runtime_ptr, handle, &properties, &url) {
+        return;
+    }
+    let mut entries = style_entries(runtime, handle);
+    let mut changed = false;
+    for (name, value) in properties {
+        let Some(parsed) = parse_style_property_entries_for_cssom_fallback_write(
+            &entries,
+            &name,
+            &value,
+            false,
+            Some(&url),
+        ) else {
+            continue;
+        };
+        if parsed.entries.iter().all(|entry| {
+            entries
+                .iter()
+                .rev()
+                .find(|previous| previous.name == entry.name)
+                .is_some_and(|previous| {
+                    previous.value == entry.value && previous.priority == entry.priority
+                })
+        }) {
+            continue;
+        }
+        expand_unresolved_box_shorthand_entries_for_mutation(&mut entries, &parsed.affected_names);
+        retain_unaffected_style_entries(&mut entries, &name, &parsed.affected_names);
+        entries.extend(parsed.entries);
+        changed = true;
+    }
+    if changed {
+        set_style_entries_if_changed_with_inline_base_url(
+            scope,
+            runtime_ptr,
+            handle,
+            &entries,
+            inline_base.as_ref(),
+            "",
+            None,
+        );
+    }
 }
 
 pub(super) struct InlineStylePropertyUpdate<'a> {

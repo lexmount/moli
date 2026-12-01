@@ -1768,6 +1768,7 @@ async fn css_animation_commit_styles_commits_midpoint_transform() {
 (() => {
   const item = document.getElementById('item');
   const animations = item.getAnimations();
+  animations[0].currentTime = 500;
   animations[0].commitStyles();
   return [
     globalThis.__lmAnimationEvents,

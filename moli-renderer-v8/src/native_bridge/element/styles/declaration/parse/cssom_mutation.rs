@@ -3,8 +3,9 @@ use super::inline_state::{
     inline_css_text_pdb_storage_state, inline_state_block_entries_for_property_mutation,
     inline_state_has_replaceable_side_entries_for_property,
     inline_state_has_unpreservable_side_entries_for_property,
-    inline_style_declaration_state_from_css_text, refresh_inline_state_entries_after_pdb_mutation,
-    style_entry_is_preservable_for_pdb_property, style_entry_is_replaceable_by_pdb_property,
+    inline_style_declaration_state_for_handle, inline_style_declaration_state_from_css_text,
+    refresh_inline_state_entries_after_pdb_mutation, style_entry_is_preservable_for_pdb_property,
+    style_entry_is_replaceable_by_pdb_property,
 };
 use super::pdb_compat::{
     append_unique_name, css_value_uses_unresolved_cssom_storage,
@@ -522,6 +523,66 @@ fn commit_deferred_inline_property(
         effects,
         style_input_changed,
     )
+}
+
+pub(in crate::native_bridge::element::styles) fn try_commit_inline_animation_properties(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    properties: &[(String, String)],
+    base_url: &url::Url,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return false;
+    };
+    let mut state = inline_style_declaration_state_for_handle(runtime, handle, Some(base_url));
+    if state.compatibility.is_some() {
+        return false;
+    }
+    let context = InlineStyleParseContext {
+        document,
+        url_data: UrlExtraData::from(base_url.clone()),
+        quirks_mode: QuirksMode::NoQuirks,
+    };
+    let publishable = state.block.is_empty()
+        || state
+            .parse_context
+            .as_ref()
+            .is_some_and(|previous| previous.matches(document, base_url, context.quirks_mode));
+    let mut changed = false;
+    for (name, value) in properties {
+        if (!moli_css_parse::is_cssom_custom_property_name(name)
+            && !inline_style_property_write_can_use_pdb_storage(name, value))
+            || cssom_style_property_uses_preferred_pdb_supplemental_entries(name, value, false)
+        {
+            return false;
+        }
+        let Some(parsed) = moli_css_parse::parse_cssom_property(
+            name,
+            value,
+            false,
+            &context.url_data,
+            context.quirks_mode,
+        )
+        .filter(moli_css_parse::ParsedCssomProperty::is_ordinary_declaration_list) else {
+            return false;
+        };
+        if state.block.apply_parsed_property(parsed, true) {
+            state
+                .block
+                .invalidate_typed_numeric_values_for_property(name);
+            for property in style_property_mutation_cleanup_names_with_pdb(name) {
+                state.block.remove_property(&property);
+            }
+            changed = true;
+        }
+    }
+    if changed {
+        state.parse_context = publishable.then_some(context);
+        commit_inline_property_state(scope, runtime_ptr, handle, state, Some(base_url), false);
+    }
+    true
 }
 
 fn commit_inline_property_state(

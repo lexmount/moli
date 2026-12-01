@@ -100,7 +100,8 @@ mod reflection;
 mod rendered_state;
 pub(crate) use rendered_state::{
     ElementRenderedStyle, element_is_being_rendered, rendered_element_ignores_dom_children,
-    rendered_text_sources, svg_local_name_is_non_rendered_container,
+    rendered_style_for_animation_commit, rendered_text_sources,
+    svg_local_name_is_non_rendered_container,
 };
 mod script_execution;
 mod shadow_dom;
@@ -196,8 +197,8 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, ComputedStyleRead, StyleMode, active_css_animation_transform_value,
-    active_css_animations, computed_style_export_values_for_document_snapshot,
+    ComputedStyleExportValues, ComputedStyleRead, StyleMode, active_css_animations,
+    commit_animation_style_declarations, computed_style_export_values_for_document_snapshot,
     cssom_style_entry_requires_structured_parser,
     cssom_style_property_mutation_affected_names_with_pdb,
     cssom_style_property_mutation_cleanup_names_with_pdb,
