@@ -13,7 +13,45 @@ use style::{
 use super::css_animation::cascade_animation_values;
 use super::resolution_pass::{with_resolution_context, with_transition_resolution_context};
 use super::script_animation::{ScriptAnimationSample, animation_base_url, apply_script_animations};
-use super::{DomHandle, DomHost, MoliStyleEngine, populate_inline_style_attribute_for_resolution};
+use super::{
+    CssAnimationPseudoElement, DomHandle, DomHost, MoliStyleEngine,
+    populate_inline_style_attribute_for_resolution,
+};
+
+pub(crate) struct CssTransitionStyles {
+    pub(crate) primary: Arc<ComputedValues>,
+    pub(crate) pseudos: [Option<Arc<ComputedValues>>; 3],
+}
+
+impl CssTransitionStyles {
+    pub(crate) fn specifies_transitions(&self) -> bool {
+        std::iter::once(&self.primary)
+            .chain(self.pseudos.iter().flatten())
+            .any(|style| style.get_ui().specifies_transitions())
+    }
+
+    pub(crate) fn for_target(
+        &self,
+        pseudo: Option<CssAnimationPseudoElement>,
+    ) -> Option<CssTransitionStyle<'_>> {
+        match pseudo {
+            Some(pseudo) => Some(CssTransitionStyle {
+                values: self.pseudos[pseudo as usize].as_ref()?,
+                pseudo: Some((pseudo, &self.primary)),
+            }),
+            None => Some(CssTransitionStyle {
+                values: &self.primary,
+                pseudo: None,
+            }),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CssTransitionStyle<'a> {
+    pub(crate) values: &'a Arc<ComputedValues>,
+    pub(crate) pseudo: Option<(CssAnimationPseudoElement, &'a ComputedValues)>,
+}
 
 impl MoliStyleEngine {
     pub(crate) fn observed_document_may_have_css_transitions(
@@ -99,12 +137,12 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        styles: (&Arc<ComputedValues>, &Arc<ComputedValues>),
+        styles: (CssTransitionStyle<'_>, CssTransitionStyle<'_>),
         effects: &[ScriptAnimationSample],
         time: f64,
         transitions: &mut ElementAnimationSet,
     ) -> (Arc<ComputedValues>, Arc<ComputedValues>) {
-        let (mut before, mut after) = (styles.0.clone(), styles.1.clone());
+        let (mut before, mut after) = (styles.0.values.clone(), styles.1.values.clone());
         let Some(world) = self.active_owner_document_world(host, handle) else {
             return (before, after);
         };
@@ -117,13 +155,16 @@ impl MoliStyleEngine {
                         // Use the same animation sample on both sides of the style change.
                         let url = animation_base_url(host, handle);
                         context.thread_local.current_dom_depth = element.as_node().depth();
-                        for base in [&mut before, &mut after] {
+                        for (base, observed) in [(&mut before, styles.0), (&mut after, styles.1)] {
+                            let pseudo = observed
+                                .pseudo
+                                .map(|(pseudo, owner)| (pseudo.stylo(), owner));
                             let mut values = AnimationValueMap::default();
                             apply_script_animations(
                                 context,
                                 element,
                                 base,
-                                None,
+                                pseudo.as_ref().map(|(_, owner)| *owner),
                                 &url,
                                 effects,
                                 &mut values,
@@ -134,7 +175,7 @@ impl MoliStyleEngine {
                                     element,
                                     adapter.shared_lock(),
                                     base,
-                                    None,
+                                    pseudo.as_ref().map(|(pseudo, owner)| (pseudo, *owner)),
                                     [(CascadeOrigin::Animations, values)],
                                 )
                             {
@@ -159,6 +200,7 @@ impl MoliStyleEngine {
         host: &DomHost,
         handle: DomHandle,
         previous: &ComputedValues,
+        originating_style: Option<&ComputedValues>,
         effects: &[ScriptAnimationSample],
     ) -> AnimationValueMap {
         let mut values = AnimationValueMap::default();
@@ -177,7 +219,7 @@ impl MoliStyleEngine {
                             context,
                             element,
                             previous,
-                            None,
+                            originating_style,
                             &url,
                             effects,
                             &mut values,
