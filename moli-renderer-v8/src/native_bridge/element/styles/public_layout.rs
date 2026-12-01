@@ -144,13 +144,23 @@ pub(super) fn read_live_style_property<'s>(
             runtime, handle, mode, property, context,
         ));
     }
-    if !runtime.css_animation_samples_are_current(handle) {
-        let metadata =
-            ComputedStyleRead::new_with_context(runtime, handle, context).active_css_animations();
+    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
+    let transition_style = read.transition_style();
+    let animations =
+        (!runtime.css_animation_samples_are_current(handle)).then(|| read.active_css_animations());
+    unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+        scope,
+        handle,
+        None,
+        transition_style,
+    );
+    if let Some(metadata) = animations {
         // A style read can discover new CSS animations or cancel animations
         // whose rules have stopped matching since the last observation.
         let target = if metadata.is_empty() {
-            runtime.native_bridge().cached_handle_wrapper(scope, handle)
+            unsafe { &*runtime_ptr }
+                .native_bridge()
+                .cached_handle_wrapper(scope, handle)
         } else {
             unsafe { &mut *runtime_ptr }
                 .native_bridge_mut()

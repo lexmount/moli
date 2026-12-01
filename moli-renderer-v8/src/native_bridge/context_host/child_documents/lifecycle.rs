@@ -1465,7 +1465,17 @@ fn set_child_document_ready_state<'s>(
             {
                 return false;
             }
-            return state.set(scope, key, value.into()) == Some(true);
+            let changed = state.set(scope, key, value.into()) == Some(true);
+            if changed
+                && ready_state == DocumentReadyState::Complete
+                && let Ok((host, handle)) =
+                    crate::native_bridge::node_runtime_and_handle_from_object_or_detached(
+                        scope, document,
+                    )
+            {
+                unsafe { &mut *host }.seed_css_transition_styles(handle);
+            }
+            return changed;
         }
         return false;
     }

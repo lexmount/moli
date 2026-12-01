@@ -1,23 +1,20 @@
 use super::*;
 
-pub(crate) fn active_css_animations(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-) -> Vec<crate::style_engine::CssAnimationMetadata> {
-    if !runtime
-        .dom_host()
-        .node(handle)
-        .is_some_and(|node| node.is_connected() && node.as_element().is_some())
-    {
-        return Vec::new();
-    }
-    ComputedStyleRead::new(runtime, handle).active_css_animations()
-}
-
 impl ComputedStyleRead<'_> {
-    pub(in crate::native_bridge::element) fn active_css_animations(
-        &self,
-    ) -> Vec<crate::style_engine::CssAnimationMetadata> {
+    pub(crate) fn transition_style(&self) -> Option<ServoArc<ComputedValues>> {
+        let style = self.stylo_style.as_ref()?;
+        if style.has_display_none()
+            || !self.runtime.dom_host().is_connected(self.handle)
+            || self
+                .observation_inputs
+                .has_display_none_ancestor(self.handle)
+        {
+            return None;
+        }
+        Some(style.computed_values())
+    }
+
+    pub(crate) fn active_css_animations(&self) -> Vec<crate::style_engine::CssAnimationMetadata> {
         let Some(style) = self.stylo_style.as_ref() else {
             return Vec::new();
         };

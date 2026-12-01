@@ -31,6 +31,7 @@ mod commit_styles;
 use commit_styles::animation_commit_styles_callback;
 mod css_registry;
 pub(crate) mod css_timing;
+pub(crate) mod css_transitions;
 mod effect_timing;
 mod element_registry;
 pub(crate) use element_registry::resume_pending_animations_after_adoption;
@@ -362,8 +363,11 @@ fn cancel_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> bool {
+    css_transitions::record_cancellation(scope, animation);
     let state = animation_play_state(scope, animation);
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+        && get_private_value(scope, animation, CSS_TRANSITION_PROPERTY_SLOT).is_none()
+    {
         clear_animation_effect_style(scope, animation);
     }
     element_registry::unregister(scope, animation);
@@ -514,7 +518,9 @@ fn animations_in_tree<'s>(
         root_handle,
     );
     let mut observed = Vec::new();
-    for (handle, metadata) in targets {
+    for observed_target in targets {
+        let handle = observed_target.handle;
+        let metadata = observed_target.animations;
         let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
         let target = if handle == root_handle {
             Some(root)
@@ -523,6 +529,17 @@ fn animations_in_tree<'s>(
         } else {
             bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
         };
+        unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+            scope,
+            handle,
+            target,
+            observed_target.transition_style,
+        );
+        let target = target.or_else(|| {
+            unsafe { &*runtime_ptr }
+                .native_bridge()
+                .cached_handle_wrapper(scope, handle)
+        });
         if let Some(target) = target {
             let css = synchronize_css_animations(scope, target, &metadata);
             observed.push((target, css));
@@ -630,8 +647,25 @@ pub(crate) fn css_animations_for_element<'s>(
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, target) else {
         return Vec::new();
     };
-    let animations =
-        crate::native_bridge::element::active_css_animations(unsafe { &*runtime_ptr }, handle);
+    if !unsafe { &*runtime_ptr }.dom_host().is_connected(handle) {
+        unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+            scope,
+            handle,
+            Some(target),
+            None,
+        );
+        return synchronize_css_animations(scope, target, &[]);
+    }
+    let read =
+        crate::native_bridge::element::ComputedStyleRead::new(unsafe { &*runtime_ptr }, handle);
+    let animations = read.active_css_animations();
+    let transition_style = read.transition_style();
+    unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+        scope,
+        handle,
+        Some(target),
+        transition_style,
+    );
     synchronize_css_animations(scope, target, &animations)
 }
 
@@ -1034,8 +1068,19 @@ fn animation_current_time_setter<'s>(
 ) {
     let animation = args.this();
     let value = args.get(0);
-    if value.is_null_or_undefined() {
+    let time = if value.is_null_or_undefined() {
+        None
+    } else {
+        let Some(time) = convert_animation_time(scope, value, "currentTime") else {
+            return;
+        };
+        Some(time)
+    };
+    // Sample transition seeks together with pending style changes at the next style update.
+    if css_transitions::owner(scope, animation).is_none() {
         css_registry::synchronize_animation(scope, animation);
+    }
+    let Some(time) = time else {
         if read_animation_current_time(scope, animation).is_some() {
             throw_type_error(
                 scope,
@@ -1043,11 +1088,7 @@ fn animation_current_time_setter<'s>(
             );
         }
         return;
-    }
-    let Some(time) = convert_animation_time(scope, value, "currentTime") else {
-        return;
     };
-    css_registry::synchronize_animation(scope, animation);
     seek_animation_clock(scope, animation, time);
     let seek_time =
         if playback::pending_task(scope, animation) == Some(playback::PendingTask::Pause) {
@@ -1125,6 +1166,7 @@ pub(crate) fn request_css_animation_sample<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) {
+    css_transitions::request_sample(scope, animation);
     if let Some(target) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT)
         && let Ok((host_ptr, handle)) = node_runtime_and_handle_from_object(scope, target)
     {
@@ -1174,6 +1216,15 @@ pub(crate) fn script_animation_samples_for_node<'s>(
         }
         None => v8::null(scope).into(),
     };
+    collect_script_animation_samples(scope, host_ptr, animations, expected_pseudo)
+}
+
+fn collect_script_animation_samples<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    host_ptr: *mut PageScriptHost,
+    animations: Vec<v8::Local<'s, v8::Object>>,
+    expected_pseudo: v8::Local<'s, v8::Value>,
+) -> Vec<ScriptAnimationSample> {
     let mut samples: Vec<_> = animations
         .into_iter()
         .filter_map(|animation| {
@@ -1212,8 +1263,18 @@ fn css_animation_position<'s>(
     animation: v8::Local<'s, v8::Object>,
     host: *mut PageScriptHost,
 ) -> Option<CssAnimationPosition> {
+    if let Some(target) = css_transitions::owner(scope, animation) {
+        let (target_host, owner) = node_runtime_and_handle_from_object(scope, target).ok()?;
+        return (target_host == host).then(|| CssAnimationPosition {
+            is_transition: true,
+            owner,
+            pseudo_element: None,
+            index: animation_creation_order(scope, animation) as usize,
+        });
+    }
     let (_, owner_host, owner) = css_animation_owner(scope, animation)?;
     (owner_host == host).then(|| CssAnimationPosition {
+        is_transition: false,
         owner,
         pseudo_element: css_animation_pseudo_element(scope, animation),
         index: css_animation_index(scope, animation),

@@ -19,7 +19,7 @@ pub(super) use properties::{
 };
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 pub(crate) use values::{
-    active_css_animations, raw_inline_style_property_value,
+    raw_inline_style_property_value,
     style_property_value,
 };
 pub(super) use values::{
@@ -27,6 +27,11 @@ pub(super) use values::{
     style_property_index_exists_with_context, style_property_name_at_with_context,
     style_property_names_with_context, style_property_priority,
     style_property_value_for_pseudo_with_context, style_property_value_with_context,
+};
+pub(crate) use values::{
+    raw_inline_style_property_value, serialize_animation_range_shorthand,
+    serialize_animation_shorthand_from_longhands, serialize_transition_shorthand_from_longhands,
+    style_property_value,
 };
 
 fn normalize_css_integer_token(value: &str) -> Option<String> {

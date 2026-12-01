@@ -197,9 +197,9 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, StyleMode, active_css_animations,
-    commit_animation_style_declarations, computed_style_export_values_for_document_snapshot,
-    raw_inline_style_property_value, style_property_value,
+    ComputedStyleExportValues, StyleMode, commit_animation_style_declarations,
+    computed_style_export_values_for_document_snapshot, raw_inline_style_property_value,
+    style_property_value,
 };
 
 use super::document::{
