@@ -20,6 +20,43 @@ fn keyframe_effect_copy_constructor_keeps_the_native_target_and_timing() {
 }
 
 #[test]
+fn animation_constructor_values_use_their_window_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-construction.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const frame = document.body.appendChild(document.createElement("iframe"));
+              const realm = frame.contentWindow;
+              const target = realm.document.body;
+              const timeline = realm.document.timeline;
+              const effect = new realm.KeyframeEffect(target, [{ opacity: 0 }, { opacity: 1 }]);
+              const animation = new realm.Animation(effect, timeline);
+              const initial = animation.id === "" && animation.playState === "idle"
+                && !animation.pending && animation.timeline === timeline;
+              const promises = animation.ready instanceof realm.Promise
+                && animation.finished instanceof realm.Promise
+                && !(animation.ready instanceof Promise);
+              const handler = () => {};
+              animation.id = "retained";
+              animation.timeline = null;
+              animation.onfinish = handler;
+              const updated = effect.setKeyframes([{ opacity: 0.5 }]) === undefined;
+              return initial && promises && animation.id === "retained"
+                && animation.timeline === null && animation.onfinish === handler
+                && animation.effect === effect && effect instanceof realm.KeyframeEffect
+                && effect.target === target && updated;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn animation_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://animation-receiver.test/",
