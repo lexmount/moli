@@ -1269,11 +1269,11 @@ fn advance_active_animations(
         .document_mut(owner)
         .engine
         .advance(now);
-    if !batch.updates.is_empty() {
+    if !batch.is_empty() {
         runtime.invalidate_animation_layout();
     }
     let mut updates = AnimationUpdates::default();
-    for update in batch.updates {
+    for update in batch {
         let animation = update.animation;
         let (target, completed_transition) = {
             let state = animation.borrow();
