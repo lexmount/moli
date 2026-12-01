@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash};
+use std::{fmt::Debug, hash::Hash, rc::Rc};
 
 use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
@@ -2688,7 +2688,7 @@ where
         available_space: Size<AvailableSpace>,
         alignment: parley::Alignment,
         context: &InlineFormattingContext,
-        layout: &mut parley::Layout<crate::stylo_to_parley::TextBrush>,
+        paragraph_layout: &mut Rc<parley::Layout<crate::stylo_to_parley::TextBrush>>,
         content_widths_memo: &mut InlineContentWidthsMemo,
         is_floated: bool,
         block_context: Option<&mut BlockContext<'_>>,
@@ -2698,6 +2698,7 @@ where
         // by asking Parley to undo that line-specific state before intrinsic
         // widths inspect the shared shaped paragraph. This clears only line
         // output and retains the expensive shaping allocations.
+        let layout = Rc::make_mut(paragraph_layout);
         reset_inline_layout_for_probe(layout);
 
         let parent_writing_mode = self.boxes[owner].style.writing_mode();
@@ -3004,78 +3005,101 @@ where
         let mut alignment_float_height = 0.0;
         let mut float_line_clearances = Vec::new();
         let mut show_clamp_marker = false;
-        if has_inline_float
+        let float_layout = has_inline_float
             || block_context
                 .as_ref()
-                .is_some_and(|context| context.has_floats())
-        {
-            let container_style = &self.boxes[owner].style.taffy;
-            let padding = container_style
-                .padding
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let border = container_style
-                .border
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let padding_border = padding + border;
-            if let Some(block_context) = block_context {
-                let contains_floats = block_context.is_bfc_root();
-                if contains_floats {
-                    block_context.set_width(width + padding_border.left + padding_border.right);
-                }
-                let mut content_context = block_context.sub_context(
-                    padding_border.top,
-                    [padding_border.left, padding_border.right],
+                .is_some_and(|context| context.has_floats());
+        let reusable_lines = context
+            .paragraph
+            .as_ref()
+            .filter(|paragraph| Rc::strong_count(paragraph) > 1)
+            .filter(|_| !float_layout && context.line_clamp.is_none())
+            .map(|paragraph| {
+                let key = crate::inline::ParagraphLineInputs::new(
+                    max_advance,
+                    indent,
+                    indent_options,
+                    alignment,
                 );
-                float_line_clearances = self.break_inline_lines_with_floats(
-                    context,
-                    layout,
-                    width,
-                    child_inputs,
-                    &mut content_context,
-                    Point {
-                        x: padding_border.left,
-                        y: padding_border.top,
-                    },
-                    &mut floats,
-                );
-                alignment_float_height = content_context.floated_content_height_contribution();
-                if contains_floats {
+                (paragraph, key)
+            });
+        if let Some(shared) = reusable_lines.and_then(|(paragraph, key)| paragraph.layout(key)) {
+            *paragraph_layout = shared;
+        } else {
+            if float_layout {
+                let container_style = &self.boxes[owner].style.taffy;
+                let padding = container_style
+                    .padding
+                    .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
+                let border = container_style
+                    .border
+                    .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
+                let padding_border = padding + border;
+                if let Some(block_context) = block_context {
+                    let contains_floats = block_context.is_bfc_root();
+                    if contains_floats {
+                        block_context.set_width(width + padding_border.left + padding_border.right);
+                    }
+                    let mut content_context = block_context.sub_context(
+                        padding_border.top,
+                        [padding_border.left, padding_border.right],
+                    );
+                    float_line_clearances = self.break_inline_lines_with_floats(
+                        context,
+                        layout,
+                        width,
+                        child_inputs,
+                        &mut content_context,
+                        Point {
+                            x: padding_border.left,
+                            y: padding_border.top,
+                        },
+                        &mut floats,
+                    );
+                    alignment_float_height = content_context.floated_content_height_contribution();
+                    if contains_floats {
+                        float_height = Some(alignment_float_height);
+                    }
+                } else {
+                    let mut formatting_context = BlockFormattingContext::new();
+                    let mut root_context = formatting_context.root_block_context();
+                    root_context.set_width(width + padding_border.left + padding_border.right);
+                    let mut content_context = root_context.sub_context(
+                        padding_border.top,
+                        [padding_border.left, padding_border.right],
+                    );
+                    float_line_clearances = self.break_inline_lines_with_floats(
+                        context,
+                        layout,
+                        width,
+                        child_inputs,
+                        &mut content_context,
+                        Point {
+                            x: padding_border.left,
+                            y: padding_border.top,
+                        },
+                        &mut floats,
+                    );
+                    alignment_float_height = content_context.floated_content_height_contribution();
                     float_height = Some(alignment_float_height);
                 }
             } else {
-                let mut formatting_context = BlockFormattingContext::new();
-                let mut root_context = formatting_context.root_block_context();
-                root_context.set_width(width + padding_border.left + padding_border.right);
-                let mut content_context = root_context.sub_context(
-                    padding_border.top,
-                    [padding_border.left, padding_border.right],
-                );
-                float_line_clearances = self.break_inline_lines_with_floats(
-                    context,
-                    layout,
-                    width,
-                    child_inputs,
-                    &mut content_context,
-                    Point {
-                        x: padding_border.left,
-                        y: padding_border.top,
-                    },
-                    &mut floats,
-                );
-                alignment_float_height = content_context.floated_content_height_contribution();
-                float_height = Some(alignment_float_height);
+                show_clamp_marker = break_inline_lines(context, layout, max_advance);
             }
-        } else {
-            show_clamp_marker = break_inline_lines(context, layout, max_advance);
+            position_inline_edges(self, context, layout);
+            layout.align(
+                alignment,
+                AlignmentOptions {
+                    align_when_overflowing: false,
+                    last_line_alignment: None,
+                },
+            );
+
+            if let Some((paragraph, key)) = reusable_lines {
+                paragraph.remember(key, paragraph_layout);
+            }
         }
-        position_inline_edges(self, context, layout);
-        layout.align(
-            alignment,
-            AlignmentOptions {
-                align_when_overflowing: false,
-                last_line_alignment: None,
-            },
-        );
+        let layout = paragraph_layout.as_ref();
 
         let (line_metrics, line_placements) = if inputs.run_mode == RunMode::PerformLayout {
             let (placements, metrics) = build_inline_line_placements(
@@ -3565,8 +3589,9 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
     InlineFormattingContext {
         text: "".into(),
         root_style,
-        measurement_layout: Some(parley::Layout::default()),
+        measurement_layout: Some(Rc::default()),
         laid_out: None,
+        paragraph: None,
         line_clamp: None,
         content_widths: InlineContentWidthsMemo::default(),
         text_units: Vec::new(),
@@ -3817,7 +3842,7 @@ mod tests {
             let style = builder.push_style(parley::TextStyle::default());
             builder.push_style_run(style, ..);
             let mut inline = super::empty_inline_context(crate::LayoutBoxId::from_index(0));
-            inline.measurement_layout = Some(builder.build(text));
+            inline.measurement_layout = Some(std::rc::Rc::new(builder.build(text)));
             let mut world = LayoutWorld::new(synthetic_block_box(0, Style::default()), false);
             world.boxes[0].style = ResolvedLayoutStyle::from_stylo(
                 style::properties::ComputedValues::initial_values_with_font_override(

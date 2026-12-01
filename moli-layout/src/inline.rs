@@ -14,6 +14,7 @@ use std::{
     hash::Hash,
     num::NonZeroUsize,
     ops::Range,
+    rc::Rc,
 };
 
 use parley::{
@@ -34,6 +35,10 @@ use crate::{
 };
 
 mod line_clamp;
+mod paragraph;
+use paragraph::ParagraphPreparation;
+pub(crate) use paragraph::{InlineParagraph, ParagraphLineInputs};
+
 mod numeric_reuse;
 use line_clamp::InlineLineClamp;
 pub(crate) use numeric_reuse::{InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse};
@@ -186,15 +191,15 @@ pub(crate) struct InlineFormattingContext {
     /// The actual whitespace-processed text supplied to the shaper.
     pub(crate) text: String,
     pub(crate) root_style: LayoutBoxId,
-    /// Reusable Parley layout for intrinsic and final-width probes. Line
-    /// breaking replaces only Parley's line output while retaining the shaped
-    /// runs, clusters, glyphs, and their allocations, so probes must not clone
-    /// the complete shaped paragraph.
-    pub(crate) measurement_layout: Option<Layout<TextBrush>>,
+    /// Reusable Parley layout for intrinsic and final-width probes. A probe
+    /// reuses the shaped allocations when it owns the layout and takes a
+    /// private working copy when another paragraph still uses the layout.
+    pub(crate) measurement_layout: Option<Rc<Layout<TextBrush>>>,
     /// The accepted `PerformLayout` result consumed by paint and CSSOM. This is
     /// kept separate from the reusable measurement layout so a later intrinsic
     /// probe cannot overwrite the last accepted line layout.
-    pub(crate) laid_out: Option<Layout<TextBrush>>,
+    pub(crate) laid_out: Option<Rc<Layout<TextBrush>>>,
+    pub(crate) paragraph: Option<Rc<InlineParagraph>>,
     pub(crate) line_clamp: Option<Box<InlineLineClamp>>,
     /// Pass-local memo for intrinsic widths of a pure-text paragraph. Numeric
     /// positioning buffers intentionally remain probe-local: retaining their
@@ -2449,6 +2454,7 @@ where
         .filter_map(|(id, layout_box, _)| layout_box.inline_formatting_context.then_some(id))
         .collect::<Vec<_>>();
     let mut initialized = false;
+    let mut paragraphs = ParagraphPreparation::default();
     for owner in owners {
         // A normal inline descendant is already flattened into the ancestor's
         // Parley tree. Atomic inline boxes still establish their own inner IFC.
@@ -2486,7 +2492,7 @@ where
         }
         let preparation_started = profile_started.map(|_| std::time::Instant::now());
         let parley = services.parley_mut();
-        let context = input.build(world, parley);
+        let context = input.build(world, parley, &mut paragraphs);
         if let Some(started) = preparation_started {
             preparation_elapsed += started.elapsed();
             prepared_context_count += 1;
@@ -2510,6 +2516,7 @@ where
             prepared_context_count,
             reused_context_count,
             text_unit_count,
+            shared_paragraph_preparations = paragraphs.hits,
         );
     }
     reused_context_count
@@ -2603,6 +2610,7 @@ impl InlineBuildInput {
         mut self,
         world: &LayoutWorld<N>,
         parley: &mut crate::text::ParleyDocumentServices,
+        paragraphs: &mut ParagraphPreparation,
     ) -> InlineFormattingContext
     where
         N: Copy + Debug + Eq + Hash,
@@ -2678,46 +2686,63 @@ impl InlineBuildInput {
                 append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
             }
         }
-        let mut builder = parley.layout_context.style_run_builder(
-            &mut parley.font_context,
-            &self.text,
-            1.0,
-            quantize,
-        );
         let root_style = &world.boxes[self.root_style].style;
-        builder.set_base_direction(match (root_style.unicode_bidi(), root_style.direction()) {
+        let base_direction = match (root_style.unicode_bidi(), root_style.direction()) {
             (InlineUnicodeBidi::Plaintext, _) => parley::BaseDirection::Auto,
             (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
             (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
-        });
-        let style_indices = styles
-            .iter()
-            .map(|style| builder.push_style(style.clone()))
-            .collect::<Vec<_>>();
-        if resolved_runs.is_empty() {
-            let style_index = builder.push_style(root_text_style.clone());
-            builder.push_style_run(style_index, 0..0);
-        } else {
-            for (range, style_slot) in &resolved_runs {
-                builder.push_style_run(style_indices[*style_slot], range.clone());
-            }
-        }
-        let object_anchors = self.projected_object_anchors();
-        for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
-            builder.push_inline_box_with_bidi(
-                InlineBox {
-                    id: u64::try_from(object_id).expect("one IFC exceeded the u64 object limit"),
-                    kind: *kind,
-                    index: object_anchors[object_id],
-                    width: 0.0,
-                    height: 0.0,
-                    baseline: None,
-                    vertical_align: parley::VerticalAlign::default(),
-                },
-                object.role.parley_bidi(),
+        };
+        let mut build = || {
+            let mut builder = parley.layout_context.style_run_builder(
+                &mut parley.font_context,
+                &self.text,
+                1.0,
+                quantize,
             );
-        }
-        let layout = builder.build(&self.text);
+            builder.set_base_direction(base_direction);
+            let style_indices = styles
+                .iter()
+                .map(|style| builder.push_style(style.clone()))
+                .collect::<Vec<_>>();
+            if resolved_runs.is_empty() {
+                let style_index = builder.push_style(root_text_style.clone());
+                builder.push_style_run(style_index, 0..0);
+            } else {
+                for (range, style_slot) in &resolved_runs {
+                    builder.push_style_run(style_indices[*style_slot], range.clone());
+                }
+            }
+            let object_anchors = self.projected_object_anchors();
+            for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
+                builder.push_inline_box_with_bidi(
+                    InlineBox {
+                        id: u64::try_from(object_id)
+                            .expect("one IFC exceeded the u64 object limit"),
+                        kind: *kind,
+                        index: object_anchors[object_id],
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: parley::VerticalAlign::default(),
+                    },
+                    object.role.parley_bidi(),
+                );
+            }
+            builder.build(&self.text)
+        };
+        let (layout, paragraph) = match (styles.as_slice(), resolved_runs.as_slice()) {
+            ([style], [(range, 0)])
+                if self.objects.is_empty()
+                    && range.start == 0
+                    && range.end == self.text.len()
+                    && !self.units.iter().any(|unit| unit.break_spaces_opportunity) =>
+            {
+                let (layout, paragraph) =
+                    paragraphs.prepare(&self.text, style, base_direction, build);
+                (layout, Some(paragraph))
+            }
+            _ => (Rc::new(build()), None),
+        };
         let font_metrics = styles
             .iter()
             .zip(style_samples)
@@ -2767,6 +2792,7 @@ impl InlineBuildInput {
             root_style: self.root_style,
             measurement_layout: Some(layout),
             laid_out: None,
+            paragraph,
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
             text_units: self.units,
@@ -4013,8 +4039,9 @@ mod tests {
         let context = InlineFormattingContext {
             text: "".into(),
             root_style: root,
-            measurement_layout: Some(layout.clone()),
+            measurement_layout: Some(Rc::new(layout.clone())),
             laid_out: None,
+            paragraph: None,
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
             text_units: Vec::new(),
@@ -4133,6 +4160,7 @@ mod tests {
                     root_style: root,
                     measurement_layout: None,
                     laid_out: None,
+                    paragraph: None,
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
                     text_units: Vec::new(),
