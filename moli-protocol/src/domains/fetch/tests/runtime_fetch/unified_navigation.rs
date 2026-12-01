@@ -1,4 +1,135 @@
 use super::*;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let observed_hits = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().route(
+                "/destination",
+                get(move || async move {
+                    observed_hits.fetch_add(1, Ordering::SeqCst);
+                    "unexpected origin response"
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    });
+    let start = format!("http://{addr}/redirect");
+    let destination = format!("http://{addr}/destination");
+    for location in ["/destination", destination.as_str()] {
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| {
+            conn.install_browser_context_fixture_for_test(attached_browser_context());
+        });
+        ctx.process_async(json!({"id": 1, "method": "Network.enable", "sessionId": "SID-1"}))
+            .await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"}))
+            .await;
+        ctx.expect_result(2, json!({}), Some("SID-1"));
+        ctx.process_async(json!({
+            "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": start},
+        }))
+        .await;
+        let first = ctx.take_first_matching("original navigation pause", |event| {
+            event["method"] == "Fetch.requestPaused" && event["params"]["request"]["url"] == start
+        });
+        ctx.process_async(
+            json!({"id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+                "params": {"requestId": first["params"]["requestId"], "responseCode": 302,
+                    "responseHeaders": [
+                        {"name": "Location", "value": location},
+                        {"name": "Set-Cookie", "value": "hop=destination; Path=/destination; HttpOnly"}
+                    ]},
+            }),
+        )
+        .await;
+        ctx.expect_result(4, json!({}), Some("SID-1"));
+        let is_destination_pause = |event: &Value| {
+            event["method"] == "Fetch.requestPaused"
+                && event["params"]["request"]["url"] == destination
+        };
+        crate::testing::wait_until_scheduler_message(
+            &mut ctx,
+            "redirect destination pause",
+            |event| is_destination_pause(event) || event["method"] == "Page.frameStoppedLoading",
+        )
+        .await;
+        let paused = ctx
+            .sent
+            .iter()
+            .find(|event| is_destination_pause(event))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!("navigation completed without pausing redirect to {location}")
+            });
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(paused["params"]["resourceType"], "Document");
+        assert_eq!(
+            paused["params"]["request"]["headers"]["Cookie"],
+            "hop=destination"
+        );
+        assert_eq!(
+            paused["params"]["redirectedRequestId"],
+            first["params"]["requestId"]
+        );
+        assert_eq!(paused["params"]["networkId"], first["params"]["networkId"]);
+        let request =
+            network_request_announced_before_fetch_pause_for_destination(&ctx, &destination);
+        assert_eq!(
+            request["params"]["requestId"],
+            paused["params"]["networkId"]
+        );
+        assert_eq!(request["params"]["redirectResponse"]["status"], 302);
+        assert_eq!(request["params"]["redirectResponse"]["url"], start);
+        ctx.process_async(
+            json!({"id": 5, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+                "params": {"requestId": paused["params"]["requestId"], "responseCode": 200,
+                    "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                    "body": STANDARD.encode("<!doctype html><title>fulfilled destination</title>")},
+            }),
+        )
+        .await;
+        ctx.expect_result(5, json!({}), Some("SID-1"));
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_async(
+            json!({"id": 6, "method": "Runtime.evaluate", "sessionId": "SID-1",
+                "params": {"expression": "[location.href, document.title]", "returnByValue": true},
+            }),
+        )
+        .await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 6)["result"]["result"]["value"],
+            json!([destination, "fulfilled destination"])
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+    server.abort();
+}
+
+fn network_request_announced_before_fetch_pause_for_destination<'a>(
+    ctx: &'a TestContext,
+    destination: &str,
+) -> &'a Value {
+    ctx.sent
+        .iter()
+        .take_while(|event| {
+            event["method"] != "Fetch.requestPaused"
+                || event["params"]["request"]["url"] != destination
+        })
+        .find(|event| {
+            event["method"] == "Network.requestWillBeSent"
+                && event["params"]["request"]["url"] == destination
+        })
+        .expect("destination Network request before its Fetch pause")
+}
 
 #[derive(Clone, Copy, Debug)]
 enum NavigationEntry {

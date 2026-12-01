@@ -481,7 +481,7 @@ pub(super) fn start_fulfill(
         }
     };
     let access = conn.protocol_state_access();
-    let termination = NavigationTermination::new(conn, owner, token, navigation);
+    let mut termination = NavigationTermination::new(conn, owner, token, navigation);
     let Some(token) = token.cloned() else {
         return finish_untracked_navigation(navigation, Vec::new());
     };
@@ -491,9 +491,66 @@ pub(super) fn start_fulfill(
             pending,
             response_code,
             response_headers,
+            ..
+        } if matches!(navigation.requested_url.scheme(), "http" | "https")
+            && matches!(response_code, 301 | 302 | 303 | 307 | 308)
+            && response_headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("location")) =>
+        {
+            use super::document_request::RedirectNavigation;
+            match super::document_request::prepare_fulfilled_redirect(
+                conn,
+                *pending,
+                response_code,
+                response_headers,
+            ) {
+                Ok(RedirectNavigation::Continue(next)) => {
+                    let (mut pending, executor, prior) = *next;
+                    pending.interception = Some((executor, prior));
+                    return start_request(
+                        conn,
+                        command_id,
+                        owner,
+                        pending,
+                        None,
+                        None,
+                        termination,
+                    );
+                }
+                Ok(RedirectNavigation::Paused(plan)) => {
+                    if let Some(termination) = termination.as_mut() {
+                        termination.disarm();
+                    }
+                    let mut output = FetchCommandOutput::default();
+                    output.push_success();
+                    output.extend_plan_as_background_events(
+                        *plan,
+                        navigation.navigate_id,
+                        navigation.owner.session_id(),
+                    );
+                    return FetchCommandTaskStep::Complete(output.into_output_plan());
+                }
+                Ok(RedirectNavigation::Superseded) => {
+                    if let Some(termination) = termination.as_mut() {
+                        termination.disarm();
+                    }
+                    return finish_untracked_navigation(&navigation, Vec::new());
+                }
+                Err(error) => Err(error),
+            }
+        }
+        DocumentFulfillment::Navigation {
+            pending,
+            response_code,
+            response_headers,
             decoded_body,
         } => {
             let client = pending.reserved_service_worker_client;
+            let prior = pending
+                .interception
+                .map(|(_, journal)| journal)
+                .unwrap_or_default();
             conn.prepare_synthetic_navigation_response(
                 Some(&token),
                 &navigation,
@@ -504,7 +561,7 @@ pub(super) fn start_fulfill(
                     decoded_body,
                 ),
                 pending.request_cookie_report,
-                Default::default(),
+                prior,
                 network::MainDocumentBodyProgressSource::default(),
             )
             .map(|response| response.with_service_worker_client(client))
