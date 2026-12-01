@@ -2082,7 +2082,7 @@ impl DomHost {
     ) -> Option<(DomHandle, DomMutationEffects)> {
         let focus_before = self.focus_before_tree_change(host, std::slice::from_ref(&host));
         let (root, mut effects) = self.attach_shadow_root_with_init_internal(host, init, false)?;
-        self.finish_focus_tree_change(focus_before, false, &mut effects);
+        self.finish_focus_tree_change(focus_before, false, false, &mut effects);
         Some((root, effects))
     }
 

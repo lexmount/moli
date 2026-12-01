@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use super::super::super::focus::DomFocusStateChange;
 use super::{DomHandle, DomMutationEffects};
-use thin_vec::ThinVec;
 use crate::native::DomStringValue;
+use thin_vec::ThinVec;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DomStyleInvalidationInputs {
