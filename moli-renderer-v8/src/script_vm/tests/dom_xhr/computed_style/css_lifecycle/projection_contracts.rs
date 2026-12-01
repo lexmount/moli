@@ -105,6 +105,28 @@ fn commit_styles_resolves_matrix_interpolation_against_the_used_box() {
 }
 
 #[test]
+fn commit_styles_resolves_keyframes_against_the_sampled_root_font() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>html { font-size: 10px }</style><div id=box></div>"#,
+            r#"
+            const root = document.documentElement.animate({fontSize: ['10px', '30px']}, 1000);
+            root.pause();
+            root.currentTime = 500;
+            const effect = box.animate({marginLeft: ['1rem', '3rem']}, 1000);
+            effect.pause();
+            effect.currentTime = 500;
+            effect.commitStyles();
+            effect.cancel();
+            root.cancel();
+            JSON.stringify([box.style.marginLeft, getComputedStyle(box).marginLeft]);
+            "#,
+        ),
+        r#"["40px","40px"]"#,
+    );
+}
+
+#[test]
 fn commit_styles_requires_a_rendered_target_that_can_have_inline_style() {
     assert_eq!(
         sample(
@@ -618,6 +640,71 @@ async fn child_transition_recascade_uses_the_previous_root_font_basis() {
                 "#,
             ),
             r#"["20px",true,"40px","60px"]"#,
+        )
+        .await;
+    }
+}
+
+#[test]
+fn sampled_root_font_supplies_cssom_layout_and_pseudo_lengths() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+                html { font-size: 10px; line-height: 12px }
+                #box { width: 2rem; height: 2rlh; font-size: 6px; line-height: 6px }
+                #box::before { content: ''; display: block; width: 3rem; height: 3rlh }
+            </style><div id=box></div>"#,
+            r#"
+            const animation = document.documentElement.animate({
+                fontSize: ['10px', '30px'], lineHeight: ['12px', '32px']
+            }, 1000);
+            animation.pause();
+            animation.currentTime = 500;
+            const sizes = () => {
+                const style = getComputedStyle(box);
+                const pseudo = getComputedStyle(box, '::before');
+                const rect = box.getBoundingClientRect();
+                return [style.width, style.height, pseudo.width, pseudo.height, rect.width, rect.height];
+            };
+            const animated = sizes();
+            animation.cancel();
+            JSON.stringify([animated, sizes()]);
+            "#,
+        ),
+        r#"[["40px","44px","60px","66px",40,44],["20px","24px","30px","36px",20,24]]"#,
+    );
+}
+
+#[tokio::test]
+async fn child_transition_resolves_both_endpoints_against_the_sampled_root_font() {
+    for observe in ["", "await running;"] {
+        super::playback_contracts::assert_async_sample(
+            r#"<!doctype html><style>
+                @keyframes size { from, to { font-size: 20px } }
+                html { font-size: 10px; animation: size 1s linear both paused }
+                #inner { width: 1rem; transition: width 1s linear }
+            </style><div id=inner>x</div>"#,
+            &format!(
+                r#"
+                globalThis.result = null;
+                (async () => {{
+                    document.documentElement.getAnimations();
+                    const width = () => getComputedStyle(inner).width;
+                    const before = width();
+                    const running = new Promise(resolve =>
+                        inner.addEventListener('transitionrun', resolve, {{once:true}}));
+                    inner.style.width = '3rem';
+                    {observe}
+                    const transition = inner.getAnimations().find(a => a.transitionProperty === 'width');
+                    transition.pause();
+                    transition.currentTime = 500;
+                    const middle = width();
+                    transition.cancel();
+                    return [before, middle, width()];
+                }})().then(value => result = JSON.stringify(value), error => result = String(error));
+                "#,
+            ),
+            r#"["20px","40px","60px"]"#,
         )
         .await;
     }
