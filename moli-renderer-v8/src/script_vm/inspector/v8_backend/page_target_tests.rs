@@ -73,6 +73,7 @@ fn context_for_page(
         global.set(scope, key.into(), callback.into()).unwrap();
     }
     backend.create_context(
+        scope,
         context,
         page.agent.context_group_id(),
         b"page",

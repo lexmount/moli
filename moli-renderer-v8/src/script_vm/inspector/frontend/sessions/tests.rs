@@ -59,6 +59,7 @@ fn native_isolated_context_identity_matches_later_runtime_event() {
     let scope = &mut scope.init();
     let context = v8::Context::new(scope, Default::default());
     let registered = backend.create_context(
+        scope,
         context,
         context_group_id,
         b"isolated-test",
@@ -99,6 +100,7 @@ fn debugger_pause_defaults_preserve_explicit_and_restored_settings() {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         backend.create_context(
+            scope,
             context,
             context_group_id,
             b"https://example.test/",
@@ -330,6 +332,7 @@ fn inspector_session_state_round_trips_runtime_and_profiler_domains() {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         backend.create_context(
+            scope,
             context,
             context_group_id,
             b"https://example.test/",
@@ -478,6 +481,7 @@ fn runtime_reattach_before_replacement_context_reports_clear_then_created() {
             let scope = &mut scope.init();
             let context = v8::Context::new(scope, Default::default());
             backend.create_context(
+                scope,
                 context,
                 context_group_id,
                 b"https://example.test/old",
@@ -521,6 +525,7 @@ fn runtime_reattach_before_replacement_context_reports_clear_then_created() {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         replacement_backend.create_context(
+            scope,
             context,
             replacement_context_group_id,
             b"https://example.test/new",

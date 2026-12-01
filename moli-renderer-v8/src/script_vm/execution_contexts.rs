@@ -430,6 +430,7 @@ impl ScriptVm {
                 let local_context = v8::Local::new(scope, &runtime.context);
                 let registered_context = v8::Global::new(scope.as_ref(), local_context);
                 page_inspector.attach_child_default_context(
+                    scope,
                     inspector_document_isolate,
                     inspector,
                     local_context,
@@ -861,6 +862,7 @@ impl ScriptVm {
                 let local_context = v8::Local::new(scope, &runtime.context);
                 let registered_context = v8::Global::new(scope.as_ref(), local_context);
                 page_inspector.attach_isolated_context(
+                    scope,
                     inspector_document_isolate,
                     inspector,
                     local_context,
@@ -998,6 +1000,7 @@ impl ScriptVm {
                     let context = v8::Local::new(scope, &runtime.context);
                     let registered = v8::Global::new(scope, context);
                     inspector.attach_isolated_context(
+                        scope,
                         inspector_isolate,
                         backend,
                         context,
@@ -1074,6 +1077,7 @@ impl ScriptVm {
                         let local_context = unsafe { v8::Local::new(scope, &*context_ptr) };
                         let registered_context = v8::Global::new(scope.as_ref(), local_context);
                         page_inspector.attach_isolated_context(
+                            scope,
                             inspector_document_isolate,
                             inspector,
                             local_context,

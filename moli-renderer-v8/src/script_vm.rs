@@ -2468,6 +2468,7 @@ impl ScriptVmDefaultWorldBootstrap {
         // only after all fallible bootstrap work has completed.
         let baseline = Self::capture_baseline_globals_in_scope(scope)?;
         page_inspector.attach_context(
+            scope,
             renderer_document_isolate,
             inspector,
             local_context,
