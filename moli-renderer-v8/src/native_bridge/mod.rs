@@ -13,7 +13,7 @@ pub(crate) use context_host::{
     ChildDocumentFetch, CssImagePaintSnapshot, LayoutPublicationRequest, PageScriptHost,
     PageScriptHostTaskCapabilities, PendingScrollObservableEffects, PostParseAutofocusAdmission,
     ServiceWorkerWindowOwner, SharedResourceTimingBufferRegistry, caller_can_access_window,
-    contexts_can_script_access as window_contexts_allow_access, webdriver_window_context_id,
+    contexts_can_script_access as window_contexts_allow_access, inspector_window_context_id,
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::{

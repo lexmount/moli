@@ -24,7 +24,7 @@ use moli_core::page::{
 };
 use moli_page_types::{
     RendererInspectorProtocolRequest, RendererInspectorResponseDelivery,
-    RendererWebDriverScriptBindings, WEBDRIVER_BIDI_ROOT_CONTEXT_ID,
+    RendererWebDriverScriptBindings,
 };
 
 use crate::conn::{

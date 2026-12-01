@@ -23,7 +23,7 @@ pub enum RendererInspectorResponseDelivery {
 pub enum RendererWebDriverScriptBindings {
     ClassicResult,
     LocateNodes,
-    BidiWindowResult,
+    BidiCall,
 }
 
 /// The Inspector command payload and its trusted execution options.
@@ -50,9 +50,6 @@ impl RendererInspectorProtocolRequest {
         }
     }
 }
-
-/// Private Inspector parameter carrying the BiDi context id of the Page.
-pub const WEBDRIVER_BIDI_ROOT_CONTEXT_ID: &str = "moliWebDriverRootContext";
 
 static NEXT_RENDERER_DEVTOOLS_AGENT_TOKEN: AtomicU64 = AtomicU64::new(1);
 static NEXT_RENDERER_AGENT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);

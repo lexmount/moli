@@ -17,16 +17,7 @@
 
     return (native, classic) => {
         if (!classic) {
-            return {
-                __proto__: native,
-                evaluate,
-                call: apply,
-                project(value, awaitPromise) {
-                    return awaitPromise
-                        ? awaitResult(value, value => this.windowResult(value))
-                        : this.windowResult(value);
-                },
-            };
+            return {__proto__: null, evaluate, call: apply};
         }
 
         return {

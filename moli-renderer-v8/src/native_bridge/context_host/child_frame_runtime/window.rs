@@ -1851,39 +1851,54 @@ fn get_cross_origin_proxy_private_value<'s>(
 }
 
 /// Resolve only a live, native Window or one of its cross-origin facades.
-pub(crate) fn webdriver_window_context_id<'s>(
+pub(crate) fn inspector_window_context_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     window: v8::Local<'s, v8::Object>,
-    root_id: v8::Local<'s, v8::String>,
+    root_id: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        v8::Local<'s, v8::Context>,
+    ) -> Option<v8::Local<'s, v8::String>>,
 ) -> Option<v8::Local<'s, v8::String>> {
-    let owner = context_host_ptr_from_context_slot(scope.get_current_context())?;
-    // The entered V8 context belongs to this Page on the renderer lane.
-    let host = unsafe { &*owner };
-    let frame_id = |handle| host.child_browsing_context_frame_id_by_owner_node_id(handle);
     if let Some(context) = window.get_creation_context(scope)
         && window == context.global(scope)
-        && context_host_ptr_from_context_slot(context) == Some(owner)
-        && let Some(identity) = host.window_execution_context_identity_for_access_check(context)
-        && host.window_execution_context_identity_is_current(identity)
+        && let Some(owner) = context_host_ptr_from_context_slot(context)
     {
-        return match identity.dispatch_scope() {
-            OwnerDispatchScope::Top => Some(root_id),
-            OwnerDispatchScope::Child(handle) => v8_string(scope, &frame_id(handle)?),
-            OwnerDispatchScope::LightweightPopup(_) => None,
-        };
+        // A bound context's host belongs to the entered renderer lane.
+        let host = unsafe { &*owner };
+        if let Some(identity) = host.window_execution_context_identity_for_access_check(context)
+            && host.window_execution_context_identity_is_current(identity)
+        {
+            return match identity.dispatch_scope() {
+                OwnerDispatchScope::Top => root_id(scope, context),
+                OwnerDispatchScope::Child(handle) => v8_string(
+                    scope,
+                    &host.child_browsing_context_frame_id_by_owner_node_id(handle)?,
+                ),
+                OwnerDispatchScope::LightweightPopup(_) => None,
+            };
+        }
     }
 
+    let context = scope.get_current_context();
+    let owner = context_host_ptr_from_context_slot(context)?;
+    let host = unsafe { &*owner };
     let storage = cross_origin_proxy_storage_object(scope, window);
     if let Some(handle) = child_handle_from_object(scope, storage)
         && host.child_window_proxy_is_current(scope, handle, window)
     {
-        return v8_string(scope, &frame_id(handle)?);
+        return v8_string(
+            scope,
+            &host.child_browsing_context_frame_id_by_owner_node_id(handle)?,
+        );
     }
     let window_key = v8str(scope, "window");
-    (is_cross_origin_top_window_proxy(scope, storage)
+    if is_cross_origin_top_window_proxy(scope, storage)
         && cross_origin_lightweight_popup_id(scope, storage).is_none()
-        && storage.get_real_named_property(scope, window_key.into()) == Some(window.into()))
-    .then_some(root_id)
+        && storage.get_real_named_property(scope, window_key.into()) == Some(window.into())
+    {
+        return root_id(scope, context);
+    }
+    None
 }
 
 fn set_cross_origin_window_self_identity_slots(

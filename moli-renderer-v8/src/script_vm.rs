@@ -1882,7 +1882,7 @@ impl ScriptVm {
                             scope,
                             replay_global_snapshots,
                         );
-                        let mut private_call = webdriver_bindings
+                        let private_call = webdriver_bindings
                             .map(|bindings| {
                                 PreparedWebDriverScript::prepare(
                                     scope,
@@ -1902,20 +1902,15 @@ impl ScriptVm {
                             outbound.begin_runtime_command_output(command_output);
                         }
                         if let Some(callback) = deferred_response {
-                            let window_result = private_call
-                                .as_mut()
-                                .and_then(|call| call.window_result.take());
-                            let callback = match target {
+                            match target {
                                 #[cfg(feature = "devtools")]
                                 PageInspectorSessionTarget::Frontend(_) => {
-                                    outbound.route_frontend_response(callback)
+                                    outbound.register_frontend_response_callback(callback)
                                 }
-                                PageInspectorSessionTarget::InternalRuntimeEvaluate => callback,
-                            };
-                            outbound.register_response_callback_with_window_result(
-                                callback,
-                                window_result,
-                            );
+                                PageInspectorSessionTarget::InternalRuntimeEvaluate => {
+                                    outbound.register_response_callback(callback)
+                                }
+                            }
                         }
                         notify_close_watcher_protocol_activation(
                             scope,

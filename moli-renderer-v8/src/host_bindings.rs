@@ -12,8 +12,6 @@ use crate::{
 };
 
 const WEBDRIVER_SCRIPT_FACTORY: &str = "__moliWebDriverScriptFactory";
-pub(crate) const BIDI_WINDOW_RESULT: &str = "__moliWebDriverWindowResult";
-pub(crate) const BIDI_ROOT_CONTEXT_ID: &str = "__moliWebDriverRootContext";
 
 #[derive(Default, WebApiObject)]
 #[webapi(plain)]
@@ -31,38 +29,6 @@ struct ClassicResultBindings {
 struct LocateNodesBindings {
     #[webapi(method = "backendNodeId", callback = host_resolve_backend_node_id_for_object_callback)]
     backend_node_id: (),
-}
-
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct BidiWindowBindings {
-    #[webapi(method = "windowResult", callback = capture_bidi_window)]
-    window_result: (),
-}
-
-fn capture_bidi_window<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let value = args.get(0);
-    let bindings = args.this();
-    let context_id = {
-        v8::tc_scope!(let scope, scope);
-        get_private_value(scope, bindings, BIDI_ROOT_CONTEXT_ID).and_then(|root_id| {
-            let root_id = v8::Local::<v8::String>::try_from(root_id).ok()?;
-            let window = v8::Local::<v8::Object>::try_from(value).ok()?;
-            crate::native_bridge::webdriver_window_context_id(scope, window, root_id)
-        })
-    };
-    let Some(context_id) = context_id else {
-        rv.set(value);
-        return;
-    };
-    let result = v8::Array::new_with_elements(scope, &[value, context_id.into()]);
-    set_private_value(scope, bindings, BIDI_WINDOW_RESULT, result.into());
-    // V8 serializes undefined. The Inspector channel attaches the metadata
-    // and binds the original Window in the requested result group.
 }
 
 pub(crate) fn install_webdriver_script_factory(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
@@ -87,9 +53,7 @@ pub(crate) fn webdriver_script_bindings<'s>(
             ClassicResultBindings::default().bind(scope)
         }
         RendererWebDriverScriptBindings::LocateNodes => LocateNodesBindings::default().bind(scope),
-        RendererWebDriverScriptBindings::BidiWindowResult => {
-            BidiWindowBindings::default().bind(scope)
-        }
+        RendererWebDriverScriptBindings::BidiCall => Ok(v8::Object::new(scope)),
     }
     .map_err(|error| anyhow!("failed to bind native WebDriver script helpers: {error}"))?;
     let null = v8::null(scope);

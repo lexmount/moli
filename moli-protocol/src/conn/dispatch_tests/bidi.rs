@@ -521,7 +521,7 @@ async fn bidi_window_remote_values_use_native_identities_in_main_and_child_realm
     let mut ctx = crate::testing::TestContext::new();
     let (target, _, _) = materialize_bidi_target_node_for_test(
         &mut ctx,
-        "<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'; require-trusted-types-for 'script'\"><div id='target'></div><iframe srcdoc='<p>child</p>'></iframe>",
+        "<meta http-equiv='Content-Security-Policy' content=\"script-src 'none'; require-trusted-types-for 'script'\"><div id='target'></div><iframe srcdoc='<p>child</p>'></iframe><iframe src='data:text/html,opaque'></iframe>",
         "#target",
     )
     .await;
@@ -541,10 +541,18 @@ async fn bidi_window_remote_values_use_native_identities_in_main_and_child_realm
     let child_id = tree.frame_tree["childFrames"][0]["frame"]["id"]
         .as_str()
         .expect("fixture child browsing context id");
+    let opaque_child_id = tree.frame_tree["childFrames"][1]["frame"]["id"]
+        .as_str()
+        .expect("opaque child browsing context id");
+    let nested_windows =
+        "({ main: window, children: [frames[0], frames[1]], authorProxy: new Proxy(window, {}) })";
     for (expression, expected, await_promise) in [
         (
             r#"globalThis.eval = function() { throw new Error('poisoned eval'); };
                 Object.defineProperty(window, 'constructor', { value: function Renamed() {} });
+                Object.defineProperty(window, 'mustNotSerialize', {
+                    enumerable: true, get() { throw new Error('Window getter ran'); }
+                });
                 window"#,
             Some(target_id),
             false,
@@ -565,6 +573,7 @@ async fn bidi_window_remote_values_use_native_identities_in_main_and_child_realm
             false,
         ),
         ("Object.create(Window.prototype)", None, false),
+        (nested_windows, None, false),
         (
             "new Promise(resolve => setTimeout(() => resolve(window), 0))",
             Some(target_id),
@@ -592,7 +601,21 @@ async fn bidi_window_remote_values_use_native_identities_in_main_and_child_realm
             "{expression}"
         );
         if expected.is_none() {
-            assert_eq!(value.deep_serialized_value.unwrap()["type"], "object");
+            let result = value.deep_serialized_value.unwrap();
+            assert_eq!(result["type"], "object");
+            if expression == nested_windows {
+                assert_eq!(
+                    result["value"],
+                    json!([
+                        ["main", { "type": "window", "value": { "context": target_id } }],
+                        ["children", { "type": "array", "value": [
+                            { "type": "window", "value": { "context": child_id } },
+                            { "type": "window", "value": { "context": opaque_child_id } }
+                        ] }],
+                        ["authorProxy", { "type": "proxy" }],
+                    ])
+                );
+            }
         }
     }
 
@@ -709,7 +732,6 @@ async fn call_bidi_child_with_paused_main_world(
 
     // The workflow resolves the execution context before the renderer script
     // dispatch. Use that same native dispatch inside the Inspector pause loop.
-    let root_id = target.target_id.as_ref().unwrap().clone();
     let source = "(function() { return document.querySelector('p').textContent === 'child' ? window : undefined; })";
     let mut command_context = CommandDispatchContext::default();
     let child_call = ctx.with_fixture(|conn| {
@@ -717,17 +739,16 @@ async fn call_bidi_child_with_paused_main_world(
             CommandOwnerScope::for_session(session_id),
             AutomationCommand::CallFunctionWithNativeBindings(
                 bidi_window_test_call(&target, source),
-                moli_page_types::RendererWebDriverScriptBindings::BidiWindowResult,
+                moli_page_types::RendererWebDriverScriptBindings::BidiCall,
             ),
             json!({
                 "executionContextId": context_id,
-                "functionDeclaration": "function(bindings, source) { 'use strict'; return bindings.project(bindings.call(bindings.evaluate(source), undefined, []), false); }",
+                "functionDeclaration": "function(bindings, source) { 'use strict'; return bindings.call(bindings.evaluate(source), undefined, []); }",
                 "arguments": [{ "value": source }],
                 "serializationOptions": {
                     "serialization": "deep",
                     "maxDepth": 0,
                 },
-                (moli_page_types::WEBDRIVER_BIDI_ROOT_CONTEXT_ID): root_id.as_str(),
             }),
             215,
             None,
@@ -751,6 +772,10 @@ async fn call_bidi_child_with_paused_main_world(
         .iter()
         .find(|message| message["id"] == 215)
         .expect("child realm call must return its Inspector reply");
+    assert!(
+        response["result"]["result"]["objectId"].is_string(),
+        "{response}"
+    );
     assert_eq!(
         response["result"]["result"]["deepSerializedValue"],
         json!({ "type": "window", "value": { "context": child_id } }),

@@ -61,6 +61,9 @@ impl DocumentInspectorContextRegistrationId {
     }
 }
 
+/// Protocol frame identity of the Group's default Window.
+pub(super) struct InspectorRootFrameId(pub(super) String);
+
 #[derive(Clone, Default)]
 pub(super) struct DocumentInspectorContextRegistry(
     Rc<RefCell<BTreeMap<DocumentInspectorContextGroupId, DocumentInspectorDefaultContext>>>,

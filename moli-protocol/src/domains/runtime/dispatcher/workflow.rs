@@ -287,20 +287,11 @@ impl RuntimeWorkflow {
         command: AutomationCommand,
         mut script_bindings: Option<RendererWebDriverScriptBindings>,
     ) -> Result<Value, DevToolsError> {
-        let root_context_id = target
-            .window_context_id
-            .as_ref()
-            .and(target.route.target_id());
         let owner = CommandOwnerScope::for_route(target.route.clone());
         let mut listeners = Vec::new();
         let (command, mut params) = match command {
-            AutomationCommand::EvaluateScript(mut command) => {
-                let params = devtools_evaluate_script_params(
-                    &command,
-                    target.execution_context_id,
-                    root_context_id,
-                );
-                command.materialize_bidi_script_result &= root_context_id.is_some();
+            AutomationCommand::EvaluateScript(command) => {
+                let params = devtools_evaluate_script_params(&command, target.execution_context_id);
                 (AutomationCommand::EvaluateScript(command), params)
             }
             AutomationCommand::CallFunction(mut command) => {
@@ -312,15 +303,14 @@ impl RuntimeWorkflow {
                     ))
                     .await?;
                 }
-                if command.materialize_bidi_script_result && root_context_id.is_some() {
-                    script_bindings = Some(RendererWebDriverScriptBindings::BidiWindowResult);
+                if command.materialize_bidi_script_result && target.window_context_id.is_some() {
+                    script_bindings = Some(RendererWebDriverScriptBindings::BidiCall);
                 }
                 let params = devtools_call_function_params_using(
                     self,
                     &owner,
                     &command,
                     target.execution_context_id,
-                    root_context_id,
                     script_bindings,
                 )
                 .await

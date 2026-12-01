@@ -530,7 +530,7 @@ impl RendererInspectorSessionExecutorLocal {
                 self.prepare_webdriver_script(context_group_id, &v8_session, &raw_json, bindings)
             })
             .transpose();
-        let mut private_call = match private_call {
+        let private_call = match private_call {
             Ok(private_call) => private_call,
             Err(error) => {
                 let response = session.outbound.route_frontend_response(response);
@@ -539,13 +539,9 @@ impl RendererInspectorSessionExecutorLocal {
                 return;
             }
         };
-        let window_result = private_call
-            .as_mut()
-            .and_then(|call| call.window_result.take());
-        let response = session.outbound.route_frontend_response(response);
         session
             .outbound
-            .register_response_callback_with_window_result(response, window_result);
+            .register_frontend_response_callback(response);
         first_dispatch.release();
         if let Some(private_call) = private_call {
             // The nested pause loop already runs inside this isolate on its
@@ -835,6 +831,7 @@ fn create_inspector_context<'s>(
             "an Inspector context must retain its Page executor"
         );
     }
+    context.set_slot(Rc::new(context_group_id));
     let unique_id = unique_id_state.capture_context_unique_id(|| {
         inspector.context_created(
             context,
@@ -870,6 +867,16 @@ impl RendererInspectorClient {
 }
 
 impl v8::inspector::V8InspectorClientImpl for RendererInspectorClient {
+    fn deep_serialize<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        value: v8::Local<'s, v8::Value>,
+        _max_depth: i32,
+        _parameters: Option<v8::Local<'s, v8::Object>>,
+    ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
+        super::remote_objects::deep_serialize_window(scope, value, &self.context_registry)
+    }
+
     fn value_subtype<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

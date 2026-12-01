@@ -5978,6 +5978,7 @@ name = "moli-v8-test-util"
 version = "0.1.0"
 dependencies = [
  "moli-v8-init",
+ "serde_json",
  "v8",
 ]
 

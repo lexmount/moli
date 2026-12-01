@@ -35,6 +35,39 @@ pub(super) fn subtype<'s>(
     Some(inspector_string_buffer("node"))
 }
 
+/// The Inspector binds the original value before requesting this recursive
+/// serialization. Only the protocol representation needs to identify a Window.
+pub(super) fn deep_serialize_window<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    contexts: &super::context_registry::DocumentInspectorContextRegistry,
+) -> Option<v8::inspector::DeepSerializationResult<'s>> {
+    use super::context_registry::{DocumentInspectorContextGroupId, InspectorRootFrameId};
+    use crate::util::{v8_string, v8str};
+
+    let window = v8::Local::<v8::Object>::try_from(value).ok()?;
+    let context_id = {
+        v8::tc_scope!(let scope, scope);
+        crate::native_bridge::inspector_window_context_id(scope, window, |scope, context| {
+            let group = context.get_slot::<DocumentInspectorContextGroupId>()?;
+            let id = contexts.with_default_context(*group, |context| {
+                v8::Local::new(scope, context).get_slot::<InspectorRootFrameId>()
+            })??;
+            v8_string(scope, &id.0)
+        })?
+    };
+    let payload = v8::Object::with_prototype_and_properties(
+        scope,
+        v8::null(scope).into(),
+        &[v8str(scope, "context").into()],
+        &[context_id.into()],
+    );
+    Some(v8::inspector::DeepSerializationResult::Value {
+        kind: inspector_string_buffer("window").take()?,
+        value: Some(payload.into()),
+    })
+}
+
 /// Preserves the RemoteObject description V8 produced before Moli supplied a
 /// custom subtype. V8 requires a description callback for custom subtypes and
 /// otherwise discards the subtype; the wrapper constructor name is the same
