@@ -1,13 +1,11 @@
 //! Completion coordinator shared by every main-document lifecycle carrier.
 //!
-//! The exact lifecycle resident remains the sole ordinary DCL/load authority.
-//! This component only reconciles an already-claimed body: typed checkpoint
+//! This component reconciles an already-claimed lifecycle body. Typed checkpoint
 //! continuations, milestone journal visibility, body settlement, and lifecycle
-//! priming stay in one auditable order. Parser completion may call this same
-//! component after claiming the exact DCL direct successor, but the parser
-//! continuation's own task-end checkpoint has already completed first. This
-//! preserves the observable task boundary without opening a scheduler round in
-//! which an ordinary Page task could overtake DCL.
+//! priming stay in one order. The selected Document completion task claims
+//! Window load once the Document's post-parse plan reaches that boundary.
+//! The parser calls this component after its task-end checkpoint to run its
+//! exact DOMContentLoaded successor before the next ordinary Page task.
 
 use anyhow::Result;
 use std::time::Instant;

@@ -143,11 +143,26 @@ fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()>
                     [("content-type", "application/javascript")],
                     r#"setTimeout(() => {
                         events.push('timer');
+                        if (location.search === '?new-blocker') {
+                            const script = document.createElement('script');
+                            script.src = '/another.js';
+                            document.head.append(script);
+                        }
                         finishTimer();
-                    }, location.search === '?immediate' ? 0 : 40);
+                    }, location.search ? 0 : 40);
                     const until = performance.now() + 80;
                     while (performance.now() < until) {}
                     events.push('script');"#,
+                )
+            }),
+        )
+        .route(
+            "/another.js",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                (
+                    [("content-type", "application/javascript")],
+                    "events.push('another');",
                 )
             }),
         );
@@ -155,6 +170,7 @@ fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()>
     for (query, order) in [
         ("", "script,load,timer"),
         ("?immediate", "script,timer,load"),
+        ("?new-blocker", "script,timer,another,load"),
     ] {
         let url = format!("{}{query}", fixture.url());
         let output = run_fetch_cli_without_dump_with_args(

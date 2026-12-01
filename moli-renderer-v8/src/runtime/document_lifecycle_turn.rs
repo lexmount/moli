@@ -126,9 +126,6 @@ pub(super) struct PendingDocumentLifecycleTurn {
     /// being displaced by an older resource terminal that became ready while
     /// the parser task was still executing.
     pub(super) owner_turn_is_runnable: bool,
-    /// A load check posted after an ordinary task settled its callbacks and
-    /// released the last blocker for this Document.
-    pub(super) load_check_ready_at: Option<Instant>,
     pub(super) driver: PostParseLifecycleDriver,
     pub(super) completed_task: Option<PostParsePageOwnedTask>,
     pub(super) completion_action: Option<PostParseLifecycleCompletionAction>,

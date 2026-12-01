@@ -692,7 +692,7 @@ pub(in crate::runtime) fn next_page_task_deadline_on_bound_owner_local_store()
 
 /// Snapshot Pages with any due owner-scheduled task from the derived deadline
 /// index. Only resident entries are indexed because a checked-out PageVm may
-/// change its timer heap or delayed typed-source state before restoration.
+/// change its timer queues or delayed typed-source state before restoration.
 pub(in crate::runtime) fn snapshot_due_page_task_tokens_on_bound_owner_local_store(
     due_at_or_before: std::time::Instant,
 ) -> Vec<RendererPageToken> {
@@ -782,7 +782,6 @@ pub(super) fn page_ready_descriptor_snapshot(
         descriptors.push(action_window);
         due_deadline_was_ready = true;
     }
-    entry.page_vm_mut().promote_due_page_timers();
     // An idle callback is eligible only when no ordinary task is ready,
     // including non-idle work elsewhere in the ready timer queue.
     let timer = entry
@@ -820,6 +819,7 @@ pub(super) fn select_page_scheduler_turn(
     lifecycle_gate: &mut Option<LifecycleGate>,
     trigger: PageTurnTrigger,
 ) -> RendererPageScheduledTurn {
+    entry.page_vm_mut().promote_due_page_timers();
     let snapshot = page_ready_descriptor_snapshot(entry, task_sources);
     // A lifecycle action can change an already-queued source's eligibility.
     // Preserve queue readiness, not only the pre-action eligible set, so a
@@ -832,27 +832,11 @@ pub(super) fn select_page_scheduler_turn(
         !lifecycle_is_deferred && entry.document_lifecycle_owner_turn_is_runnable();
     let has_ready_main_parser_script_continuation =
         !lifecycle_is_deferred && entry.has_ready_main_parser_script_continuation();
-    let mut document_lifecycle = DocumentLifecycleClassReadiness::from_resident_state(
+    let document_lifecycle = DocumentLifecycleClassReadiness::from_resident_state(
         has_pending_document_lifecycle_turn,
         document_lifecycle_owner_turn_is_runnable,
         has_ready_main_parser_script_continuation,
     );
-    if document_lifecycle == DocumentLifecycleClassReadiness::Available
-        && let Some(ready_at) = entry
-            .pending_document_lifecycle_turn
-            .as_ref()
-            .and_then(|pending| pending.load_check_ready_at)
-    {
-        document_lifecycle = if snapshot
-            .eligible
-            .iter()
-            .all(|task| task.runnable_since() >= ready_at)
-        {
-            DocumentLifecycleClassReadiness::RunnableContinuation
-        } else {
-            DocumentLifecycleClassReadiness::WaitingForEarlierTasks
-        };
-    }
     let gate_policy = lifecycle_gate
         .as_mut()
         .map(|gate| gate.turn_policy(entry, !snapshot.eligible.is_empty()))
@@ -930,22 +914,9 @@ pub(in crate::runtime) async fn advance_page_owner_one_turn_via_local_task(
                         pending_document_lifecycle_turn,
                     )
                     .await;
-                if let Some(pending) = pending_document_lifecycle_turn
-                    && pending.document == page_vm.document_lifecycle.identity()
-                    && pending.stage == PageVmInitStage::Load
-                    && pending.completion_action.is_none()
-                {
-                    let load_is_ready = page_vm
-                        .vm()
-                        .current_main_document_task_owner()
-                        .and_then(|owner| page_vm.vm().check_main_document_completion(owner))
-                        == Some(true);
-                    if load_is_ready {
-                        pending.load_check_ready_at.get_or_insert_with(std::time::Instant::now);
-                    } else {
-                        pending.load_check_ready_at = None;
-                    }
-                }
+                page_vm.enqueue_ready_main_document_load_check(
+                    pending_document_lifecycle_turn.as_ref(),
+                );
                 reconciliation
             };
 
@@ -978,11 +949,8 @@ pub(in crate::runtime) async fn advance_document_lifecycle_one_page_turn_via_loc
             };
             let (page_vm, pending_document_lifecycle_turn) =
                 entry.page_vm_and_document_lifecycle_turn_mut();
-            if let Some(pending) = pending_document_lifecycle_turn.as_mut() {
-                pending.load_check_ready_at = None;
-            }
             let outcome = page_vm
-                .advance_post_parse_lifecycle_one_owner_turn(
+                .advance_scheduled_post_parse_lifecycle_one_owner_turn(
                     pending_document_lifecycle_turn,
                     document,
                 )
@@ -993,6 +961,8 @@ pub(in crate::runtime) async fn advance_document_lifecycle_one_page_turn_via_loc
                     DocumentLifecycleTurnReadiness::Runnable { .. }
                 );
             }
+            page_vm
+                .enqueue_ready_main_document_load_check(pending_document_lifecycle_turn.as_ref());
             Ok(outcome)
         })
     })

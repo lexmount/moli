@@ -262,6 +262,13 @@ impl PostParseTaskExecution {
 }
 
 impl PostParsePageOwnedTask {
+    pub(crate) fn window_load_owner(&self) -> Option<FrameDocumentTaskOwner> {
+        self.work
+            .as_ref()
+            .filter(|work| work.is_window_load_task())
+            .and_then(PostParsePageOwnedWork::main_document_lifecycle_owner)
+    }
+
     pub(crate) fn take_work_for_execution(&mut self) -> PostParsePageOwnedWork {
         self.work
             .take()

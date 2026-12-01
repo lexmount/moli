@@ -5,7 +5,7 @@
 //! Deadline residence belongs to the owner-wide timer index, not this
 //! scheduler. Every ordinary source exposes a typed ready descriptor. Due
 //! timers are scheduler-visible descriptors whose exact payload remains in
-//! the Document/realm-bound timer heap.
+//! the Document's ready timer queue.
 //!
 //! The container is page-owned, but executable semantics remain
 //! document-owned. A trigger is only a page-scoped liveness hint: it never
@@ -74,7 +74,6 @@ pub(super) enum PageTurnClass {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DocumentLifecycleClassReadiness {
     Absent,
-    WaitingForEarlierTasks,
     Available,
     RunnableContinuation,
     ReadyMainParserScriptContinuation,
@@ -104,7 +103,7 @@ impl DocumentLifecycleClassReadiness {
     }
 
     const fn is_available(self) -> bool {
-        !matches!(self, Self::Absent | Self::WaitingForEarlierTasks)
+        !matches!(self, Self::Absent)
     }
 }
 
