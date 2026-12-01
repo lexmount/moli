@@ -185,6 +185,43 @@ fn retargeted_css_animations_keep_owner_order_and_commit_the_exact_stack_prefix(
     );
 }
 
+#[tokio::test]
+async fn completed_child_transition_does_not_restart_towards_the_same_inherited_value() {
+    super::playback_contracts::assert_async_sample(
+        r#"<!doctype html><style>
+            #parent { font-size: 10px; transition: font-size 4s linear }
+            #child { transition: font-size 1s linear }
+            </style><div id=parent><span id=child>text</span></div>"#,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const parent = document.getElementById('parent');
+            const child = document.getElementById('child');
+            const start = getComputedStyle(child).fontSize;
+            const ended = new Promise(resolve =>
+                child.addEventListener('transitionend', resolve, {once: true}));
+            parent.style.fontSize = '30px';
+            const outer = parent.getAnimations().find(a => a.transitionProperty === 'font-size');
+            const inner = child.getAnimations().find(a => a.transitionProperty === 'font-size');
+            outer.pause();
+            outer.currentTime = 2000;
+            inner.finish();
+            await ended;
+
+            const inherited = getComputedStyle(child).fontSize;
+            child.style.paddingLeft = '1px';
+            const restarted = child.getAnimations().some(a => a.transitionProperty === 'font-size');
+
+            parent.style.fontSize = '42px';
+            const changed = child.getAnimations().some(a => a.transitionProperty === 'font-size');
+            return [start, inherited, restarted, changed];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"["10px","20px",false,true]"#,
+    )
+    .await;
+}
+
 #[test]
 fn registered_custom_keyframes_interpolate_substituted_variables() {
     assert_eq!(

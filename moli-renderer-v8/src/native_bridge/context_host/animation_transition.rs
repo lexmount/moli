@@ -343,6 +343,12 @@ pub(crate) struct ElementAnimationTransitionState {
     /// and an unrelated style scan must not admit it again.
     pub(crate) animations: Vec<Animation>,
     pub(crate) running_transitions: Vec<RunningTransition>,
+    /// Keep the end value after the effect stops contributing. The same
+    /// after-change value cannot start another transition for this property.
+    pub(crate) completed_transitions: HashMap<
+        style::properties::OwnedPropertyDeclarationId,
+        style::properties::animated_properties::AnimationValue,
+    >,
 }
 
 impl ElementAnimationTransitionState {
@@ -350,6 +356,18 @@ impl ElementAnimationTransitionState {
         self.animations
             .iter()
             .chain(self.running_transitions.iter().map(|t| &t.animation))
+    }
+
+    pub(crate) fn complete_transition(&mut self, id: moli_animation::AnimationId) {
+        if let Some(index) = self
+            .running_transitions
+            .iter()
+            .position(|t| t.animation.borrow().playback.id() == id)
+        {
+            let transition = self.running_transitions.remove(index);
+            self.completed_transitions
+                .insert(transition.property, transition.to);
+        }
     }
 
     pub(crate) fn next_deadline(&self, now: Instant) -> Option<Instant> {
@@ -430,7 +448,9 @@ impl DocumentAnimationTransitionState {
             .extract_if(|handle, _| !connected.contains(handle))
             .collect();
         self.elements.retain(|_, state| {
-            !state.animations.is_empty() || !state.running_transitions.is_empty()
+            !state.animations.is_empty()
+                || !state.running_transitions.is_empty()
+                || !state.completed_transitions.is_empty()
         });
         self.before_styles
             .retain(|handle, _| connected.contains(handle));
