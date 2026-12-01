@@ -515,18 +515,14 @@ fn construct_keyframe_effect<'s>(
 pub fn new_keyframe_effect_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Value>,
+    pseudo_element: v8::Local<'s, v8::Value>,
     keyframes: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let replace = v8str(scope, "replace");
-    let effect = KeyframeEffectObjectDeclaration::new(
-        target,
-        v8::null(scope).into(),
-        keyframes,
-        replace,
-        replace,
-    )
-    .bind(scope)
-    .ok()?;
+    let effect =
+        KeyframeEffectObjectDeclaration::new(target, pseudo_element, keyframes, replace, replace)
+            .bind(scope)
+            .ok()?;
     EffectTiming::default().store(scope, effect);
     Some(effect)
 }

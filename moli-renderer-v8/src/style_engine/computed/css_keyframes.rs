@@ -11,6 +11,7 @@ use style::{
     },
     properties_and_values::rule::Descriptors,
     rule_tree::{CascadeLevel, CascadeOrigin},
+    selector_parser::PseudoElement,
     servo_arc::Arc,
     shared_lock::{Locked, SharedRwLock},
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
@@ -28,8 +29,8 @@ use style::{
 use style_traits::ToCss;
 
 use super::{
-    DomHandle, DomHost, MoliStyleEngine, install_shadow_cascade_data_for_resolution,
-    with_resolution_context,
+    CssAnimationMetadata, DomHandle, DomHost, MoliStyleEngine,
+    install_shadow_cascade_data_for_resolution, with_resolution_context,
 };
 
 impl MoliStyleEngine {
@@ -37,10 +38,10 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        base: &Arc<ComputedValues>,
-        index: usize,
-        expected_name: &str,
+        metadata: &CssAnimationMetadata,
     ) -> Option<Vec<CssKeyframe>> {
+        let base = &metadata.base_style;
+        let index = metadata.index;
         let ui = base.get_ui();
         if index >= ui.animation_name_count() {
             return None;
@@ -48,10 +49,14 @@ impl MoliStyleEngine {
         let name = ui.animation_name_at(index);
         let name = name.as_atom()?;
         let name_text: &str = name.as_ref();
-        if name_text != expected_name {
+        if name_text != metadata.name {
             return None;
         }
         let easing = ui.animation_timing_function_mod(index);
+        let pseudo = metadata
+            .pseudo
+            .as_ref()
+            .map(|(pseudo, origin)| (pseudo.stylo(), &**origin));
         let world = self.active_owner_document_world(host, handle)?;
         self.dom_adapter.with_bound_host(host, |adapter| {
             let element = adapter.element(host, handle)?;
@@ -67,6 +72,7 @@ impl MoliStyleEngine {
                         base,
                         animation,
                         easing,
+                        pseudo.as_ref().map(|(pseudo, origin)| (pseudo, *origin)),
                     ))
                 })
             })
@@ -88,6 +94,7 @@ fn compute_keyframes<'dom>(
     base: &Arc<ComputedValues>,
     animation: &KeyframesAnimation,
     default_easing: TimingFunction,
+    pseudo: Option<(&PseudoElement, &ComputedValues)>,
 ) -> Vec<CssKeyframe> {
     let shared = context.shared;
     let mut properties: BTreeMap<_, _> = animation
@@ -161,7 +168,7 @@ fn compute_keyframes<'dom>(
                 .any(|decl| properties.contains_key(decl.id().name().as_ref()));
             let declarations = if has_properties {
                 let block = Arc::new(lock.wrap(group.declarations));
-                let style = resolve_keyframe(&mut resolver, shared, base, &block);
+                let style = resolve_keyframe(&mut resolver, shared, element, base, &block, pseudo);
                 block
                     .read_with(guard)
                     .normal_declaration_iter()
@@ -208,8 +215,10 @@ fn compute_keyframes<'dom>(
 fn resolve_keyframe<'dom>(
     resolver: &mut StyleResolverForElement<StyloElement<'dom>>,
     shared: &SharedStyleContext,
+    element: StyloElement<'dom>,
     base: &Arc<ComputedValues>,
     block: &Arc<Locked<PropertyDeclarationBlock>>,
+    pseudo: Option<(&PseudoElement, &ComputedValues)>,
 ) -> Arc<ComputedValues> {
     // Compute the values declared by this keyframe while keeping the element's
     // inherited values, variables, and rule context. The sampling cascade will
@@ -225,9 +234,19 @@ fn resolve_keyframe<'dom>(
     );
     if let Some(rules) = rules {
         inputs.rules = Some(rules);
-        resolver
-            .cascade_style_and_visited_with_default_parents(inputs)
-            .0
+        if let Some((pseudo, origin)) = pseudo {
+            shared.stylist.compute_pseudo_element_style_with_inputs(
+                inputs,
+                pseudo,
+                &shared.guards,
+                Some(origin),
+                Some(element),
+            )
+        } else {
+            resolver
+                .cascade_style_and_visited_with_default_parents(inputs)
+                .0
+        }
     } else {
         base.clone()
     }

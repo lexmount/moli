@@ -51,12 +51,7 @@ pub(super) fn synchronize<'s>(
     });
     let read_keyframes = |metadata: &CssAnimationMetadata| {
         let (host, handle) = owner?;
-        unsafe { &*host }.css_keyframes_from_current_observation(
-            handle,
-            &metadata.base_style,
-            metadata.index,
-            &metadata.name,
-        )
+        unsafe { &*host }.css_keyframes_from_current_observation(handle, metadata)
     };
     let document_timeline = if metadata
         .iter()
@@ -68,10 +63,12 @@ pub(super) fn synchronize<'s>(
     };
     let no_timeline = v8::null(scope).into();
     let document_timeline = document_timeline.map_or(no_timeline, Into::into);
-    let mut indices_by_name: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut indices_by_target: HashMap<_, HashMap<String, Vec<usize>>> = HashMap::new();
     for (index, animation) in previous.iter().enumerate() {
         if let Some(name) = get_private_value(scope, *animation, CSS_ANIMATION_NAME_SLOT) {
-            indices_by_name
+            indices_by_target
+                .entry(css_animation_pseudo_element(scope, *animation))
+                .or_default()
                 .entry(name.to_rust_string_lossy(scope))
                 .or_default()
                 .push(index);
@@ -87,7 +84,10 @@ pub(super) fn synchronize<'s>(
         } else {
             no_timeline
         };
-        let existing = indices_by_name.get_mut(&metadata.name).and_then(Vec::pop);
+        let existing = indices_by_target
+            .get_mut(&metadata.pseudo_element())
+            .and_then(|names| names.get_mut(&metadata.name))
+            .and_then(Vec::pop);
         if let Some(index) = existing {
             retained[index] = true;
             let animation = previous[index];

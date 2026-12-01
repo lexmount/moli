@@ -83,6 +83,7 @@ pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
     pub(crate) index: usize,
     pub(crate) base_style: ServoArc<ComputedValues>,
+    pub(crate) pseudo: Option<(CssAnimationPseudoElement, ServoArc<ComputedValues>)>,
     pub(crate) keyframe_style_stamp: [u64; 6],
     pub(crate) uses_document_timeline: bool,
     pub(crate) timing: CssAnimationTiming,
@@ -92,10 +93,50 @@ pub(crate) struct CssAnimationMetadata {
     pub(crate) composition: AnimationComposition,
 }
 
+impl CssAnimationMetadata {
+    pub(crate) fn pseudo_element(&self) -> Option<CssAnimationPseudoElement> {
+        self.pseudo.as_ref().map(|(pseudo, _)| *pseudo)
+    }
+}
+
+// CSS Animations composite order for the generated pseudos of one element.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[repr(u8)]
+pub(crate) enum CssAnimationPseudoElement {
+    Marker,
+    Before,
+    After,
+}
+
+impl CssAnimationPseudoElement {
+    pub(crate) fn from_index(index: u32) -> Option<Self> {
+        [Self::Marker, Self::Before, Self::After]
+            .get(index as usize)
+            .copied()
+    }
+
+    pub(crate) const fn selector(self) -> &'static str {
+        match self {
+            Self::Marker => "::marker",
+            Self::Before => "::before",
+            Self::After => "::after",
+        }
+    }
+
+    fn stylo(self) -> PseudoElement {
+        match self {
+            Self::Marker => PseudoElement::Marker,
+            Self::Before => PseudoElement::Before,
+            Self::After => PseudoElement::After,
+        }
+    }
+}
+
 pub(crate) struct CssAnimationSample {
     pub(crate) animation_order: u64,
     pub(crate) name: String,
     pub(crate) index: usize,
+    pub(crate) pseudo_element: Option<CssAnimationPseudoElement>,
     pub(crate) current_time: Option<f64>,
     pub(crate) phase: CssAnimationPhase,
     // Script timing supplies progress directly. An unresolved progress
@@ -160,9 +201,32 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        style: &ServoArc<ComputedValues>,
+        style: &StyloComputedStyleSnapshot,
+        marker: Option<&ServoArc<ComputedValues>>,
     ) -> Vec<CssAnimationMetadata> {
-        if !style.get_ui().specifies_animations() {
+        let mut sources = [
+            (None, Some(&style.primary)),
+            (Some(CssAnimationPseudoElement::Marker), marker),
+            (
+                Some(CssAnimationPseudoElement::Before),
+                style
+                    .before
+                    .as_ref()
+                    .filter(|style| !style.ineffective_content_property()),
+            ),
+            (
+                Some(CssAnimationPseudoElement::After),
+                style
+                    .after
+                    .as_ref()
+                    .filter(|style| !style.ineffective_content_property()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(pseudo, base)| Some((pseudo, base?)))
+        .filter(|(_, base)| base.get_ui().specifies_animations() && !base.clone_display().is_none())
+        .peekable();
+        if sources.peek().is_none() {
             return Vec::new();
         }
         let Some(world) = self.active_owner_document_world(host, handle) else {
@@ -185,40 +249,48 @@ impl MoliStyleEngine {
             };
             install_shadow_cascade_data_for_resolution(&world, dom_adapter);
             world.document_state.with_retained_style_system(|retained| {
-                let ui = style.get_ui();
-                ui.animation_name_iter()
-                    .enumerate()
-                    .filter_map(|(index, name)| {
-                        let name = name.as_atom()?;
-                        retained.stylist.lookup_keyframes(name, element)?;
-                        let iteration_duration =
-                            f64::from(ui.animation_duration_mod(index).seconds());
-                        let iterations = f64::from(ui.animation_iteration_count_mod(index).0);
-                        let active_duration = if iteration_duration == 0.0 || iterations == 0.0 {
-                            0.0
-                        } else {
-                            iteration_duration
-                                * f64::from(ui.animation_iteration_count_mod(index).0)
-                        };
-                        Some(CssAnimationMetadata {
-                            name: name.to_string(),
-                            index,
-                            base_style: style.clone(),
-                            keyframe_style_stamp,
-                            uses_document_timeline: ui.animation_timeline_mod(index).is_auto(),
-                            iterations,
-                            fill: ui.animation_fill_mode_mod(index),
-                            direction: ui.animation_direction_mod(index),
-                            composition: ui.animation_composition_mod(index),
-                            timing: CssAnimationTiming {
-                                delay: f64::from(ui.animation_delay_mod(index).seconds()),
-                                end_delay: 0.0,
-                                iteration_duration,
-                                active_duration,
-                                paused: ui.animation_play_state_mod(index)
-                                    == AnimationPlayState::Paused,
-                            },
-                        })
+                sources
+                    .flat_map(|(pseudo, base)| {
+                        let ui = base.get_ui();
+                        ui.animation_name_iter()
+                            .enumerate()
+                            .filter_map(move |(index, name)| {
+                                let name = name.as_atom()?;
+                                retained.stylist.lookup_keyframes(name, element)?;
+                                let iteration_duration =
+                                    f64::from(ui.animation_duration_mod(index).seconds());
+                                let iterations =
+                                    f64::from(ui.animation_iteration_count_mod(index).0);
+                                let active_duration =
+                                    if iteration_duration == 0.0 || iterations == 0.0 {
+                                        0.0
+                                    } else {
+                                        iteration_duration
+                                            * f64::from(ui.animation_iteration_count_mod(index).0)
+                                    };
+                                Some(CssAnimationMetadata {
+                                    name: name.to_string(),
+                                    index,
+                                    base_style: base.clone(),
+                                    pseudo: pseudo.map(|pseudo| (pseudo, style.primary.clone())),
+                                    keyframe_style_stamp,
+                                    uses_document_timeline: ui
+                                        .animation_timeline_mod(index)
+                                        .is_auto(),
+                                    iterations,
+                                    fill: ui.animation_fill_mode_mod(index),
+                                    direction: ui.animation_direction_mod(index),
+                                    composition: ui.animation_composition_mod(index),
+                                    timing: CssAnimationTiming {
+                                        delay: f64::from(ui.animation_delay_mod(index).seconds()),
+                                        end_delay: 0.0,
+                                        iteration_duration,
+                                        active_duration,
+                                        paused: ui.animation_play_state_mod(index)
+                                            == AnimationPlayState::Paused,
+                                    },
+                                })
+                            })
                     })
                     .collect()
             })
