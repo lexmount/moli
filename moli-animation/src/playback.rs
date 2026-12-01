@@ -574,7 +574,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         let Some(advancing) = self.timeline_position(now) else {
             return self.hold_time;
         };
-        if self.rate == 0.0 || (self.is_pending() && self.hold_time.is_some()) {
+        if self.is_pending() || self.rate == 0.0 {
             return self.hold_time.or(Some(advancing));
         }
         // Sampling can precede the tick that commits the boundary. Use the
@@ -682,11 +682,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             return false;
         }
         let pause = self.pending == PendingOperation::Pause;
-        let local = if self.pending_rate.is_some() {
-            self.hold_time.or_else(|| self.timeline_position(now))
-        } else {
-            self.current_seconds(now)
-        };
+        let local = self.current_seconds(now);
         self.apply_pending_rate();
         if pause {
             self.hold_position(local);

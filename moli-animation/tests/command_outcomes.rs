@@ -242,6 +242,39 @@ fn pending_pause_commits_its_hold_once_at_the_service_time() {
 }
 
 #[test]
+fn pending_pause_keeps_its_service_position_past_the_effect_end() {
+    for observe_first in [false, true] {
+        let now = Instant::now();
+        let mut state = AnimationState::css(
+            now,
+            EffectTiming {
+                duration: Duration::from_secs(1).into(),
+                ..EffectTiming::default()
+            },
+        );
+        let request = now + Duration::from_millis(800);
+        let service = now + Duration::from_millis(1200);
+        assert_eq!(
+            state.command(Command::Pause, request).unwrap().ready,
+            Ready::Pending
+        );
+        let pending_time = state.current_seconds(service);
+        if observe_first {
+            state.advance(service, AdvanceMode::Observe);
+        }
+        state.advance(service, AdvanceMode::Tick);
+        assert!(!state.is_pending());
+        assert_eq!(state.play_state(service), "paused");
+        assert_eq!(
+            state.current_seconds(now + Duration::from_secs(2)),
+            Some(1.2),
+            "observe_first={observe_first}"
+        );
+        assert_eq!(pending_time, Some(1.2));
+    }
+}
+
+#[test]
 fn pending_pause_without_a_timeline_waits_until_seek_or_reattachment() {
     for seek in [false, true] {
         let now = Instant::now();
