@@ -7,7 +7,7 @@ use super::super::{
     dispatch_text_control_event, html_media_element_method_receiver,
     refresh_media_active_text_track_cues,
 };
-use super::attributes::queue_media_load_for_explicit_request;
+use super::attributes::{queue_media_load_for_explicit_request, reset_media_load_state};
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "HTMLMediaElement.canPlayType")]
@@ -115,19 +115,7 @@ pub(in crate::native_bridge) fn media_load_callback<'s>(
         target_pointer_width = "64"
     ))]
     runtime.reset_video_playback(scope, handle);
-    let _ = runtime.cancel_pending_media_load_sequence(handle);
-    let error_changed = runtime.set_media_error_code(handle, None);
-    let paused_changed = runtime.set_media_paused(handle, true);
-    let time_changed = runtime.set_media_current_time(handle, 0.0);
-    let seeking_changed = runtime.set_media_seeking(handle, false);
-    let ready_changed = runtime.set_media_ready_state(handle, 0);
-    let network_changed = runtime.set_media_network_state(handle, 0);
-    if (error_changed
-        || paused_changed
-        || time_changed
-        || seeking_changed
-        || ready_changed
-        || network_changed)
+    if reset_media_load_state(runtime, handle)
         && let Some(event) = construct_simple_event(scope, "emptied", false, false, false)
     {
         let _ = dispatch_public_event(scope, runtime_ptr, handle, event);
