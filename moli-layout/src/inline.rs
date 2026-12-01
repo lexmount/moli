@@ -36,7 +36,9 @@ use crate::{
 mod line_clamp;
 mod numeric_reuse;
 use line_clamp::InlineLineClamp;
-pub(crate) use numeric_reuse::{InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse};
+pub(crate) use numeric_reuse::{
+    ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
+};
 
 /// Resolve the relative inset applied after Parley has positioned an atomic
 /// inline box. Taffy cannot do this itself because atomic IFC children are
