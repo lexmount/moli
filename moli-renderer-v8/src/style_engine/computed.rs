@@ -1,6 +1,6 @@
 mod css_animation;
 mod script_animation;
-pub(crate) use script_animation::ScriptAnimationSample;
+pub(crate) use script_animation::{CssAnimationPosition, ScriptAnimationSample};
 mod marker;
 mod resolution_pass;
 
@@ -75,6 +75,7 @@ pub(crate) fn take_style_resolution_context_count_for_test() -> usize {
 
 pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
+    pub(crate) index: usize,
     pub(crate) timing: CssAnimationTiming,
     pub(crate) iterations: f64,
     pub(crate) fill: AnimationFillMode,
@@ -84,6 +85,7 @@ pub(crate) struct CssAnimationMetadata {
 pub(crate) struct CssAnimationSample {
     pub(crate) animation_order: u64,
     pub(crate) name: String,
+    pub(crate) index: usize,
     pub(crate) current_time: Option<f64>,
     pub(crate) phase: CssAnimationPhase,
     // Script timing supplies progress directly. An unresolved progress
@@ -178,6 +180,7 @@ impl MoliStyleEngine {
                         };
                         Some(CssAnimationMetadata {
                             name: name.to_string(),
+                            index,
                             iterations,
                             fill: ui.animation_fill_mode_mod(index),
                             direction: ui.animation_direction_mod(index),
