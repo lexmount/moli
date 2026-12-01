@@ -9,7 +9,9 @@ use crate::animation_model::{
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::native_bridge::context_host::RunningTransition;
 use crate::native_bridge::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::style_engine::{AnimationStyleContext, StyloComputedStyleSnapshot};
+use crate::style_engine::{
+    AnimationStyleContext, StyloComputedStyleSnapshot, sampled_root_font_basis_changed,
+};
 
 use super::ComputedStyleRead;
 use super::events::dispatch_public_event;
@@ -504,7 +506,7 @@ fn transition_parent_sample(
         {
             continue;
         }
-        sampled = Some(runtime.project_animation_values(
+        let projected = runtime.project_animation_values(
             document,
             parent,
             base,
@@ -513,7 +515,15 @@ fn transition_parent_sample(
                 parent: sampled.as_ref(),
                 device: device.as_ref(),
             },
-        ));
+        );
+        if sampled_root_font_basis_changed(base, &projected) {
+            if let Some(device) = device.as_ref() {
+                device.update_root_font_relative_state(&projected);
+            } else {
+                device = runtime.animation_device_for_root_style(document, &projected);
+            }
+        }
+        sampled = Some(projected);
     }
     (sampled, device)
 }
@@ -1414,13 +1424,14 @@ fn scan_element_transitions(
             },
         )
     });
-    let (parent, _) = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
+    let (parent, device) =
+        transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
     let current_style = style.project_animation_samples_from(
         &canonical.computed_values(),
         before_samples,
         AnimationStyleContext {
             parent: parent.as_ref(),
-            ..Default::default()
+            device: device.as_ref(),
         },
     );
     let current_values = current_style.computed_values();

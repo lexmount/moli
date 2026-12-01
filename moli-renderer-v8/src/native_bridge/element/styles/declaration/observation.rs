@@ -1,11 +1,17 @@
-use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    ops::ControlFlow,
+    rc::Rc,
+};
+use style::{device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc};
 
 use crate::{
     document_runtime::DomHandle,
     style_engine::{
         AnimationStyleContext, FullStyleWorldSnapshot, PreparedStyleWorldUpdate,
         StyleObservationSnapshot, StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan,
-        StyloComputedStyleSnapshot, StyloStyleEnvironment,
+        StyloComputedStyleSnapshot, StyloStyleEnvironment, sampled_root_font_basis_changed,
     },
 };
 
@@ -103,8 +109,9 @@ pub(super) struct StyleObservationInputs<'a> {
     environment: StyloStyleEnvironment,
     #[cfg(debug_assertions)]
     tracks_persistent_world: bool,
-    sampled_styles:
-        RefCell<HashMap<DomHandle, style::servo_arc::Arc<style::properties::ComputedValues>>>,
+    sampled_styles: RefCell<HashMap<DomHandle, StyleArc<ComputedValues>>>,
+    /// Created only when the sampled root changes the basis for root-relative units.
+    sampled_root_device: OnceCell<Box<Device>>,
     prepared_update: RefCell<Option<Rc<PreparedStyleWorldUpdate>>>,
     stylesheet_query_snapshot: RefCell<Option<Rc<FullStyleWorldSnapshot>>>,
     layout_sizes: LayoutSizeReads,
@@ -129,6 +136,7 @@ impl<'a> StyleObservationInputs<'a> {
             #[cfg(debug_assertions)]
             tracks_persistent_world: _tracks_persistent_world,
             sampled_styles: RefCell::new(HashMap::new()),
+            sampled_root_device: OnceCell::new(),
             prepared_update: RefCell::new(None),
             stylesheet_query_snapshot: RefCell::new(None),
             layout_sizes: LayoutSizeReads::new(sizing_target),
@@ -139,9 +147,9 @@ impl<'a> StyleObservationInputs<'a> {
     pub(super) fn animation_style(
         self: &Rc<Self>,
         handle: DomHandle,
-        base: &style::servo_arc::Arc<style::properties::ComputedValues>,
+        base: &StyleArc<ComputedValues>,
         now: std::time::Instant,
-    ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
+    ) -> StyleArc<ComputedValues> {
         let mut chain = Vec::new();
         let mut current = (handle, base.clone());
         let mut sampled_parent = loop {
@@ -178,22 +186,37 @@ impl<'a> StyleObservationInputs<'a> {
             }
             let values =
                 crate::native_bridge::element::sample_animation_values(self.runtime, handle, now);
+            let document = self.context.resolved_read_document(self.runtime, handle);
             let sampled = self.runtime.project_animation_values(
-                self.context.resolved_read_document(self.runtime, handle),
+                document,
                 handle,
                 &base,
                 &values,
-                AnimationStyleContext {
-                    parent: sampled_parent.as_ref(),
-                    ..Default::default()
-                },
+                self.animation_style_context(sampled_parent.as_ref()),
             );
+            if sampled_root_font_basis_changed(&base, &sampled)
+                && let Some(device) = self
+                    .runtime
+                    .animation_device_for_root_style(document, &sampled)
+            {
+                let _ = self.sampled_root_device.set(Box::new(device));
+            }
             self.sampled_styles
                 .borrow_mut()
                 .insert(handle, sampled.clone());
             sampled_parent = Some(sampled);
         }
         sampled_parent.unwrap_or_else(|| base.clone())
+    }
+
+    pub(super) fn animation_style_context<'b>(
+        &'b self,
+        parent: Option<&'b StyleArc<ComputedValues>>,
+    ) -> AnimationStyleContext<'b> {
+        AnimationStyleContext {
+            parent,
+            device: self.sampled_root_device.get().map(Box::as_ref),
+        }
     }
 
     pub(super) fn source_document(&self) -> Option<DomHandle> {

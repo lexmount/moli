@@ -242,14 +242,14 @@ impl<'a> ComputedStyleRead<'a> {
                 self.observation_inputs
                     .animation_style(handle, &base, self.sampled_at)
             });
-        Some(self.project_animation_samples_from(
-            &base,
-            samples,
-            AnimationStyleContext {
-                parent: parent.as_ref(),
-                ..Default::default()
-            },
-        ))
+        Some(
+            self.project_animation_samples_from(
+                &base,
+                samples,
+                self.observation_inputs
+                    .animation_style_context(parent.as_ref()),
+            ),
+        )
     }
 
     pub(in crate::native_bridge::element) fn project_animation_samples_from(
@@ -380,10 +380,8 @@ impl<'a> ComputedStyleRead<'a> {
             self.handle,
             &pseudo,
             &[],
-            AnimationStyleContext {
-                parent: Some(primary),
-                ..Default::default()
-            },
+            self.observation_inputs
+                .animation_style_context(Some(primary)),
         )
     }
 

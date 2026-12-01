@@ -24,8 +24,8 @@ pub(crate) use active_stylesheets::{
     reset_live_stylesheet_update_counts_for_test,
 };
 pub(crate) use animation::{
-    AnimationStyleContext, TransitionDeclaration, transition_declarations, transition_endpoint,
-    transition_endpoints,
+    AnimationStyleContext, TransitionDeclaration, sampled_root_font_basis_changed,
+    transition_declarations, transition_endpoint, transition_endpoints,
 };
 mod cache;
 mod cause;
