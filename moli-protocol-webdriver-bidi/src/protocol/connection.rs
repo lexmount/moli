@@ -1331,11 +1331,29 @@ impl BidiConnectionState {
         self.contexts_for_bidi_event(method)
     }
 
+    pub fn replay_contexts_for_bidi_event_on_channel(
+        &self,
+        method: &str,
+        channel: Option<&str>,
+    ) -> Option<Vec<String>> {
+        self.contexts_for_bidi_event_matching(method, |subscription| {
+            subscription.channel.as_deref() == channel
+        })
+    }
+
     fn contexts_for_bidi_event(&self, method: &str) -> Option<Vec<String>> {
+        self.contexts_for_bidi_event_matching(method, |_| true)
+    }
+
+    fn contexts_for_bidi_event_matching(
+        &self,
+        method: &str,
+        matches_subscription: impl Fn(&BidiSubscription) -> bool,
+    ) -> Option<Vec<String>> {
         let mut global = false;
         let mut contexts = BTreeSet::new();
         for subscription in &self.subscriptions {
-            if !subscription.events.contains(method) {
+            if !subscription.events.contains(method) || !matches_subscription(subscription) {
                 continue;
             }
             if !subscription.contexts.is_empty() {
