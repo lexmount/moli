@@ -18,8 +18,8 @@ use crate::{
     style_engine::{
         AdoptedStyleSheetInstallation, CssCustomPropertyRegistration, FullStyleWorldSnapshot,
         OwnedStyleSourceDocumentContext, PreparedStyleWorldUpdate, StyleMutationEffect,
-        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot,
-        StyloComputedStyleSnapshot, StyloStyleEnvironment, StyloStylesheetSource,
+        StyleObservationSnapshot, StyleViewport, StylesheetResourceSnapshot, StyloStyleEnvironment,
+        StyloStylesheetSource,
     },
     {
         RendererWebStorageHandles,
@@ -1952,7 +1952,7 @@ impl PageScriptHost {
     pub(crate) fn animated_property_from_current_observation(
         &self,
         handle: DomHandle,
-        style: &StyloComputedStyleSnapshot,
+        target: crate::style_engine::AnimationStyleTarget<'_>,
         property: &str,
         script_samples: &[crate::style_engine::ScriptAnimationSample],
     ) -> Option<String> {
@@ -1960,7 +1960,7 @@ impl PageScriptHost {
             .animated_property_from_current_observation(
                 self.dom_host(),
                 handle,
-                style,
+                target,
                 property,
                 self.css_animation_samples_for_node(handle),
                 script_samples,

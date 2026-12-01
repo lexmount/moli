@@ -9,9 +9,10 @@ pub(super) use moli_webapi::animation::{
 };
 use moli_webapi::animation::{
     ANIMATION_PENDING_TASK_SLOT, AnimationPromise, AnimationStyleUpdateHook, CssKeyframe,
-    KeyframeAnimationOptions, animation_creation_order, animation_timeline_getter,
-    convert_animation_timeline, css_effect_composition_override, effect_timing::EffectTiming,
-    keyframe_effect_style, preserve_css_effect_keyframes, set_animation_timeline_value,
+    KEYFRAME_EFFECT_PSEUDO_ELEMENT_SLOT, KeyframeAnimationOptions, animation_creation_order,
+    animation_timeline_getter, convert_animation_timeline, css_effect_composition_override,
+    effect_timing::EffectTiming, keyframe_effect_pseudo_element, keyframe_effect_style,
+    parse_animation_pseudo_element, preserve_css_effect_keyframes, set_animation_timeline_value,
     synchronize_css_effect_composition, update_css_effect_keyframes,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
@@ -145,6 +146,8 @@ struct ElementAnimationPrototypeDeclaration {
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "GetAnimationsOptions")]
 struct GetAnimationsOptions {
+    #[webidl(name = "pseudoElement", nullable, converter = "dom_string")]
+    pseudo_element: Option<String>,
     #[webidl(default = false)]
     subtree: bool,
 }
@@ -412,6 +415,16 @@ pub(super) fn animation_commit_styles_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if get_private_object(scope, args.this(), ANIMATION_EFFECT_SLOT)
+        .is_some_and(|effect| !keyframe_effect_pseudo_element(scope, effect).is_null())
+    {
+        moli_v8_util::throw_dom_exception(
+            scope,
+            "NoModificationAllowedError",
+            "A pseudo-element has no inline style.",
+        );
+        return;
+    }
     if let Some(target) = get_private_object(scope, args.this(), CSS_ANIMATION_TARGET_SLOT) {
         commit_css_animation_styles(scope, target);
     } else {
@@ -472,15 +485,31 @@ fn element_get_animations_callback<'s>(
     let Some(parsed) = webidl::parse_args::<ElementGetAnimationsArgs>(scope, &args) else {
         return;
     };
-    let subtree = if parsed.options.subtree {
+    let pseudo_context = webidl::Context::member("GetAnimationsOptions", "pseudoElement");
+    let Ok(pseudo_element) = parse_animation_pseudo_element(
+        scope,
+        parsed.options.pseudo_element.as_deref(),
+        pseudo_context,
+    ) else {
+        return;
+    };
+    let include_descendants = parsed.options.subtree && pseudo_element.is_null();
+    let subtree = if include_descendants {
         animations_in_tree(scope, target)
     } else {
         None
     };
-    let animations = subtree.unwrap_or_else(|| {
+    let mut animations = subtree.unwrap_or_else(|| {
         let css = css_animations_for_element(scope, target);
         animations_for_target(scope, target, css)
     });
+    if !include_descendants {
+        animations.retain(|animation| {
+            get_private_object(scope, *animation, ANIMATION_EFFECT_SLOT).is_some_and(|effect| {
+                keyframe_effect_pseudo_element(scope, effect).strict_equals(pseudo_element)
+            })
+        });
+    }
     rv.set(animation_query_result(scope, target, animations).into());
 }
 
@@ -1117,12 +1146,13 @@ pub(crate) fn script_animation_samples_for_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
     handle: DomHandle,
+    pseudo_element: Option<&style::selector_parser::PseudoElement>,
 ) -> Vec<ScriptAnimationSample> {
     let mut animations = element_registry::for_node(scope, host_ptr, handle);
     let mut reconciled = false;
     for &animation in &animations {
         if let Some((owner, owner_host, owner_handle)) = css_animation_owner(scope, animation)
-            && (owner_host != host_ptr || owner_handle != handle)
+            && (owner_host != host_ptr || owner_handle != handle || pseudo_element.is_some())
             && !unsafe { &*owner_host }.css_animation_samples_are_current(owner_handle)
         {
             if let Some(first) = css_animations_for_element(scope, owner).first() {
@@ -1134,10 +1164,26 @@ pub(crate) fn script_animation_samples_for_node<'s>(
     if reconciled {
         animations = element_registry::for_node(scope, host_ptr, handle);
     }
+    if animations.is_empty() {
+        return Vec::new();
+    }
+    let expected_pseudo = match pseudo_element {
+        Some(pseudo) => {
+            let selector = cssparser::ToCss::to_css_string(pseudo);
+            let Some(value) = v8_string(scope, &selector) else {
+                return Vec::new();
+            };
+            value.into()
+        }
+        None => v8::null(scope).into(),
+    };
     let mut samples: Vec<_> = animations
         .into_iter()
         .filter_map(|animation| {
             let (effect, iteration, progress) = script_animation_progress(scope, animation)?;
+            if !keyframe_effect_pseudo_element(scope, effect).strict_equals(expected_pseudo) {
+                return None;
+            }
             let effect = keyframe_effect_style(scope, effect)?;
             Some(ScriptAnimationSample {
                 css_position: css_animation_position(scope, animation, host_ptr),
@@ -1218,7 +1264,8 @@ fn script_keyframe_effect<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
     (get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
-        || has_script_keyframes(scope, effect))
+        || has_script_keyframes(scope, effect)
+        || !keyframe_effect_pseudo_element(scope, effect).is_null())
     .then_some(effect)
 }
 
@@ -1257,8 +1304,10 @@ fn css_animation_style_sample<'s>(
     let animation_order = animation_creation_order(scope, animation);
     // The CSS owner still supplies events after script changes its effect.
     // Only the effect created for this animation can use its stylesheet keyframes.
-    let uses_stylesheet_keyframes =
-        effect.is_some_and(|effect| uses_stylesheet_keyframes(scope, effect, animation_order));
+    let uses_stylesheet_keyframes = effect.is_some_and(|effect| {
+        uses_stylesheet_keyframes(scope, effect, animation_order)
+            && keyframe_effect_pseudo_element(scope, effect).is_null()
+    });
     let effect_progress = if uses_stylesheet_keyframes {
         script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)))
     } else {
@@ -1530,6 +1579,9 @@ fn clear_animation_effect_style<'s>(
     let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) else {
         return;
     };
+    if !keyframe_effect_pseudo_element(scope, effect).is_null() {
+        return;
+    }
     let Some(target) = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) else {
         return;
     };
@@ -1572,6 +1624,9 @@ fn animation_effect_style_property<'s>(
     keyframe_names: &[&'static str],
 ) -> Option<(v8::Local<'s, v8::Object>, String)> {
     let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
+    if !keyframe_effect_pseudo_element(scope, effect).is_null() {
+        return None;
+    }
     let target = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT)?;
     let keyframes = get_private_object(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)?;
     let value = keyframes_style_value(scope, keyframes, keyframe_names)?;

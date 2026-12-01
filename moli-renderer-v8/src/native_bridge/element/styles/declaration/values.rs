@@ -16,9 +16,10 @@ use crate::{
             read_bounding_client_rect,
         },
         style_engine::{
-            ComputedRenderedStyleFacts, FullStyleWorldSnapshot, ScriptAnimationSample,
-            StyleViewport, StylesheetResourceSnapshot, StyloComputedStyleSnapshot,
-            StyloStylesheetSource, computed_property_is_queryable,
+            AnimationStyleTarget, ComputedRenderedStyleFacts, FullStyleWorldSnapshot,
+            ScriptAnimationSample, StyleViewport, StylesheetResourceSnapshot,
+            StyloComputedStyleSnapshot, StyloStylesheetSource, computed_property_is_queryable,
+            stylo_pseudo_element_for_computed_style,
         },
     },
 };
@@ -321,6 +322,7 @@ impl<'a> ComputedStyleRead<'a> {
         &self,
         pseudo_element: &str,
         property: &str,
+        script_samples: &[ScriptAnimationSample],
     ) -> String {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
@@ -328,14 +330,33 @@ impl<'a> ComputedStyleRead<'a> {
         let read_document = self
             .context
             .resolved_read_document(self.runtime, self.handle);
-        self.runtime
+        let Some(style) = self
+            .runtime
             .computed_pseudo_style_snapshot_from_current_observation(
                 self.handle,
                 pseudo_element,
                 read_document,
             )
-            .and_then(|style| style.resolved_property_value(&property))
-            .unwrap_or_default()
+        else {
+            return String::new();
+        };
+        if !script_samples.is_empty()
+            && let Some(originating_style) = self.stylo_style.as_ref()
+            && let Some(pseudo) = stylo_pseudo_element_for_computed_style(pseudo_element)
+            && let Some(value) = self.runtime.animated_property_from_current_observation(
+                self.handle,
+                AnimationStyleTarget::PseudoElement {
+                    style: &style,
+                    pseudo: &pseudo,
+                    originating_style: &originating_style.computed_values(),
+                },
+                &property,
+                script_samples,
+            )
+        {
+            return value;
+        }
+        style.resolved_property_value(&property).unwrap_or_default()
     }
 
     fn raw_primary_property(&self, property: &str) -> Option<String> {

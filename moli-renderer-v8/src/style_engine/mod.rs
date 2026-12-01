@@ -28,7 +28,10 @@ mod cleanup;
 mod computed;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
-pub(crate) use computed::{CssAnimationPosition, ScriptAnimationSample};
+pub(crate) use computed::{
+    AnimationStyleTarget, CssAnimationPosition, ScriptAnimationSample,
+    stylo_pseudo_element_for_computed_style,
+};
 mod document_world;
 mod drain;
 mod invalidation;
