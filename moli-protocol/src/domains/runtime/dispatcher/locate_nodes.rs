@@ -44,9 +44,12 @@ pub(super) async fn execute_devtools_locate_nodes_command_using(
         Err(error) => return Err(error),
     };
     let call_function = locate_nodes_call_function_command(command, start_node_arguments);
-    let result = Box::pin(
-        workflow.execute_native_references(AutomationCommand::CallFunction(call_function)),
-    )
+    let result = Box::pin(workflow.execute_native_references(
+        AutomationCommand::CallFunctionWithNativeBindings(
+            call_function,
+            RendererWebDriverScriptBindings::LocateNodes,
+        ),
+    ))
     .await;
     workflow.state(move |state| state.release_runtime_object_group(lease))?;
     match result {
@@ -203,7 +206,10 @@ pub(super) fn locate_nodes_call_function_command(
         world_name: None,
         object_id: None,
         this_parameter: None,
-        function_declaration: locate_nodes_function_declaration(&locator).to_owned(),
+        function_declaration: format!(
+            "(function() {{ 'use strict'; {LOCATED_NODE_RECORDS} return ({}); }})()",
+            locate_nodes_function_declaration(&locator)
+        ),
         arguments,
         await_promise: false,
         user_gesture: false,
@@ -423,6 +429,16 @@ pub(super) fn locate_nodes_locator_arguments(
     }
 }
 
+const LOCATED_NODE_RECORDS: &str = r#"
+    function locatedNodeRecords(bindings, nodes, maxNodeCount) {
+        const records = [];
+        for (let index = 0; index < nodes.length && (maxNodeCount === 0 || index < maxNodeCount); index++) {
+            const node = nodes[index];
+            records[index] = { backendNodeId: bindings.backendNodeId(node), node };
+        }
+        return records;
+    }"#;
+
 pub(super) fn locate_nodes_function_declaration(
     locator: &DevToolsLocateNodesLocator,
 ) -> &'static str {
@@ -431,14 +447,7 @@ pub(super) fn locate_nodes_function_declaration(
             unreachable!("context locator is handled before selector delegate")
         }
         DevToolsLocateNodesLocator::Css(_) => {
-            r#"function(cssSelector, maxNodeCount, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, cssSelector, maxNodeCount, ...startNodes) {
                 const locateNodesUsingCss = (node) => {
                     if (!(node instanceof HTMLElement ||
                         node instanceof Document ||
@@ -452,18 +461,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingCss(startNode));
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::XPath(_) => {
-            r#"function(xPathSelector, maxNodeCount, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, xPathSelector, maxNodeCount, ...startNodes) {
                 const locateNodesUsingXpath = (node) => {
                     const documentForNode = node.nodeType === Node.DOCUMENT_NODE ? node : node.ownerDocument;
                     const xPathResult = documentForNode.evaluate(
@@ -483,18 +485,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingXpath(startNode));
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::TagName(_) => {
-            r#"function(tagName, maxNodeCount, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, tagName, maxNodeCount, ...startNodes) {
                 if (tagName === '') {
                     throw new Error('Unable to locate an element with the tagName ""');
                 }
@@ -511,18 +506,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingTagName(startNode));
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::LinkText { .. } => {
-            r#"function(linkText, fullMatch, maxNodeCount, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, linkText, fullMatch, maxNodeCount, ...startNodes) {
                 const visibleLinkText = (element) => (element.innerText || element.textContent || '').trim();
                 const linkMatches = (element) => {
                     const text = visibleLinkText(element);
@@ -541,18 +529,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingLinkText(startNode));
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::InnerText { .. } => {
-            r#"function(innerTextSelector, fullMatch, ignoreCase, maxNodeCount, maxDepth, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, innerTextSelector, fullMatch, ignoreCase, maxNodeCount, maxDepth, ...startNodes) {
                 const searchText = ignoreCase ? innerTextSelector.toUpperCase() : innerTextSelector;
                 const locateNodesUsingInnerText = (node, currentMaxDepth) => {
                     const returnedNodes = [];
@@ -592,18 +573,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingInnerText(startNode, maxDepth));
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::Accessibility { .. } => {
-            r#"function(name, role, maxNodeCount, ...startNodes) {
-                const locatedNodeRecords = (nodes) => {
-                    const returned = maxNodeCount === 0 ? nodes : nodes.slice(0, maxNodeCount);
-                    return returned.map((node) => ({
-                        backendNodeId: __moliHostResolveBackendNodeIdForObject(node),
-                        node,
-                    }));
-                };
+            r#"function(bindings, name, role, maxNodeCount, ...startNodes) {
                 const implicitRole = (element) => {
                     const localName = element.localName;
                     if (/^h[1-6]$/.test(localName)) { return 'heading'; }
@@ -644,7 +618,7 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : Array.from(document.documentElement.children).filter((child) => child instanceof HTMLElement || child instanceof SVGElement);
                 collect(startNodes);
-                return locatedNodeRecords(returnedNodes);
+                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
             }"#
         }
     }

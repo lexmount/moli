@@ -101,7 +101,7 @@ impl PreparedRuntimeHelper {
         let owner = scope.owner();
         let action = method.split_once('.').map_or(method, |(_, action)| action);
         let pending = conn.start_runtime_protocol_message_with_context_resolution_for_owner_with_deferred_response(
-            owner, action, descriptor, command_id,
+            owner, action, descriptor, command_id, None,
         )?;
         let correlation = conn
             .target_devtools_session_state_for_owner(owner)

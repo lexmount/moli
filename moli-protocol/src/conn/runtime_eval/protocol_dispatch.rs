@@ -1,4 +1,5 @@
 use anyhow::Result;
+use moli_page_types::{RendererInspectorProtocolRequest, RendererWebDriverScriptBindings};
 
 use super::*;
 use anyhow::Context as _;
@@ -215,7 +216,7 @@ impl CdpConnection {
             inspector_session_id,
             inspector_route,
             None,
-            raw_json,
+            raw_json.into(),
             response_sender,
         ) {
             Ok(pending) => pending,
@@ -267,6 +268,7 @@ impl CdpConnection {
         action: &str,
         descriptor: RendererCommandDescriptor,
         command_id: u64,
+        webdriver_script_bindings: Option<RendererWebDriverScriptBindings>,
     ) -> Result<PendingRuntimeProtocolMessageDispatch> {
         let route = self
             .runtime_protocol_message_page_route_for_owner(owner)
@@ -292,7 +294,10 @@ impl CdpConnection {
             inspector_session_id,
             RendererInspectorCommandRoute::MainThread,
             Some(action.to_owned()),
-            raw_json,
+            RendererInspectorProtocolRequest {
+                json: raw_json,
+                webdriver_script_bindings,
+            },
             response_sender,
         ) {
             Ok(pending) => pending,

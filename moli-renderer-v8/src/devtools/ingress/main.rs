@@ -109,7 +109,7 @@ impl RendererInspectorMainCommand {
         self,
     ) -> (
         RendererInspectorIngressTicket,
-        String,
+        moli_page_types::RendererInspectorProtocolRequest,
         RendererRuntimeInspectorResponseSender,
     ) {
         self.envelope
@@ -950,7 +950,7 @@ mod tests {
                     RendererInspectorCommandRoute::MainThread,
                 ),
                 action.map(str::to_owned),
-                raw_json.to_owned(),
+                raw_json.to_owned().into(),
                 RendererRuntimeInspectorResponseSender::new(1, response_tx),
             ),
         )
@@ -1142,7 +1142,9 @@ mod tests {
                     RendererInspectorCommandRoute::MainThread,
                 ),
                 None,
-                r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1"}}"#.to_owned(),
+                r#"{"id":1,"method":"Runtime.evaluate","params":{"expression":"1"}}"#
+                    .to_owned()
+                    .into(),
                 old_response,
             ),
         );
@@ -1218,7 +1220,8 @@ mod tests {
                 ),
                 None,
                 r#"{"id":35,"method":"Runtime.getProperties","params":{"objectId":"missing"}}"#
-                    .to_owned(),
+                    .to_owned()
+                    .into(),
                 response,
             ),
         );

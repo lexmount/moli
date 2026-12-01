@@ -10,6 +10,9 @@ mod input_state;
 mod outbound;
 mod remote_objects;
 mod v8_backend;
+mod webdriver_scripts;
+
+pub(super) use webdriver_scripts::PreparedWebDriverScript;
 
 use self::agent::RendererDevToolsAgent;
 #[cfg(feature = "devtools")]
@@ -33,7 +36,6 @@ pub(super) use self::input_state::{
 };
 pub(in crate::script_vm) use self::outbound::InspectorOutbound;
 pub(super) use self::outbound::ScriptVmInspectorCommandTurnOutputScope;
-#[cfg(feature = "devtools")]
 pub(super) use self::remote_objects::wrap_remote_object;
 #[cfg(test)]
 use self::v8_backend::RendererInspectorClientUniqueIdState;

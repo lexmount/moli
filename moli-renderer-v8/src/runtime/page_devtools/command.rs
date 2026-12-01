@@ -563,7 +563,7 @@ impl RendererPageCommand {
         Self::inspector_command(
             inspector_session_id,
             RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithDeferredResponse {
-                raw_json,
+                request: raw_json.into(),
                 deferred_response,
             },
         )
@@ -593,7 +593,7 @@ impl RendererPageCommand {
             inspector_session_id,
             RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
                 action,
-                raw_json,
+                request: raw_json.into(),
                 deferred_response,
             },
         )

@@ -37,6 +37,14 @@ impl RendererInspectorPageTargets {
         })
     }
 
+    #[cfg(feature = "devtools")]
+    pub(super) fn default_context_for_group(&self, group: i32) -> Option<v8::Global<v8::Context>> {
+        self.context_registry.with_default_context(
+            DocumentInspectorContextGroupId::from_raw(group),
+            Clone::clone,
+        )
+    }
+
     pub(super) fn bind_group(
         &self,
         group: DocumentInspectorContextGroupId,
@@ -146,6 +154,8 @@ impl RendererInspectorIsolateBackendHandle {
             .register_page_pause_wake(route_id, target.pause_ref().pause_loop_wake());
         let executor = RendererInspectorSessionExecutorLocal::new(
             isolate_ptr,
+            #[cfg(feature = "devtools")]
+            self.endpoint.native_inspector.clone(),
             target.clone(),
             route_id,
             source.page_targets.clone(),

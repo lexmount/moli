@@ -29,7 +29,7 @@ use moli_protocol::{
         DevToolsRemoteHandleId, DevToolsRemoteValue, DevToolsScriptException, DevToolsScriptResult,
         DevToolsSessionId, DevToolsSetDownloadBehaviorCommand, DevToolsSetFileInputFilesCommand,
         DevToolsTargetId, DevToolsTargetInfo, DevToolsTargetKind, FrontendProtocol,
-        RuntimeConsoleEvent, RuntimeExecutionContextEvent,
+        RendererWebDriverScriptBindings, RuntimeConsoleEvent, RuntimeExecutionContextEvent,
     },
     version,
 };
@@ -1100,15 +1100,21 @@ fn classic_script_reference_id<'a>(
 }
 
 fn apply_classic_script_argument_handles(
-    command: &mut AutomationCommand,
+    command: AutomationCommand,
     handles: &ClassicScriptArgumentHandles,
-) {
-    let AutomationCommand::CallFunction(command) = command else {
-        return;
+    source: &Value,
+    use_callback: bool,
+) -> AutomationCommand {
+    let AutomationCommand::CallFunction(mut call) = command else {
+        return command;
     };
-    let user_function = command.function_declaration.clone();
-    command.function_declaration = classic_script_argument_deserializer_function(user_function);
-    command.arguments = std::iter::once(json!({ "value": handles.descriptors }))
+    call.function_declaration = classic_script_argument_deserializer_function();
+    let request = json!({
+        "source": source,
+        "descriptors": handles.descriptors,
+        "useCallback": use_callback,
+    });
+    call.arguments = std::iter::once(json!({ "value": request }))
         .chain(
             handles
                 .remote_handles
@@ -1116,6 +1122,10 @@ fn apply_classic_script_argument_handles(
                 .map(|remote_object| json!({ "handle": remote_object.object_id })),
         )
         .collect();
+    AutomationCommand::CallFunctionWithNativeBindings(
+        call,
+        RendererWebDriverScriptBindings::ClassicResult,
+    )
 }
 
 async fn execute_classic_script_with_argument_page(
@@ -1140,34 +1150,34 @@ async fn execute_classic_script_with_argument_page(
     }
 }
 
-fn classic_script_argument_deserializer_function(user_function: String) -> String {
+fn classic_script_argument_deserializer_function() -> String {
     format!(
-        "function() {{\n\
-         const __moliUserFunction = ({user_function});\n\
-         const __moliArgumentDescriptors = arguments[0] || [];\n\
-         const __moliReferenceHandles = Array.prototype.slice.call(arguments, 1);\n\
+        "(function() {{\n\
+         'use strict';\n\
+         return function(bindings, request, ...__moliReferenceHandles) {{\n\
+         const __moliUserFunction = bindings.compileBody(request.source);\n\
          function __deserialize(value) {{\n\
-         if (Array.isArray(value)) return value.map(__deserialize);\n\
+         if (bindings.isArray(value)) return bindings.mapArray(value, __deserialize);\n\
          if (value && typeof value === 'object') {{\n\
-         if (Object.prototype.hasOwnProperty.call(value, '{CLASSIC_SCRIPT_ARG_ELEMENT_REFERENCE}')) {{\n\
+         if (bindings.hasOwn(value, '{CLASSIC_SCRIPT_ARG_ELEMENT_REFERENCE}')) {{\n\
          const index = __moliClassicReferenceIndex++;\n\
          return __moliReferenceHandles[index];\n\
          }}\n\
-         if (Object.prototype.hasOwnProperty.call(value, '{CLASSIC_SCRIPT_ARG_SHADOW_ROOT_REFERENCE}')) {{\n\
+         if (bindings.hasOwn(value, '{CLASSIC_SCRIPT_ARG_SHADOW_ROOT_REFERENCE}')) {{\n\
          const index = __moliClassicReferenceIndex++;\n\
          return __moliReferenceHandles[index];\n\
          }}\n\
-         if (Object.prototype.hasOwnProperty.call(value, '{CLASSIC_SCRIPT_ARG_FRAME_REFERENCE}')) {{\n\
+         if (bindings.hasOwn(value, '{CLASSIC_SCRIPT_ARG_FRAME_REFERENCE}')) {{\n\
          const index = __moliClassicReferenceIndex++;\n\
          const frameElement = __moliReferenceHandles[index];\n\
          if (!frameElement || !frameElement.contentWindow) throw new Error('{CLASSIC_SCRIPT_SENTINEL_NO_SUCH_FRAME}');\n\
          return frameElement.contentWindow;\n\
          }}\n\
-         if (Object.prototype.hasOwnProperty.call(value, '{CLASSIC_SCRIPT_ARG_WINDOW_REFERENCE}')) {{\n\
+         if (bindings.hasOwn(value, '{CLASSIC_SCRIPT_ARG_WINDOW_REFERENCE}')) {{\n\
          return window;\n\
          }}\n\
          const out = {{}};\n\
-         for (const key of Object.keys(value)) out[key] = __deserialize(value[key]);\n\
+         for (const key of bindings.keys(value)) out[key] = __deserialize(value[key]);\n\
          return out;\n\
          }}\n\
          return value;\n\
@@ -1182,7 +1192,7 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          try {{\n\
          if (!value || typeof value !== 'object' || typeof value.nodeType !== 'number') return 0;\n\
          if (typeof Node === 'function' && value instanceof Node) return value.nodeType;\n\
-         const tag = Object.prototype.toString.call(value);\n\
+         const tag = bindings.objectTag(value);\n\
          if (tag === '[object Attr]' || tag === '[object Text]' || tag === '[object CDATASection]' || tag === '[object ProcessingInstruction]' || tag === '[object Comment]' || tag === '[object Document]' || tag === '[object HTMLDocument]' || tag === '[object DocumentType]') return value.nodeType;\n\
          }} catch (_) {{}}\n\
          return 0;\n\
@@ -1202,7 +1212,7 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          return out;\n\
          }}\n\
          function __webReference(kind, node) {{\n\
-         const backendNodeId = __moliHostResolveBackendNodeIdForObject(node);\n\
+         const backendNodeId = bindings.backendNodeId(node);\n\
          return __webReferenceForBackendNodeId(kind, backendNodeId);\n\
          }}\n\
          function __isCollection(value) {{\n\
@@ -1222,10 +1232,10 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          function __serializeObjectToJson(value) {{\n\
          const toJSON = value.toJSON;\n\
          if (typeof toJSON !== 'function') return undefined;\n\
-         return __serializeWithCycleGuard(value, () => __serialize(toJSON.call(value)));\n\
+         return __serializeWithCycleGuard(value, () => __serialize(bindings.call(toJSON, value, [])));\n\
          }}\n\
          function __isDocumentAll(value) {{\n\
-         try {{ return Object.prototype.toString.call(value) === '[object HTMLAllCollection]'; }} catch (_) {{ return false; }}\n\
+         try {{ return bindings.objectTag(value) === '[object HTMLAllCollection]'; }} catch (_) {{ return false; }}\n\
          }}\n\
          function __serialize(value) {{\n\
          if (value === null) return null;\n\
@@ -1236,9 +1246,9 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          if (value === window) {{\n\
          return {{ '{CLASSIC_SCRIPT_WEB_REFERENCE_MARKER}': '{CLASSIC_SCRIPT_WEB_REFERENCE_WINDOW}' }};\n\
          }}\n\
-         const popupId = __moliHostLightweightPopupIdForObject(value);\n\
+         const popupId = bindings.popupId(value);\n\
          if (popupId) return {{ '{CLASSIC_SCRIPT_WEB_REFERENCE_MARKER}': '{CLASSIC_SCRIPT_WEB_REFERENCE_POPUP_WINDOW}', '{CLASSIC_SCRIPT_WEB_REFERENCE_POPUP_ID}': String(popupId) }};\n\
-         const backendNodeId = __moliHostChildFrameOwnerBackendNodeIdForWindow(value);\n\
+         const backendNodeId = bindings.frameOwnerBackendNodeId(value);\n\
          if (typeof backendNodeId === 'number') {{\n\
          return __webReferenceForBackendNodeId('{CLASSIC_SCRIPT_WEB_REFERENCE_FRAME}', backendNodeId);\n\
          }}\n\
@@ -1255,7 +1265,7 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          if (__moliClassicSeen.has(value)) throw new TypeError('cyclic object value');\n\
          const jsonValue = __serializeObjectToJson(value);\n\
          if (jsonValue !== undefined) return jsonValue;\n\
-         if (Array.isArray(value)) return __serializeWithCycleGuard(value, () => value.map(__serialize));\n\
+         if (bindings.isArray(value)) return __serializeWithCycleGuard(value, () => bindings.mapArray(value, __serialize));\n\
          if (__isCollection(value)) return __serializeWithCycleGuard(value, () => __serializeCollection(value));\n\
          __moliClassicSeen.add(value);\n\
          const out = {{}};\n\
@@ -1269,9 +1279,24 @@ fn classic_script_argument_deserializer_function(user_function: String) -> Strin
          }}\n\
          let __moliClassicReferenceIndex = 0;\n\
          const __moliClassicSeen = new WeakSet();\n\
-         const __moliArgs = __moliArgumentDescriptors.map(__deserialize);\n\
-         return Promise.resolve(__moliUserFunction.apply(this, __moliArgs)).then(__serialize);\n\
-         }}"
+         const __moliArgs = bindings.mapArray(request.descriptors, __deserialize);\n\
+         const result = request.useCallback ? bindings.newPromise((resolve, reject) => {{\n\
+         let done = false;\n\
+         __moliArgs.push(function(value) {{\n\
+         if (done) return;\n\
+         done = true;\n\
+         resolve(value);\n\
+         }});\n\
+         const returned = bindings.call(__moliUserFunction, this, __moliArgs);\n\
+         bindings.awaitResult(returned, undefined, error => {{\n\
+         if (done) return;\n\
+         done = true;\n\
+         reject(error);\n\
+         }});\n\
+         }}) : bindings.call(__moliUserFunction, this, __moliArgs);\n\
+         return bindings.awaitResult(result, __serialize);\n\
+         }};\n\
+         }})()"
     )
 }
 
@@ -2608,7 +2633,7 @@ pub(super) async fn webdriver_classic_execute_sync(
         Err(error) => return classic_error_into_response(error),
     };
     let context = classic_browsing_context(&binding);
-    let mut command = match execute_sync_command(&context, &params) {
+    let command = match execute_sync_command(&context, &params) {
         Ok(command) => command,
         Err(error) => return classic_error_into_response(error),
     };
@@ -2623,7 +2648,12 @@ pub(super) async fn webdriver_classic_execute_sync(
         Ok(handles) => handles,
         Err(error) => return classic_error_into_response(error),
     };
-    apply_classic_script_argument_handles(&mut command, &script_argument_handles);
+    let command = apply_classic_script_argument_handles(
+        command,
+        &script_argument_handles,
+        &params["script"],
+        false,
+    );
     let result = execute_classic_script_with_argument_page(
         &binding,
         command,
@@ -2683,7 +2713,7 @@ pub(super) async fn webdriver_classic_execute_async(
         Err(error) => return classic_error_into_response(error),
     };
     let context = classic_browsing_context(&binding);
-    let mut command = match execute_async_command(&context, &params) {
+    let command = match execute_async_command(&context, &params) {
         Ok(command) => command,
         Err(error) => return classic_error_into_response(error),
     };
@@ -2698,7 +2728,12 @@ pub(super) async fn webdriver_classic_execute_async(
         Ok(handles) => handles,
         Err(error) => return classic_error_into_response(error),
     };
-    apply_classic_script_argument_handles(&mut command, &script_argument_handles);
+    let command = apply_classic_script_argument_handles(
+        command,
+        &script_argument_handles,
+        &params["script"],
+        true,
+    );
     let result = execute_classic_script_with_argument_page(
         &binding,
         command,
@@ -4104,7 +4139,7 @@ pub(super) async fn webdriver_classic_get_element_property(
             name
         ],
     });
-    let mut command = match execute_sync_command(&context, &params) {
+    let command = match execute_sync_command(&context, &params) {
         Ok(command) => command,
         Err(error) => return classic_error_into_response(error),
     };
@@ -4119,7 +4154,12 @@ pub(super) async fn webdriver_classic_get_element_property(
         Ok(handles) => handles,
         Err(error) => return classic_error_into_response(error),
     };
-    apply_classic_script_argument_handles(&mut command, &script_argument_handles);
+    let command = apply_classic_script_argument_handles(
+        command,
+        &script_argument_handles,
+        &params["script"],
+        false,
+    );
     let result = execute_classic_script_with_argument_page(
         &binding,
         command,

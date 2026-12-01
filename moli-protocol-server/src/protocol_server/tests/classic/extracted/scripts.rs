@@ -44,6 +44,88 @@ async fn webdriver_classic_script_document_open_returns_replacement_document_ele
 }
 
 #[tokio::test]
+async fn webdriver_classic_execute_script_keeps_author_source_and_arguments_private() {
+    let app = build_router(test_state());
+    let session = classic_request_json(app.clone(), Method::POST, "/session").await;
+    let session_id = session["value"]["sessionId"].as_str().unwrap();
+    for (kind, script, argument_count) in [
+        (
+            "sync",
+            "await 0; return [typeof bindings, typeof request, arguments.length, arguments[0]];",
+            1,
+        ),
+        (
+            "async",
+            "await 0; arguments[1]([typeof bindings, typeof request, arguments.length, arguments[0]]);",
+            2,
+        ),
+    ] {
+        let path = format!("/session/{session_id}/execute/{kind}");
+        let (status, response) = classic_request_status_and_json_with_body(
+            app.clone(),
+            Method::POST,
+            &path,
+            json!({ "script": "return (", "args": [] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{response}");
+        assert_eq!(response["value"]["error"], "javascript error");
+        assert!(
+            response["value"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("SyntaxError")
+        );
+
+        let response = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &path,
+            json!({ "script": script, "args": ["user argument"] }),
+        )
+        .await;
+        assert_eq!(
+            response,
+            json!({ "value": ["undefined", "undefined", argument_count, "user argument"] })
+        );
+    }
+    let path = format!("/session/{session_id}/execute/sync");
+    let setup = classic_request_json_with_body(
+        app.clone(),
+        Method::POST,
+        &path,
+        json!({
+            "script": r#"
+                document.body.innerHTML = '<p id="argument"></p>';
+                const poisoned = () => { throw new Error('author intrinsic'); };
+                Object.hasOwn = poisoned;
+                Object.prototype.hasOwnProperty.call = poisoned;
+                Object.keys = poisoned;
+                Array.isArray = poisoned;
+                return document.querySelector('p');
+            "#,
+            "args": [],
+        }),
+    )
+    .await;
+    assert!(
+        setup["value"][CLASSIC_ELEMENT_REFERENCE_KEY].is_string(),
+        "{setup}"
+    );
+    let result = classic_request_json_with_body(
+        app,
+        Method::POST,
+        &path,
+        json!({
+            "script": "return [arguments[0].node.id, arguments[0].extra];",
+            "args": [{"node": setup["value"], "extra": "data"}],
+        }),
+    )
+    .await;
+    assert_eq!(result, json!({ "value": ["argument", "data"] }));
+}
+
+#[tokio::test]
 async fn webdriver_classic_execute_script_basic_cases_ported_from_chromium_wpt() {
     // Ported from Chromium's WPT checkout:
     // third_party/blink/web_tests/external/wpt/webdriver/tests/classic/

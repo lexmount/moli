@@ -5,7 +5,7 @@
 
 use moli_page_types::{
     DevToolsSessionKey, FrontendCommandId, RendererAgentAttachmentId,
-    RendererInspectorSessionRestoreSnapshot,
+    RendererInspectorProtocolRequest, RendererInspectorSessionRestoreSnapshot,
 };
 
 /// Opaque execution-owned values carried by a command. Defining these types
@@ -21,7 +21,7 @@ pub enum InspectorCommand<Handles: InspectorCommandHandles> {
         raw_json: String,
     },
     DispatchRuntimeProtocolMessageWithDeferredResponse {
-        raw_json: String,
+        request: RendererInspectorProtocolRequest,
         deferred_response: Handles::ResponseSender,
     },
     DispatchRuntimeProtocolMessageWithContextResolution {
@@ -30,7 +30,7 @@ pub enum InspectorCommand<Handles: InspectorCommandHandles> {
     },
     DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
         action: String,
-        raw_json: String,
+        request: RendererInspectorProtocolRequest,
         deferred_response: Handles::ResponseSender,
     },
     RuntimeEnableEvents,

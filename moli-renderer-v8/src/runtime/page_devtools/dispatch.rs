@@ -907,12 +907,12 @@ impl PageVm {
                 .map(RendererRuntimeCommandOutput::from_messages)
                 .map(RendererPageReply::RuntimeInspectorProtocolMessages),
             RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithDeferredResponse {
-                raw_json,
+                request,
                 deferred_response,
             } => self
                 .dispatch_frontend_runtime_protocol_message_for_inspector_session_with_deferred_response(
                     inspector_session_id,
-                    &raw_json,
+                    request.as_borrowed(),
                     deferred_response,
                 )
                 .map(RendererRuntimeCommandOutput::from_messages)
@@ -930,13 +930,13 @@ impl PageVm {
                 .map(RendererPageReply::RuntimeInspectorProtocolMessages),
             RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
                 action,
-                raw_json,
+                request,
                 deferred_response,
             } => self
                 .dispatch_frontend_runtime_protocol_message_for_inspector_session_with_context_resolution_and_deferred_response(
                     inspector_session_id,
                     &action,
-                    &raw_json,
+                    request.as_borrowed(),
                     deferred_response,
                 )
                 .map(RendererRuntimeCommandOutput::from_messages)

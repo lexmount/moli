@@ -7,7 +7,6 @@ use crate::{
     context_bootstrap::{finish_context_bootstrap, install_console_message_buffers_for_context},
     document_runtime::{DeferredPageTaskLane, DocumentRuntime, DomHandle},
     host::ScriptHandleSource,
-    host_bindings::install_host_bindings,
     native_bridge::{PageScriptHost, install_runtime_observable_context_token_for_context},
     planning::PreparedScript,
     resource_owner::{ResourceOwnerId, install_resource_owner_for_context},
@@ -363,9 +362,7 @@ impl ScriptVmContextBootstrap {
                 child_handle: None, ..
             } => {}
         }
-        // Use RefCell::as_ptr to get a raw pointer without holding a borrow guard so that
-        // V8 callbacks invoked during bootstrap can borrow_mut() without contention.
-        install_host_bindings(scope, unsafe { &mut *host_ptr })?;
+        crate::host_bindings::install_webdriver_script_factory(scope)?;
         let global = scope.get_current_context().global(scope);
         let bridge_ref = PageScriptHost::install_into_bridge(&context_host, scope, global)?;
         runtime.install_bridge_ref(bridge_ref);

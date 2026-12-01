@@ -1,4 +1,4 @@
-use super::super::{PageScriptHost, PendingWindowMessageEndpoint};
+use super::super::{OwnerDispatchScope, PageScriptHost, PendingWindowMessageEndpoint};
 use crate::{
     context_bootstrap::{
         CHILD_BROWSING_CONTEXT_HANDLE_SLOT,
@@ -12,9 +12,9 @@ use crate::{
         child_window_surface::bind_materialized_child_window_indexed_db_factory,
     },
     util::{
-        context_host_ptr_from_global_bridge, get_private_value, new_null_prototype_object,
-        serialize_v8_array, serialize_v8_iter_array, set_null_prototype, set_private_value,
-        throw_type_error, v8_string, v8str,
+        context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge, get_private_value,
+        new_null_prototype_object, serialize_v8_array, serialize_v8_iter_array, set_null_prototype,
+        set_private_value, throw_type_error, v8_string, v8str,
     },
     webidl, window_host,
 };
@@ -1848,6 +1848,42 @@ fn get_cross_origin_proxy_private_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let storage = cross_origin_proxy_storage_object(scope, object);
     get_private_value(scope, storage, slot)
+}
+
+/// Resolve only a live, native Window or one of its cross-origin facades.
+pub(crate) fn webdriver_window_context_id<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    window: v8::Local<'s, v8::Object>,
+    root_id: v8::Local<'s, v8::String>,
+) -> Option<v8::Local<'s, v8::String>> {
+    let owner = context_host_ptr_from_context_slot(scope.get_current_context())?;
+    // The entered V8 context belongs to this Page on the renderer lane.
+    let host = unsafe { &*owner };
+    let frame_id = |handle| host.child_browsing_context_frame_id_by_owner_node_id(handle);
+    if let Some(context) = window.get_creation_context(scope)
+        && window == context.global(scope)
+        && context_host_ptr_from_context_slot(context) == Some(owner)
+        && let Some(identity) = host.window_execution_context_identity_for_access_check(context)
+        && host.window_execution_context_identity_is_current(identity)
+    {
+        return match identity.dispatch_scope() {
+            OwnerDispatchScope::Top => Some(root_id),
+            OwnerDispatchScope::Child(handle) => v8_string(scope, &frame_id(handle)?),
+            OwnerDispatchScope::LightweightPopup(_) => None,
+        };
+    }
+
+    let storage = cross_origin_proxy_storage_object(scope, window);
+    if let Some(handle) = child_handle_from_object(scope, storage)
+        && host.child_window_proxy_is_current(scope, handle, window)
+    {
+        return v8_string(scope, &frame_id(handle)?);
+    }
+    let window_key = v8str(scope, "window");
+    (is_cross_origin_top_window_proxy(scope, storage)
+        && cross_origin_lightweight_popup_id(scope, storage).is_none()
+        && storage.get_real_named_property(scope, window_key.into()) == Some(window.into()))
+    .then_some(root_id)
 }
 
 fn set_cross_origin_window_self_identity_slots(

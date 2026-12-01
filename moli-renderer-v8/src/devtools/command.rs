@@ -8,7 +8,10 @@ mod nested;
 use crate::runtime::RendererInspectorPageCommand;
 use crate::runtime::{RendererPageCommand, RendererRuntimeInspectorResponseSender};
 use crate::script_execution_control::RendererScriptExecutionControl;
-use moli_page_types::{DevToolsSessionKey, RendererAgentAttachmentId, RendererDevToolsCommandId};
+use moli_page_types::{
+    DevToolsSessionKey, RendererAgentAttachmentId, RendererDevToolsCommandId,
+    RendererInspectorProtocolRequest,
+};
 use serde_json::Value;
 
 /// Chromium routes Page DevTools work through separate main-thread and IO
@@ -401,7 +404,7 @@ impl RendererInspectorCommandEnvelope {
     pub fn new_main_protocol(
         ticket: RendererInspectorIngressTicket,
         owner_context_resolution_action: Option<String>,
-        raw_json: String,
+        request: RendererInspectorProtocolRequest,
         response: RendererRuntimeInspectorResponseSender,
     ) -> Self {
         assert_eq!(
@@ -409,7 +412,7 @@ impl RendererInspectorCommandEnvelope {
             RendererInspectorCommandRoute::MainThread,
             "a Main Inspector protocol payload must use the MainThread route"
         );
-        let message = serde_json::from_str::<Value>(&raw_json).ok();
+        let message = serde_json::from_str::<Value>(&request.json).ok();
         let main_dispatch_boundary = if main_protocol_can_dispatch_at_inspector_session_boundary(
             owner_context_resolution_action.as_deref(),
             message.as_ref(),
@@ -421,11 +424,11 @@ impl RendererInspectorCommandEnvelope {
         let command = match owner_context_resolution_action {
             Some(action) => RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
                 action,
-                raw_json,
+                request,
                 deferred_response: response,
             },
             None => RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithDeferredResponse {
-                raw_json,
+                request,
                 deferred_response: response,
             },
         };
@@ -552,13 +555,13 @@ impl RendererInspectorCommandEnvelope {
     pub(crate) fn main_protocol_raw_json(&self) -> &str {
         match self.main_thread_payload() {
             RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithDeferredResponse {
-                raw_json,
+                request,
                 ..
             }
             | RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
-                raw_json,
+                request,
                 ..
-            } => raw_json,
+            } => &request.json,
             _ => panic!("only a deferred Main protocol command can enter the nested receiver"),
         }
     }
@@ -572,7 +575,7 @@ impl RendererInspectorCommandEnvelope {
         self,
     ) -> (
         RendererInspectorIngressTicket,
-        String,
+        RendererInspectorProtocolRequest,
         RendererRuntimeInspectorResponseSender,
     ) {
         assert_eq!(
@@ -583,15 +586,15 @@ impl RendererInspectorCommandEnvelope {
         match self.payload {
             RendererInspectorCommandPayload::MainThread(
                 RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithDeferredResponse {
-                    raw_json,
+                    request,
                     deferred_response,
                 }
                 | RendererInspectorPageCommand::DispatchRuntimeProtocolMessageWithContextResolutionAndDeferredResponse {
-                    raw_json,
+                    request,
                     deferred_response,
                     ..
                 },
-            ) => (self.ticket, raw_json, deferred_response),
+            ) => (self.ticket, request, deferred_response),
             _ => panic!("only a deferred Main protocol command can enter the nested receiver"),
         }
     }

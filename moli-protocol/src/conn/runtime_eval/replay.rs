@@ -205,7 +205,7 @@ impl CdpConnection {
                 debug_assert_eq!(dispatch, CdpRendererCommandReplayDispatch::Direct,
                     "the migrated synchronous IO family must replay directly");
                 page.start_routable_runtime_protocol_message_for_inspector_session(
-                    inspector_session_id, RendererInspectorCommandRoute::Io, None, raw_json, sender,
+                    inspector_session_id, RendererInspectorCommandRoute::Io, None, raw_json.into(), sender,
                 ).map(PendingRuntimeProtocolMessageDispatchKind::Routable)
             }
         }.context("runtime inspector replay dispatch failed")?;

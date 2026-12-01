@@ -1538,7 +1538,9 @@ impl CdpScheduler {
         }
         let script_target = matches!(
             command,
-            AutomationCommand::EvaluateScript(_) | AutomationCommand::CallFunction(_)
+            AutomationCommand::EvaluateScript(_)
+                | AutomationCommand::CallFunction(_)
+                | AutomationCommand::CallFunctionWithNativeBindings(_, _)
         )
         .then_some(context.target_id.as_ref())
         .flatten();

@@ -207,81 +207,18 @@ pub(super) fn materialize_devtools_script_window_remote_value(
     result: &mut AutomationResult,
     target: &DevToolsRuntimeTarget,
 ) {
-    let Some(target_window_context_id) = target.window_context_id.clone() else {
+    if target.window_context_id.is_none() {
+        return;
+    }
+    let Some(value) = devtools_script_result_remote_value_mut(result) else {
         return;
     };
-    let Some(candidate) = devtools_window_remote_candidate(result) else {
-        return;
-    };
-    let window_context_id = if let Some(window_remote) =
-        deep_serialized_bidi_window_remote_result(candidate.deep_serialized_value.as_ref())
+    if let Some(serialized) = value.deep_serialized_value.as_ref()
+        && serialized.get("type").and_then(Value::as_str) == Some("window")
+        && let Some(context) = serialized.pointer("/value/context").and_then(Value::as_str)
     {
-        match window_remote {
-            BidiWindowRemoteResult::TargetWindow => Some(target_window_context_id),
-            BidiWindowRemoteResult::Context(window_context_id) => Some(window_context_id),
-        }
-    } else {
-        None
-    };
-    let Some(window_context_id) = window_context_id else {
-        return;
-    };
-    if let Some(value) = devtools_script_result_remote_value_mut(result) {
-        value.window_context = Some(Box::new(window_context_id));
+        value.window_context = Some(Box::new(DevToolsTargetId::from(context)));
     }
-}
-
-pub(super) fn deep_serialized_bidi_window_remote_result(
-    value: Option<&Value>,
-) -> Option<BidiWindowRemoteResult> {
-    let value = value?;
-    if value.get("type").and_then(Value::as_str) == Some("window") {
-        return value
-            .get("value")
-            .and_then(|value| value.get("context"))
-            .and_then(Value::as_str)
-            .map(|context| BidiWindowRemoteResult::Context(DevToolsTargetId::from(context)));
-    }
-    let properties = value.get("value").and_then(Value::as_array)?;
-    let marker = deep_serialized_property(properties, "__moliBidiRemoteValue")?;
-    if deep_serialized_bool_value(marker) != Some(true) {
-        return None;
-    }
-    let type_value = deep_serialized_property(properties, "type")?;
-    if deep_serialized_string_value(type_value).as_deref() != Some("window") {
-        return None;
-    }
-    if let Some(target_window) = deep_serialized_property(properties, "targetWindow")
-        && deep_serialized_bool_value(target_window) == Some(true)
-    {
-        return Some(BidiWindowRemoteResult::TargetWindow);
-    }
-    let context = deep_serialized_property(properties, "context")?;
-    deep_serialized_string_value(context)
-        .map(|context| BidiWindowRemoteResult::Context(DevToolsTargetId::from(context)))
-}
-
-pub(super) fn deep_serialized_bool_value(value: &Value) -> Option<bool> {
-    let object = value.as_object()?;
-    (object.get("type").and_then(Value::as_str) == Some("boolean"))
-        .then(|| object.get("value")?.as_bool())
-        .flatten()
-}
-
-pub(super) fn deep_serialized_string_value(value: &Value) -> Option<String> {
-    let object = value.as_object()?;
-    (object.get("type").and_then(Value::as_str) == Some("string"))
-        .then(|| object.get("value")?.as_str().map(str::to_owned))
-        .flatten()
-}
-
-pub(super) fn devtools_window_remote_candidate(
-    result: &AutomationResult,
-) -> Option<DevToolsWindowRemoteCandidate> {
-    let value = devtools_script_result_remote_value(result)?;
-    Some(DevToolsWindowRemoteCandidate {
-        deep_serialized_value: value.deep_serialized_value.clone(),
-    })
 }
 
 pub(super) async fn devtools_probe_remote_value_using(
