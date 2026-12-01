@@ -51,8 +51,8 @@ use tracing::warn;
 
 use crate::cdp_scheduler::{
     AutomationCommandProgress, AutomationWorkflowReady, CdpScheduler, CdpSchedulerEventReceivers,
-    PendingAutomationExecution, ProtocolAdapterScheduler, ProtocolAdapterSchedulerAdvance,
-    ProtocolAdapterSchedulerInput, ProtocolOutputSequence, RendererOutputTransportFailure,
+    PendingAutomationExecution, ProtocolAdapterScheduler, ProtocolAdapterSchedulerInput,
+    ProtocolOutputSequence, RendererOutputTransportFailure,
 };
 
 use super::webdriver_files::selected_files_from_paths;
@@ -664,10 +664,9 @@ impl BidiSocketActor {
         receivers: &mut CdpSchedulerEventReceivers,
         input: ProtocolAdapterSchedulerInput,
     ) -> bool {
-        let output = match adapter_scheduler.advance_input(scheduler, input) {
-            ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output) => output,
-            ProtocolAdapterSchedulerAdvance::Idle => ProtocolOutputSequence::empty(),
-        };
+        let output = adapter_scheduler
+            .advance_input(scheduler, input)
+            .into_protocol_output();
         self.send_or_route_protocol_output(scheduler, receivers, output, None)
             .await
     }

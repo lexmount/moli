@@ -19,6 +19,17 @@ pub(crate) enum ProtocolAdapterSchedulerInput {
 pub(crate) enum ProtocolAdapterSchedulerAdvance {
     Idle,
     ProtocolResidenceCompleted(ProtocolOutputSequence),
+    CdpReply(super::actor::CdpReply),
+}
+
+impl ProtocolAdapterSchedulerAdvance {
+    pub(crate) fn into_protocol_output(self) -> ProtocolOutputSequence {
+        match self {
+            Self::Idle => ProtocolOutputSequence::empty(),
+            Self::ProtocolResidenceCompleted(output) => output,
+            Self::CdpReply(_) => unreachable!("the CDP frontend owns its command replies"),
+        }
+    }
 }
 
 impl Default for ProtocolAdapterScheduler {
@@ -98,10 +109,9 @@ impl ProtocolAdapterScheduler {
     }
 
     fn advance_turn(&mut self, scheduler: &mut CdpScheduler) -> ProtocolAdapterSchedulerAdvance {
-        match scheduler.try_advance_ready_turn() {
-            Some(output) => ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output),
-            None => ProtocolAdapterSchedulerAdvance::Idle,
-        }
+        scheduler
+            .try_advance_ready_turn()
+            .unwrap_or(ProtocolAdapterSchedulerAdvance::Idle)
     }
 
     fn next_scheduler_step(&self, scheduler: &CdpScheduler) -> ProtocolSchedulerStep {

@@ -1,11 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 
 use moli_core::{RendererOutputCursor, RendererOutputStreamIdentity};
-use moli_protocol::{
-    ProtocolSchedulerWork, ProtocolSchedulerWorkKind, ProtocolWorkPublishSequence,
-};
+use moli_protocol::{ProtocolSchedulerWork, ProtocolSchedulerWorkKind};
 
-use super::ProtocolOutputSequence;
+use super::{ProtocolOutputSequence, actor::CdpReply};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProtocolSchedulerStep {
@@ -22,7 +20,24 @@ pub(super) enum WorkQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadyProtocolTurn {
     RendererOutput(RendererOutputCursor),
-    Work(WorkQueue, ProtocolWorkPublishSequence),
+    Work(WorkQueue, usize),
+}
+
+#[derive(Debug)]
+// Work already resides in a heap-backed queue. Keep common protocol work inline.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum QueuedWork {
+    Protocol(ProtocolSchedulerWork),
+    CdpReply(CdpReply),
+}
+
+impl QueuedWork {
+    pub(super) fn protocol(&self) -> Option<&ProtocolSchedulerWork> {
+        match self {
+            Self::Protocol(work) => Some(work),
+            Self::CdpReply(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -46,8 +61,8 @@ pub(super) struct SchedulerQueues {
     renderer_outputs:
         HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputPublicationWork>>,
     active_streams: VecDeque<RendererOutputStreamIdentity>,
-    browser_output: VecDeque<ProtocolSchedulerWork>,
-    owner_actions: VecDeque<ProtocolSchedulerWork>,
+    browser_output: VecDeque<QueuedWork>,
+    owner_actions: VecDeque<QueuedWork>,
     next_protocol_work_publish_sequence: u64,
     pub(super) next_lane: usize,
 }
@@ -75,26 +90,32 @@ impl SchedulerQueues {
             + self.owner_actions.len()
     }
 
-    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<ProtocolSchedulerWork> {
+    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<QueuedWork> {
         match queue {
             WorkQueue::OwnerAction => &self.owner_actions,
             WorkQueue::BrowserOutput => &self.browser_output,
         }
     }
 
-    pub(super) fn take_work(
-        &mut self,
-        queue: WorkQueue,
-        sequence: ProtocolWorkPublishSequence,
-    ) -> ProtocolSchedulerWork {
+    pub(super) fn take_work(&mut self, queue: WorkQueue, index: usize) -> QueuedWork {
         let queue = match queue {
             WorkQueue::OwnerAction => &mut self.owner_actions,
             WorkQueue::BrowserOutput => &mut self.browser_output,
         };
-        let index = queue
-            .binary_search_by_key(&sequence.get(), |work| work.publish_sequence().get())
-            .expect("selected work remains queued");
         queue.remove(index).expect("selected work exists")
+    }
+
+    pub(super) fn enqueue_cdp_reply(&mut self, reply: CdpReply) {
+        self.browser_output.push_back(QueuedWork::CdpReply(reply));
+    }
+
+    pub(super) fn renderer_fence_is_delivered(
+        &self,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+        fence: &moli_core::RendererOutputFence,
+    ) -> bool {
+        let cursor = fence.cursor();
+        state.renderer_output_cursor_is_projected(cursor) && self.renderer_output(cursor).is_none()
     }
 
     #[cfg(test)]
@@ -286,6 +307,7 @@ impl SchedulerQueues {
                 .is_some_and(|predecessor| {
                     self.browser_output
                         .iter()
+                        .filter_map(QueuedWork::protocol)
                         .any(|output| output.publish_sequence() == predecessor)
                 })
             || work
@@ -312,9 +334,9 @@ impl SchedulerQueues {
     pub(super) fn enqueue_protocol_work(&mut self, work: ProtocolSchedulerWork) {
         self.admit_protocol_work_publish_sequence(work.publish_sequence());
         if work.kind() == ProtocolSchedulerWorkKind::ProtocolObservation {
-            self.browser_output.push_back(work);
+            self.browser_output.push_back(QueuedWork::Protocol(work));
         } else {
-            self.owner_actions.push_back(work);
+            self.owner_actions.push_back(QueuedWork::Protocol(work));
         }
     }
 }

@@ -157,14 +157,38 @@ enum SchedulerInput {
     AdapterScheduler(ProtocolAdapterSchedulerInput),
 }
 
-struct CommandOutputAwaitingDelivery {
+pub(crate) enum CdpReply {
+    Command(Box<CompletedCommandReply>),
+    RuntimeInspector(Box<RuntimeInspectorResponseReady>, RendererOutputFence),
+}
+
+pub(crate) struct CompletedCommandReply {
     metadata: InFlightCommandMetadata,
     output: CommandTurnOutput,
 }
 
-enum ReplyAwaitingDelivery {
-    Command(Box<CommandOutputAwaitingDelivery>),
-    RuntimeInspector(Box<RuntimeInspectorResponseReady>, RendererOutputFence),
+impl std::fmt::Debug for CdpReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CdpReply").finish_non_exhaustive()
+    }
+}
+
+impl CdpReply {
+    pub(super) fn is_ready(
+        &self,
+        queues: &super::SchedulerQueues,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+    ) -> bool {
+        let delivered = |fence| queues.renderer_fence_is_delivered(state, fence);
+        match self {
+            Self::Command(command) => command
+                .output
+                .renderer_output_dependencies()
+                .iter()
+                .all(delivered),
+            Self::RuntimeInspector(_, fence) => delivered(fence),
+        }
+    }
 }
 
 struct SchedulerInputReceivers {
@@ -178,7 +202,6 @@ struct SchedulerInputReceivers {
     renderer_publication_rx: CdpRendererPublicationReceiver,
     buffered_renderer_publications: VecDeque<RendererOutputTransportMessage>,
     ready_background_inputs_before_runtime_response: VecDeque<SchedulerInput>,
-    replies_awaiting_delivery: VecDeque<ReplyAwaitingDelivery>,
 }
 
 impl SchedulerInputReceivers {
@@ -192,28 +215,7 @@ impl SchedulerInputReceivers {
             renderer_publication_rx: receivers.renderer_publication_rx,
             buffered_renderer_publications: VecDeque::new(),
             ready_background_inputs_before_runtime_response: VecDeque::new(),
-            replies_awaiting_delivery: VecDeque::new(),
         }
-    }
-
-    fn take_ready_reply(&mut self, scheduler: &CdpScheduler) -> Option<ReplyAwaitingDelivery> {
-        // Admission to this queue already established projection for every
-        // fence. Retain its lease and wait for its FIFO position to leave.
-        let delivered = |fence: &RendererOutputFence| {
-            scheduler.queues.renderer_output(fence.cursor()).is_none()
-        };
-        let index = self
-            .replies_awaiting_delivery
-            .iter()
-            .position(|reply| match reply {
-                ReplyAwaitingDelivery::Command(command) => command
-                    .output
-                    .renderer_output_dependencies()
-                    .iter()
-                    .all(delivered),
-                ReplyAwaitingDelivery::RuntimeInspector(_, fence) => delivered(fence),
-            })?;
-        self.replies_awaiting_delivery.remove(index)
     }
 
     fn queue_ready_background_inputs_before_runtime_response(
@@ -390,35 +392,6 @@ async fn run_cdp_scheduler_actor(
     loop {
         if scheduler_input_rx.renderer_publication_rx.is_closed() {
             break;
-        }
-        if let Some(reply) = scheduler_input_rx.take_ready_reply(&scheduler) {
-            let ok = match reply {
-                ReplyAwaitingDelivery::Command(command) => {
-                    flush_completed_command_output(
-                        &frontend_router,
-                        &mut scheduler,
-                        &mut scheduler_input_rx,
-                        &mut pending_runtime_deferred_replies,
-                        &mut adapter_scheduler,
-                        &command.metadata,
-                        command.output,
-                    )
-                    .await
-                }
-                ReplyAwaitingDelivery::RuntimeInspector(response, _) => {
-                    handle_deferred_runtime_inspector_response_result(
-                        &frontend_router,
-                        &mut scheduler,
-                        &mut pending_runtime_deferred_replies,
-                        *response,
-                    )
-                    .await
-                }
-            };
-            if !ok {
-                break;
-            }
-            continue;
         }
         for state in in_flight_commands
             .values()
@@ -757,25 +730,10 @@ async fn handle_scheduler_input(
             .await
         }
         SchedulerInput::DeferredRuntimeInspectorResponse(response) => {
-            let renderer_output_predecessor = response.renderer_output_predecessor();
-            if !flush_renderer_publication_predecessor(
-                frontend_router,
-                scheduler,
-                scheduler_input_rx,
-                pending_runtime_deferred_replies,
-                adapter_scheduler,
-                renderer_output_predecessor.as_ref(),
-            )
-            .await
-            {
-                return false;
-            }
-            if let Some(fence) = renderer_output_predecessor
-                && scheduler.queues.renderer_output(fence.cursor()).is_some()
-            {
-                scheduler_input_rx
-                    .replies_awaiting_delivery
-                    .push_back(ReplyAwaitingDelivery::RuntimeInspector(response, fence));
+            if let Some(fence) = response.renderer_output_predecessor() {
+                scheduler
+                    .queues
+                    .enqueue_cdp_reply(CdpReply::RuntimeInspector(response, fence));
                 true
             } else {
                 handle_deferred_runtime_inspector_response_result(
@@ -801,6 +759,7 @@ async fn handle_scheduler_input(
             handle_adapter_scheduler_input(
                 frontend_router,
                 scheduler,
+                scheduler_input_rx,
                 adapter_scheduler,
                 pending_runtime_deferred_replies,
                 input,
@@ -1410,6 +1369,7 @@ fn runtime_deferred_reply_unexpected_pending_output(
 async fn handle_adapter_scheduler_input(
     frontend_router: &CdpFrontendRouter,
     scheduler: &mut CdpScheduler,
+    scheduler_input_rx: &mut SchedulerInputReceivers,
     adapter_scheduler: &mut ProtocolAdapterScheduler,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     input: ProtocolAdapterSchedulerInput,
@@ -1427,6 +1387,32 @@ async fn handle_adapter_scheduler_input(
             )
             .await;
             ("protocol_residence_completed", ok)
+        }
+        ProtocolAdapterSchedulerAdvance::CdpReply(reply) => {
+            let ok = match reply {
+                CdpReply::Command(command) => {
+                    deliver_completed_command_output(
+                        frontend_router,
+                        scheduler,
+                        scheduler_input_rx,
+                        pending_runtime_deferred_replies,
+                        adapter_scheduler,
+                        &command.metadata,
+                        command.output,
+                    )
+                    .await
+                }
+                CdpReply::RuntimeInspector(response, _fence) => {
+                    handle_deferred_runtime_inspector_response_result(
+                        frontend_router,
+                        scheduler,
+                        pending_runtime_deferred_replies,
+                        *response,
+                    )
+                    .await
+                }
+            };
+            ("cdp_reply_delivered", ok)
         }
     };
     if let Some(started) = trace_started {
@@ -1941,60 +1927,45 @@ async fn flush_completed_command_output(
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     adapter_scheduler: &mut ProtocolAdapterScheduler,
     metadata: &InFlightCommandMetadata,
-    mut output: CommandTurnOutput,
+    output: CommandTurnOutput,
 ) -> bool {
-    let renderer_output_dependencies = output.take_renderer_output_dependencies();
-    for predecessor in renderer_output_dependencies.iter() {
-        if !flush_renderer_publication_predecessor(
-            frontend_router,
-            scheduler,
-            scheduler_input_rx,
-            pending_runtime_deferred_replies,
-            adapter_scheduler,
-            Some(predecessor),
-        )
-        .await
-        {
-            return false;
-        }
-    }
-
-    let mut causal_prefix = ProtocolOutputSequence::empty();
-    for predecessor in renderer_output_dependencies.iter() {
-        causal_prefix.append(
-            scheduler.complete_renderer_output_predecessor_before_runtime_response(predecessor),
-        );
-    }
-    if renderer_output_dependencies.iter().any(|predecessor| {
+    if !output.renderer_output_dependencies().is_empty() {
         scheduler
             .queues
-            .renderer_output(predecessor.cursor())
-            .is_some()
-    }) {
-        // A projected Load can still own its stream head. Keep this response
-        // and its permit with the actor while the Load producer and peers run.
-        scheduler_input_rx
-            .replies_awaiting_delivery
-            .push_back(ReplyAwaitingDelivery::Command(Box::new(
-                CommandOutputAwaitingDelivery {
-                    metadata: metadata.clone(),
-                    output: output.with_renderer_output_dependencies(renderer_output_dependencies),
-                },
-            )));
-        return flush_protocol_output_with_runtime_deferred_reply_routing(
-            frontend_router,
-            scheduler,
-            pending_runtime_deferred_replies,
-            causal_prefix,
-        )
-        .await;
+            .enqueue_cdp_reply(CdpReply::Command(Box::new(CompletedCommandReply {
+                metadata: metadata.clone(),
+                output,
+            })));
+        return true;
     }
-    causal_prefix.append(
+    deliver_completed_command_output(
+        frontend_router,
+        scheduler,
+        scheduler_input_rx,
+        pending_runtime_deferred_replies,
+        adapter_scheduler,
+        metadata,
+        output,
+    )
+    .await
+}
+
+async fn deliver_completed_command_output(
+    frontend_router: &CdpFrontendRouter,
+    scheduler: &mut CdpScheduler,
+    scheduler_input_rx: &mut SchedulerInputReceivers,
+    pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
+    adapter_scheduler: &mut ProtocolAdapterScheduler,
+    metadata: &InFlightCommandMetadata,
+    mut output: CommandTurnOutput,
+) -> bool {
+    // Hold the renderer leases through delivery of the reply.
+    let _renderer_output_dependencies = output.take_renderer_output_dependencies();
+    output.prepend_protocol_output(
         scheduler.project_protocol_local_command_outputs_now(
             metadata.command_output_session_id.as_deref(),
         ),
     );
-    output.prepend_protocol_output(causal_prefix);
     let after_delivery = output.take_after_delivery();
     let (
         mut protocol_output,
@@ -2633,27 +2604,22 @@ mod tests {
                 inputs.renderer_publication_rx = renderer_rx;
                 let mut deferred = VecDeque::new();
                 let mut adapter = ProtocolAdapterScheduler::default();
-                let flush = flush_completed_command_output(&router, &mut scheduler, &mut inputs, &mut deferred, &mut adapter, &metadata, output);
-                tokio::pin!(flush);
-                tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    loop {
-                        tokio::select! {
-                            result = &mut flush => panic!("response completed with a missing Page dependency: {result}"),
-                            _ = tokio::task::yield_now() => {
-                                if state.with_state(|state| state.renderer_output_cursor_is_projected(first)).unwrap() {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }).await.expect("first Page output is projected");
+                assert!(flush_completed_command_output(&router, &mut scheduler, &mut inputs, &mut deferred, &mut adapter, &metadata, output).await);
+                for _ in 0..3 {
+                    let publication = inputs.renderer_publication_rx.recv().await.unwrap();
+                    assert!(ingest_and_flush_renderer_publication(&router, &mut scheduler, &mut deferred, &mut adapter, publication).await);
+                }
+                assert!(state.with_state(|state| state.renderer_output_cursor_is_projected(first)).unwrap());
+                assert!(handle_adapter_scheduler_input(&router, &mut scheduler, &mut inputs, &mut adapter, &mut deferred, ProtocolAdapterSchedulerInput::Turn).await);
                 assert!(!*flushed.borrow(), "the command still owns its flush permit");
                 assert!(writer.is_empty(), "no response may reach the frontend yet");
                 if internal {
                     assert!(matches!(internal_rx.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
                 }
                 renderer_tx.send(publication(second)).unwrap();
-                assert!(tokio::time::timeout(std::time::Duration::from_secs(2), &mut flush).await.unwrap());
+                let publication = inputs.renderer_publication_rx.recv().await.unwrap();
+                assert!(ingest_and_flush_renderer_publication(&router, &mut scheduler, &mut deferred, &mut adapter, publication).await);
+                assert!(handle_adapter_scheduler_input(&router, &mut scheduler, &mut inputs, &mut adapter, &mut deferred, ProtocolAdapterSchedulerInput::Turn).await);
                 assert!(*flushed.borrow());
                 if internal {
                     let result = internal_rx.try_recv().expect("internal response is delivered before flush completes").expect("internal command retains its original response");
@@ -2783,12 +2749,18 @@ mod tests {
         );
         assert!(writer.is_empty());
         assert!(!*flushed.borrow());
-        assert!(inputs.take_ready_reply(&scheduler).is_none());
-        router.enqueue_protocol_output_sequence(
-            scheduler
-                .try_advance_ready_turn()
-                .expect("peer stream is ready"),
+        assert!(
+            handle_adapter_scheduler_input(
+                &router,
+                &mut scheduler,
+                &mut inputs,
+                &mut adapter,
+                &mut deferred,
+                ProtocolAdapterSchedulerInput::Turn
+            )
+            .await
         );
+        assert!(!*flushed.borrow());
         assert_eq!(writer.take_message()["method"], "Debugger.scriptParsed");
 
         assert!(scheduler.queues.complete_renderer_output_projection(
@@ -2798,19 +2770,14 @@ mod tests {
         router
             .enqueue_protocol_output_sequence(scheduler.deliver_renderer_output_through(creation));
         router.enqueue_protocol_output_sequence(scheduler.deliver_renderer_output_through(console));
-        let Some(ReplyAwaitingDelivery::Command(command)) = inputs.take_ready_reply(&scheduler)
-        else {
-            panic!("delivery releases the exact command reply");
-        };
         assert!(
-            flush_completed_command_output(
+            handle_adapter_scheduler_input(
                 &router,
                 &mut scheduler,
                 &mut inputs,
-                &mut deferred,
                 &mut adapter,
-                &command.metadata,
-                command.output
+                &mut deferred,
+                ProtocolAdapterSchedulerInput::Turn
             )
             .await
         );
@@ -2824,7 +2791,7 @@ mod tests {
         }
         assert_eq!(writer.take_message(), json!({"id": 42, "result": {}}));
         assert!(writer.is_empty());
-        assert!(inputs.take_ready_reply(&scheduler).is_none());
+        assert_eq!(scheduler.queues.protocol_residence_len(), 0);
     }
 
     #[tokio::test]
