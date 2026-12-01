@@ -157,15 +157,18 @@ pub(super) fn read_live_style_property<'s>(
         return Some(read.property_with_script_animations(property, &script_samples));
     }
     let metadata = read.active_css_animations();
-    if metadata.is_empty() {
-        return Some(read.property_with_script_animations(property, &script_samples));
-    }
     drop(read);
     // The first style read can instantiate CSS animations before any
-    // listener or call to getAnimations has observed the element.
-    if let Some(target) = unsafe { &mut *runtime_ptr }
-        .native_bridge_mut()
-        .wrap_handle(scope, runtime_ptr, handle)
+    // listener or call to getAnimations has observed the element. A cached
+    // wrapper can also hold animations that the current style has canceled.
+    let target = if metadata.is_empty() {
+        runtime.native_bridge().cached_handle_wrapper(scope, handle)
+    } else {
+        unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .wrap_handle(scope, runtime_ptr, handle)
+    };
+    if let Some(target) = target
         && let Some(animation) =
             crate::context_bootstrap::synchronize_css_animations(scope, target, &metadata).first()
     {
