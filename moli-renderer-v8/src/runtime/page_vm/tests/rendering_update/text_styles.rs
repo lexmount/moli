@@ -339,6 +339,113 @@ document.body.innerHTML = `
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn vertical_justification_expands_inline_space_and_preserves_glyph_ink() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-justify.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        // Keep the last word together so the first column has one space to justify.
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}) format('truetype'); }}
+html, body {{ margin: 0; background: white; }}
+.case {{ position: absolute; top: 8px; width: 48px; height: 72px;
+        font: 16px/16px MoliCJK; word-break: keep-all; writing-mode: vertical-rl;
+        text-align: start; }}
+.lr {{ writing-mode: vertical-lr; }}
+.justify {{ text-align: justify; }}
+</style>`;
+document.body.innerHTML = `
+<div class="case" style="left:8px">中 中中 中中</div>
+<div class="case justify" style="left:64px">中 中中 中中</div>
+<div class="case lr" style="left:120px">中 中中 中中</div>
+<div class="case lr justify" style="left:176px">中 中中 中中</div>
+`;
+"#,
+        ))?;
+        page.vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(232, 88, 1.0))?
+            .expect("justified vertical text paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(Array.from(document.querySelectorAll('.case'), box => {
+    const text = box.firstChild;
+    const range = document.createRange();
+    return Array.from(text.data, (_, i) => {
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        const rect = range.getBoundingClientRect();
+        return [rect.x + rect.width / 2, rect.y, rect.height];
+    });
+}))"#,
+        )?;
+        let [rl_start, rl_justify, lr_start, lr_justify]: [[[f64; 3]; 7]; 4] =
+            serde_json::from_str(&geometry)?;
+
+        let glyph_pixels = |[center, top, height]: [f64; 3]| {
+            let left = (center - 8.0) as usize;
+            let top = top as usize;
+            (top..top + height as usize)
+                .map(|row| {
+                    let offset = (row * image.width as usize + left) * 4;
+                    &image.rgba[offset..offset + 16 * 4]
+                })
+                .collect::<Vec<_>>()
+        };
+        for (mode, start, justify, column_step) in [
+            ("vertical-rl", rl_start, rl_justify, -16.0),
+            ("vertical-lr", lr_start, lr_justify, 16.0),
+        ] {
+            let center = justify[0][0];
+            assert_eq!(center - start[0][0], 56.0, "{mode} column center");
+            assert!(justify[1][2] > start[1][2], "{mode} space expands");
+            assert_eq!(justify[1], [center, 24.0, 24.0], "{mode} justified space");
+
+            let reference = glyph_pixels(start[0]);
+            assert!(
+                reference
+                    .iter()
+                    .flat_map(|row| row.as_chunks::<4>().0)
+                    .any(|pixel| pixel[0] < 128),
+                "{mode} reference glyph must paint"
+            );
+            for (index, x, y) in [
+                (0, center, 8.0),
+                (2, center, 48.0),
+                (3, center, 64.0),
+                (5, center + column_step, 8.0),
+                (6, center + column_step, 24.0),
+            ] {
+                let glyph = justify[index];
+                assert_eq!(glyph, [x, y, 16.0], "{mode} Range for character {index}");
+                assert_eq!(
+                    glyph_pixels(glyph),
+                    reference,
+                    "{mode} character {index} paints the same ink inside its Range"
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("justified vertical columns retain their glyph geometry and ink");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn vertical_alignment_and_decorations_follow_line_relative_sides() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
