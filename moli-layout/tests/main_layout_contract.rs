@@ -1026,6 +1026,66 @@ fn centered_grid_item_with_percent_height_and_auto_block_margin_keeps_intrinsic_
 }
 
 #[test]
+fn inline_image_max_height_resolves_through_anonymous_block() {
+    let source = FixtureSource {
+        nodes: vec![
+            FixtureNode::div("container", vec![1, 2]),
+            FixtureNode::div("spacer", Vec::new()),
+            FixtureNode::svg("image", 500.0, 200.0),
+        ],
+    };
+    let mut styles = FixtureStyles::default();
+    styles.0.insert(
+        1,
+        fixed_box(LayoutDisplay::Block, 0.0, 20.0, PaintColor::TRANSPARENT),
+    );
+    styles.0.insert(
+        2,
+        resolved(
+            LayoutDisplay::Inline,
+            Style {
+                size: Size {
+                    width: Dimension::auto(),
+                    height: length(200.0),
+                },
+                max_size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
+                ..Style::default()
+            },
+            RED,
+        ),
+    );
+
+    for (height, image_width, image_height) in [
+        (length(150.0), 375.0, 150.0),
+        (Dimension::auto(), 500.0, 200.0),
+    ] {
+        styles.0.insert(
+            0,
+            resolved(
+                LayoutDisplay::Block,
+                Style {
+                    size: Size {
+                        width: length(600.0),
+                        height,
+                    },
+                    ..Style::default()
+                },
+                PaintColor::TRANSPARENT,
+            ),
+        );
+
+        let snapshot = render(&source, &mut styles, PaintViewport::new(600, 300, 1.0));
+        assert_rect(
+            solid_rect(&snapshot, RED),
+            PaintRect::new(0.0, 20.0, image_width, image_height),
+        );
+    }
+}
+
+#[test]
 fn oversized_percentage_inline_iframe_is_not_clamped_to_the_line_width() {
     let source = FixtureSource {
         nodes: vec![
