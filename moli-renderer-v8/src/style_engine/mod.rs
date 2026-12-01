@@ -26,9 +26,9 @@ mod cache;
 mod cause;
 mod cleanup;
 mod computed;
-pub(crate) use computed::ScriptAnimationSample;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
+pub(crate) use computed::{CssAnimationPosition, ScriptAnimationSample};
 mod document_world;
 mod drain;
 mod invalidation;

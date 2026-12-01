@@ -89,6 +89,7 @@ fn replaceable_effect<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     if animation_play_state(scope, animation) != "finished"
+        || get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
         || animation_playback_document(scope, animation).is_none()
     {
         return None;
