@@ -1435,6 +1435,22 @@ impl ScriptVm {
             .map(|snapshot| snapshot.document_id)
     }
 
+    pub(super) fn inspector_detached_node_is_current(
+        &self,
+        handle: DomHandle,
+        tree_document: DomHandle,
+        creator_document: DomHandle,
+        creator_id: DocumentId,
+    ) -> bool {
+        let host = self._context_host.borrow();
+        host.document_id_for_backend_node_identity_handle(creator_document) == Some(creator_id)
+            && host
+                .dom_host()
+                .document_identity_handle(handle)
+                .and_then(|identity| host.dom_host().owner_document_handle(identity))
+                == Some(tree_document)
+    }
+
     pub(super) fn outer_html_for_live_node_handle(
         &self,
         handle: DomHandle,

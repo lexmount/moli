@@ -25,18 +25,66 @@ pub(crate) struct RendererBackendNodeKey {
 struct RendererBackendNodeRecord {
     key: RendererBackendNodeKey,
     resolves_while_detached: bool,
+    detached_document: Option<(DomHandle, DomHandle)>,
 }
 
 #[derive(Default)]
 pub(crate) struct RendererBackendNodeRegistry {
     node_ids: HashMap<RendererBackendNodeKey, u32>,
     nodes: HashMap<u32, RendererBackendNodeRecord>,
+    objects: HashMap<u32, (DocumentId, v8::Weak<v8::Object>)>,
 }
 
 pub(crate) type SharedRendererBackendNodeRegistry = Rc<RefCell<RendererBackendNodeRegistry>>;
 
 pub(crate) fn new_shared_renderer_backend_node_registry() -> SharedRendererBackendNodeRegistry {
     Rc::new(RefCell::new(RendererBackendNodeRegistry::default()))
+}
+
+fn next_backend_node_id() -> u32 {
+    NEXT_BACKEND_NODE_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .expect("renderer backend node id namespace exhausted")
+}
+
+/// Attr has no DOM arena handle. Cache its backend identity on the native
+/// object and keep only a weak reference in the Document's backend registry.
+pub(crate) fn backend_node_id_for_object<'s>(
+    registry: &SharedRendererBackendNodeRegistry,
+    scope: &mut v8::PinScope<'s, '_>,
+    document: DocumentId,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<u32> {
+    let key = moli_v8_util::private_key(scope, "__moliInspectorObjectNodeId")?;
+    if let Some(id) = object
+        .get_private(scope, key)
+        .and_then(|value| value.uint32_value(scope))
+        && registry
+            .borrow()
+            .objects
+            .get(&id)
+            .is_some_and(|entry| entry.0 == document)
+    {
+        return Some(id);
+    }
+    let id = next_backend_node_id();
+    let value = v8::Integer::new_from_unsigned(scope, id);
+    (object.set_private(scope, key, value.into()) == Some(true)).then_some(())?;
+    let owner = Rc::downgrade(registry);
+    let reference = v8::Weak::with_finalizer(
+        scope,
+        object,
+        Box::new(move |_| {
+            if let Some(owner) = owner.upgrade() {
+                owner.borrow_mut().objects.remove(&id);
+            }
+        }),
+    );
+    registry
+        .borrow_mut()
+        .objects
+        .insert(id, (document, reference));
+    Some(id)
 }
 
 impl RendererBackendNodeRegistry {
@@ -68,15 +116,14 @@ impl RendererBackendNodeRegistry {
             return backend_node_id;
         }
 
-        let backend_node_id = NEXT_BACKEND_NODE_ID
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("renderer backend node id namespace exhausted");
+        let backend_node_id = next_backend_node_id();
         self.node_ids.insert(key, backend_node_id);
         self.nodes.insert(
             backend_node_id,
             RendererBackendNodeRecord {
                 key,
                 resolves_while_detached: false,
+                detached_document: None,
             },
         );
         backend_node_id
@@ -84,6 +131,34 @@ impl RendererBackendNodeRegistry {
 
     pub(crate) fn key_for_id(&self, backend_node_id: u32) -> Option<RendererBackendNodeKey> {
         Some(self.nodes.get(&backend_node_id)?.key)
+    }
+
+    pub(crate) fn id_for_detached_document_node(
+        &mut self,
+        document_id: DocumentId,
+        handle: DomHandle,
+        detached_document: DomHandle,
+        creator_document: DomHandle,
+    ) -> u32 {
+        let id = self.id_for_node(document_id, handle);
+        self.nodes
+            .get_mut(&id)
+            .expect("assigned backend ID")
+            .detached_document = Some((detached_document, creator_document));
+        id
+    }
+
+    pub(crate) fn detached_document_for_id(&self, id: u32) -> Option<(DomHandle, DomHandle)> {
+        self.nodes.get(&id)?.detached_document
+    }
+
+    pub(crate) fn object_for_id<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        backend_node_id: u32,
+    ) -> Option<(DocumentId, v8::Local<'s, v8::Object>)> {
+        let (document, reference) = self.objects.get(&backend_node_id)?;
+        Some((*document, reference.to_local(scope)?))
     }
 
     /// Keeps an event-exposed node id resolvable after its Document detaches

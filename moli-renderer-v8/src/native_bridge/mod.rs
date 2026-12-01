@@ -30,6 +30,7 @@ mod helpers;
 mod history_queue;
 pub(crate) mod history_traversal;
 pub(super) mod identity;
+pub(crate) mod inspector_nodes;
 pub(crate) mod named_access;
 mod node;
 pub(crate) mod pointer_lock;

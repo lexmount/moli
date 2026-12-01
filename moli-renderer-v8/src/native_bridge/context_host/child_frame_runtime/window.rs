@@ -1891,10 +1891,11 @@ pub(crate) fn inspector_window_context_id<'s>(
             &host.child_browsing_context_frame_id_by_owner_node_id(handle)?,
         );
     }
-    let window_key = v8str(scope, "window");
-    if is_cross_origin_top_window_proxy(scope, storage)
+    if window.is_proxy()
+        && is_cross_origin_top_window_proxy(scope, storage)
         && cross_origin_lightweight_popup_id(scope, storage).is_none()
-        && storage.get_real_named_property(scope, window_key.into()) == Some(window.into())
+        && storage.get_real_named_property(scope, v8str(scope, "window").into())
+            == Some(window.into())
     {
         return root_id(scope, context);
     }

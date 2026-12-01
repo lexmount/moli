@@ -14,7 +14,8 @@ pub(crate) use dispatcher::{
     WorkerBindingReplayCall, finish_binding_dispatch, finish_binding_response,
 };
 pub(crate) use dispatcher::{
-    export_devtools_script_result_handles, resolve_protocol_neutral_runtime_handles,
+    export_devtools_remote_value_handles, export_devtools_script_result_handles,
+    export_native_bidi_nodes, resolve_protocol_neutral_runtime_handles,
     validate_protocol_neutral_node_references,
 };
 mod evaluate;

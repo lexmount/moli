@@ -24,6 +24,22 @@ pub(super) fn start_devtools_set_file_input_files_command(
 ) -> Result<Option<PendingDomCommandDispatch>, PendingDomCommandStartError> {
     let is_shared_node_id = is_webdriver_bidi_node_shared_id(command.object_id.as_str());
     if is_shared_node_id {
+        if let Some(backend_node_id) = conn
+            .runtime_exported_backend_node_id(owner, command.object_id.as_str())
+            .map_err(|_| PendingDomCommandStartError::node_not_found())?
+        {
+            let page = loaded_page_mut_for_owner(conn, owner)
+                .ok_or_else(PendingDomCommandStartError::no_document_loaded)?;
+            return start_set_file_input_files_for_reference_dispatch(
+                page,
+                command_id,
+                owner,
+                DevToolsDomNodeReference::BackendNodeId(backend_node_id),
+                command.files,
+                command.append,
+            )
+            .map(Some);
+        }
         let renderer_inspector_session_id =
             conn.target_renderer_runtime_inspector_session_id_for_owner(owner);
         let page = loaded_page_mut_for_owner(conn, owner)

@@ -301,6 +301,11 @@ pub(super) async fn renderer_locate_nodes_start_node_reference_for_shared_id_usi
     shared_id: &str,
 ) -> Result<Option<DevToolsDomNodeReference>, DevToolsError> {
     let owner = CommandOwnerScope::for_route(target.route.clone());
+    if let Some(id) =
+        workflow.state(|state| state.runtime_exported_backend_node_id(&owner, shared_id))??
+    {
+        return Ok(Some(DevToolsDomNodeReference::BackendNodeId(id)));
+    }
     let shared_id_owned = shared_id.to_owned();
     let result = workflow
         .query(move |state| state.prepare_runtime_bidi_binding_query(&owner, shared_id_owned))

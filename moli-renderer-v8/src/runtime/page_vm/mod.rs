@@ -4858,7 +4858,19 @@ impl PageVm {
             && self
                 .dom_agent_state
                 .backend_node_resolves_while_detached(backend_node_id);
-        if still_current || retained_detached {
+        let detached_document_current = current_document_id.is_none()
+            && self
+                .dom_agent_state
+                .backend_node_detached_document(backend_node_id)
+                .is_some_and(|(tree_document, creator_document)| {
+                    self.vm().inspector_detached_node_is_current(
+                        handle,
+                        tree_document,
+                        creator_document,
+                        key.document_id,
+                    )
+                });
+        if still_current || retained_detached || detached_document_current {
             return Some(key);
         }
 

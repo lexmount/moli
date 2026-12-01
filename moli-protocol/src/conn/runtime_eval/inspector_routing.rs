@@ -714,29 +714,14 @@ impl CdpConnection {
             matches!(properties.ownership, DevToolsResultOwnership::Root),
             Some(realm_id.clone()),
         );
-        if let Some(native) = data.handle.take() {
-            data.handle = self
-                .export_bidi_handle(
-                    owner.command_owner(),
-                    native.as_str().to_owned(),
-                    realm_id.as_str(),
-                    reply_group,
-                )
-                .map(Into::into);
-        }
-        if data.remote_subtype.as_deref() == Some("node")
-            && let Some(shared) = &mut data.shared_id
-            && !crate::automation::is_webdriver_bidi_node_shared_id(shared.as_str())
-        {
-            *shared = self
-                .export_bidi_node_reference(
-                    owner.command_owner(),
-                    shared.as_str().to_owned(),
-                    realm_id.as_str(),
-                    reply_group,
-                )
-                .into();
-        }
+        crate::domains::runtime::export_native_bidi_nodes(self, owner.command_owner(), &mut data);
+        crate::domains::runtime::export_devtools_remote_value_handles(
+            self,
+            owner.command_owner(),
+            &mut data,
+            Some(&realm_id),
+            reply_group,
+        );
         if let Some(group) = reply_group
             && !self.bidi_retains_object_group(owner.command_owner(), group)
         {

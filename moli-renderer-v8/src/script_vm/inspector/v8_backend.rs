@@ -872,9 +872,9 @@ impl v8::inspector::V8InspectorClientImpl for RendererInspectorClient {
         scope: &mut v8::PinScope<'s, '_>,
         value: v8::Local<'s, v8::Value>,
         _max_depth: i32,
-        _parameters: Option<v8::Local<'s, v8::Object>>,
+        parameters: Option<v8::Local<'s, v8::Object>>,
     ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
-        super::remote_objects::deep_serialize_window(scope, value, &self.context_registry)
+        super::remote_objects::deep_serialize(scope, value, &self.context_registry, parameters)
     }
 
     fn value_subtype<'s>(

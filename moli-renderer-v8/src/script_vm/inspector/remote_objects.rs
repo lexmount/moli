@@ -37,25 +37,33 @@ pub(super) fn subtype<'s>(
 
 /// The Inspector binds the original value before requesting this recursive
 /// serialization. Only the protocol representation needs to identify a Window.
-pub(super) fn deep_serialize_window<'s>(
+pub(super) fn deep_serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
     contexts: &super::context_registry::DocumentInspectorContextRegistry,
+    parameters: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
     use super::context_registry::{DocumentInspectorContextGroupId, InspectorRootFrameId};
     use crate::util::{v8_string, v8str};
 
-    let window = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let context_id = {
-        v8::tc_scope!(let scope, scope);
-        crate::native_bridge::inspector_window_context_id(scope, window, |scope, context| {
+    let object = v8::Local::<v8::Object>::try_from(value).ok()?;
+    v8::tc_scope!(let scope, scope);
+    if let Some(payload) =
+        crate::native_bridge::inspector_nodes::serialize_node(scope, object, parameters)
+    {
+        return Some(v8::inspector::DeepSerializationResult::Value {
+            kind: inspector_string_buffer("node").take()?,
+            value: Some(payload.into()),
+        });
+    }
+    let context_id =
+        crate::native_bridge::inspector_window_context_id(scope, object, |scope, context| {
             let group = context.get_slot::<DocumentInspectorContextGroupId>()?;
             let id = contexts.with_default_context(*group, |context| {
                 v8::Local::new(scope, context).get_slot::<InspectorRootFrameId>()
             })??;
             v8_string(scope, &id.0)
-        })?
-    };
+        })?;
     let payload = v8::Object::with_prototype_and_properties(
         scope,
         v8::null(scope).into(),

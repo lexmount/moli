@@ -238,22 +238,21 @@ impl RuntimeWorkflow {
                 &target,
             )
             .await;
-            materialize_devtools_script_node_remote_value_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
-            materialize_devtools_script_deep_serialized_node_remote_values_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
+            if is_bidi && let Some(value) = devtools_script_result_remote_value_mut(&mut result) {
+                self.state(|state| state.export_runtime_script_nodes(&owner, value))?;
+            }
+            if devtools_script_result_remote_value(&result)
+                .is_some_and(|value| value.node_value.is_none())
+            {
+                materialize_devtools_script_node_remote_value_using(
+                    self,
+                    &mut result,
+                    options.as_ref(),
+                    &target,
+                    realm.as_ref(),
+                )
+                .await;
+            }
             materialize_devtools_script_window_remote_value(&mut result, &target);
             if is_bidi && matches!(references, RuntimeReferenceInput::Frontend) {
                 self.register_result(&owner, &mut result, realm.as_ref())?;
@@ -531,26 +530,6 @@ impl RuntimeWorkflow {
         )
         .await?;
         Ok(AutomationResult::NodeReference(shared_id))
-    }
-
-    pub(in crate::domains::runtime) fn export_node_reference(
-        &mut self,
-        owner: &CommandOwnerScope,
-        object_id: &str,
-        realm: Option<&DevToolsRealmId>,
-    ) -> Option<String> {
-        let group = self.operation_group.clone();
-        self.state(|state| {
-            state.register_runtime_node_reference(
-                owner,
-                object_id.to_owned(),
-                realm.cloned(),
-                None,
-                group.as_deref(),
-            )
-        })
-        .ok()
-        .flatten()
     }
 
     pub(in crate::domains::runtime) fn register_node_reference(
