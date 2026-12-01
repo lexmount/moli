@@ -279,10 +279,9 @@ pub(crate) fn sample_animation_properties_through(
     }
     let read = ComputedStyleRead::new(runtime, handle);
     let dom = runtime.dom_host();
-    if !dom.is_connected_to_document(handle)
-        || !dom
-            .owner_document_handle(handle)
-            .is_some_and(|document| runtime.document_is_fully_active(document))
+    if !dom
+        .owner_document_handle(handle)
+        .is_some_and(|document| runtime.document_is_fully_active(document))
         || !runtime.is_rendered_after_style_observation(handle)
     {
         return None;
@@ -835,8 +834,15 @@ fn scan_element_animations(
                     .flatten();
                 if instance.timeline_document != document {
                     instance.timeline_document = document;
-                    instance.timeline_origin =
-                        document.and_then(|doc| runtime.document_animation_origin(doc));
+                    // A detached timeline still has a coordinate for startTime.
+                    if let Some(origin) =
+                        document.and_then(|doc| runtime.document_animation_origin(doc))
+                    {
+                        if let Some(previous) = instance.timeline_origin {
+                            instance.playback.rebase_timeline(previous, origin);
+                        }
+                        instance.timeline_origin = Some(origin);
+                    }
                     let timeline = match document {
                         Some(doc) if runtime.document_is_fully_active(doc) => TimelineState::Active,
                         Some(_) => TimelineState::Inactive,
