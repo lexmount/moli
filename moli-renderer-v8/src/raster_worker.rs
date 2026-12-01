@@ -22,6 +22,8 @@ pub(crate) struct RasterStreamState {
     #[cfg(feature = "devtools")]
     scene: Option<moli_paint::RetainedPaintScene>,
     #[cfg(feature = "devtools")]
+    viewport_pixels: Vec<u8>,
+    #[cfg(feature = "devtools")]
     pixel_budget: Option<usize>,
 }
 
@@ -48,7 +50,13 @@ impl RasterStreamState {
         let recording_changed = scene.set_paint_interest(Some(coverage)) || recording_changed;
         let layout =
             moli_paint::raster_buffer_layout(viewport.width as f32, viewport.height as f32, 1.0)?;
-        let mut rgba = vec![0; layout.byte_len];
+        let mut rgba = std::mem::take(&mut self.viewport_pixels);
+        if rgba.len() != layout.byte_len {
+            drop(rgba);
+            rgba = vec![0; layout.byte_len];
+        }
+        // Successful retained paint overwrites the whole viewport. Reuse
+        // the output allocation even at unaligned scroll offsets.
         let metrics = scene
             .paint_with_overlay(
                 viewport,
@@ -114,15 +122,26 @@ impl RasterStreamState {
     }
 
     #[cfg(feature = "devtools")]
-    fn retained_pixel_bytes(&self) -> usize {
+    fn scene_pixel_bytes(&self) -> usize {
         self.scene
             .as_ref()
             .map_or(0, moli_paint::RetainedPaintScene::retained_pixel_bytes)
     }
 
     #[cfg(feature = "devtools")]
+    fn retained_pixel_bytes(&self) -> usize {
+        self.scene_pixel_bytes() + self.viewport_pixels.capacity()
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn recycle_document_pixels(&mut self, rgba: Vec<u8>) {
+        self.viewport_pixels = rgba;
+    }
+
+    #[cfg(feature = "devtools")]
     pub(crate) fn clear_scene(&mut self) {
         self.scene = None;
+        self.viewport_pixels = Vec::new();
     }
 }
 
@@ -155,8 +174,9 @@ fn reserve_raster_pixel_budget(
         }
     }
     let available = limit - idle_bytes;
+    // The active job's working bytes already include its viewport buffer.
     if let Some(state) = streams.get_mut(&current)
-        && state.retained_pixel_bytes() > available.saturating_sub(working_bytes)
+        && state.scene_pixel_bytes() > available.saturating_sub(working_bytes)
     {
         state.clear_scene();
     }
@@ -352,14 +372,24 @@ mod tests {
                 PaintColor::WHITE,
             ));
             let mut state = RasterStreamState::default();
-            state
+            let raster = state
                 .render_document_viewport(snapshot, None, viewport, viewport, false)
                 .unwrap();
+            state.recycle_document_pixels(raster.rgba);
             state
         };
-        let mut streams = HashMap::from([(1, warm()), (2, warm())]);
         let tile_bytes = working / 3;
-        let limit = working + tile_bytes;
+        let stream_bytes = 2 * tile_bytes;
+        let mut active_only = HashMap::from([(3, warm())]);
+        let active_limit = working + tile_bytes;
+        assert_eq!(
+            reserve_raster_pixel_budget(&mut active_only, 3, working, active_limit),
+            Some(active_limit)
+        );
+        assert_eq!(active_only[&3].retained_pixel_bytes(), stream_bytes);
+
+        let mut streams = HashMap::from([(1, warm()), (2, warm())]);
+        let limit = working + stream_bytes;
         assert_eq!(
             reserve_raster_pixel_budget(&mut streams, 3, working, limit),
             Some(working)
@@ -369,7 +399,7 @@ mod tests {
                 .values()
                 .map(RasterStreamState::retained_pixel_bytes)
                 .sum::<usize>(),
-            tile_bytes
+            stream_bytes
         );
         let mut current = warm();
         current.pixel_budget = Some(working);
@@ -379,6 +409,55 @@ mod tests {
             Some(working)
         );
         assert_eq!(streams[&3].retained_pixel_bytes(), 0);
+    }
+
+    #[cfg(feature = "devtools")]
+    #[test]
+    fn retained_stream_reuses_viewport_storage_after_unaligned_scroll() {
+        use moli_layout::{PaintColor, PaintFragment, PaintRect, PaintSnapshot, PaintViewport};
+        use moli_paint::RasterRegion;
+
+        let coverage = RasterRegion {
+            x: 0,
+            y: 0,
+            width: 256,
+            height: 256,
+        };
+        let viewport = RasterRegion {
+            width: 123,
+            height: 97,
+            ..coverage
+        };
+        let mut snapshot = PaintSnapshot::new(
+            PaintViewport::new(coverage.width, coverage.height, 1.0),
+            PaintColor::TRANSPARENT,
+        );
+        snapshot.push_fragment(PaintFragment::solid_rect(
+            PaintRect::new(7.5, 19.0, 64.0, 52.0),
+            PaintColor::new(0.2, 0.4, 0.6, 0.8),
+        ));
+        let snapshot = Arc::new(snapshot);
+        let mut state = RasterStreamState::default();
+        let mut first = state
+            .render_document_viewport(snapshot.clone(), None, coverage, viewport, false)
+            .unwrap();
+        first.rgba.fill(0xa5);
+        let storage = first.rgba.as_ptr();
+        state.recycle_document_pixels(first.rgba);
+
+        let scrolled = RasterRegion {
+            x: 17,
+            y: 15,
+            ..viewport
+        };
+        let actual = state
+            .render_document_viewport(snapshot.clone(), None, coverage, scrolled, false)
+            .unwrap();
+        let expected = RasterStreamState::default()
+            .render_document_viewport(snapshot, None, coverage, scrolled, false)
+            .unwrap();
+        assert_eq!(actual.rgba.as_ptr(), storage);
+        assert_eq!(actual.rgba, expected.rgba);
     }
 
     #[test]

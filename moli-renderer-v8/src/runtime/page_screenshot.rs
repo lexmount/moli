@@ -609,6 +609,8 @@ impl PreparedImageCapture {
         use moli_page_types::VisionDeficiency;
         let profile_enabled = total_started.is_some();
         let raster_started = profile_enabled.then(Instant::now);
+        #[cfg(feature = "devtools")]
+        let retained_document = matches!(&input, ImageCaptureInput::Document { .. });
         let mut raster = match input {
             ImageCaptureInput::Viewport(snapshot) => {
                 #[cfg(feature = "devtools")]
@@ -679,6 +681,10 @@ impl PreparedImageCapture {
                 ("image/jpeg", encoded.width, encoded.height, encoded.bytes)
             }
         };
+        #[cfg(feature = "devtools")]
+        if retained_document {
+            state.recycle_document_pixels(raster.rgba);
+        }
         let encode_us = encode_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
