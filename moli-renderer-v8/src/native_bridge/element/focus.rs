@@ -347,18 +347,20 @@ pub(crate) fn process_post_parse_autofocus(
     document: DomHandle,
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
-    let dom = runtime.dom_host();
-    if dom.autofocus_processed(document) {
+    let candidates = runtime.dom_host_mut().take_autofocus_candidates(document);
+    if candidates.is_empty() {
         return false;
     }
+    let dom = runtime.dom_host();
     if runtime.active_element_handle().is_some() || dom.document_target_element(document).is_some()
     {
-        if dom.autofocus_candidates(document).next().is_some() {
-            runtime.dom_host_mut().mark_autofocus_processed(document);
-        }
+        runtime.dom_host_mut().mark_autofocus_processed(document);
         return false;
     }
-    let Some(target) = autofocus_target(runtime, dom.autofocus_candidates(document)) else {
+    let candidates = candidates
+        .into_iter()
+        .filter(|&candidate| dom.root_node_handle(candidate) == Some(document));
+    let Some(target) = autofocus_target(runtime, candidates) else {
         return false;
     };
     // Commit the flag before focus listeners can enter the flush again.
@@ -377,7 +379,7 @@ pub(crate) fn focus_autofocus_delegate(
             runtime,
             runtime
                 .dom_host()
-                .autofocus_candidates_in_document_order(runtime.document_handle()),
+                .autofocus_descendants(runtime.document_handle()),
         )
     {
         update_focus(scope, runtime_ptr, Some(target));

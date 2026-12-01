@@ -375,16 +375,8 @@ impl NativeDom {
         let node_id = NativeNodeId::new(self.nodes.len());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
-        let autofocus = connected
-            && in_document_tree
-            && data
-                .as_element()
-                .is_some_and(|element| element.has_attribute_ns("", "autofocus"));
         self.nodes
             .push(Node::new(node_id, None, owner_document, flags, data));
-        if autofocus {
-            self.sync_autofocus_attribute(node_id);
-        }
         node_id
     }
 

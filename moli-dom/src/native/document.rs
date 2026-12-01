@@ -172,21 +172,19 @@ impl Document {
         &self.metadata.url
     }
 
-    pub(super) fn autofocus_candidates(&self) -> &[NativeNodeId] {
-        &self.arena_state.autofocus_candidates
+    pub(super) fn has_autofocus_candidates(&self) -> bool {
+        !self.arena_state.autofocus_candidates.is_empty()
     }
 
-    pub(super) fn register_autofocus_candidate(&mut self, handle: NativeNodeId) {
+    pub(super) fn enqueue_autofocus_candidate(&mut self, handle: NativeNodeId) {
         let candidates = &mut self.arena_state.autofocus_candidates;
-        if !candidates.contains(&handle) {
-            candidates.push(handle);
-        }
+        // A connected reinsertion updates the candidate's position in the queue.
+        candidates.retain(|&candidate| candidate != handle);
+        candidates.push(handle);
     }
 
-    pub(super) fn unregister_autofocus_candidate(&mut self, handle: NativeNodeId) {
-        self.arena_state
-            .autofocus_candidates
-            .retain(|&candidate| candidate != handle);
+    pub(super) fn take_autofocus_candidates(&mut self) -> ThinVec<NativeNodeId> {
+        std::mem::take(&mut self.arena_state.autofocus_candidates)
     }
 
     pub(super) fn autofocus_processed(&self) -> bool {
@@ -195,10 +193,11 @@ impl Document {
 
     pub(super) fn mark_autofocus_processed(&mut self) {
         self.arena_state.autofocus_processed = true;
+        self.arena_state.autofocus_candidates = ThinVec::new();
     }
 
     pub(super) fn reset_autofocus(&mut self) {
-        self.arena_state.autofocus_candidates.clear();
+        self.arena_state.autofocus_candidates = ThinVec::new();
         self.arena_state.autofocus_processed = false;
     }
 
