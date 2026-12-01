@@ -1601,7 +1601,7 @@ impl ResolvedLayoutStyle {
             return false;
         };
         (self.numeric.same_snapshot(&next.numeric)
-            || self.numeric().to_owned_projection() == next.numeric().to_owned_projection())
+            || self.numeric().same_numeric_values(&next.numeric()))
             && self.display == next.display
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events

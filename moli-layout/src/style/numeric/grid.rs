@@ -311,3 +311,66 @@ impl GridContainerStyle for LayoutStyleView<'_> {
         self.justify_items()
     }
 }
+
+fn nested_names_equal<'a, 'b>(
+    left: impl TemplateLineNames<'a, Atom>,
+    right: impl TemplateLineNames<'b, Atom>,
+) -> bool {
+    left.len() == right.len() && left.zip(right).all(|(a, b)| a.eq(b))
+}
+
+fn optional_names_equal<'a, 'b>(
+    left: Option<impl TemplateLineNames<'a, Atom>>,
+    right: Option<impl TemplateLineNames<'b, Atom>>,
+) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => nested_names_equal(left, right),
+        (Some(names), None) => names.len() == 0,
+        (None, Some(names)) => names.len() == 0,
+        (None, None) => true,
+    }
+}
+
+fn tracks_equal<'a, 'b>(
+    left: Option<impl ExactSizeIterator<Item = GridTrack<MixedRepeat<'a>>>>,
+    right: Option<impl ExactSizeIterator<Item = GridTrack<MixedRepeat<'b>>>>,
+) -> bool {
+    let len = left.as_ref().map_or(0, ExactSizeIterator::len);
+    if len != right.as_ref().map_or(0, ExactSizeIterator::len) {
+        return false;
+    }
+    left.into_iter()
+        .flatten()
+        .zip(right.into_iter().flatten())
+        .all(|(a, b)| match (a, b) {
+            (GridTrack::Single(a), GridTrack::Single(b)) => a == b,
+            (GridTrack::Repeat(a), GridTrack::Repeat(b)) => {
+                a.count() == b.count()
+                    && a.tracks().eq(b.tracks())
+                    && nested_names_equal(a.lines_names(), b.lines_names())
+            }
+            _ => false,
+        })
+}
+
+pub(super) fn same_grid_values(left: &LayoutStyleView<'_>, right: &LayoutStyleView<'_>) -> bool {
+    tracks_equal(left.grid_template_rows(), right.grid_template_rows())
+        && tracks_equal(left.grid_template_columns(), right.grid_template_columns())
+        && optional_names_equal(
+            left.grid_template_row_names(),
+            right.grid_template_row_names(),
+        )
+        && optional_names_equal(
+            left.grid_template_column_names(),
+            right.grid_template_column_names(),
+        )
+        && left.grid_auto_rows().eq(right.grid_auto_rows())
+        && left.grid_auto_columns().eq(right.grid_auto_columns())
+        && left.grid_template_area_row_count() == right.grid_template_area_row_count()
+        && left.grid_template_area_column_count() == right.grid_template_area_column_count()
+        && match (left.grid_template_areas(), right.grid_template_areas()) {
+            (Some(left), Some(right)) => left.into_iter().eq(right),
+            (None, None) => true,
+            _ => false,
+        }
+}
