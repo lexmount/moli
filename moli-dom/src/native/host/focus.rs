@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+use smallvec::SmallVec;
 
 use super::{DomHandle, DomHost, DomMutationEffects, MutationScope};
 
@@ -30,10 +31,44 @@ pub struct DomFocusStateChange {
     pub was_focus_within: Option<bool>,
 }
 
+type FocusPath = SmallVec<[DomHandle; 8]>;
+
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct FocusSnapshot {
-    focused: Vec<DomHandle>,
-    within: Vec<DomHandle>,
+    focused: FocusPath,
+    within: FocusPath,
+}
+
+fn shared_suffix_len(previous: &[DomHandle], next: &[DomHandle]) -> usize {
+    previous
+        .iter()
+        .rev()
+        .zip(next.iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count()
+}
+
+fn append_focus_branch_changes(
+    changes: &mut Vec<DomFocusStateChange>,
+    focused: &[DomHandle],
+    within: &[DomHandle],
+    previous: bool,
+) {
+    // Shadow hosts usually occur in the same order in both paths. A path
+    // can end at a slot or top-layer boundary before reaching all hosts.
+    let mut focused = focused.iter().copied().peekable();
+    for &element in within {
+        changes.push(DomFocusStateChange {
+            element,
+            was_focused: focused.next_if_eq(&element).map(|_| previous),
+            was_focus_within: Some(previous),
+        });
+    }
+    changes.extend(focused.map(|element| DomFocusStateChange {
+        element,
+        was_focused: Some(previous),
+        was_focus_within: None,
+    }));
 }
 
 impl DomHost {
@@ -59,23 +94,36 @@ impl DomHost {
     pub fn focus_element(&self, handle: DomHandle) -> Vec<DomFocusStateChange> {
         let before = self.focus_snapshot();
         self.set_active_element_handle(Some(handle));
-        self.focus_changes_since(before)
+        let after = self.focus_snapshot();
+        let shared_focused = shared_suffix_len(&before.focused, &after.focused);
+        let shared_within = shared_suffix_len(&before.within, &after.within);
+        let mut changes = Vec::new();
+        for (snapshot, previous) in [(before, true), (after, false)] {
+            append_focus_branch_changes(
+                &mut changes,
+                &snapshot.focused[..snapshot.focused.len() - shared_focused],
+                &snapshot.within[..snapshot.within.len() - shared_within],
+                previous,
+            );
+        }
+        changes
     }
 
     /// Keep the common path matching :focus-within during the blur callbacks.
     pub fn blur_element(&self, next: Option<DomHandle>) -> Vec<DomFocusStateChange> {
         let before = self.focus_snapshot();
-        let next_path: Vec<_> = self.focus_within_ancestors(next).collect();
-        let common = before
-            .within
-            .iter()
-            .rev()
-            .zip(next_path.iter().rev())
-            .take_while(|(old, new)| old == new)
-            .last()
-            .map(|(&handle, _)| handle);
+        let next_path: FocusPath = self.focus_within_ancestors(next).collect();
+        let changed_within = before.within.len() - shared_suffix_len(&before.within, &next_path);
+        let common = before.within.get(changed_within).copied();
         self.set_focus(common.map_or(ElementFocus::None, ElementFocus::Blurring));
-        self.focus_changes_since(before)
+        let mut changes = Vec::new();
+        append_focus_branch_changes(
+            &mut changes,
+            &before.focused,
+            &before.within[..changed_within],
+            true,
+        );
+        changes
     }
 
     fn set_focus(&self, focus: ElementFocus) {
@@ -229,6 +277,7 @@ impl DomHost {
         if before == after {
             return Vec::new();
         }
+        // After a tree mutation a common node can also move along the path.
         let mut states = IndexMap::<DomHandle, [(bool, bool); 2]>::new();
         for (index, snapshot) in [before, after].into_iter().enumerate() {
             for handle in snapshot.focused {
