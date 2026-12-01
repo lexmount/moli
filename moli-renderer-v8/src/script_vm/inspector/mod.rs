@@ -65,6 +65,7 @@ use moli_page_types::{
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
+use std::rc::Rc;
 use url::Url;
 
 pub(crate) struct DocumentInspectorBinding {
@@ -491,6 +492,9 @@ impl DocumentInspectorBinding {
         aux_data.insert("isDefault".to_owned(), json!(true));
         aux_data.insert("type".to_owned(), json!("default"));
         if let Some(root_frame_id) = root_frame_id {
+            context.set_slot(Rc::new(context_registry::InspectorRootFrameId(
+                root_frame_id.to_owned(),
+            )));
             aux_data.insert("frameId".to_owned(), json!(root_frame_id));
         }
         let aux_data = serde_json::to_string(&Value::Object(aux_data))

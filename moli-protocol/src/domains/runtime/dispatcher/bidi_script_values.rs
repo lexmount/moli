@@ -14,10 +14,6 @@ pub(crate) fn start_protocol_neutral_runtime_inspector_command(
         AutomationCommand::CallFunctionWithNativeBindings(call, bindings) => {
             (AutomationCommand::CallFunction(call), Some(bindings))
         }
-        AutomationCommand::EvaluateScript(ref call) if call.materialize_bidi_script_result => (
-            command,
-            Some(RendererWebDriverScriptBindings::BidiWindowResult),
-        ),
         command => (command, None),
     };
     let method = match &command {
@@ -74,9 +70,7 @@ pub(super) fn runtime_inspector_command_json(
 pub(super) fn devtools_evaluate_script_params(
     command: &DevToolsEvaluateScriptCommand,
     execution_context_id: Option<i64>,
-    root_context_id: Option<&str>,
 ) -> Value {
-    let root_context_id = root_context_id.filter(|_| command.materialize_bidi_script_result);
     let mut params = json!({
         "expression": command.expression,
         "awaitPromise": command.await_promise,
@@ -85,13 +79,6 @@ pub(super) fn devtools_evaluate_script_params(
             command.preserve_remote_metadata,
         ),
     });
-    if root_context_id.is_some() {
-        params["expression"] = json!(format!(
-            "function(bindings, source) {{ 'use strict'; return bindings.project(bindings.evaluate(source), {}); }}",
-            command.await_promise,
-        ));
-        params["arguments"] = json!([{ "value": command.expression }]);
-    }
     if command.user_gesture
         && let Some(map) = params.as_object_mut()
     {
@@ -108,7 +95,7 @@ pub(super) fn devtools_evaluate_script_params(
     apply_devtools_serialization_options(
         &mut params,
         command.serialization_options.as_ref(),
-        root_context_id,
+        command.materialize_bidi_script_result,
     );
     if let Some(execution_context_id) = execution_context_id
         && let Some(map) = params.as_object_mut()
@@ -128,7 +115,6 @@ pub(super) async fn devtools_call_function_params_using(
     owner: &CommandOwnerScope,
     command: &DevToolsCallFunctionCommand,
     execution_context_id: Option<i64>,
-    root_context_id: Option<&str>,
     script_bindings: Option<RendererWebDriverScriptBindings>,
 ) -> Result<Value> {
     // locateNodes arguments are already native node references and selector
@@ -136,7 +122,7 @@ pub(super) async fn devtools_call_function_params_using(
     let deserialize_bidi_local_values = script_bindings
         != Some(RendererWebDriverScriptBindings::LocateNodes)
         && devtools_call_function_deserializes_bidi_local_values(command);
-    let private_call = script_bindings == Some(RendererWebDriverScriptBindings::BidiWindowResult);
+    let private_call = script_bindings == Some(RendererWebDriverScriptBindings::BidiCall);
     let mut arguments =
         devtools_call_function_cdp_arguments(command, deserialize_bidi_local_values);
     if private_call {
@@ -176,7 +162,7 @@ pub(super) async fn devtools_call_function_params_using(
     apply_devtools_serialization_options(
         &mut params,
         command.serialization_options.as_ref(),
-        root_context_id.filter(|_| command.materialize_bidi_script_result),
+        command.materialize_bidi_script_result,
     );
     if let Some(map) = params.as_object_mut() {
         if let Some(object_id) = command.object_id.as_ref() {
@@ -212,12 +198,10 @@ pub(super) fn devtools_call_function_declaration(
 ) -> String {
     if command.this_parameter.is_none() && !deserialize_bidi_local_values {
         return if private_call {
-            format!(
-                "(function() {{ 'use strict'; return function(bindings, source, ...args) {{
-                    return bindings.project(bindings.call(bindings.evaluate(source), this, args), {});
-                }}; }})()",
-                command.await_promise,
-            )
+            "(function() { 'use strict'; return function(bindings, source, ...args) {
+                return bindings.call(bindings.evaluate(source), this, args);
+            }; })()"
+                .to_owned()
         } else {
             command.function_declaration.clone()
         };
@@ -232,12 +216,6 @@ pub(super) fn devtools_call_function_declaration(
             "(...args) =>",
             format!("({}\n)", command.function_declaration),
         )
-    };
-    let call = format!("callFunction({function}, args)");
-    let result = if private_call {
-        format!("bindings.project({call}, {})", command.await_promise)
-    } else {
-        call
     };
     let body = if deserialize_bidi_local_values {
         let this_expression = if command.this_parameter.is_some() {
@@ -263,7 +241,7 @@ pub(super) fn devtools_call_function_declaration(
              const deserializedArgs = __primaryArgs.map(__deserialize);\n\
              return {call_expression};\n\
              }}\n\
-             return {result};\n\
+             return callFunction({function}, args);\n\
              }}"
         )
     } else {
@@ -278,7 +256,7 @@ pub(super) fn devtools_call_function_declaration(
              const deserializedThis = args.shift();\n\
              return {call};\n\
              }}\n\
-             return {result};\n\
+             return callFunction({function}, args);\n\
              }}"
         )
     };
@@ -459,13 +437,12 @@ pub(super) fn bidi_local_value_needs_js_deserialization_nested(
 fn apply_devtools_serialization_options(
     params: &mut Value,
     serialization_options: Option<&DevToolsSerializationOptions>,
-    bidi_root_context_id: Option<&str>,
+    uses_bidi_serialization: bool,
 ) {
     if let Some(options) = serialization_options {
         params["serializationOptions"] = devtools_deep_serialization_options_json(options);
-    }
-    if let Some(root_context_id) = bidi_root_context_id {
-        params[WEBDRIVER_BIDI_ROOT_CONTEXT_ID] = json!(root_context_id);
+    } else if uses_bidi_serialization {
+        params["serializationOptions"] = json!({ "serialization": "deep" });
     }
 }
 

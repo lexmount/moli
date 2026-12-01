@@ -8,5 +8,8 @@ edition = "2024"
 moli-v8-init = { path = "../moli-v8-init" }
 v8 = "152.2.0"
 
+[dev-dependencies]
+serde_json = "1"
+
 [lints]
 workspace = true

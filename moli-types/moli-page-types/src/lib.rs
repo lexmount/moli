@@ -53,7 +53,7 @@ pub use inspector_identity::{
     DevToolsSessionKey, FrontendCommandId, RendererAgentAttachmentId, RendererCallId,
     RendererCallIdOutOfRange, RendererDevToolsAgentToken, RendererDevToolsCommandId,
     RendererInspectorProtocolRequest, RendererInspectorResponseDelivery,
-    RendererWebDriverScriptBindings, WEBDRIVER_BIDI_ROOT_CONTEXT_ID,
+    RendererWebDriverScriptBindings,
 };
 pub use layout::{DEFAULT_REALTIME_MAX_FPS, LayoutConfiguration, LayoutPolicy};
 pub use navigator_overrides::{
