@@ -1305,11 +1305,9 @@ fn advance_active_animations(
                 .elements
                 .get_mut(&target)
         {
-            // Retire the CSS running record before end callbacks can hide or
-            // detach it. The shared instance remains available to its wrapper.
-            element
-                .running_transitions
-                .retain(|t| t.animation.borrow().playback.id() != id);
+            // Record the end value before end callbacks can cause another
+            // style change. The shared instance remains available to its wrapper.
+            element.complete_transition(id);
         }
         updates.append(browser_animation_updates(
             &animation,
@@ -1373,6 +1371,7 @@ fn scan_element_transitions(
         let Some(state) = document.elements.get_mut(&handle) else {
             return AnimationUpdates::default();
         };
+        state.completed_transitions.clear();
         let mut updates = AnimationUpdates::default();
         for transition in state.running_transitions.drain(..) {
             updates.append(cancel_css_animation(&transition.animation, handle, now));
@@ -1380,17 +1379,16 @@ fn scan_element_transitions(
         return updates;
     }
     let current_style = style.style_snapshot();
-    let (before_style, has_running) = {
+    let (before_style, has_transitions) = {
         let mut document = runtime.animation_transition_state().document_mut(owner);
         let before_style = match current_style {
             Some(style) => document.before_styles.insert(handle, style.clone()),
             None => document.before_styles.remove(&handle),
         };
-        let has_running = document
-            .elements
-            .get(&handle)
-            .is_some_and(|state| !state.running_transitions.is_empty());
-        (before_style, has_running)
+        let has_transitions = document.elements.get(&handle).is_some_and(|state| {
+            !state.running_transitions.is_empty() || !state.completed_transitions.is_empty()
+        });
+        (before_style, has_transitions)
     };
     let Some(canonical) = current_style else {
         return AnimationUpdates::default();
@@ -1400,7 +1398,7 @@ fn scan_element_transitions(
     let values = canonical.computed_values();
     let ui = values.get_ui();
     // Timing changes affect new transitions, not the lifetime of existing ones.
-    if !has_running
+    if !has_transitions
         && !ui
             .transition_duration_iter()
             .any(|time| time.seconds() > 0.0)
@@ -1440,25 +1438,37 @@ fn scan_element_transitions(
     let declarations = crate::style_engine::transition_declarations(&values);
     // Style dependency projection can observe ancestors in this Document.
     // Keep no mutable Document borrow while calculating interrupted effects.
-    let mut running = {
+    let (mut running, mut completed) = {
         let mut document = runtime.animation_transition_state().document_mut(owner);
-        std::mem::take(&mut document.element_mut(handle).running_transitions)
+        let state = document.element_mut(handle);
+        (
+            std::mem::take(&mut state.running_transitions),
+            std::mem::take(&mut state.completed_transitions),
+        )
     };
-    running.retain(|t| {
+    for transition in running.extract_if(.., |t| {
         let state = t.animation.borrow();
-        !state.playback.is_idle() && state.playback.committed_phase() != AnimationPhase::After
+        state.playback.is_idle() || state.playback.committed_phase() == AnimationPhase::After
+    }) {
+        if !transition.animation.borrow().playback.is_idle() {
+            completed.insert(transition.property, transition.to);
+        }
+    }
+    let still_matches = |property: &style::properties::OwnedPropertyDeclarationId| {
+        declarations
+            .binary_search_by(|declaration| {
+                crate::style_engine::transition_property_order(&declaration.property, property)
+            })
+            .is_ok()
+    };
+    completed.retain(|property, end| {
+        still_matches(property)
+            && crate::style_engine::transition_endpoint(property.as_borrowed(), &current_values)
+                .is_some_and(|value| value == *end)
     });
     let mut updates = AnimationUpdates::default();
     running.retain(|transition| {
-        if declarations
-            .binary_search_by(|declaration| {
-                crate::style_engine::transition_property_order(
-                    &declaration.property,
-                    &transition.property,
-                )
-            })
-            .is_ok()
-        {
+        if still_matches(&transition.property) {
             true
         } else {
             updates.append(cancel_css_animation(&transition.animation, handle, now));
@@ -1473,6 +1483,9 @@ fn scan_element_transitions(
         easing,
     } in declarations
     {
+        if completed.contains_key(&property) {
+            continue;
+        }
         let id = property.as_borrowed();
         let Some((mut from, value)) = before_style.as_ref().and_then(|before| {
             crate::style_engine::transition_endpoints(
@@ -1567,11 +1580,10 @@ fn scan_element_transitions(
             shortening_factor: factor,
         });
     }
-    runtime
-        .animation_transition_state()
-        .document_mut(owner)
-        .element_mut(handle)
-        .running_transitions = running;
+    let mut document = runtime.animation_transition_state().document_mut(owner);
+    let state = document.element_mut(handle);
+    state.running_transitions = running;
+    state.completed_transitions = completed;
     updates
 }
 
