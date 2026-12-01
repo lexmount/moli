@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use moli_layout::LayoutError;
 use moli_webapi::element_visibility::parse_check_visibility_options;
 use smallvec::SmallVec;
@@ -186,9 +188,7 @@ fn text_source_is_in_rendered_content(scope: &mut StyleObservation<'_>, handle: 
     let state = ElementRenderedState::read_in_scope(scope, handle);
     if state.box_state() == ElementBoxState::NoBox
         || !state
-            .path
-            .iter()
-            .find_map(|entry| entry.style)
+            .target_style()
             .is_some_and(|style| style.visibility_visible)
     {
         return false;
@@ -201,12 +201,13 @@ pub(super) fn rendered_dom_ancestors(
     runtime: &PageScriptHost,
     handle: DomHandle,
 ) -> impl Iterator<Item = &Element> {
-    let document = runtime.dom_host().owner_document_handle(handle);
-    std::iter::successors(rendered_tree_parent(runtime, handle), move |parent| {
-        rendered_tree_parent(runtime, *parent)
+    let dom = runtime.dom_host();
+    let document = dom.owner_document_handle(handle);
+    std::iter::successors(dom.flat_tree_parent(handle), move |parent| {
+        dom.flat_tree_parent(*parent)
     })
     .take_while(move |parent| Some(*parent) != document)
-    .filter_map(move |parent| runtime.dom_host().node(parent)?.as_element())
+    .filter_map(move |parent| dom.element(parent))
 }
 
 pub(crate) fn rendered_element_ignores_dom_children(element: &Element) -> bool {
@@ -284,11 +285,10 @@ impl ElementRenderedState {
     }
 
     fn record_style(&mut self, style: ElementRenderedStyle, is_target: bool) {
-        if is_target {
-            self.target_style = Some(style);
-            if style.display == ComputedDisplayKind::Contents {
-                self.box_state = ElementBoxState::DisplayContents;
-            }
+        // Text nodes use the style of their nearest flat-tree element.
+        self.target_style.get_or_insert(style);
+        if is_target && style.display == ComputedDisplayKind::Contents {
+            self.box_state = ElementBoxState::DisplayContents;
         }
         // The outermost suppression determines whether there is an active lock.
         // A display:none subtree cannot create a lock inside itself.

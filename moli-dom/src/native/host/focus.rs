@@ -12,7 +12,7 @@ pub(super) enum ElementFocus {
 }
 
 impl ElementFocus {
-    fn anchor(self) -> Option<DomHandle> {
+    pub(super) fn anchor(self) -> Option<DomHandle> {
         match self {
             Self::None => None,
             Self::Focused(handle) | Self::Blurring(handle) | Self::PendingBlur(handle) => {
@@ -45,9 +45,11 @@ fn append_focus_visible_changes(
     if before == after {
         return;
     }
-    for (element, previous) in before.into_iter().map(|element| (element, true)).chain(
-        after.into_iter().map(|element| (element, false)),
-    ) {
+    for (element, previous) in before
+        .into_iter()
+        .map(|element| (element, true))
+        .chain(after.into_iter().map(|element| (element, false)))
+    {
         if let Some(change) = changes.iter_mut().find(|change| change.element == element) {
             change.was_focus_visible = Some(previous);
         } else {
@@ -222,6 +224,7 @@ impl DomHost {
         &self,
         before: Option<FocusSnapshot>,
         preserve_state: bool,
+        preserve_blurring_focus: bool,
         effects: &mut DomMutationEffects,
     ) {
         let Some(before) = before else { return };
@@ -233,7 +236,9 @@ impl DomHost {
                     self.set_focus(ElementFocus::PendingBlur(handle))
                 }
                 ElementFocus::Blurring(handle)
-                    if !before.within.is_empty() && !self.is_connected(handle) =>
+                    if !preserve_blurring_focus
+                        && !before.within.is_empty()
+                        && !self.is_connected(handle) =>
                 {
                     self.set_focus(ElementFocus::None)
                 }

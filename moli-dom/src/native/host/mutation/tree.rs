@@ -75,7 +75,15 @@ impl DomHost {
         parent: DomHandle,
         child: DomHandle,
     ) -> DomMutationEffects {
-        self.remove_child_effects_with_state_preservation(parent, child, false)
+        self.remove_child_effects_with_state_preservation(parent, child, false, false)
+    }
+
+    pub fn remove_child_effects_for_reinsertion(
+        &mut self,
+        parent: DomHandle,
+        child: DomHandle,
+    ) -> DomMutationEffects {
+        self.remove_child_effects_with_state_preservation(parent, child, false, true)
     }
 
     pub fn remove_child_preserving_state_effects(
@@ -83,7 +91,7 @@ impl DomHost {
         parent: DomHandle,
         child: DomHandle,
     ) -> DomMutationEffects {
-        self.remove_child_effects_with_state_preservation(parent, child, true)
+        self.remove_child_effects_with_state_preservation(parent, child, true, true)
     }
 
     fn remove_child_effects_with_state_preservation(
@@ -91,6 +99,7 @@ impl DomHost {
         parent: DomHandle,
         child: DomHandle,
         is_atomic_move: bool,
+        preserve_blurring_focus: bool,
     ) -> DomMutationEffects {
         let owner_document = self.owner_document_handle(parent);
         let records_enabled = self.mutation_records_enabled();
@@ -188,7 +197,12 @@ impl DomHost {
                 &mut effects,
                 &removal_context.shadow_slots,
             );
-            self.finish_focus_tree_change(focus_before_remove, is_atomic_move, &mut effects);
+            self.finish_focus_tree_change(
+                focus_before_remove,
+                is_atomic_move,
+                preserve_blurring_focus,
+                &mut effects,
+            );
             return effects;
         }
         DomMutationEffects::default()
@@ -621,7 +635,7 @@ impl DomHost {
                 &mut effects,
                 &inserted_roots,
             );
-            self.finish_focus_tree_change(focus_before_insert, is_atomic_move, &mut effects);
+            self.finish_focus_tree_change(focus_before_insert, is_atomic_move, false, &mut effects);
             return effects;
         }
         DomMutationEffects::default()
