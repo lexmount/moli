@@ -113,3 +113,63 @@ impl Drop for TimingFixture {
         self.task.abort();
     }
 }
+
+#[test]
+fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()> {
+    let runtime = fixture_runtime()?;
+    let app = Router::new()
+        .route(
+            "/page",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><script>
+                    const events = [];
+                    let finishTimer;
+                    const timerDone = new Promise(resolve => finishTimer = resolve);
+                    addEventListener('load', () => events.push('load'));
+                    document.addEventListener('DOMContentLoaded', () => {
+                        const script = document.createElement('script');
+                        script.src = '/last.js';
+                        document.head.append(script);
+                    });
+                </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/last.js",
+            get(|| async {
+                (
+                    [("content-type", "application/javascript")],
+                    r#"setTimeout(() => {
+                        events.push('timer');
+                        finishTimer();
+                    }, location.search === '?immediate' ? 0 : 40);
+                    const until = performance.now() + 80;
+                    while (performance.now() < until) {}
+                    events.push('script');"#,
+                )
+            }),
+        );
+    let fixture = runtime.block_on(TimingFixture::serve(app))?;
+    for (query, order) in [
+        ("", "script,load,timer"),
+        ("?immediate", "script,timer,load"),
+    ] {
+        let url = format!("{}{query}", fixture.url());
+        let output = run_fetch_cli_without_dump_with_args(
+            &url,
+            &[
+                "--wait-until",
+                "load",
+                "--timeout",
+                "10000",
+                "--eval",
+                "(async () => { await timerDone; return events.join(','); })()",
+            ],
+        )?;
+        assert!(output.status.success(), "{}", clean_output(&output.stderr));
+        assert_eq!(clean_output(&output.stdout).trim(), order, "{url}");
+    }
+    Ok(())
+}

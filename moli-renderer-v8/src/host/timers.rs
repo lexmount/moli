@@ -810,13 +810,13 @@ impl HostTimeoutScheduler {
         self.scheduler.has_ready_timer(Instant::now())
     }
 
-    pub(crate) fn next_ready_timer_deadline(
+    pub(crate) fn promote_and_peek_ready_timer(
         &self,
         selection: RendererPageTimerSelection,
-    ) -> Option<Instant> {
+    ) -> Option<(Instant, Instant)> {
         let now_ms = crate::window_host::current_time_ms();
         self.scheduler
-            .next_ready_deadline_matching(Instant::now(), |task| {
+            .promote_and_peek_ready_matching(Instant::now(), |task| {
                 task.matches_selection(selection, now_ms)
             })
     }

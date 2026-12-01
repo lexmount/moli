@@ -3040,6 +3040,7 @@ impl PageVm {
         let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
             deadline,
             selection,
+            ..
         }) = self.due_page_timer_ready_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         )

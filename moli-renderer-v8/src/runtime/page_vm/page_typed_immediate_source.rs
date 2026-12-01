@@ -195,9 +195,10 @@ impl PageVm {
         selection: RendererPageTimerSelection,
     ) -> Option<RendererPageReadyDescriptor> {
         self.vm()
-            .next_ready_timeout_deadline(selection)
-            .map(|deadline| RendererPageReadyDescriptor::Timer {
+            .promote_and_peek_ready_timeout(selection)
+            .map(|(deadline, ready_at)| RendererPageReadyDescriptor::Timer {
                 deadline,
+                ready_at,
                 selection,
             })
     }

@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     cmp::Ordering,
     collections::{BinaryHeap, HashSet},
     time::{Duration, Instant},
@@ -29,6 +30,7 @@ struct ScheduledTimer<T> {
     id: TimerId,
     sequence: u64,
     run_at: Instant,
+    ready_at: Cell<Option<Instant>>,
     delay_ms: u64,
     payload: T,
 }
@@ -36,6 +38,10 @@ struct ScheduledTimer<T> {
 impl<T> ScheduledTimer<T> {
     fn is_ready_at(&self, now: Instant) -> bool {
         self.run_at <= now
+    }
+
+    fn ready_at(&self) -> Instant {
+        self.ready_at.get().unwrap_or(self.run_at)
     }
 }
 
@@ -163,7 +169,7 @@ impl<T> TimerScheduler<T> {
     where
         F: FnMut(&T) -> bool,
     {
-        let selected = self.next_ready_matching_timer(now, predicate)?;
+        let selected = self.next_ready_matching_timer(now, predicate, false)?;
         let selected_id = selected.id;
         let selected_sequence = selected.sequence;
 
@@ -239,8 +245,24 @@ impl<T> TimerScheduler<T> {
     where
         F: FnMut(&T) -> bool,
     {
-        self.next_ready_matching_timer(now, predicate)
+        self.next_ready_matching_timer(now, predicate, false)
             .map(|timer| timer.run_at)
+    }
+
+    /// Admit due timers at the owner scheduling boundary. Delayed timers
+    /// receive their ready time here, while immediate timers already have
+    /// their posting time. Return the deadline used to claim the timer and
+    /// the ready time used to order it against other task sources.
+    pub fn promote_and_peek_ready_matching<F>(
+        &self,
+        now: Instant,
+        predicate: F,
+    ) -> Option<(Instant, Instant)>
+    where
+        F: FnMut(&T) -> bool,
+    {
+        self.next_ready_matching_timer(now, predicate, true)
+            .map(|timer| (timer.run_at, timer.ready_at()))
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -275,6 +297,7 @@ impl<T> TimerScheduler<T> {
             id,
             sequence,
             run_at: now + Duration::from_millis(delay_ms),
+            ready_at: Cell::new((delay_ms == 0).then_some(now)),
             delay_ms,
             payload,
         });
@@ -294,6 +317,7 @@ impl<T> TimerScheduler<T> {
         &self,
         now: Instant,
         mut predicate: F,
+        promote_due: bool,
     ) -> Option<&ScheduledTimer<T>>
     where
         F: FnMut(&T) -> bool,
@@ -306,9 +330,13 @@ impl<T> TimerScheduler<T> {
             if !timer.is_ready_at(now) {
                 continue;
             }
-            if predicate(&timer.payload)
-                && selected.is_none_or(|current| timer_precedes(timer, current))
-            {
+            if !predicate(&timer.payload) {
+                continue;
+            }
+            if promote_due && timer.ready_at.get().is_none() {
+                timer.ready_at.set(Some(now));
+            }
+            if selected.is_none_or(|current| timer_precedes(timer, current)) {
                 selected = Some(timer);
             }
         }
@@ -318,11 +346,7 @@ impl<T> TimerScheduler<T> {
 }
 
 fn timer_precedes<T>(left: &ScheduledTimer<T>, right: &ScheduledTimer<T>) -> bool {
-    match left.run_at.cmp(&right.run_at) {
-        Ordering::Less => true,
-        Ordering::Equal => left.sequence < right.sequence,
-        Ordering::Greater => false,
-    }
+    (left.ready_at(), left.run_at, left.sequence) < (right.ready_at(), right.run_at, right.sequence)
 }
 
 #[cfg(test)]
