@@ -124,9 +124,15 @@ impl RuntimeWorkflow {
 
     async fn execute_with_references(
         &mut self,
-        mut command: AutomationCommand,
+        command: AutomationCommand,
         references: RuntimeReferenceInput,
     ) -> Result<AutomationResult, DevToolsError> {
+        let (mut command, script_bindings) = match command {
+            AutomationCommand::CallFunctionWithNativeBindings(call, bindings) => {
+                (AutomationCommand::CallFunction(call), Some(bindings))
+            }
+            command => (command, None),
+        };
         match command {
             AutomationCommand::GetRealms(command) => {
                 return execute_devtools_get_realms_command_using(self, command).await;
@@ -185,7 +191,9 @@ impl RuntimeWorkflow {
                     state.resolve_runtime_automation_handles(&owner, &mut command, realm.as_ref())
                 })??;
             }
-            let response = self.native(target.clone(), command).await;
+            let response = self
+                .native_with_script_bindings(target.clone(), command, script_bindings)
+                .await;
             if let Some(lease) = remapped_nodes {
                 // Cleanup follows the original Page even if the script navigated;
                 // checking the current scope would reject its accepted result.
@@ -269,11 +277,30 @@ impl RuntimeWorkflow {
         target: DevToolsRuntimeTarget,
         command: AutomationCommand,
     ) -> Result<Value, DevToolsError> {
+        self.native_with_script_bindings(target, command, None)
+            .await
+    }
+
+    async fn native_with_script_bindings(
+        &mut self,
+        target: DevToolsRuntimeTarget,
+        command: AutomationCommand,
+        mut script_bindings: Option<RendererWebDriverScriptBindings>,
+    ) -> Result<Value, DevToolsError> {
+        let root_context_id = target
+            .window_context_id
+            .as_ref()
+            .and(target.route.target_id());
         let owner = CommandOwnerScope::for_route(target.route.clone());
         let mut listeners = Vec::new();
         let (command, mut params) = match command {
-            AutomationCommand::EvaluateScript(command) => {
-                let params = devtools_evaluate_script_params(&command, target.execution_context_id);
+            AutomationCommand::EvaluateScript(mut command) => {
+                let params = devtools_evaluate_script_params(
+                    &command,
+                    target.execution_context_id,
+                    root_context_id,
+                );
+                command.materialize_bidi_script_result &= root_context_id.is_some();
                 (AutomationCommand::EvaluateScript(command), params)
             }
             AutomationCommand::CallFunction(mut command) => {
@@ -285,11 +312,16 @@ impl RuntimeWorkflow {
                     ))
                     .await?;
                 }
+                if command.materialize_bidi_script_result && root_context_id.is_some() {
+                    script_bindings = Some(RendererWebDriverScriptBindings::BidiWindowResult);
+                }
                 let params = devtools_call_function_params_using(
                     self,
                     &owner,
                     &command,
                     target.execution_context_id,
+                    root_context_id,
+                    script_bindings,
                 )
                 .await
                 .map_err(workflow_error)?;
@@ -324,6 +356,12 @@ impl RuntimeWorkflow {
                 .map(str::to_owned)
         } else {
             None
+        };
+        let command = match (command, script_bindings) {
+            (AutomationCommand::CallFunction(call), Some(bindings)) => {
+                AutomationCommand::CallFunctionWithNativeBindings(call, bindings)
+            }
+            (command, _) => command,
         };
         let id = self.command_id;
         let scope = self.scope.clone();

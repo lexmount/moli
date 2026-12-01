@@ -22,7 +22,10 @@ use moli_core::page::{
     RendererCommandTurnOutput, RendererDomBidiNodeBindingResolution, RendererRuntimeCommandOutput,
     RendererRuntimeInspectorMessage,
 };
-use moli_page_types::RendererInspectorResponseDelivery;
+use moli_page_types::{
+    RendererInspectorProtocolRequest, RendererInspectorResponseDelivery,
+    RendererWebDriverScriptBindings, WEBDRIVER_BIDI_ROOT_CONTEXT_ID,
+};
 
 use crate::conn::{
     BackgroundCommandResponsePayload, BackgroundCommandResponsePayloadRef, BackgroundProtocolEvent,
@@ -150,10 +153,6 @@ pub(in crate::domains::runtime) struct DevToolsRuntimeTarget {
 enum DevToolsRuntimeCommandResultKind {
     Script,
     Empty,
-}
-
-struct DevToolsWindowRemoteCandidate {
-    deep_serialized_value: Option<Value>,
 }
 
 pub(crate) enum RuntimeCommandTaskStep {
@@ -1349,11 +1348,6 @@ struct BidiLocalValueDescriptorContext<'a> {
     preload_channel_error: Option<anyhow::Error>,
 }
 
-enum BidiWindowRemoteResult {
-    TargetWindow,
-    Context(DevToolsTargetId),
-}
-
 #[derive(Clone, Debug)]
 struct DeepSerializedNodeCandidatePath {
     json_pointer: String,
@@ -1770,7 +1764,10 @@ mod protocol_neutral_tests {
                 ["parent", {"type": "object", "internalId": "WINDOW-1"}],
                 ["top", {"type": "object", "internalId": "WINDOW-1"}],
                 ["frames", {"type": "object", "internalId": "WINDOW-1"}],
-                ["document", {"type": "node"}]
+                ["document", {"type": "node"}],
+                ["__moliBidiRemoteValue", {"type": "boolean", "value": true}],
+                ["type", {"type": "string", "value": "window"}],
+                ["context", {"type": "string", "value": "CHILD"}]
             ]
         }));
         let mut shape_only_result =
@@ -1786,17 +1783,13 @@ mod protocol_neutral_tests {
         };
         assert_eq!(
             value.window_context, None,
-            "a Window-shaped deep serialization must not be guessed into the current context without the renderer BiDi window marker"
+            "a Window-shaped deep serialization must not be guessed into the current context without the native Window type"
         );
 
         let mut marked_window = DevToolsRemoteValue::from_json_value(Value::Null);
         marked_window.deep_serialized_value = Some(json!({
-            "type": "object",
-            "value": [
-                ["__moliBidiRemoteValue", {"type": "boolean", "value": true}],
-                ["type", {"type": "string", "value": "window"}],
-                ["context", {"type": "string", "value": "CHILD"}]
-            ]
+            "type": "window",
+            "value": { "context": "CHILD" }
         }));
         let mut marked_result =
             AutomationResult::Script(Box::new(DevToolsScriptResult::Value(marked_window)));
@@ -2104,7 +2097,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(declaration.contains("new Date(value.value)"));
         assert!(declaration.contains("new Map"));
         assert!(declaration.contains("new RegExp"));
@@ -2189,7 +2182,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(declaration.contains("value.value === 'NaN'"));
         assert!(declaration.contains("BigInt(value.value)"));
 
@@ -2270,7 +2263,7 @@ mod protocol_neutral_tests {
         assert!(automation_command_has_bidi_script_channel_arguments(
             &AutomationCommand::CallFunction(command.clone())
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 1);
+        let declaration = devtools_call_function_declaration(&command, true, 1, false);
         assert!(!declaration.contains("__moliBidiScriptMessageQueue"));
         assert!(!declaration.contains("__moliBidiScriptMessageValues"));
         assert!(!declaration.contains("__moliBidiEmitScriptMessage"));
@@ -2337,7 +2330,7 @@ mod protocol_neutral_tests {
         assert!(devtools_call_function_deserializes_bidi_local_values(
             &command
         ));
-        let declaration = devtools_call_function_declaration(&command, true, 2);
+        let declaration = devtools_call_function_declaration(&command, true, 2, false);
         assert!(declaration.contains("const __primaryArgs = args.slice(0, 2);"));
         assert!(declaration.contains("const __remoteReferences = args.slice(2);"));
         assert!(declaration.contains("__moliBidiRemoteReference"));

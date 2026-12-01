@@ -1,4 +1,3 @@
-#[cfg(feature = "devtools")]
 pub(in crate::script_vm) fn wrap_remote_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     session: &v8::inspector::V8InspectorSession,

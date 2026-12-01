@@ -191,6 +191,10 @@ unsafe extern "C" {
   fn v8_inspector__V8ContextInfo__executionContextId(
     context: *const Context,
   ) -> int;
+  fn v8_inspector__V8Inspector__contextById(
+    this: *mut RawV8Inspector,
+    context_id: int,
+  ) -> *const Context;
   fn v8_inspector__V8Inspector__resetContextGroup(
     this: *mut RawV8Inspector,
     contextGroupId: int,
@@ -1414,6 +1418,24 @@ impl V8Inspector {
         origin,
         aux_data,
       );
+    }
+  }
+
+  /// Find a context currently reported to this Inspector.
+  ///
+  /// # Safety
+  ///
+  /// The active scope must belong to the isolate that owns this Inspector.
+  pub unsafe fn context_by_id<'s>(
+    &self,
+    _scope: &mut PinScope<'s, '_>,
+    context_id: i32,
+  ) -> Option<Local<'s, Context>> {
+    unsafe {
+      Local::from_raw(v8_inspector__V8Inspector__contextById(
+        self.raw(),
+        context_id,
+      ))
     }
   }
 

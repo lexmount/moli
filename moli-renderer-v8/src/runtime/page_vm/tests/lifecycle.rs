@@ -2797,7 +2797,7 @@ async fn runtime_document_close_response_does_not_wait_for_replacement_lifecycle
                 let messages = page_vm
                     .dispatch_frontend_runtime_protocol_message_for_inspector_session_with_deferred_response(
                         None,
-                        &serde_json::json!({
+                        serde_json::json!({
                             "id": call_id,
                             "method": "Runtime.evaluate",
                             "params": {
@@ -2805,7 +2805,7 @@ async fn runtime_document_close_response_does_not_wait_for_replacement_lifecycle
                                 "returnByValue": true,
                             },
                         })
-                        .to_string(),
+                        .to_string().as_str().into(),
                         crate::runtime::RendererRuntimeInspectorResponseSender::new(
                             call_id,
                             response_tx,

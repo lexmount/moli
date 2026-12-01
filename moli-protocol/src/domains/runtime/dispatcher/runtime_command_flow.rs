@@ -183,6 +183,7 @@ pub(super) fn start_pending_runtime_binding_inspector_phase(
                     "addBinding",
                     descriptor,
                     command_id,
+                    None,
                 )
             } else {
                 conn.start_runtime_protocol_message_with_context_resolution_for_owner(

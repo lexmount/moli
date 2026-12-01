@@ -11,6 +11,8 @@ use anyhow::Result;
 use moli_inspector_json::InspectorJson;
 use moli_page_types::{DevToolsSessionKey, RendererDevToolsAgentToken};
 use serde_json::Value;
+
+use super::webdriver_scripts::PendingWebDriverWindowResult;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -44,11 +46,16 @@ pub(super) struct InspectorOutboundMessage {
     pub(super) value: InspectorJson,
 }
 
+struct PendingInspectorResponse {
+    callback: RendererRuntimeInspectorResponseSender,
+    window_result: Option<PendingWebDriverWindowResult>,
+}
+
 #[derive(Default)]
 struct InspectorResponseRoutingState {
     // These fields belong to one agent-local V8 session channel and never
     // cross a renderer agent boundary.
-    pending_response_callbacks: HashMap<i32, RendererRuntimeInspectorResponseSender>,
+    pending_response_callbacks: HashMap<i32, PendingInspectorResponse>,
     canceled_response_callbacks: HashMap<i32, Option<String>>,
     dispatch_response_capture_depth: usize,
     internal_dispatch_response_call_ids: Vec<i32>,
@@ -310,8 +317,11 @@ impl InspectorOutbound {
         if let Some(session_route) = self.session_route.borrow().as_ref() {
             session_route.mark_command_response(call_id, !value.has_field("error"));
         }
-        let callback = guard.pending_response_callbacks.remove(&call_id);
-        if let Some(callback) = callback {
+        if let Some(PendingInspectorResponse {
+            callback,
+            window_result,
+        }) = guard.pending_response_callbacks.remove(&call_id)
+        {
             let cleanup_group = callback.abandoned_object_group().map(str::to_owned);
             if cleanup_group.is_some() && !callback.is_open() {
                 drop(guard);
@@ -322,6 +332,16 @@ impl InspectorOutbound {
                 .then(|| guard.runtime_command_output.clone())
                 .flatten();
             drop(guard);
+            let value = if let Some(result) = window_result {
+                let session = self.native_session.borrow().upgrade();
+                if let Some(session) = session {
+                    result.complete(&session, value)
+                } else {
+                    value
+                }
+            } else {
+                value
+            };
             if let Some(recorder) = recorder.filter(|recorder| recorder.owns_response(call_id)) {
                 recorder.park_response(callback, value);
                 return;
@@ -366,11 +386,25 @@ impl InspectorOutbound {
         &self,
         callback: RendererRuntimeInspectorResponseSender,
     ) {
+        self.register_response_callback_with_window_result(callback, None);
+    }
+
+    pub(in crate::script_vm) fn register_response_callback_with_window_result(
+        &self,
+        callback: RendererRuntimeInspectorResponseSender,
+        window_result: Option<PendingWebDriverWindowResult>,
+    ) {
         let call_id = callback.call_id();
         let previous = {
             let mut guard = self.response_routing.borrow_mut();
             guard.canceled_response_callbacks.remove(&call_id);
-            guard.pending_response_callbacks.insert(call_id, callback)
+            guard.pending_response_callbacks.insert(
+                call_id,
+                PendingInspectorResponse {
+                    callback,
+                    window_result,
+                },
+            )
         };
         debug_assert!(
             previous.is_none(),
@@ -380,10 +414,13 @@ impl InspectorOutbound {
 
     pub(in crate::script_vm) fn cancel_response_callback(&self, call_id: i32) {
         let mut guard = self.response_routing.borrow_mut();
-        if let Some(callback) = guard.pending_response_callbacks.remove(&call_id) {
+        if let Some(response) = guard.pending_response_callbacks.remove(&call_id) {
             guard.canceled_response_callbacks.insert(
                 call_id,
-                callback.abandoned_object_group().map(str::to_owned),
+                response
+                    .callback
+                    .abandoned_object_group()
+                    .map(str::to_owned),
             );
         } else {
             guard
