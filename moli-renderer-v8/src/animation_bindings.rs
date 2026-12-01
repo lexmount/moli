@@ -198,27 +198,19 @@ fn binding_id<'s>(
     lossless.then_some(id)
 }
 
-pub(crate) fn instance<'s>(
+/// Look up the native animation for a wrapper without updating its timeline or CSS.
+pub(crate) fn lookup_instance<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<Animation> {
     let id = binding_id(scope, object, ANIMATION_INSTANCE)?;
-    let realm = object.get_creation_context(scope)?;
-    let common = CommonRuntimeState::from_context(realm)?;
-    let instance = common
+    let common = CommonRuntimeState::from_context(object.get_creation_context(scope)?)?;
+    common
         .animations
         .instances
         .borrow()
-        .get(&id)?
-        .instance
-        .clone();
-    let scope = &mut v8::ContextScope::new(scope, realm);
-    if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
-        crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
-    {
-        crate::native_bridge::element::refresh_animation_timeline(unsafe { &*host }, &instance);
-    }
-    Some(instance)
+        .get(&id)
+        .map(|binding| binding.instance.clone())
 }
 
 pub(crate) fn effect<'s>(
