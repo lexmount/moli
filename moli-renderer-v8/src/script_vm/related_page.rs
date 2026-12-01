@@ -295,8 +295,9 @@ impl ScriptVm {
             let context = v8::Local::new(scope, context);
             let default_context = v8::Global::new(scope, context);
             let registered_context = v8::Global::new(scope, context);
-            let _scope = &mut v8::ContextScope::new(scope, context);
+            let scope = &mut v8::ContextScope::new(scope, context);
             page_inspector.attach_context(
+                scope,
                 inspector_isolate,
                 backend,
                 context,

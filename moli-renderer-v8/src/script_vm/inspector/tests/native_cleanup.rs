@@ -31,6 +31,7 @@ fn cancelled_helper_releases_late_native_results_before_deferred_publication() {
             let scope = &mut scope.init();
             let context = v8::Context::new(scope, Default::default());
             backend.create_context(
+                scope,
                 context,
                 page.agent.context_group_id(),
                 b"helper",
@@ -103,6 +104,7 @@ fn late_old_native_channel_cannot_release_a_reconnected_sessions_group() {
         let scope = &mut scope.init();
         let context = v8::Context::new(scope, Default::default());
         backend.create_context(
+            scope,
             context,
             page.agent.context_group_id(),
             b"reattach",

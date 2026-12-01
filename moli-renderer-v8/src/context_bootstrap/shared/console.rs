@@ -1,7 +1,43 @@
 use super::*;
 use std::{cell::RefCell, rc::Rc};
 
-pub(in crate::context_bootstrap) fn install_window_console_memory<'s>(
+struct PendingWindowConsoleMemory;
+
+pub(in crate::context_bootstrap) fn prepare_window_console_memory<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    console: v8::Local<'s, v8::Object>,
+) -> anyhow::Result<()> {
+    // Inspector context registration installs the native createTask method.
+    // An initial child Window can already have been registered at this point.
+    let create_task = crate::util::v8str(scope, "createTask");
+    if console.has_real_named_property(scope, create_task.into()) == Some(true) {
+        return install_window_console_memory(scope, console);
+    }
+    scope
+        .get_current_context()
+        .set_slot(Rc::new(PendingWindowConsoleMemory));
+    Ok(())
+}
+
+pub(crate) fn install_registered_window_console_memory<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    context: v8::Local<'s, v8::Context>,
+) -> anyhow::Result<()> {
+    if context
+        .remove_slot::<PendingWindowConsoleMemory>()
+        .is_none()
+    {
+        return Ok(());
+    }
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let global = context.global(scope);
+    let console = crate::util::get_private_value(scope, global, WINDOW_ORIGINAL_CONSOLE_SLOT)
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .ok_or_else(|| anyhow::anyhow!("Window's original console namespace is missing"))?;
+    install_window_console_memory(scope, console)
+}
+
+fn install_window_console_memory<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     console: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<()> {

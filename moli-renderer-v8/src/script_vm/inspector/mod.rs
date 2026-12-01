@@ -468,6 +468,7 @@ impl DocumentInspectorBinding {
 
     pub(super) fn attach_context<'s>(
         &mut self,
+        scope: &mut v8::PinScope<'s, '_, ()>,
         renderer_document_isolate: RendererIsolateHandle,
         backend: &mut RendererInspectorIsolateBackend,
         context: v8::Local<'s, v8::Context>,
@@ -494,6 +495,7 @@ impl DocumentInspectorBinding {
             .expect("default execution context aux data should serialize");
         let origin = moli_url::origin_ascii_serialization(final_url);
         let reported_context = backend.create_context(
+            scope,
             context,
             context_group_id,
             final_url.as_str().as_bytes(),
@@ -547,6 +549,7 @@ impl DocumentInspectorBinding {
 
     pub(super) fn attach_isolated_context<'s>(
         &mut self,
+        scope: &mut v8::PinScope<'s, '_, ()>,
         renderer_document_isolate: RendererIsolateHandle,
         backend: &mut RendererInspectorIsolateBackend,
         context: v8::Local<'s, v8::Context>,
@@ -573,6 +576,7 @@ impl DocumentInspectorBinding {
         let aux_data = serde_json::to_string(&Value::Object(aux_data))?;
         let context_group_id = self.agent.context_group_id();
         let reported_context = backend.create_context(
+            scope,
             context,
             context_group_id,
             name.as_bytes(),
@@ -590,6 +594,7 @@ impl DocumentInspectorBinding {
 
     pub(super) fn attach_child_default_context<'s>(
         &mut self,
+        scope: &mut v8::PinScope<'s, '_, ()>,
         renderer_document_isolate: RendererIsolateHandle,
         backend: &mut RendererInspectorIsolateBackend,
         context: v8::Local<'s, v8::Context>,
@@ -611,6 +616,7 @@ impl DocumentInspectorBinding {
             let metadata = ChildDefaultInspectorContextMetadata::from_committed(&committed);
             let aux_data = metadata.aux_data();
             backend.create_context(
+                scope,
                 context,
                 context_group_id,
                 metadata.document_url.as_str().as_bytes(),

@@ -274,6 +274,7 @@ mod tests {
             let scope = &mut scope.init();
             let context = v8::Context::new(scope, Default::default());
             backend.create_context(
+                scope,
                 context,
                 agent.context_group_id(),
                 b"https://document-open.test/",

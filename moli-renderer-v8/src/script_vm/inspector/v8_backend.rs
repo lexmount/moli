@@ -750,7 +750,9 @@ impl RendererInspectorClientUniqueIdState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn create_inspector_context<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
     inspector: &v8::inspector::V8Inspector,
     unique_id_state: &RendererInspectorClientUniqueIdState,
     route_id: Option<RendererInspectorSessionExecutorRouteId>,
@@ -776,6 +778,8 @@ fn create_inspector_context<'s>(
             v8::inspector::StringView::from(aux_data),
         );
     });
+    crate::context_bootstrap::install_registered_window_console_memory(scope, context)
+        .expect("could not finish Window console registration");
     ReportedExecutionContext {
         id: i64::from(v8::inspector::V8Inspector::execution_context_id(context)),
         unique_id,
@@ -1021,6 +1025,7 @@ impl RendererInspectorIsolateBackend {
 
     pub(super) fn create_context<'s>(
         &self,
+        scope: &mut v8::PinScope<'s, '_, ()>,
         context: v8::Local<'s, v8::Context>,
         context_group_id: DocumentInspectorContextGroupId,
         name: &[u8],
@@ -1032,6 +1037,7 @@ impl RendererInspectorIsolateBackend {
             .executor_for_group(context_group_id.get())
             .map(|executor| executor.route_id);
         create_inspector_context(
+            scope,
             self.inspector(),
             &self.unique_id_state,
             route_id,
@@ -1119,6 +1125,7 @@ impl RendererInspectorIsolateBackendHandle {
         let executor = self.endpoint.session_executor.as_ref()?;
         self.assert_entered_isolate(scope);
         Some(create_inspector_context(
+            scope,
             inspector,
             &unique_id,
             Some(executor.route_id),

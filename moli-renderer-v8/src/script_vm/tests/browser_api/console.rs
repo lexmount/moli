@@ -48,6 +48,9 @@ fn window_console_preserves_the_native_namespace_and_shares_legacy_memory() {
     }
     const named = console.context('fixture');
     if (!(typeof named.log === 'function' && typeof named.timeStamp === 'function')) return false;
+    const names = Object.getOwnPropertyNames(console);
+    if (names.indexOf('createTask') < 0 ||
+        names.indexOf('memory') !== names.indexOf('createTask') + 1) return false;
     const memory = console.memory;
     const descriptor = Object.getOwnPropertyDescriptor(console, 'memory');
     console.memory = 1;

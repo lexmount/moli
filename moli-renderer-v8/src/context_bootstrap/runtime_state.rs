@@ -1893,7 +1893,7 @@ fn install_window_runtime_state<'s>(
         console_overrides,
         WINDOW_ORIGINAL_CONSOLE_SLOT,
     )?;
-    install_window_console_memory(scope, console)?;
+    prepare_window_console_memory(scope, console)?;
     let webkit_storage_info = build_legacy_storage_info_object(scope)?;
     WindowBootstrapGlobalSlotsDeclaration::new(
         console,
