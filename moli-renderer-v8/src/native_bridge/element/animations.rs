@@ -1299,6 +1299,7 @@ fn advance_active_animations(
                     .or_else(|| state.target())
                     .unwrap_or_else(|| runtime.document_handle()),
                 (state.kind == AnimationKind::CssTransition
+                    && !state.playback.is_idle()
                     && state.playback.committed_phase() == AnimationPhase::After)
                     .then_some((state.css_owner(), state.playback.id())),
             )
@@ -1454,11 +1455,9 @@ fn scan_element_transitions(
     };
     for transition in running.extract_if(.., |t| {
         let state = t.animation.borrow();
-        state.playback.is_idle() || state.playback.committed_phase() == AnimationPhase::After
+        !state.playback.is_idle() && state.playback.committed_phase() == AnimationPhase::After
     }) {
-        if !transition.animation.borrow().playback.is_idle() {
-            completed.insert(transition.property, transition.to);
-        }
+        completed.insert(transition.property, transition.to);
     }
     let still_matches = |property: &style::properties::OwnedPropertyDeclarationId| {
         declarations
@@ -1514,26 +1513,26 @@ fn scan_element_transitions(
                 running.push(old);
                 continue;
             }
-            from = old
-                .animation
-                .borrow()
-                .sample_interval(id, now)
-                .and_then(|sample| sample_transition_value(style, id, sample))
-                .unwrap_or_else(|| old.to.clone());
-            if old.reversing_adjusted_start == value {
-                let progress = old.animation.borrow().progress(now).unwrap_or(1.0);
-                let timing = moli_animation::reverse_transition_timing(
-                    duration,
-                    delay,
-                    progress,
-                    old.shortening_factor,
-                );
-                factor = timing.shortening_factor;
-                duration = timing.duration;
-                delay = timing.delay;
-                adjusted = old.to.clone();
-            } else {
-                adjusted = from.clone();
+            if !old.animation.borrow().playback.is_idle() {
+                let sample = old.animation.borrow().sample_interval(id, now);
+                from = sample
+                    .and_then(|sample| sample_transition_value(style, id, sample))
+                    .unwrap_or_else(|| old.to.clone());
+                if old.reversing_adjusted_start == value {
+                    let progress = old.animation.borrow().progress(now).unwrap_or(1.0);
+                    let timing = moli_animation::reverse_transition_timing(
+                        duration,
+                        delay,
+                        progress,
+                        old.shortening_factor,
+                    );
+                    factor = timing.shortening_factor;
+                    duration = timing.duration;
+                    delay = timing.delay;
+                    adjusted = old.to.clone();
+                } else {
+                    adjusted = from.clone();
+                }
             }
             updates.append(cancel_css_animation(&old.animation, handle, now));
         }
