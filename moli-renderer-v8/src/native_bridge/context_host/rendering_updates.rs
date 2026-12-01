@@ -177,6 +177,8 @@ impl PageScriptHost {
         // capabilities; their DOM mutations have no owner scheduler to receive
         // rendering updates.
         if !self.has_page_task_capabilities() {
+            self.animation_transition
+                .clear_observed_before_change_styles();
             return;
         }
         let scopes = std::iter::once(OwnerDispatchScope::Top).chain(

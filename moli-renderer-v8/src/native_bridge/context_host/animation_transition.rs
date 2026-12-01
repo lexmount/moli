@@ -1,12 +1,14 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
 
 use super::{WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::animation_model::{Animation, AnimationUpdates, QueuedAnimationEvent};
+use crate::animation_model::{Animation, AnimationUpdates, EffectSample, QueuedAnimationEvent};
 use crate::document_runtime::DomHandle;
+use crate::style_engine::StyloComputedStyleSnapshot;
 
 /// CSS lifecycle state is isolated by exact Document owner, including iframe
 /// replacement and document.open(), rather than by the current scan's tree.
@@ -287,6 +289,15 @@ impl AnimationTransitionState {
     ) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
             document.before_styles.retain(|handle, _| keep(*handle));
+            document
+                .before_change_styles
+                .retain(|handle, _| keep(*handle));
+        }
+    }
+
+    pub(super) fn clear_observed_before_change_styles(&mut self) {
+        for document in self.documents.get_mut().values_mut() {
+            document.before_change_styles.clear();
         }
     }
 }
@@ -304,7 +315,15 @@ pub(crate) struct DocumentAnimationTransitionState {
     pub(crate) engine: moli_animation::AnimationEngine<crate::animation_model::AnimationInstance>,
     // Baselines also cover idle elements. Keep them separate so those elements
     // do not pay for empty animation/transition vectors.
-    pub(crate) before_styles: HashMap<DomHandle, crate::style_engine::StyloComputedStyleSnapshot>,
+    pub(crate) before_styles: HashMap<DomHandle, StyloComputedStyleSnapshot>,
+    // The next descendant read can follow a synchronous ancestor
+    // reconciliation, so keep these snapshots until the style change ends.
+    pub(crate) before_change_styles: HashMap<DomHandle, Rc<TransitionBeforeChangeStyle>>,
+}
+
+pub(crate) struct TransitionBeforeChangeStyle {
+    pub(crate) canonical: StyloComputedStyleSnapshot,
+    pub(crate) samples: Vec<EffectSample>,
 }
 
 /// Mutations in a lifecycle callback use that batch's sampled timeline time.
@@ -352,10 +371,24 @@ impl Drop for ScheduledAnimationScan {
 }
 
 impl DocumentAnimationTransitionState {
+    pub(crate) fn remember_before_change_style(
+        &mut self,
+        handle: DomHandle,
+        canonical: StyloComputedStyleSnapshot,
+        samples: Vec<EffectSample>,
+    ) {
+        self.before_change_styles
+            .entry(handle)
+            .or_insert_with(|| Rc::new(TransitionBeforeChangeStyle { canonical, samples }));
+    }
+
     pub(crate) fn activate(&mut self, animation: &Animation) {
         self.engine.activate(animation);
     }
     pub(crate) fn note_style_change(&mut self, now: Instant) {
+        if !matches!(self.style_change_time, StyleChangeTime::Pending(_)) {
+            self.before_change_styles.clear();
+        }
         self.style_change_time = StyleChangeTime::Pending(match self.style_change_time {
             StyleChangeTime::Idle => now,
             StyleChangeTime::Dispatching(at) | StyleChangeTime::Pending(at) => at,
@@ -400,6 +433,8 @@ impl DocumentAnimationTransitionState {
             !state.animations.is_empty() || !state.running_transitions.is_empty()
         });
         self.before_styles
+            .retain(|handle, _| connected.contains(handle));
+        self.before_change_styles
             .retain(|handle, _| connected.contains(handle));
         removed
     }

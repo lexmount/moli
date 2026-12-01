@@ -505,6 +505,41 @@ fn child_transitions_compare_inherited_animations_and_parent_after_change_style(
     );
 }
 
+#[tokio::test]
+async fn child_transition_uses_the_ancestor_animation_from_before_cancellation() {
+    for observe_parent in [true, false] {
+        super::playback_contracts::assert_async_sample(
+            r#"<!doctype html><style>
+                @keyframes hold { from,to {font-size:20px} }
+                #outer { font-size:10px;animation:hold 1s linear both paused }
+                #inner, #unchanged { transition:font-size 1s linear }
+            </style><div id=outer><div id=inner>x</div><div id=unchanged>y</div></div>"#,
+            &format!(
+                r#"
+                globalThis.result = null;
+                (async () => {{
+                    outer.getAnimations();
+                    const before = getComputedStyle(inner).fontSize;
+                    getComputedStyle(unchanged).fontSize;
+                    const running = new Promise(resolve =>
+                        inner.addEventListener('transitionrun', resolve, {{once:true}}));
+                    outer.style.animation = 'none';
+                    inner.style.fontSize = '40px';
+                    {}
+                    const transition = inner.getAnimations().find(a => a.transitionProperty === 'font-size');
+                    transition.pause();
+                    transition.currentTime = 500;
+                    return [before, getComputedStyle(inner).fontSize, unchanged.getAnimations().length];
+                }})().then(value => result = JSON.stringify(value), error => result = String(error));
+                "#,
+                if observe_parent { "outer.getAnimations();" } else { "await running;" },
+            ),
+            r#"["20px","30px",0]"#,
+        )
+        .await;
+    }
+}
+
 #[test]
 fn sampled_position_is_adjusted_from_the_authored_display() {
     assert_eq!(
