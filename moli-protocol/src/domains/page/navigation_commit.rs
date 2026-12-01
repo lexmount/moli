@@ -133,7 +133,7 @@ impl LoadedNavigationPublication {
         let mut navigation_activity = MainDocumentNavigationActivity::new(
             state,
             final_url.clone(),
-            progress_gate,
+            progress_gate.clone(),
             token.clone(),
         );
         if let Some(error) = network_error_page {
@@ -168,9 +168,9 @@ impl LoadedNavigationPublication {
             );
         }
         if renderer_document_binding.is_some() {
-            conn.begin_renderer_document_load_visibility_barrier_for_owner(
+            conn.bind_main_document_progress_for_owner(
                 &navigation_activity.state().owner,
-                &navigation_activity.state().loader_id,
+                progress_gate,
             );
         }
         let (renderer_document_binding, initial_renderer_document_lifecycle_events) = conn

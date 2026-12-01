@@ -258,30 +258,16 @@ pub(crate) fn project_renderer_document_lifecycle_background_events(
     events: Vec<RendererDocumentLifecycleEvent>,
     source: Option<moli_core::RendererOutputCursor>,
 ) -> Vec<BackgroundProtocolEvent> {
-    let (binding, accepted, reservation) =
+    let (binding, accepted) =
         conn.ingest_renderer_document_lifecycle_at_source(owner, events, source);
     let mut output = Vec::new();
     if let Some(binding) = binding {
-        let remaining = if let Some((index, reservation)) = reservation {
-            let (before, after) = accepted.split_at(index);
-            emit_bound_renderer_document_lifecycle_background_events(
-                conn,
-                &mut output,
-                owner,
-                &binding,
-                before,
-            );
-            output.push(reservation);
-            after
-        } else {
-            &accepted
-        };
         emit_bound_renderer_document_lifecycle_background_events(
             conn,
             &mut output,
             owner,
             &binding,
-            remaining,
+            &accepted,
         );
     }
     output.extend(conn.publish_ready_main_document_load_output(owner));
@@ -366,12 +352,12 @@ pub(crate) fn emit_bound_renderer_document_lifecycle_background_events(
             RendererDocumentLifecycleEventKind::Milestone(
                 RendererDocumentLifecycleMilestone::Load,
             ) => {
-                if let Some(progress) = conn.prepared_main_document_progress_for_owner(
+                if let Some(mut progress) = conn.main_document_progress_for_source(
                     owner,
                     frame.document.expect("renderer lifecycle owns a Document"),
                     &binding.loader_id,
                 ) {
-                    crate::domains::network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(out, progress);
+                    progress.publish_captured_body(conn, out);
                 }
                 push_document_lifecycle_fact(out, &frame, DocumentLifecyclePhase::Load, timestamp);
                 for session_id in &session_ids {

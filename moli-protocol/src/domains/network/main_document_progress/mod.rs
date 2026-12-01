@@ -158,6 +158,9 @@ impl CompletedDocumentProgressTransfer {
         final_url: &Url,
     ) -> MainDocumentProgressGate {
         if let MainDocumentBodyNetworkProgress::Prepared(gate) = self.network_progress {
+            if matches!(self.body, CompletedDocumentProgressBody::Captured { .. }) {
+                gate.expose_body_captured_by_navigation(conn);
+            }
             return gate;
         }
         let queue = completed_document_body_progress_queue(self, conn, state, final_url);
@@ -890,6 +893,63 @@ impl MainDocumentBodyProgressSource {
             ))
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_streaming_progress(
+        &self,
+        conn: &CdpConnection,
+        state: &NavigationDispatchState,
+        final_url: Url,
+        response_headers: Vec<(String, Vec<u8>)>,
+        response_from_cache: bool,
+        synthetic: bool,
+        capture: StreamingMainDocumentCapture,
+        progress: MainDocumentBodyNetworkProgress,
+    ) -> MainDocumentProgressGate {
+        let (queue, target) = match progress {
+            MainDocumentBodyNetworkProgress::StreamingBody => {
+                let source = self.live_source.as_ref().expect("live body has a source");
+                (
+                    source.progress_queue.clone(),
+                    Some(source.progress_target()),
+                )
+            }
+            MainDocumentBodyNetworkProgress::CompletedBody(events) => {
+                let context = CompletedMainDocumentProgressContext::for_navigation(
+                    conn,
+                    state,
+                    completed_body_main_document_network_request_id(
+                        main_document_network_observed(conn, state.session_id.as_deref()),
+                        state.request_id.clone(),
+                    ),
+                );
+                let batches = MainDocumentNavigationProgressEventBatches::new(
+                    context.request_and_redirect_progress_events(&events),
+                    context.response_received_progress_events(&events, &final_url, 0),
+                    Vec::new(),
+                );
+                (
+                    MainDocumentProgressQueueHandle::from_source(
+                        MainDocumentProgressSource::completed_body(batches),
+                    ),
+                    context.progress_target(),
+                )
+            }
+            MainDocumentBodyNetworkProgress::Prepared(gate) => return gate,
+        };
+        MainDocumentProgressGate::from_queue(queue).with_streaming_body(
+            StreamingMainDocumentProgress {
+                capture,
+                state: state.clone(),
+                final_url,
+                response_headers,
+                response_from_cache,
+                synthetic,
+                target,
+            },
+        )
+    }
+
     pub(crate) fn completed_body_network_events(
         &self,
         mut events: CompletedMainDocumentNetworkEvents,
@@ -962,12 +1022,47 @@ pub(crate) enum MainDocumentBodyNetworkProgress {
     Prepared(MainDocumentProgressGate),
 }
 
-/// The exact navigation owns an already captured prefix or still owes it
-/// when its native Document starts publishing lifecycle facts.
-#[derive(Debug)]
-pub(crate) enum PreparedMainDocumentNetworkProgress {
-    Captured(MainDocumentProgressGate),
-    AwaitingBody,
+/// The capture task leaves the bytes here before closing the parser's
+/// input. The Browser consumes them in the first eligible body or Load turn.
+pub(crate) type StreamingMainDocumentCapture =
+    std::sync::Arc<parking_lot::Mutex<Option<CapturedBody>>>;
+
+pub(super) struct StreamingMainDocumentProgress {
+    capture: StreamingMainDocumentCapture,
+    state: NavigationDispatchState,
+    final_url: Url,
+    response_headers: Vec<(String, Vec<u8>)>,
+    response_from_cache: bool,
+    synthetic: bool,
+    target: Option<MainDocumentProgressEventTarget>,
+}
+
+impl StreamingMainDocumentProgress {
+    fn take_captured_body(&self) -> Option<CapturedBody> {
+        self.capture.lock().take()
+    }
+
+    fn record_captured_body(
+        self,
+        conn: &mut CdpConnection,
+        body: CapturedBody,
+    ) -> Option<MainDocumentNavigationProgressEvent> {
+        let encoded_data_length = body.len();
+        record_completed_main_document_response_body(conn, &self.state, self.synthetic, &body);
+        conn.record_main_document_resource_body_for_owner(
+            &self.state.owner,
+            self.state.frame_id,
+            self.state.loader_id,
+            self.final_url,
+            self.response_headers,
+            self.response_from_cache,
+            body,
+        );
+        Some(MainDocumentNavigationProgressEvent::LoadingFinished {
+            target: self.target?,
+            encoded_data_length,
+        })
+    }
 }
 
 impl MainDocumentBodyNetworkProgress {

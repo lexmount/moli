@@ -233,10 +233,6 @@ impl MainDocumentNavigationActivity {
         }
 
         if terminated_before_domcontentloaded {
-            conn.cancel_renderer_document_load_visibility_barrier_for_owner(
-                &self.state.owner,
-                &self.state.loader_id,
-            );
             return;
         }
         if !reached_domcontentloaded {
@@ -455,48 +451,6 @@ impl MainDocumentNavigationActivity {
         }
     }
 
-    fn emit_renderer_load_boundary_facts(
-        &mut self,
-        binding: Option<&CommittedRendererDocumentBinding>,
-        conn: &mut CdpConnection,
-        page_owner: &CommandOwnerScope,
-        out: &mut BackgroundProtocolEventBuffer,
-    ) -> Option<moli_core::RendererOutputCursor> {
-        let mut body_complete_events = Vec::new();
-        self.flush_body_complete_activity_background_events(&mut body_complete_events);
-        let (accepted_events, prefix) = conn
-            .release_renderer_document_load_visibility_for_owner(page_owner, &self.state.loader_id)
-            .unwrap_or_default();
-        let source = if let Some(prefix) = prefix {
-            // Load is already projected in its original publication. Supply
-            // only the prerequisite that the navigation still owned.
-            prefix.reservation.resolve(body_complete_events);
-            Some(prefix.cursor)
-        } else {
-            out.extend_background_events(body_complete_events);
-            None
-        };
-        let mut renderer_lifecycle_events = Vec::new();
-        if let Some(binding) = binding {
-            page::emit_bound_renderer_document_lifecycle_background_events(
-                conn,
-                &mut renderer_lifecycle_events,
-                page_owner,
-                binding,
-                &accepted_events,
-            );
-        }
-        {
-            let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
-                &mut renderer_lifecycle_events,
-                &mut self.progress_gate,
-            );
-            output.drain_progress();
-        }
-        out.extend_background_events(renderer_lifecycle_events);
-        source
-    }
-
     fn flush_body_complete_activity_background_events(
         &mut self,
         out: &mut Vec<BackgroundProtocolEvent>,
@@ -567,15 +521,15 @@ impl MainDocumentLoadPublication {
         run_post_load: bool,
         out: &mut BackgroundProtocolEventBuffer,
     ) {
-        let source = self.navigation_activity.emit_renderer_load_boundary_facts(
-            self.renderer_document_binding.as_ref(),
-            conn,
-            page_owner,
-            out,
-        );
+        let mut body_complete_events = Vec::new();
+        self.navigation_activity
+            .progress_gate
+            .publish_captured_body(conn, &mut body_complete_events);
+        out.extend_background_events(body_complete_events);
         if !run_post_load {
             return;
         }
+        let source = conn.renderer_document_load_output_cursor_for_owner(page_owner);
         // The accepted Load already has its exact Document binding. Stopping
         // the frame is finite even when no owner action needs a live Page.
         let state = self.navigation_activity.state();
@@ -1387,7 +1341,6 @@ mod tests {
             LoadPublicationState::Stale
         );
 
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert_eq!(
             load_count(project_lifecycle(
                 &mut conn,
@@ -1398,14 +1351,14 @@ mod tests {
         assert_eq!(
             state(&conn, Some(&binding)),
             LoadPublicationState::Reached,
-            "the authoritative Load must classify as reached while its output is still hidden"
+            "the accepted Renderer Load classifies its Document as reached"
         );
         assert!(
             conn.renderer_document_lifecycle_visible_state_for_session_owner(Some("SID-nav"))
                 .unwrap()
                 .1
                 .load
-                .is_none()
+                .is_some()
         );
 
         let terminated = RendererDocumentLifecycleEvent {
@@ -1426,7 +1379,10 @@ mod tests {
             },
             ..started
         };
-        assert!(project_lifecycle(&mut conn, vec![terminated, restarted]).is_empty());
+        assert_eq!(
+            load_count(project_lifecycle(&mut conn, vec![terminated, restarted])),
+            0
+        );
         assert_eq!(
             state(&conn, Some(&binding)),
             LoadPublicationState::Interrupted
@@ -1460,7 +1416,6 @@ mod tests {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
         assert_eq!(
             load_count(project_lifecycle(
@@ -1494,8 +1449,6 @@ mod tests {
     fn document_load_is_published_before_post_load_work_is_started() {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
-        let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
         assert!(
             conn.take_scheduler_events().is_empty(),
@@ -1520,24 +1473,23 @@ mod tests {
     }
 
     #[test]
-    fn late_load_publication_releases_recorded_facts_exactly_once() {
+    fn late_load_publication_does_not_repeat_recorded_load() {
         let (mut conn, mut binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert_eq!(
             load_count(project_lifecycle(
                 &mut conn,
                 vec![renderer_load_event_for_test(started)]
             )),
-            0,
-            "the commit prefix still owns its output barrier"
+            1,
+            "the Renderer publication already owns Load"
         );
         // Replacement metadata is not part of the owning Document identity.
         binding.document_open_replacement_epoch = Some(RendererLifecycleEpoch(99));
         assert_eq!(
             load_count(enqueue_load_publication_for_test(&mut conn, binding)),
-            1
+            0
         );
         assert_eq!(
             load_count(conn.publish_ready_main_document_load_output(&owner)),
@@ -1547,11 +1499,10 @@ mod tests {
     }
 
     #[test]
-    fn late_navigation_prefix_releases_load_in_its_original_publication() {
+    fn load_output_predecessor_is_the_original_publication() {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         let context = crate::automation::AutomationContext {
             protocol: FrontendProtocol::Cdp,
             session_id: Some("SID-nav".into()),
@@ -1572,13 +1523,13 @@ mod tests {
             ),
             2,
         );
-        let mut output = page::project_renderer_document_lifecycle_background_events(
+        let output = page::project_renderer_document_lifecycle_background_events(
             &mut conn,
             &owner,
             vec![renderer_load_event_for_test(started)],
             Some(source),
         );
-        assert!(BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output).is_empty());
+        assert_eq!(load_count(output), 1);
         assert_eq!(
             conn.devtools_document_lifecycle_output_predecessor(&context, &wait),
             Some(source)
@@ -1588,9 +1539,6 @@ mod tests {
             load_count(enqueue_load_publication_for_test(&mut conn, binding)),
             0
         );
-        let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
-        assert_eq!(load_count(ready), 1);
-        assert!(output.is_empty());
         assert_eq!(
             load_count(conn.publish_ready_main_document_load_output(&owner)),
             0
@@ -1601,8 +1549,6 @@ mod tests {
     fn cancelling_an_external_lifecycle_wait_does_not_cancel_load_delivery() {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
-        let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         let _ = enqueue_load_publication_for_test(&mut conn, binding);
         let context = crate::automation::AutomationContext {
             protocol: FrontendProtocol::Cdp,
@@ -1652,9 +1598,6 @@ mod tests {
                 "LID-1".into(),
             );
             enable_page_events(&mut conn);
-            assert!(
-                conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1")
-            );
             let binding = binding.unwrap();
             let mut activity = load_publication_navigation_for_test();
             activity.document_navigation_token = Some(token);
@@ -1693,7 +1636,6 @@ mod tests {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         let _ = enqueue_load_publication_for_test(&mut conn, binding);
         assert_eq!(
             load_count(project_lifecycle(
@@ -1731,7 +1673,6 @@ mod tests {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
         let load = renderer_load_event_for_test(started);
         let events = project_lifecycle(&mut conn, vec![load]);
@@ -1821,8 +1762,7 @@ mod tests {
             "LID-1".into(),
         );
         assert_eq!(events, vec![started, terminated, restarted, dcl]);
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
-        assert_eq!(load_count(project_lifecycle(&mut conn, vec![load])), 0);
+        assert_eq!(load_count(project_lifecycle(&mut conn, vec![load])), 1);
 
         let mut output = CommandOutputBuffer::default();
         MainDocumentNavigationActivity::new(
@@ -1834,8 +1774,8 @@ mod tests {
         .emit_loaded_navigation_commit(&mut conn, &mut output, None, binding, events, None);
         assert_eq!(
             load_count(output.into_plan().into_background_events(None, None)),
-            1,
-            "a retired epoch's termination must not discard the replacement's load"
+            0,
+            "adoption must not replay the replacement's accepted Load"
         );
         assert_eq!(
             load_count(conn.publish_ready_main_document_load_output(&owner)),
@@ -1850,10 +1790,6 @@ mod tests {
         for late in [false, true] {
             let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
             enable_page_events(&mut conn);
-            let owner = CommandOwnerScope::for_session("SID-nav");
-            assert!(
-                conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1")
-            );
             if !late {
                 let _ = enqueue_load_publication_for_test(&mut conn, binding.clone());
             }
@@ -1905,7 +1841,6 @@ mod tests {
         let (mut conn, binding, started) = connection_with_dcl_only_renderer_lifecycle();
         enable_page_events(&mut conn);
         let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
         assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
 
         let token = conn
@@ -1931,7 +1866,6 @@ mod tests {
             "FRAME-1".into(),
             "LID-2".into(),
         );
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-2"));
         assert_eq!(
             load_count(project_lifecycle(
                 &mut conn,
@@ -1942,26 +1876,6 @@ mod tests {
         assert!(
             conn.take_scheduler_events().is_empty(),
             "a retired Document cannot publish post-load work"
-        );
-        assert!(
-            conn.release_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-2")
-                .is_some(),
-            "retiring the outgoing publication must preserve the replacement's barrier"
-        );
-    }
-
-    #[test]
-    fn superseded_publication_cannot_release_another_documents_load_barrier() {
-        let (mut conn, mut binding, _) = connection_with_dcl_only_renderer_lifecycle();
-        let owner = CommandOwnerScope::for_session("SID-nav");
-        assert!(conn.begin_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1"));
-        binding.page_attachment_id = crate::conn::TargetPageAttachmentId::from_raw_for_test(2);
-        assert!(enqueue_load_publication_for_test(&mut conn, binding).is_empty());
-        assert!(conn.take_scheduler_events().is_empty());
-        assert!(
-            conn.release_renderer_document_load_visibility_barrier_for_owner(&owner, "LID-1")
-                .is_some(),
-            "foreign publication must not clear the current barrier"
         );
     }
 }
