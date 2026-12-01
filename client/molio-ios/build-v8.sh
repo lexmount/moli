@@ -18,6 +18,10 @@ cd "$source"
 [[ $(git rev-parse HEAD) == "$rusty_commit" ]]
 git submodule update --init --recursive --depth 1 --jobs 8
 [[ $(git -C v8 rev-parse HEAD) == "$v8_commit" ]]
+constructor_patch="$repo/vendor/v8-152.2.0/patches/native-constructors.patch"
+if ! git -C v8 apply --reverse --check "$constructor_patch" 2>/dev/null; then
+    git -C v8 apply "$constructor_patch"
+fi
 linker_patch="$ios/xcode27-host-linker.patch"
 if ! git -C build apply --reverse --check "$linker_patch" 2>/dev/null; then
     git -C build apply "$linker_patch"

@@ -1,0 +1,368 @@
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index 456af07fe1d..71e18baa284 100644
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -295,6 +295,23 @@ using ModifyCodeGenerationFromStringsCallback2 =
+                                               Local<Value> source,
+                                               bool is_code_like);
+ 
++/**
++ * Validate a marked API constructor's new.target before V8 allocates its
++ * receiver or reads new.target.prototype. Return false to reject construction.
++ * The callback may throw a more specific exception.
++ */
++using FunctionTemplateConstructCheckCallback =
++    bool (*)(Local<Context> context, Local<Value> new_target, Local<Value> data);
++
++/**
++ * Decide whether a dynamic Function argument remains trusted after ToString.
++ * This callback must not execute JavaScript. Its result contributes to the
++ * is_code_like flag passed to ModifyCodeGenerationFromStringsCallback2.
++ */
++using DynamicFunctionArgumentTrustCallback =
++    bool (*)(Local<Context> context, Local<Value> original,
++             Local<String> converted);
++
+ // --- Failed Access Check Callback ---
+ 
+ /**
+diff --git a/include/v8-isolate.h b/include/v8-isolate.h
+index f8395c96f14..2774850391e 100644
+--- a/include/v8-isolate.h
++++ b/include/v8-isolate.h
+@@ -1719,6 +1719,21 @@ class V8_EXPORT Isolate {
+   void SetModifyCodeGenerationFromStringsCallback(
+       ModifyCodeGenerationFromStringsCallback2 callback);
+ 
++  /**
++   * Install the pre-allocation check for FunctionTemplates marked with
++   * FunctionTemplate::RequireConstructCheck().
++   */
++  void SetFunctionTemplateConstructCheckCallback(
++      FunctionTemplateConstructCheckCallback callback);
++
++  /**
++   * Use the callback to determine dynamic Function argument trust after
++   * conversion. With this callback installed, a call without arguments is
++   * never marked as code-like.
++   */
++  void SetDynamicFunctionArgumentTrustCallback(
++      DynamicFunctionArgumentTrustCallback callback);
++
+   /**
+    * Set the callback to invoke to check if wasm code generation should
+    * be allowed.
+diff --git a/include/v8-template.h b/include/v8-template.h
+index 236b407a7fc..1abbf7d4a14 100644
+--- a/include/v8-template.h
++++ b/include/v8-template.h
+@@ -662,6 +662,13 @@ class V8_EXPORT FunctionTemplate : public Template {
+    */
+   void SetAcceptAnyReceiver(bool value);
+ 
++  /**
++   * Require the isolate's constructor check before allocating a receiver.
++   * Mark the template before publishing it. Construction fails if no check is
++   * installed on the isolate.
++   */
++  void RequireConstructCheck();
++
+   /**
+    * Sets the ReadOnly flag in the attributes of the 'prototype' property
+    * of functions created from this FunctionTemplate to true.
+diff --git a/src/api/api-arguments-inl.h b/src/api/api-arguments-inl.h
+index 8cbda85dc65..a1e892080cb 100644
+--- a/src/api/api-arguments-inl.h
++++ b/src/api/api-arguments-inl.h
+@@ -156,11 +156,11 @@ FunctionCallbackArguments::~FunctionCallbackArguments() {
+ 
+ Tagged<JSAny> FunctionCallbackArguments::CallOrConstruct(
+     Isolate* isolate, Tagged<FunctionTemplateInfo> function,
+-    bool is_construct) {
++    bool is_construct, bool check_side_effects) {
+   RCS_SCOPE(isolate, RuntimeCallCounterId::kFunctionCallback);
+   v8::FunctionCallback f =
+       reinterpret_cast<v8::FunctionCallback>(function->callback(isolate));
+-  if (isolate->should_check_side_effects() &&
++  if (check_side_effects && isolate->should_check_side_effects() &&
+       !isolate->debug()->PerformSideEffectCheckForCallback(
+           handle(function, isolate))) {
+     return {};
+diff --git a/src/api/api-arguments.h b/src/api/api-arguments.h
+index d94d60ba98d..f59c8955649 100644
+--- a/src/api/api-arguments.h
++++ b/src/api/api-arguments.h
+@@ -330,7 +330,8 @@ class FunctionCallbackArguments : public Relocatable {
+   // a handle if necessary.
+   inline Tagged<JSAny> CallOrConstruct(Isolate* isolate,
+                                        Tagged<FunctionTemplateInfo> function,
+-                                       bool is_construct);
++                                       bool is_construct,
++                                       bool check_side_effects = true);
+ 
+   // Unofficial way of getting target FunctionTemplateInfo from
+   // v8::FunctionCallbackInfo<T>.
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 6298f80d299..233dd0f941d 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -1477,6 +1477,17 @@ void FunctionTemplate::SetAcceptAnyReceiver(bool value) {
+   info->set_accept_any_receiver(value);
+ }
+ 
++void FunctionTemplate::RequireConstructCheck() {
++  auto info = Utils::OpenDirectHandle(this);
++  EnsureNotPublished(info, "v8::FunctionTemplate::RequireConstructCheck");
++  i::Isolate* i_isolate = i::Isolate::Current();
++  EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
++  i::HandleScope scope(i_isolate);
++  i::FunctionTemplateInfo::SetConstructCheck(
++      i_isolate, info,
++      i::direct_handle(i::ReadOnlyRoots(i_isolate).true_value(), i_isolate));
++}
++
+ void FunctionTemplate::ReadOnlyPrototype() {
+   auto info = Utils::OpenDirectHandle(this);
+   EnsureNotPublished(info, "v8::FunctionTemplate::ReadOnlyPrototype");
+@@ -11067,6 +11078,11 @@ CALLBACK_SETTER(FatalErrorHandler, FatalErrorCallback, exception_behavior)
+ CALLBACK_SETTER(ModifyCodeGenerationFromStringsCallback,
+                 ModifyCodeGenerationFromStringsCallback2,
+                 modify_code_gen_callback)
++CALLBACK_SETTER(FunctionTemplateConstructCheckCallback,
++                FunctionTemplateConstructCheckCallback, api_construct_check)
++CALLBACK_SETTER(DynamicFunctionArgumentTrustCallback,
++                DynamicFunctionArgumentTrustCallback,
++                dynamic_function_argument_trust_callback)
+ CALLBACK_SETTER(AllowWasmCodeGenerationCallback,
+                 AllowWasmCodeGenerationCallback, allow_wasm_code_gen_callback)
+ 
+diff --git a/src/builtins/builtins-api.cc b/src/builtins/builtins-api.cc
+index ff7ef690b6e..aaadc26b94f 100644
+--- a/src/builtins/builtins-api.cc
++++ b/src/builtins/builtins-api.cc
+@@ -8,6 +8,7 @@
+ #include "src/builtins/builtins-utils-inl.h"
+ #include "src/builtins/builtins.h"
+ #include "src/common/assert-scope.h"
++#include "src/execution/vm-state-inl.h"
+ #include "src/logging/log.h"
+ #include "src/logging/runtime-call-stats-scope.h"
+ #include "src/objects/objects-inl.h"
+@@ -64,8 +65,35 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> HandleApiCallHelper(
+                 std::is_same_v<ArgT, Address>);
+ 
+   Handle<JSReceiver> js_receiver;
++  bool check_side_effects = true;
+   if (is_construct) {
+     DCHECK(IsTheHole(*receiver));
++    if (V8_UNLIKELY(IsTrue(fun_data->GetConstructCheck()))) {
++      if (isolate->should_check_side_effects()) {
++        if (!isolate->debug()->PerformSideEffectCheckForCallback(
++                indirect_handle(fun_data, isolate))) {
++          RETURN_EXCEPTION_IF_EXCEPTION(isolate);
++          UNREACHABLE();
++        }
++        check_side_effects = false;
++      }
++      auto check = isolate->api_construct_check();
++      bool allowed = false;
++      if (check) {
++        VMState<EXTERNAL> state(isolate);
++        auto data =
++            direct_handle(fun_data->callback_data(kAcquireLoad), isolate);
++        if (IsTheHole(*data)) data = isolate->factory()->undefined_value();
++        allowed = check(Utils::ToLocal(isolate->native_context()),
++                        Utils::ToLocal(Cast<JSReceiver>(new_target)),
++                        Utils::ToLocal(data));
++      }
++      RETURN_EXCEPTION_IF_EXCEPTION(isolate);
++      if (!allowed) {
++        THROW_NEW_ERROR(
++            isolate, NewTypeError(MessageTemplate::kIllegalInvocation));
++      }
++    }
+     if (IsUndefined(fun_data->GetInstanceTemplate())) {
+       v8::Local<ObjectTemplate> templ =
+           ObjectTemplate::New(reinterpret_cast<v8::Isolate*>(isolate),
+@@ -114,7 +142,8 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> HandleApiCallHelper(
+     if (is_construct) {
+       FunctionCallbackArguments custom(isolate, *fun_data, *new_target,
+                                        *js_receiver, args);
+-      raw_result = custom.CallOrConstruct(isolate, *fun_data, is_construct);
++      raw_result = custom.CallOrConstruct(isolate, *fun_data, is_construct,
++                                          check_side_effects);
+     } else {
+       FunctionCallbackArguments custom(isolate, *fun_data, *js_receiver, args);
+       raw_result = custom.CallOrConstruct(isolate, *fun_data, is_construct);
+diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
+index b511c42836f..84188fc9c25 100644
+--- a/src/builtins/builtins-function.cc
++++ b/src/builtins/builtins-function.cc
+@@ -2,11 +2,13 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "src/api/api-inl.h"
+ #include "src/builtins/builtins-utils-inl.h"
+ #include "src/builtins/builtins.h"
+ #include "src/codegen/code-factory.h"
+ #include "src/codegen/compiler.h"
+ #include "src/handles/handle-scope-implementer-inl.h"
++#include "src/execution/vm-state-inl.h"
+ #include "src/logging/counters.h"
+ #include "src/numbers/conversions.h"
+ #include "src/objects/api-callbacks.h"
+@@ -40,6 +42,19 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,
+     THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kNoAccess));
+   }
+ 
++  auto trust_callback = isolate->dynamic_function_argument_trust_callback();
++  bool is_code_like = trust_callback ? argc > 0 : true;
++  auto check_trust = [&](DirectHandle<Object> original,
++                         DirectHandle<String> converted) {
++    if (trust_callback && is_code_like) {
++      VMState<EXTERNAL> state(isolate);
++      is_code_like =
++          trust_callback(Utils::ToLocal(
++                             direct_handle(target->native_context(), isolate)),
++                         Utils::ToLocal(original), Utils::ToLocal(converted));
++    }
++  };
++
+   // Build the source string.
+   DirectHandle<String> source;
+   int parameters_end_pos = kNoSourcePosition;
+@@ -51,9 +66,12 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,
+     if (argc > 1) {
+       for (int i = 1; i < argc; ++i) {
+         if (i > 1) builder.AppendCharacter(',');
++        DirectHandle<Object> argument = args.at(i);
+         DirectHandle<String> param;
+         ASSIGN_RETURN_ON_EXCEPTION(isolate, param,
+-                                   Object::ToString(isolate, args.at(i)));
++                                   Object::ToString(isolate, argument));
++        check_trust(argument, param);
++        RETURN_EXCEPTION_IF_EXCEPTION(isolate);
+         param = String::Flatten(isolate, param);
+         builder.AppendString(param);
+       }
+@@ -62,20 +80,24 @@ MaybeDirectHandle<Object> CreateDynamicFunction(Isolate* isolate,
+     parameters_end_pos = builder.Length();
+     builder.AppendCStringLiteral(") {\n");
+     if (argc > 0) {
++      DirectHandle<Object> argument = args.at(argc);
+       DirectHandle<String> body;
+       ASSIGN_RETURN_ON_EXCEPTION(isolate, body,
+-                                 Object::ToString(isolate, args.at(argc)));
++                                 Object::ToString(isolate, argument));
++      check_trust(argument, body);
++      RETURN_EXCEPTION_IF_EXCEPTION(isolate);
+       builder.AppendString(body);
+     }
+     builder.AppendCStringLiteral("\n})");
+     ASSIGN_RETURN_ON_EXCEPTION(isolate, source, builder.Finish());
+   }
+ 
+-  bool is_code_like = true;
+-  for (int i = 0; i < argc; ++i) {
+-    if (!Object::IsCodeLike(*args.at(i + 1), isolate)) {
+-      is_code_like = false;
+-      break;
++  if (!trust_callback) {
++    for (int i = 0; i < argc; ++i) {
++      if (!Object::IsCodeLike(*args.at(i + 1), isolate)) {
++        is_code_like = false;
++        break;
++      }
+     }
+   }
+ 
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index 9c5cc6b63b4..2df48e8bc83 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -501,6 +501,9 @@ using DebugObjectCache = std::vector<Handle<HeapObject>>;
+   V(LogEventCallback, event_logger, nullptr)                                \
+   V(ModifyCodeGenerationFromStringsCallback2, modify_code_gen_callback,     \
+     nullptr)                                                                \
++  V(FunctionTemplateConstructCheckCallback, api_construct_check, nullptr) \
++  V(DynamicFunctionArgumentTrustCallback,                                  \
++    dynamic_function_argument_trust_callback, nullptr)                     \
+   V(AllowWasmCodeGenerationCallback, allow_wasm_code_gen_callback, nullptr) \
+   V(ExtensionCallback, wasm_module_callback, &NoExtension)                  \
+   V(ExtensionCallback, wasm_instance_callback, &NoExtension)                \
+diff --git a/src/objects/templates-inl.h b/src/objects/templates-inl.h
+index 1cc85747432..ab3749478b2 100644
+--- a/src/objects/templates-inl.h
++++ b/src/objects/templates-inl.h
+@@ -108,6 +108,16 @@ void FunctionTemplateRareData::set_c_function_overloads(
+   c_function_overloads_.store(this, value, mode);
+ }
+ 
++Tagged<UnionOf<Undefined, Boolean>>
++FunctionTemplateRareData::construct_check() const {
++  return construct_check_.load();
++}
++
++void FunctionTemplateRareData::set_construct_check(
++    Tagged<UnionOf<Undefined, Boolean>> value, WriteBarrierMode mode) {
++  construct_check_.store(this, value, mode);
++}
++
+ BOOL_ACCESSORS(FunctionTemplateInfo, relaxed_flag,
+                is_object_template_call_handler,
+                IsObjectTemplateCallHandlerBit::kShift)
+@@ -248,6 +258,8 @@ RARE_ACCESSORS(access_check_info, AccessCheckInfo, undefined,
+                UnionOf<Undefined, AccessCheckInfo>)
+ RARE_ACCESSORS(c_function_overloads, CFunctionOverloads,
+                GetReadOnlyRoots().empty_fixed_array(), FixedArray)
++RARE_ACCESSORS(construct_check, ConstructCheck, undefined,
++               UnionOf<Undefined, Boolean>)
+ #undef RARE_ACCESSORS
+ 
+ InstanceType FunctionTemplateInfo::GetInstanceType() const {
+diff --git a/src/objects/templates.h b/src/objects/templates.h
+index 281887ef718..7e15e6f3ed3 100644
+--- a/src/objects/templates.h
++++ b/src/objects/templates.h
+@@ -176,6 +176,11 @@ V8_OBJECT class FunctionTemplateRareData : public Struct {
+   inline void set_c_function_overloads(
+       Tagged<FixedArray> value, WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
+ 
++  inline Tagged<UnionOf<Undefined, Boolean>> construct_check() const;
++  inline void set_construct_check(
++      Tagged<UnionOf<Undefined, Boolean>> value,
++      WriteBarrierMode mode = UPDATE_WRITE_BARRIER);
++
+   DECL_PRINTER(FunctionTemplateRareData)
+   DECL_VERIFIER(FunctionTemplateRareData)
+ 
+@@ -192,6 +197,7 @@ V8_OBJECT class FunctionTemplateRareData : public Struct {
+   TaggedMember<UnionOf<Undefined, FunctionTemplateInfo>> instance_call_handler_;
+   TaggedMember<UnionOf<Undefined, AccessCheckInfo>> access_check_info_;
+   TaggedMember<FixedArray> c_function_overloads_;
++  TaggedMember<UnionOf<Undefined, Boolean>> construct_check_;
+ } V8_OBJECT_END;
+ 
+ // See the api-exposed FunctionTemplate for more information.
+@@ -245,6 +251,8 @@ V8_OBJECT class FunctionTemplateInfo : public TemplateInfoWithProperties {
+                       UnionOf<Undefined, AccessCheckInfo>)
+ 
+   DECL_RARE_ACCESSORS(c_function_overloads, CFunctionOverloads, FixedArray)
++  DECL_RARE_ACCESSORS(construct_check, ConstructCheck,
++                      UnionOf<Undefined, Boolean>)
+ #undef DECL_RARE_ACCESSORS
+ 
+   DECL_PRIMITIVE_ACCESSORS(flag, uint32_t)
+diff --git a/src/objects/templates.tq b/src/objects/templates.tq
+index d2b5d9c7f58..07fd69b1953 100644
+--- a/src/objects/templates.tq
++++ b/src/objects/templates.tq
+@@ -35,6 +35,7 @@ extern class FunctionTemplateRareData extends Struct {
+   instance_call_handler: FunctionTemplateInfo|Undefined;
+   access_check_info: AccessCheckInfo|Undefined;
+   c_function_overloads: FixedArray;
++  construct_check: Boolean|Undefined;
+ }
+ 
+ @cppScope('FunctionTemplateInfo')
