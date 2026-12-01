@@ -424,6 +424,38 @@ fn check_visibility_and_inner_text_use_computed_rendered_state() {
 }
 
 #[test]
+fn replaced_slot_fallback_has_no_rendered_box_or_focus_area() {
+    let mut vm = new_rendered_test_vm(
+        "https://slot-fallback-visibility.test/",
+        "<!doctype html><div id=host></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.getElementById('host');
+  const shadow = host.attachShadow({mode: 'open'});
+  shadow.innerHTML = '<slot><button id="fallback">fallback</button></slot>';
+  const button = shadow.getElementById('fallback');
+  const read = () => {
+    button.focus({preventScroll: true});
+    const result = [button.checkVisibility(), shadow.activeElement === button];
+    button.blur();
+    return result;
+  };
+  const before = read();
+  const assigned = host.appendChild(document.createElement('span'));
+  const replaced = read();
+  assigned.remove();
+  return JSON.stringify([before, replaced, read()]);
+})()
+"#,
+        )
+        .expect("slot fallback should use the shared flat tree");
+    assert_eq!(result, "[[true,true],[false,false],[true,true]]");
+}
+
+#[test]
 fn inner_text_observes_until_found_content_visibility_and_reveal() {
     let mut vm = new_rendered_test_vm(
         "https://inner-text-until-found.test/",

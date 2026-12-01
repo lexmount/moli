@@ -290,37 +290,10 @@ fn popover_flat_tree_contains(
     ancestor: DomHandle,
     handle: DomHandle,
 ) -> bool {
-    let mut current = Some(handle);
-    while let Some(candidate) = current {
-        if candidate == ancestor {
-            return true;
-        }
-        current = popover_flat_tree_parent(runtime, candidate);
-    }
-    false
-}
-
-fn popover_flat_tree_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
-        return Some(slot);
-    }
-    let parent = runtime.dom_host().parent_node(handle)?;
-    if runtime.dom_host().is_shadow_root(parent) {
-        return runtime.dom_host().shadow_root_host(parent);
-    }
-    if runtime.dom_host().shadow_root_handle(parent).is_some() {
-        return None;
-    }
-    if runtime.dom_host().is_html_element_named(parent, "slot")
-        && runtime.dom_host().containing_shadow_root(parent).is_some()
-        && !runtime
-            .dom_host()
-            .assigned_nodes_for_slot_with_options(parent, false)
-            .is_empty()
-    {
-        return None;
-    }
-    Some(parent)
+    std::iter::successors(Some(handle), |&node| {
+        runtime.dom_host().flat_tree_parent(node)
+    })
+    .any(|node| node == ancestor)
 }
 
 fn close_open_auto_popovers(

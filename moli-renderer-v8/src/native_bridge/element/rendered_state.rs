@@ -289,12 +289,14 @@ pub(super) fn rendered_child_participates_in_flat_tree(
     if !super::details_dialog::closed_details_child_participates(runtime, parent, child) {
         return false;
     }
-    if runtime.dom_host().assigned_slot_for_node(child).is_some() {
-        return ElementRenderedState::read_in_scope(scope, child).box_state()
-            != ElementBoxState::NoBox;
-    }
-    !(runtime.dom_host().shadow_root_handle(parent).is_some()
-        && rendered_tree_node_is_slotable(runtime, child))
+    runtime
+        .dom_host()
+        .composed_parent(child)
+        .is_some_and(|flat_parent| {
+            flat_parent == parent
+                || ElementRenderedState::read_in_scope(scope, child).box_state()
+                    != ElementBoxState::NoBox
+        })
 }
 
 fn rendered_tree_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
@@ -305,29 +307,7 @@ fn rendered_tree_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<D
     {
         return runtime.child_browsing_context_host_for_document_handle(handle);
     }
-    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
-        return Some(slot);
-    }
-    let parent = runtime
-        .dom_host()
-        .node(handle)
-        .and_then(Node::parent_node)?;
-    if runtime.dom_host().is_shadow_root(parent) {
-        return runtime.dom_host().shadow_root_host(parent);
-    }
-    if runtime.dom_host().shadow_root_handle(parent).is_some()
-        && rendered_tree_node_is_slotable(runtime, handle)
-    {
-        return None;
-    }
-    Some(parent)
-}
-
-fn rendered_tree_node_is_slotable(runtime: &PageScriptHost, handle: DomHandle) -> bool {
-    runtime
-        .dom_host()
-        .node(handle)
-        .is_some_and(|node| node.is_element() || node.is_text())
+    runtime.dom_host().flat_tree_parent(handle)
 }
 
 fn is_active_render_tree_root(runtime: &PageScriptHost, handle: DomHandle) -> bool {
