@@ -111,6 +111,7 @@ pub(super) struct StyleObservationInputs<'a> {
     stylesheet_query_snapshot: RefCell<Option<Rc<FullStyleWorldSnapshot>>>,
     layout_sizes: LayoutSizeReads,
     shadow_roots: RefCell<AncestorQueries<Option<DomHandle>>>,
+    display_none_ancestry: RefCell<AncestorQueries<bool>>,
 }
 
 impl<'a> StyleObservationInputs<'a> {
@@ -134,7 +135,29 @@ impl<'a> StyleObservationInputs<'a> {
             stylesheet_query_snapshot: RefCell::new(None),
             layout_sizes: LayoutSizeReads::new(sizing_target),
             shadow_roots: RefCell::new(AncestorQueries::default()),
+            display_none_ancestry: RefCell::new(AncestorQueries::default()),
         }
+    }
+
+    pub(super) fn has_display_none_ancestor(&self, handle: DomHandle) -> bool {
+        let host = self.runtime.dom_host();
+        let Some(parent) = host.flat_tree_parent(handle) else {
+            return false;
+        };
+        self.display_none_ancestry
+            .borrow_mut()
+            .resolve(parent, |node| {
+                // CSS animation cancellation uses the base display of the flat tree.
+                if host.element(node).is_some()
+                    && self
+                        .style_snapshot(node)
+                        .is_some_and(|style| style.has_display_none())
+                {
+                    return ControlFlow::Break(true);
+                }
+                host.flat_tree_parent(node)
+                    .map_or(ControlFlow::Break(false), ControlFlow::Continue)
+            })
     }
 
     pub(super) fn source_document(&self) -> Option<DomHandle> {
