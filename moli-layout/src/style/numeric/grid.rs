@@ -1,7 +1,7 @@
 // Both sources expose borrowed grid tracks. Taffy sees the same iterator
 // types for CSS grids and for explicit grids built by the layout engine.
 
-use std::{iter::Map, marker::PhantomData};
+use std::marker::PhantomData;
 
 use taffy::{
     FlexboxContainerStyle, GridAutoFlow, GridContainerStyle, RepetitionCount,
@@ -129,7 +129,6 @@ where
 
 type GridTrack<R> = GenericGridTemplateComponent<Atom, R>;
 type MixedRepeat<'a> = GridIter<ComputedRepeat<'a>, ExplicitRepeat<'a>>;
-type MapTrack<'a, I, R> = Map<I, fn(GridTrack<R>) -> GridTrack<MixedRepeat<'a>>>;
 
 fn computed_track(track: GridTrack<ComputedRepeat<'_>>) -> GridTrack<MixedRepeat<'_>> {
     match track {
@@ -145,24 +144,42 @@ fn explicit_track(track: GridTrack<ExplicitRepeat<'_>>) -> GridTrack<MixedRepeat
     }
 }
 
+type ComputedTracks<'a> = <ComputedGrid<'a> as GridContainerStyle>::TemplateTrackList<'a>;
+type ExplicitTracks<'a> = <ExplicitGrid as GridContainerStyle>::TemplateTrackList<'a>;
+
+#[derive(Clone)]
+pub enum TemplateTracks<'a> {
+    Computed(ComputedTracks<'a>),
+    Explicit(ExplicitTracks<'a>),
+}
+
+impl<'a> Iterator for TemplateTracks<'a> {
+    type Item = GridTrack<MixedRepeat<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Computed(tracks) => tracks.next().map(computed_track),
+            Self::Explicit(tracks) => tracks.next().map(explicit_track),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Computed(tracks) => tracks.size_hint(),
+            Self::Explicit(tracks) => tracks.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for TemplateTracks<'_> {}
+
 impl GridContainerStyle for LayoutStyleView<'_> {
     type Repetition<'a>
         = MixedRepeat<'a>
     where
         Self: 'a;
     type TemplateTrackList<'a>
-        = GridIter<
-        MapTrack<
-            'a,
-            <ComputedGrid<'a> as GridContainerStyle>::TemplateTrackList<'a>,
-            ComputedRepeat<'a>,
-        >,
-        MapTrack<
-            'a,
-            <ExplicitGrid as GridContainerStyle>::TemplateTrackList<'a>,
-            ExplicitRepeat<'a>,
-        >,
-    >
+        = TemplateTracks<'a>
     where
         Self: 'a;
     type AutoTrackList<'a>
@@ -190,13 +207,11 @@ impl GridContainerStyle for LayoutStyleView<'_> {
 
     fn grid_template_rows(&self) -> Option<Self::TemplateTrackList<'_>> {
         if let Some(computed) = &self.computed {
-            computed
-                .grid_template_rows()
-                .map(|tracks| GridIter::Computed(tracks.map(computed_track as fn(_) -> _)))
+            computed.grid_template_rows().map(TemplateTracks::Computed)
         } else {
             self.fallback
                 .and_then(GridContainerStyle::grid_template_rows)
-                .map(|tracks| GridIter::Explicit(tracks.map(explicit_track as fn(_) -> _)))
+                .map(TemplateTracks::Explicit)
         }
     }
 
@@ -204,11 +219,11 @@ impl GridContainerStyle for LayoutStyleView<'_> {
         if let Some(computed) = &self.computed {
             computed
                 .grid_template_columns()
-                .map(|tracks| GridIter::Computed(tracks.map(computed_track as fn(_) -> _)))
+                .map(TemplateTracks::Computed)
         } else {
             self.fallback
                 .and_then(GridContainerStyle::grid_template_columns)
-                .map(|tracks| GridIter::Explicit(tracks.map(explicit_track as fn(_) -> _)))
+                .map(TemplateTracks::Explicit)
         }
     }
 
