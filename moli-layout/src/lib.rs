@@ -110,7 +110,7 @@ pub use source::{
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,
-    LayoutPosition, ResolvedLayoutStyle,
+    LayoutNumericConversionCache, LayoutPosition, ResolvedLayoutStyle,
 };
 pub use text::{
     DocumentLayoutServices, FontFaceData, SystemFontPolicy, WebFontDeclaration, WebFontFace,
