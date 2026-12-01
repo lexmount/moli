@@ -6,7 +6,7 @@ use crate::{
 };
 use std::time::Instant;
 
-use super::timeline::ANIMATION_TIMELINE_SLOT;
+use super::{timeline::ANIMATION_TIMELINE_SLOT, timing_input::TimingPatch};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnimationChange {
     Playback,
@@ -214,13 +214,51 @@ pub(super) fn update_effect_timing<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     effect: &Effect,
-    value: v8::Local<'s, v8::Value>,
-) -> bool {
-    if timing_input::update_timing(scope, value, effect).is_none() {
-        return false;
+    timing: TimingPatch,
+) {
+    // Dictionary getters can transfer the effect. Read the association
+    // after the input has been converted and validated.
+    let animation = effect.borrow().animation();
+    if let Some(animation) = animation {
+        animation
+            .borrow_mut()
+            .playback
+            .preserve_current_time_on_timing_change(animation_time(scope));
     }
+    apply_effect_timing(&mut effect.borrow_mut(), timing);
     commit_effect_change(scope, object, effect, AnimationChange::Playback);
-    true
+}
+
+pub(super) fn apply_effect_timing(effect: &mut KeyframeEffect, timing: TimingPatch) {
+    if let Some(delay) = timing.delay {
+        effect.timing_overrides.delay = true;
+        effect.timing.delay = delay;
+    }
+    if let Some(direction) = timing.direction {
+        effect.timing_overrides.direction = true;
+        effect.timing.direction = direction;
+    }
+    if let Some(duration) = timing.duration {
+        effect.timing_overrides.duration = true;
+        effect.timing.duration = duration;
+    }
+    if let Some(easing) = timing.easing {
+        effect.easing = easing;
+    }
+    if let Some(end_delay) = timing.end_delay {
+        effect.timing.end_delay = end_delay;
+    }
+    if let Some(fill) = timing.fill {
+        effect.timing_overrides.fill = true;
+        effect.timing.fill = fill;
+    }
+    if let Some(iteration_start) = timing.iteration_start {
+        effect.timing.iteration_start = iteration_start;
+    }
+    if let Some(iterations) = timing.iterations {
+        effect.timing_overrides.iterations = true;
+        effect.timing.iterations = iterations;
+    }
 }
 
 pub(super) fn animation_time(scope: &mut v8::PinScope<'_, '_>) -> Instant {

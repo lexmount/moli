@@ -231,18 +231,16 @@ pub(super) fn keyframe_effect_constructor_callback<'s>(
     let Some(frames) = keyframe_input::keyframes(scope, args.get(1), target) else {
         return;
     };
-    let effect = std::rc::Rc::new(std::cell::RefCell::new(KeyframeEffect::new(None)));
-    if timing_input::initialize_timing(scope, args.get(2), &effect).is_none() {
+    let Some(timing) = timing_input::constructor_options(scope, args.get(2)) else {
         return;
-    }
+    };
     let target_handle = target
         .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok())
         .map(|(_, handle)| handle);
-    {
-        let mut effect = effect.borrow_mut();
-        effect.target = target_handle;
-        effect.set_keyframes(frames);
-    }
+    let mut effect = KeyframeEffect::new(target_handle);
+    operations::apply_effect_timing(&mut effect, timing);
+    effect.set_keyframes(frames);
+    let effect = std::rc::Rc::new(std::cell::RefCell::new(effect));
     let target = target.map_or_else(|| v8::null(scope).into(), Into::into);
     wrappers::initialize_effect_object(scope, args.this(), target, effect);
     rv.set(args.this().into());
@@ -615,9 +613,10 @@ fn keyframe_effect_update_timing_callback<'s>(
     let Some(effect) = require_effect_receiver(scope, args.this()) else {
         return;
     };
-    if !operations::update_effect_timing(scope, args.this(), &effect, args.get(0)) {
+    let Some(timing) = timing_input::update_options(scope, args.get(0)) else {
         return;
-    }
+    };
+    operations::update_effect_timing(scope, args.this(), &effect, timing);
     rv.set_undefined();
 }
 
