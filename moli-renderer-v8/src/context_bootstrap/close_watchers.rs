@@ -325,6 +325,7 @@ fn request_close<'s>(
     should_close
 }
 
+#[cfg(feature = "devtools")]
 pub(crate) fn process_close_watchers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Context>,

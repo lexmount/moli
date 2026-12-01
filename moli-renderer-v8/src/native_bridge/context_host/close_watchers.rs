@@ -1,6 +1,7 @@
+#[cfg(feature = "devtools")]
+use super::DomHandle;
 use super::{
-    DomHandle, OwnerDispatchScope, PageScriptHost, WindowExecutionContextIdentity,
-    WindowExecutionContextOwner,
+    OwnerDispatchScope, PageScriptHost, WindowExecutionContextIdentity, WindowExecutionContextOwner,
 };
 
 struct RegisteredCloseWatcher {
@@ -29,6 +30,7 @@ impl Default for CloseWatcherManager {
 }
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
     pub(crate) fn notify_close_watcher_input_activation(&mut self, handle: DomHandle) {
         if let Some(source) = self.owner_dispatch_scope_for_node(handle) {
             self.notify_close_watcher_user_activation(source);
@@ -78,6 +80,7 @@ impl PageScriptHost {
         manager.groups.retain(|group| !group.is_empty());
     }
 
+    #[cfg(feature = "devtools")]
     pub(crate) fn close_watchers_to_process<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -119,6 +122,7 @@ impl PageScriptHost {
         }
     }
 
+    #[cfg(feature = "devtools")]
     pub(crate) fn finish_close_watcher_processing(&mut self, owner: WindowExecutionContextOwner) {
         if let Some(manager) = self.close_watcher_managers.get_mut(&owner) {
             manager.allowed_groups = manager.allowed_groups.saturating_sub(1).max(1);
