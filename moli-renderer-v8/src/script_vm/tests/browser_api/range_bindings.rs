@@ -351,7 +351,7 @@ fn range_arguments_preserve_registered_native_proxy_identity_without_traps() {
                 let alias =
                     crate::native_bridge::NativeNodeReference::from_object(scope, proxy.into())
                         .unwrap();
-                assert!(reference.is_same(scope, &alias));
+                assert!(reference.is_same(&alias));
                 assert_eq!(reference.tree_node().is_none(), index % 5 == 2);
             }
             let key = v8::String::new(scope, "proxy").unwrap();

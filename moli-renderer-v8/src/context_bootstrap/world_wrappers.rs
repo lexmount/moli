@@ -1,4 +1,4 @@
-//! Weak wrapper identities for platform objects exposed by Navigation events.
+//! Weak wrapper identities for platform objects with shared native state.
 //! A retained native object must not keep another world's realm alive merely
 //! because that world once observed it.
 
@@ -62,7 +62,7 @@ fn cached_wrappers<'s>(
     Some(store(scope).borrow().objects.get(&id)?.clone())
 }
 
-pub(super) fn get<'s>(
+pub(crate) fn get<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     context: v8::Local<'s, v8::Context>,
@@ -94,6 +94,18 @@ pub(super) fn insert<'s>(
     object: v8::Local<'s, v8::Object>,
     wrapper: v8::Local<'s, v8::Object>,
 ) {
+    if !object.strict_equals(wrapper.into()) {
+        set_private_value(scope, wrapper, OWNER, object.into());
+    }
+    cache_view(scope, object, wrapper);
+}
+
+/// Index a wrapper that already retains its native state in its own slot.
+pub(crate) fn cache_view<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    wrapper: v8::Local<'s, v8::Object>,
+) {
     let store = store(scope);
     let wrapper_id = {
         let mut records = store.borrow_mut();
@@ -112,9 +124,6 @@ pub(super) fn insert<'s>(
         );
         wrapper_id
     });
-    if !object.strict_equals(wrapper.into()) {
-        set_private_value(scope, wrapper, OWNER, object.into());
-    }
     let weak_store = Rc::downgrade(&store);
     let weak = v8::Weak::with_finalizer(
         scope,

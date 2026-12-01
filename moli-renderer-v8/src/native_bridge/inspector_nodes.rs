@@ -2,14 +2,13 @@ use moli_page_types::MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH;
 
 use super::{
     DomHandle, PageScriptHost,
-    context_host::OwnerDispatchScope,
     document::AttrReference,
     node::reference::{NativeNodeReference, TreeNodeReference},
 };
 use crate::{
     dom::native::NodeType,
     frame_owner_model::DocumentId,
-    util::{context_host_ptr_from_context_slot, v8_string, v8_string_from_utf16_units, v8str},
+    util::{object_property_as_object, v8_string, v8_string_from_utf16_units, v8str},
 };
 
 #[derive(Clone, Copy)]
@@ -58,22 +57,21 @@ struct Document<'a> {
 }
 
 impl<'a> Document<'a> {
-    fn from_handle<'s>(
-        host: &'a PageScriptHost,
-        handle: DomHandle,
-        creation_context: impl FnOnce() -> Option<v8::Local<'s, v8::Context>>,
-    ) -> Option<Self> {
+    fn from_handle(host: &'a PageScriptHost, handle: DomHandle) -> Option<Self> {
         let identity_handle = host.dom_host().document_identity_handle(handle)?;
         let owner_document = host.dom_host().owner_document_handle(identity_handle)?;
-        let (id, frame_document, detached_document) =
-            match host.document_id_for_backend_node_identity_handle(identity_handle) {
-                Some(id) => (id, owner_document, None),
-                None => {
-                    let creator = creator_document(host, creation_context()?)?;
-                    let id = host.document_id_for_backend_node_identity_handle(creator)?;
-                    (id, creator, Some((owner_document, creator)))
-                }
-            };
+        let (id, frame_document, detached_document) = match host
+            .document_id_for_backend_node_identity_handle(identity_handle)
+        {
+            Some(id) => (id, owner_document, None),
+            None => {
+                // An inert factory records its creator at construction.
+                // A retired frame has no such creator to borrow an ID from.
+                let creator = host.current_creator_document_of_inert_document(owner_document)?;
+                let id = host.document_id_for_backend_node_identity_handle(creator)?;
+                (id, creator, Some((owner_document, creator)))
+            }
+        };
         let child_frame = host
             .child_browsing_context_host_for_document_handle(frame_document)
             .and_then(|child| host.child_browsing_context_frame_id_by_owner_node_id(child));
@@ -97,46 +95,26 @@ impl<'a> Document<'a> {
     }
 }
 
-fn creator_document(
-    host: &PageScriptHost,
-    context: v8::Local<'_, v8::Context>,
-) -> Option<DomHandle> {
-    // Documents from DOMParser or DOMImplementation have no frame owner.
-    // Their backend IDs expire with the Window that created their wrappers.
-    let owner = context_host_ptr_from_context_slot(context)?;
-    std::ptr::eq(owner.cast_const(), host).then_some(())?;
-    let identity = host.window_execution_context_identity_for_access_check(context)?;
-    host.window_execution_context_identity_is_current(identity)
-        .then_some(())?;
-    match identity.dispatch_scope() {
-        OwnerDispatchScope::Top => Some(host.dom_host().document_handle()),
-        OwnerDispatchScope::Child(handle) => Some(
-            host.frame_owner_current_child_snapshot(handle)?
-                .document_handle,
-        ),
-        OwnerDispatchScope::LightweightPopup(_) => None,
-    }
-}
-
 fn attribute_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    attr: &AttrReference<'s>,
-) -> Option<TreeNodeReference> {
-    attr.owner(scope).or_else(|| {
-        let document = attr.owner_document(scope)?;
-        TreeNodeReference::from_object(scope, document)
-    })
+    state: v8::Local<'s, v8::Object>,
+) -> Option<Document<'s>> {
+    let owner = object_property_as_object(scope, state, "ownerElement")
+        .or_else(|| object_property_as_object(scope, state, "ownerDocument"))?;
+    let owner = TreeNodeReference::from_object(scope, owner)?;
+    let host = unsafe { &*owner.runtime_ptr };
+    Document::from_handle(host, owner.handle)
 }
 
 #[cfg(feature = "devtools")]
-pub(crate) fn attr_document_id<'s>(
+pub(crate) fn resolve_attr<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> Option<DocumentId> {
-    let attr = AttrReference::from_object(scope, object)?;
-    let owner = attribute_document(scope, &attr)?;
-    let host = unsafe { &*owner.runtime_ptr };
-    Some(Document::from_handle(host, owner.handle, || object.get_creation_context(scope))?.id)
+    state: v8::Local<'s, v8::Object>,
+    document: DocumentId,
+    context: v8::Local<'s, v8::Context>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    (attribute_document(scope, state)?.id == document).then_some(())?;
+    super::document::attr_wrapper_in_world(scope, state, context)
 }
 
 pub(crate) fn serialize_node<'s>(
@@ -147,14 +125,15 @@ pub(crate) fn serialize_node<'s>(
     let node = NativeNodeReference::from_object(scope, object)?;
     let options = NodeSerialization::read(scope, parameters);
     match node {
-        NativeNodeReference::Tree { object, node } => {
-            // The reference was resolved from a live realm in this isolate.
+        NativeNodeReference::Tree { node, .. } => {
+            // A retained wrapper can keep the native tree alive after its
+            // browsing context and backend identities have retired.
             let host = unsafe { &*node.runtime_ptr };
-            let document =
-                Document::from_handle(host, node.handle, || object.get_creation_context(scope))?;
+            let document = Document::from_handle(host, node.handle);
             tree_value(
                 scope,
-                &document,
+                host,
+                document.as_ref(),
                 node.handle,
                 options,
                 // Each DOM edge adds a payload, a remote value and an array
@@ -170,21 +149,19 @@ fn attribute_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     attr: &AttrReference<'s>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let owner = attribute_document(scope, attr)?;
-    let host = unsafe { &*owner.runtime_ptr };
-    let document = Document::from_handle(host, owner.handle, || {
-        attr.object.get_creation_context(scope)
-    })?;
-    let id = document
-        .host
-        .renderer_backend_node_id_for_object(scope, document.id, attr.object)?;
+    let document = attribute_document(scope, attr.state);
+    let id = document.as_ref().and_then(|document| {
+        document
+            .host
+            .renderer_backend_node_id_for_object(scope, document.id, attr.state)
+    });
     let node_value = attr.value(scope);
     let node_value = v8_string_from_utf16_units(scope, &node_value.utf16_units())?;
     let namespace = match attr.namespace.as_deref() {
         Some(namespace) => v8_string(scope, namespace)?.into(),
         None => v8::null(scope).into(),
     };
-    let mut fields = node_fields(scope, &document, id, 2, 0);
+    let mut fields = node_fields(scope, document.as_ref(), id, 2, 0);
     fields.extend([
         ("localName", v8_string(scope, &attr.local_name)?.into()),
         ("namespaceURI", namespace),
@@ -195,17 +172,17 @@ fn attribute_value<'s>(
 
 fn tree_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    document: &Document<'_>,
+    host: &PageScriptHost,
+    document: Option<&Document<'_>>,
     handle: DomHandle,
     options: NodeSerialization,
     budget: usize,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let host = document.host;
     let dom = host.dom_host();
     let node = dom.node(handle)?;
     let node_type = node.node_type();
     let child_count = dom.child_handles(handle).count();
-    let id = document.backend_id(handle);
+    let id = document.map(|document| document.backend_id(handle));
     let mut fields = node_fields(scope, document, id, node_type as u32, child_count);
     if let Some(value) = node.node_value() {
         fields.push(("nodeValue", v8_string(scope, value)?.into()));
@@ -237,7 +214,7 @@ fn tree_value<'s>(
         let mut shadow_root = v8::null(scope).into();
         if budget > 0
             && let Some(handle) = dom.shadow_root_handle(handle)
-            && let Some(shadow) = tree_value(scope, document, handle, options, budget - 1)
+            && let Some(shadow) = tree_value(scope, host, document, handle, options, budget - 1)
         {
             shadow_root = remote_node(scope, shadow).into();
         }
@@ -262,7 +239,7 @@ fn tree_value<'s>(
         };
         let mut children = Vec::with_capacity(child_count);
         for child in dom.child_handles(handle) {
-            let child = tree_value(scope, document, child, child_options, budget - 1)?;
+            let child = tree_value(scope, host, document, child, child_options, budget - 1)?;
             children.push(remote_node(scope, child).into());
         }
         fields.push((
@@ -275,17 +252,19 @@ fn tree_value<'s>(
 
 fn node_fields<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    document: &Document<'_>,
-    backend_id: u32,
+    document: Option<&Document<'_>>,
+    backend_id: Option<u32>,
     node_type: u32,
     child_count: usize,
 ) -> Vec<(&'static str, v8::Local<'s, v8::Value>)> {
     let mut fields = Vec::with_capacity(10);
-    fields.extend([
-        (
+    if let Some(backend_id) = backend_id {
+        fields.push((
             "backendNodeId",
             v8::Integer::new_from_unsigned(scope, backend_id).into(),
-        ),
+        ));
+    }
+    fields.extend([
         (
             "nodeType",
             v8::Integer::new_from_unsigned(scope, node_type).into(),
@@ -295,9 +274,9 @@ fn node_fields<'s>(
             v8::Number::new(scope, child_count as f64).into(),
         ),
     ]);
-    if let Some(frame) = document
-        .child_frame
-        .as_deref()
+    if let Some(frame) = backend_id
+        .and(document)
+        .and_then(|document| document.child_frame.as_deref())
         .and_then(|frame| v8_string(scope, frame))
     {
         fields.push(("ownerFrameId", frame.into()));

@@ -1,6 +1,7 @@
 use super::*;
 use crate::dom::native::DomStringValue;
 use crate::native_bridge::document::attributes::attribute_node::nullable_state_string;
+use crate::native_bridge::identity::contexts_share_wrapper_world;
 use crate::native_bridge::node::reference::TreeNodeReference;
 use crate::native_bridge::wrapped_handle_value_for_receiver;
 use crate::util::{v8_string_from_utf16_units, v8_string_to_u16_string};
@@ -11,7 +12,7 @@ use moli_v8_util::get_private_object;
 /// live in the existing private Attr state.
 pub(crate) struct AttrReference<'s> {
     pub object: v8::Local<'s, v8::Object>,
-    pub(super) state: v8::Local<'s, v8::Object>,
+    pub(in crate::native_bridge) state: v8::Local<'s, v8::Object>,
     pub namespace: Option<String>,
     pub local_name: String,
 }
@@ -74,11 +75,19 @@ impl<'s> AttrReference<'s> {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Option<v8::Local<'s, v8::Object>> {
+        let owner = self.owner_element_from_state(scope)?;
+        self.owner_in_wrapper_world(scope, owner)
+    }
+
+    pub(super) fn owner_element_from_state(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
         object_property_as_object(scope, self.state, "ownerElement")
     }
 
     pub fn owner(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<TreeNodeReference> {
-        let owner = self.owner_element(scope)?;
+        let owner = self.owner_element_from_state(scope)?;
         TreeNodeReference::from_object(scope, owner)
     }
 
@@ -91,7 +100,24 @@ impl<'s> AttrReference<'s> {
         {
             return Some(document);
         }
-        object_property_as_object(scope, self.state, "ownerDocument")
+        let document = object_property_as_object(scope, self.state, "ownerDocument")?;
+        self.owner_in_wrapper_world(scope, document)
+    }
+
+    fn owner_in_wrapper_world(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        owner: v8::Local<'s, v8::Object>,
+    ) -> Option<v8::Local<'s, v8::Object>> {
+        let context = crate::native_bridge::node_relevant_context(scope, owner)?;
+        let wrapper_context = self.object.get_creation_context(scope)?;
+        if contexts_share_wrapper_world(context, wrapper_context) {
+            return Some(owner);
+        }
+        let tree = TreeNodeReference::from_object(scope, owner)?;
+        let value =
+            wrapped_handle_value_for_receiver(scope, tree.runtime_ptr, self.object, tree.handle)?;
+        v8::Local::<v8::Object>::try_from(value).ok()
     }
 
     pub fn value(&self, scope: &mut v8::PinScope<'s, '_>) -> DomStringValue {
@@ -139,8 +165,11 @@ impl<'s> AttrReference<'s> {
     }
 
     pub fn detach(&self, scope: &mut v8::PinScope<'s, '_>) {
+        let Some(owner) = self.owner_element_from_state(scope) else {
+            return;
+        };
         let value = self.value(scope);
-        let document = self.owner_document(scope);
+        let document = native_owner_document(scope, owner);
         let value = v8_string_from_utf16_units(scope, &value.utf16_units())
             .unwrap_or_else(|| v8::String::empty(scope));
         let _ = self

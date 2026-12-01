@@ -14,7 +14,7 @@ pub(in crate::native_bridge) fn node_contains_callback<'s>(
     let other = parsed
         .node
         .and_then(|other| NativeNodeReference::from_object(scope, other));
-    rv.set_bool(other.is_some_and(|other| node.contains(scope, &other)));
+    rv.set_bool(other.is_some_and(|other| node.contains(&other)));
 }
 
 pub(in crate::native_bridge) fn node_has_child_nodes_callback<'s>(
@@ -48,7 +48,7 @@ pub(in crate::native_bridge) fn node_is_same_node_callback<'s>(
     let other = parsed
         .node
         .and_then(|other| NativeNodeReference::from_object(scope, other));
-    rv.set_bool(other.is_some_and(|other| node.is_same(scope, &other)));
+    rv.set_bool(other.is_some_and(|other| node.is_same(&other)));
 }
 
 pub(in crate::native_bridge) fn node_is_equal_node_callback<'s>(

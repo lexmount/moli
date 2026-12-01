@@ -618,19 +618,20 @@ impl ScriptVm {
                 v8::scope!(let scope, isolate);
                 let context = unsafe { v8::Local::new(scope, &*owner.context_ptr) };
                 let scope = &mut v8::ContextScope::new(scope, context);
-                let Some((document, attr)) =
+                let Some((document, state)) =
                     dom_agent.backend_node_object_for_id(scope, backend_node_id)
                 else {
                     return Ok(MissingNode);
                 };
-                let current = attr.get_creation_context(scope).and_then(|creation| {
-                    let scope = &mut v8::ContextScope::new(scope, creation);
+                let attr = {
                     v8::tc_scope!(let scope, scope);
-                    crate::native_bridge::inspector_nodes::attr_document_id(scope, attr)
-                });
-                if current != Some(document) {
+                    crate::native_bridge::inspector_nodes::resolve_attr(
+                        scope, state, document, context,
+                    )
+                };
+                let Some(attr) = attr else {
                     return Ok(MissingNode);
-                }
+                };
                 let remote = page_inspector.with_native_frontend_session(
                     inspector,
                     inspector_session_id,

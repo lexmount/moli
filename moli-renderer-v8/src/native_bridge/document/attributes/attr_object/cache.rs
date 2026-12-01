@@ -1,7 +1,7 @@
 use super::super::attribute_node::{native_attr_object_by_name, native_attr_object_by_namespace};
 use super::*;
 use crate::document_runtime::DomHandle;
-use crate::native_bridge::document::paired_detached_native_object_for_handle;
+use crate::native_bridge::node::reference::TreeNodeReference;
 use crate::util::{get_private_value, new_null_prototype_object, set_private_value};
 
 const ATTR_OBJECT_CACHE_SLOT: &str = "__moliAttrObjectCache";
@@ -14,17 +14,13 @@ pub(crate) fn detach_cached_attr_for_removal<'s>(
     namespace: Option<&str>,
     local_name: &str,
 ) {
-    let Some(wrapper) = unsafe { &*host_ptr }
+    let wrappers = unsafe { &*host_ptr }
         .native_bridge()
-        .cached_handle_wrapper(scope, handle)
-    else {
-        return;
-    };
-    clear_live_attr_cache_entry_ns(scope, wrapper, namespace, local_name);
-    if let Some(detached) = paired_detached_native_object_for_handle(scope, host_ptr, handle)
-        && !detached.strict_equals(wrapper.into())
-    {
-        clear_live_attr_cache_entry_ns(scope, detached, namespace, local_name);
+        .cached_handle_wrappers_in_worlds(scope, handle);
+    for wrapper in wrappers {
+        visit_wrapper_attr_caches(scope, wrapper, |scope, cache| {
+            clear_cached_attrs_matching_namespace(scope, cache, namespace, local_name);
+        });
     }
 }
 
@@ -49,6 +45,64 @@ pub(in crate::native_bridge::document) fn live_attr_cache_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let backing = crate::native_bridge::node::node_backing_object(scope, element)?;
     ensure_object_cache(scope, backing, ATTR_OBJECT_CACHE_SLOT)
+}
+
+fn existing_attr_cache<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let backing = crate::native_bridge::node::node_backing_object(scope, element)?;
+    v8::Local::<v8::Object>::try_from(get_private_value(scope, backing, ATTR_OBJECT_CACHE_SLOT)?)
+        .ok()
+}
+
+fn element_wrappers<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    let Some(tree) = TreeNodeReference::from_object(scope, element) else {
+        return Vec::new();
+    };
+    unsafe { &*tree.runtime_ptr }
+        .native_bridge()
+        .cached_handle_wrappers_in_worlds(scope, tree.handle)
+}
+
+fn visit_wrapper_attr_caches<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    wrapper: v8::Local<'s, v8::Object>,
+    mut visit: impl FnMut(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>),
+) {
+    let live = existing_attr_cache(scope, wrapper);
+    if let Some(cache) = live {
+        visit(scope, cache);
+    }
+    if let Some(detached) = canonical_detached_node_object(scope, wrapper)
+        && let Some(cache) = existing_attr_cache(scope, detached)
+        && Some(cache) != live
+    {
+        visit(scope, cache);
+    }
+}
+
+pub(in crate::native_bridge::document) fn cached_attr_state_in_worlds<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    key: &str,
+) -> Option<v8::Local<'s, v8::Object>> {
+    for wrapper in element_wrappers(scope, element) {
+        let mut state = None;
+        visit_wrapper_attr_caches(scope, wrapper, |scope, cache| {
+            if state.is_none() {
+                state = object_property_as_object(scope, cache, key)
+                    .and_then(|attr| attr_state_object(scope, attr));
+            }
+        });
+        if state.is_some() {
+            return state;
+        }
+    }
+    None
 }
 
 pub(in crate::native_bridge::document) fn namespace_attr_cache_key(
@@ -83,15 +137,12 @@ pub(in crate::native_bridge) fn clear_live_attr_cache_entry<'s>(
     element: v8::Local<'s, v8::Object>,
     name: &str,
 ) {
-    let Some(element) = crate::native_bridge::node::node_backing_object(scope, element) else {
-        return;
-    };
-    let Some(cache) = get_private_value(scope, element, ATTR_OBJECT_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    clear_cached_attrs_matching_name(scope, cache, name);
+    let wrappers = element_wrappers(scope, element);
+    for wrapper in std::iter::once(element).chain(wrappers) {
+        visit_wrapper_attr_caches(scope, wrapper, |scope, cache| {
+            clear_cached_attrs_matching_name(scope, cache, name);
+        });
+    }
 }
 
 pub(in crate::native_bridge) fn clear_live_attr_cache_entry_ns<'s>(
@@ -100,15 +151,12 @@ pub(in crate::native_bridge) fn clear_live_attr_cache_entry_ns<'s>(
     namespace_uri: Option<&str>,
     local_name: &str,
 ) {
-    let Some(element) = crate::native_bridge::node::node_backing_object(scope, element) else {
-        return;
-    };
-    let Some(cache) = get_private_value(scope, element, ATTR_OBJECT_CACHE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    else {
-        return;
-    };
-    clear_cached_attrs_matching_namespace(scope, cache, namespace_uri, local_name);
+    let wrappers = element_wrappers(scope, element);
+    for wrapper in std::iter::once(element).chain(wrappers) {
+        visit_wrapper_attr_caches(scope, wrapper, |scope, cache| {
+            clear_cached_attrs_matching_namespace(scope, cache, namespace_uri, local_name);
+        });
+    }
 }
 
 fn cached_attr_property_names<'s>(

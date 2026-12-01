@@ -2728,7 +2728,7 @@ async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
             const detached = document.createElement('aside');
             detached.appendChild(document.createComment('detached'));
             globalThis.probeDocument = new DOMParser().parseFromString('<root/>', 'text/xml');
-            return [node, new Map([[probeAttr, detached]]), new Proxy(node, {}), probeDocument];
+            return [node, new Map([[probeAttr, detached]]), new Proxy(node, {}), probeDocument, node];
         })()"#,
     })).await;
     assert_eq!(reply["type"], "success", "{reply}");
@@ -2764,6 +2764,11 @@ async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
         assert!(value["sharedId"].is_string(), "{value}");
         assert!(value["value"].get("backendNodeId").is_none(), "{value}");
     }
+    let repeated = &values[4];
+    assert!(node["internalId"].is_string(), "{node}");
+    assert_eq!(repeated["internalId"], node["internalId"], "{repeated}");
+    assert_eq!(repeated["sharedId"], node["sharedId"], "{repeated}");
+    assert!(repeated.get("value").is_none(), "{repeated}");
     let reused = send_bidi_command(
         &mut socket,
         102,
@@ -2771,7 +2776,7 @@ async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
         json!({
             "target": {"context": context}, "awaitPromise": false,
             "functionDeclaration": "(node, attr, parsed) => node === probeNode && attr === probeAttr && parsed === probeDocument",
-            "arguments": [{"sharedId": node["sharedId"]}, {"sharedId": attr["sharedId"]}, {"sharedId": parsed["sharedId"]}],
+            "arguments": [{"sharedId": repeated["sharedId"]}, {"sharedId": attr["sharedId"]}, {"sharedId": parsed["sharedId"]}],
         }),
     )
     .await;
@@ -2825,7 +2830,7 @@ async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
         "method": "script.callFunction",
         "params": {
             "target": {"context": context}, "awaitPromise": false,
-            "functionDeclaration": "channel => channel([probeNode, probeAttr])",
+            "functionDeclaration": "channel => channel([probeNode, probeAttr, probeNode])",
             "arguments": [{"type": "channel", "value": {"channel": "native-nodes", "serializationOptions": {"maxObjectDepth": 2, "maxDomDepth": 0}}}],
         },
     }).to_string().into())).await.unwrap();
@@ -2840,7 +2845,237 @@ async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
         channel_values[1]["value"]["nodeValue"], "native",
         "{channel}"
     );
+    let repeated = &channel_values[2];
+    assert_eq!(repeated["sharedId"], node["sharedId"], "{channel}");
+    assert!(channel_values[0]["internalId"].is_string(), "{channel}");
+    assert_eq!(
+        repeated["internalId"], channel_values[0]["internalId"],
+        "{channel}"
+    );
+    assert!(repeated.get("value").is_none(), "{channel}");
+    let reused = send_bidi_command(
+        &mut socket,
+        108,
+        "script.callFunction",
+        json!({
+            "target": {"context": context}, "awaitPromise": false,
+            "functionDeclaration": "node => node === probeNode",
+            "arguments": [{"sharedId": repeated["sharedId"]}],
+        }),
+    )
+    .await;
+    assert_eq!(reused["result"]["result"]["value"], true, "{reused}");
 
+    let _ = socket.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_bidi_native_attribute_references_select_the_sandbox_wrapper() {
+    let (address, server) = spawn_test_protocol_server().await;
+    let (mut socket, context) = bidi_session_with_context(address).await;
+    let main = json!({"context": context});
+    let sandbox = json!({"context": context, "sandbox": "attr-review"});
+    let page = send_bidi_command(
+        &mut socket,
+        101,
+        "script.evaluate",
+        json!({
+            "target": main, "awaitPromise": false, "serializationOptions": {"maxObjectDepth": 2},
+            "expression": r#"
+            document.body.setAttributeNS('urn:test', 'x:inside', 'page-value');
+            globalThis.pageAttached = document.body.getAttributeNodeNS('urn:test', 'inside');
+            globalThis.pageDetached = document.createAttribute('detached');
+            pageAttached.pageOnly = pageDetached.pageOnly = true;
+            [pageAttached, pageDetached]
+        "#,
+        }),
+    )
+    .await;
+    let page_attrs = &page["result"]["result"]["value"];
+    assert!(page_attrs[0]["sharedId"].is_string(), "{page}");
+    assert!(page_attrs[1]["sharedId"].is_string(), "{page}");
+    let initialized = send_bidi_command(
+        &mut socket,
+        102,
+        "script.evaluate",
+        json!({
+            "target": sandbox, "awaitPromise": false,
+                "expression": "globalThis.sandboxAttached = document.body.attributes.item(0); true",
+        }),
+    )
+    .await;
+    assert_eq!(
+        initialized["result"]["result"]["value"], true,
+        "{initialized}"
+    );
+    let projected = send_bidi_command(&mut socket, 103, "script.callFunction", json!({
+        "target": sandbox, "awaitPromise": false, "serializationOptions": {"maxObjectDepth": 2},
+        "arguments": [{"sharedId": page_attrs[0]["sharedId"]}, {"sharedId": page_attrs[1]["sharedId"]}],
+        "functionDeclaration": r#"(attached, detached) => {
+            const ok = attached === sandboxAttached
+                && attached === document.body.getAttributeNodeNS('urn:test', 'inside')
+                && attached.ownerElement === document.body
+                && detached.ownerElement === null
+                && [attached, detached].every(attr =>
+                    Object.getPrototypeOf(attr) === Attr.prototype
+                    && attr.ownerDocument === document && attr.pageOnly === undefined);
+            attached.sandboxOnly = detached.sandboxOnly = true;
+            attached.value = 'sandbox-value';
+            detached.value = 'detached-value';
+            return [ok, attached, detached];
+        }"#,
+    })).await;
+    let attrs = &projected["result"]["result"]["value"];
+    assert_eq!(attrs[0]["value"], true, "{projected}");
+    assert_eq!(
+        attrs[1]["sharedId"], page_attrs[0]["sharedId"],
+        "{projected}"
+    );
+    assert_eq!(
+        attrs[2]["sharedId"], page_attrs[1]["sharedId"],
+        "{projected}"
+    );
+    let round_trip = send_bidi_command(
+        &mut socket,
+        104,
+        "script.callFunction",
+        json!({
+            "target": main, "awaitPromise": false,
+            "arguments": [{"sharedId": attrs[1]["sharedId"]}, {"sharedId": attrs[2]["sharedId"]}],
+            "functionDeclaration": r#"(attached, detached) => {
+            const ok = attached === pageAttached && detached === pageDetached
+                && attached.sandboxOnly === undefined && detached.sandboxOnly === undefined
+                && document.body.getAttributeNS('urn:test', 'inside') === 'sandbox-value'
+                && detached.value === 'detached-value';
+            document.body.removeAttributeNS('urn:test', 'inside');
+            document.body.setAttributeNS('urn:test', 'x:inside', 'replacement');
+            return ok && attached.ownerElement === null && attached.value === 'sandbox-value';
+        }"#,
+        }),
+    )
+    .await;
+    assert_eq!(
+        round_trip["result"]["result"]["value"], true,
+        "{round_trip}"
+    );
+    let reattached = send_bidi_command(&mut socket, 105, "script.callFunction", json!({
+        "target": sandbox, "awaitPromise": false,
+        "arguments": [{"sharedId": attrs[1]["sharedId"]}],
+        "functionDeclaration": r#"attr => {
+            const fresh = document.body.getAttributeNodeNS('urn:test', 'inside');
+            const ok = attr === sandboxAttached && attr.ownerElement === null
+                && attr.value === 'sandbox-value' && fresh !== attr && fresh.value === 'replacement';
+            return ok && document.body.setAttributeNodeNS(attr) === fresh
+                && document.body.getAttributeNodeNS('urn:test', 'inside') === attr;
+        }"#,
+    })).await;
+    assert_eq!(
+        reattached["result"]["result"]["value"], true,
+        "{reattached}"
+    );
+    let final_page = send_bidi_command(
+        &mut socket,
+        106,
+        "script.evaluate",
+        json!({
+            "target": main, "awaitPromise": false,
+            "expression": "document.body.getAttributeNodeNS('urn:test', 'inside') === pageAttached",
+        }),
+    )
+    .await;
+    assert_eq!(
+        final_page["result"]["result"]["value"], true,
+        "{final_page}"
+    );
+    let _ = socket.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_bidi_describes_retained_native_nodes_after_frame_retirement() {
+    let (address, server) = spawn_test_protocol_server().await;
+    let (mut socket, context) = bidi_session_with_context(address).await;
+    let target = json!({"context": context});
+    let live = send_bidi_command(
+        &mut socket,
+        101,
+        "script.evaluate",
+        json!({
+            "target": target, "awaitPromise": false,
+            "expression": r#"
+            globalThis.frame = document.body.appendChild(document.createElement('iframe'));
+            frame.contentDocument.body.innerHTML = '<p id="kept">before</p>';
+            globalThis.kept = frame.contentDocument.getElementById('kept');
+            kept
+        "#,
+        }),
+    )
+    .await;
+    let shared_id = &live["result"]["result"]["sharedId"];
+    assert!(shared_id.is_string(), "{live}");
+    let removed = send_bidi_command(
+        &mut socket,
+        102,
+        "script.evaluate",
+        json!({
+            "target": target, "awaitPromise": false,
+            "expression": "frame.remove(); kept.textContent = 'after'; true",
+        }),
+    )
+    .await;
+    assert_eq!(removed["result"]["result"]["value"], true, "{removed}");
+    let nested = send_bidi_command(
+        &mut socket,
+        103,
+        "script.evaluate",
+        json!({
+            "target": target, "awaitPromise": false,
+            "serializationOptions": {"maxObjectDepth": 2, "maxDomDepth": 1},
+            "expression": "({node: kept})",
+        }),
+    )
+    .await;
+    let node = &nested["result"]["result"]["value"][0][1];
+    assert_eq!(node["type"], "node", "{nested}");
+    assert_eq!(node["value"]["localName"], "p", "{nested}");
+    assert_eq!(
+        node["value"]["attributes"],
+        json!({"id": "kept"}),
+        "{nested}"
+    );
+    assert_eq!(
+        node["value"]["children"][0]["value"]["nodeValue"], "after",
+        "{nested}"
+    );
+    assert!(node.get("sharedId").is_none(), "{nested}");
+    assert!(
+        node["value"]["children"][0].get("sharedId").is_none(),
+        "{nested}"
+    );
+    let root = send_bidi_command(
+        &mut socket,
+        104,
+        "script.evaluate",
+        json!({
+            "target": target, "awaitPromise": false,
+            "serializationOptions": {"maxDomDepth": 1},
+            "expression": "kept",
+        }),
+    )
+    .await;
+    assert_eq!(root["result"]["result"], *node, "{root}");
+    let reused = send_bidi_command(
+        &mut socket,
+        105,
+        "script.callFunction",
+        json!({
+            "target": target, "awaitPromise": false, "functionDeclaration": "node => node === kept",
+            "arguments": [{"sharedId": shared_id}],
+        }),
+    )
+    .await;
+    assert_bidi_error(&reused, "no such node", "retired frame node reference");
     let _ = socket.close(None).await;
     server.abort();
 }

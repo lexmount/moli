@@ -90,25 +90,19 @@ impl<'s> NativeNodeReference<'s> {
         }
     }
 
-    pub fn is_same(&self, scope: &mut v8::PinScope<'s, '_>, other: &Self) -> bool {
+    pub fn is_same(&self, other: &Self) -> bool {
         if self.object().strict_equals(other.object().into()) {
             return true;
         }
         match (self, other) {
             (Self::Tree { node: left, .. }, Self::Tree { node: right, .. }) => left == right,
-            (Self::Attr(left), Self::Attr(right)) => {
-                left.namespace == right.namespace
-                    && left.local_name == right.local_name
-                    && left
-                        .owner(scope)
-                        .is_some_and(|owner| Some(owner) == right.owner(scope))
-            }
+            (Self::Attr(left), Self::Attr(right)) => left.state.strict_equals(right.state.into()),
             _ => false,
         }
     }
 
-    pub fn contains(&self, scope: &mut v8::PinScope<'s, '_>, other: &Self) -> bool {
-        if self.is_same(scope, other) {
+    pub fn contains(&self, other: &Self) -> bool {
+        if self.is_same(other) {
             return true;
         }
         let (Self::Tree { node: left, .. }, Self::Tree { node: right, .. }) = (self, other) else {
@@ -150,7 +144,7 @@ impl<'s> NativeNodeReference<'s> {
     }
 
     pub fn compare_position(&self, scope: &mut v8::PinScope<'s, '_>, other: &Self) -> u16 {
-        if self.is_same(scope, other) {
+        if self.is_same(other) {
             return 0;
         }
         let Some(left) = self.tree_or_owner(scope) else {
@@ -223,8 +217,12 @@ impl<'s> NativeNodeReference<'s> {
             (Some(_), None) => true,
             (None, Some(_)) => false,
             _ => {
-                disconnected_order_id(scope, other.object())
-                    > disconnected_order_id(scope, self.object())
+                let identity = |node: &Self| match node {
+                    Self::Attr(attr) => attr.state,
+                    Self::Tree { object, .. } => *object,
+                };
+                disconnected_order_id(scope, identity(other))
+                    > disconnected_order_id(scope, identity(self))
             }
         };
         Node::DOCUMENT_POSITION_DISCONNECTED

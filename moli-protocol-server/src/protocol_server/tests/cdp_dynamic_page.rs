@@ -414,6 +414,70 @@ async fn native_snapshot_reply_precedes_later_inspector_context_replay() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn native_attr_resolve_node_uses_the_requested_world() {
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let context = cdp_create_browser_context(&mut browser, 1).await;
+    let target = cdp_create_attached_target(&mut browser, 2, &context).await;
+    let session = Some(target.session_id.as_str());
+    let world = send_cdp_command(
+        &mut browser,
+        4,
+        "Page.createIsolatedWorld",
+        session,
+        json!({
+            "frameId": target.target_id, "worldName": "attr-resolution",
+        }),
+    )
+    .await;
+    let execution_context = &response_by_id(&world, 4)["result"]["executionContextId"];
+    assert!(execution_context.is_i64(), "{world:?}");
+    let evaluated = send_cdp_command(&mut browser, 5, "Runtime.evaluate", session, json!({
+        "expression": "document.body.id = 'probe'; const attr = document.body.getAttributeNode('id'); attr.pageOnly = true; attr",
+        "serializationOptions": {"serialization": "deep", "maxDepth": 1},
+    })).await;
+    let backend_id = &response_by_id(&evaluated, 5)["result"]["result"]["deepSerializedValue"]["value"]
+        ["backendNodeId"];
+    assert!(backend_id.is_u64(), "{evaluated:?}");
+    let resolved = send_cdp_command(
+        &mut browser,
+        6,
+        "DOM.resolveNode",
+        session,
+        json!({
+            "backendNodeId": backend_id, "executionContextId": execution_context,
+        }),
+    )
+    .await;
+    let object_id = &response_by_id(&resolved, 6)["result"]["object"]["objectId"];
+    assert!(object_id.is_string(), "{resolved:?}");
+    let called = send_cdp_command(
+        &mut browser,
+        7,
+        "Runtime.callFunctionOn",
+        session,
+        json!({
+            "objectId": object_id, "returnByValue": true,
+            "functionDeclaration": r#"function() {
+            return this === document.body.getAttributeNode('id')
+                && Object.getPrototypeOf(this) === Attr.prototype
+                && this.pageOnly === undefined;
+        }"#,
+        }),
+    )
+    .await;
+    assert_eq!(
+        response_by_id(&called, 7)["result"]["result"]["value"],
+        true,
+        "{called:?}"
+    );
+    browser.close(None).await.unwrap();
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn native_node_queries_publish_before_later_inspector_replay() {
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(
