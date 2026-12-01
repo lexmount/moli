@@ -555,7 +555,7 @@ impl PageScriptHost {
     }
 
     fn has_advancing_viewport_animation(&self, now: Instant) -> bool {
-        self.animation_transition_state()
+        self.animation_service()
             .has_advancing_effects(now, |target| {
                 let dom = self.dom_host();
                 dom.is_connected(target)

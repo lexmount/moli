@@ -11,8 +11,8 @@ use crate::{
     document_runtime::DomHandle,
     dom_presentation::suppresses_noscript_box,
     native_bridge::{
-        PageScriptHost,
-        element::{StyleObservation, element_tree_has_inline_css_lifecycle},
+        PageScriptHost, animation::css::element_tree_has_inline_css_lifecycle,
+        element::StyleObservation,
     },
     style_engine::{
         MarkerStyleDecision, ScreenStyleCoverage, StyleResolutionPass, StyleViewport,
@@ -60,7 +60,7 @@ pub(super) fn with_layout_styles<R>(
 ) -> R {
     let mut observation =
         layout_style_read_scope(runtime, document, viewport, environment_override);
-    if runtime.animation_transition_state().has_effects()
+    if runtime.animation_service().has_effects()
         || runtime.document_has_css_lifecycle_style_sources(document)
         || element_tree_has_inline_css_lifecycle(runtime, document)
     {

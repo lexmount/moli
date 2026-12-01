@@ -27,8 +27,7 @@ use super::{
             STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
             observable_event_offset, perform_click_default_action_for_dispatched_event,
-            prepare_legacy_activation_for_dispatched_click,
-            queue_animation_start_for_listener_target, queue_scroll_observable_effects,
+            prepare_legacy_activation_for_dispatched_click, queue_scroll_observable_effects,
         },
         enter_active_child_window_scope, enter_top_level_lightweight_popup_scope,
         node_runtime_and_handle_from_object, throw_dom_exception,
@@ -46,6 +45,7 @@ use crate::event_listener_args::{
     AddEventListenerArgs, RemoveEventListenerArgs, parse_listener_args,
 };
 use crate::native_bridge::OwnerDispatchScope;
+use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
 use moli_webapi::events::{construct_native_event, init::EventInit};
 pub(crate) use moli_webapi::idle_deadline::install_idle_deadline_template_bindings;

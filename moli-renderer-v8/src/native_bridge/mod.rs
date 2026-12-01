@@ -25,6 +25,7 @@ pub(crate) use current_input::CurrentInputEventScope;
 pub(crate) use current_input::{
     CurrentInputEvent, InputNavigationPolicy, navigation_policy_from_event,
 };
+pub(crate) mod animation;
 pub(crate) mod document;
 pub(crate) mod element;
 mod helpers;

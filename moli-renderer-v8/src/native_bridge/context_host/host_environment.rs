@@ -2697,10 +2697,14 @@ impl PageScriptHost {
             StyleMutationEffect::Attribute { element, name, .. }
                 if name.eq_ignore_ascii_case("style") =>
             {
-                crate::native_bridge::element::element_has_inline_css_lifecycle(self, *element)
+                crate::native_bridge::animation::css::element_has_inline_css_lifecycle(
+                    self, *element,
+                )
             }
             StyleMutationEffect::ConnectedSubtrees { roots } => roots.iter().any(|root| {
-                crate::native_bridge::element::element_tree_has_inline_css_lifecycle(self, *root)
+                crate::native_bridge::animation::css::element_tree_has_inline_css_lifecycle(
+                    self, *root,
+                )
             }),
             _ => false,
         }) {
@@ -2719,7 +2723,7 @@ impl PageScriptHost {
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_inline_style_subtree(unsafe { &*dom_host }, root);
-        if crate::native_bridge::element::element_has_inline_css_lifecycle(self, root) {
+        if crate::native_bridge::animation::css::element_has_inline_css_lifecycle(self, root) {
             self.queue_animation_transition_scan();
         } else {
             self.queue_animation_transition_scan_for_style_invalidation();

@@ -8,6 +8,7 @@ use crate::{
         RendererPageRenderingUpdateTaskKind,
     },
 };
+use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum PendingRenderingUpdatePayload {
@@ -75,14 +76,13 @@ impl PageScriptHost {
         // Ancestor styles are needed only for the first baseline. Retained
         // style reads used by this predicate do not recursively admit baselines.
         if self
-            .animation_transition
-            .document(target.owner())
-            .is_some_and(|document| document.before_styles.contains_key(&handle))
+            .animation_service
+            .has_style_baseline(target.owner(), handle)
             || !is_rendered()
         {
             return;
         }
-        self.animation_transition
+        self.animation_service
             .observe_initial_style(target.owner(), handle, style);
     }
 
@@ -177,8 +177,7 @@ impl PageScriptHost {
         // capabilities; their DOM mutations have no owner scheduler to receive
         // rendering updates.
         if !self.has_page_task_capabilities() {
-            self.animation_transition
-                .clear_observed_before_change_styles();
+            self.animation_service.clear_observed_before_change_styles();
             return;
         }
         let scopes = std::iter::once(OwnerDispatchScope::Top).chain(
@@ -207,14 +206,14 @@ impl PageScriptHost {
             };
             if check_sources
                 && !document.is_some_and(|document| {
-                    super::super::element::document_may_have_css_lifecycle(
+                    super::super::animation::css::document_may_have_css_lifecycle(
                         self,
                         document,
                         target.owner(),
                     )
                 })
             {
-                self.animation_transition
+                self.animation_service
                     .retain_style_baselines(target.owner(), |handle| {
                         self.dom_host().is_connected(handle)
                             && self.dom_host().owner_document_handle(handle) == document
@@ -230,9 +229,8 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
     ) -> bool {
         self.cancel_animation_transition_deadline(target.owner());
-        self.animation_transition
-            .document_mut(target.owner())
-            .note_style_change(self.animation_time());
+        self.animation_service
+            .note_style_change(target.owner(), self.animation_time());
         self.queue_rendering_update(
             target,
             RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
@@ -293,20 +291,14 @@ impl PageScriptHost {
     }
 
     fn cancel_animation_transition_deadline(&self, owner: super::WindowDocumentOwner) {
-        if let Some(scheduled) = self.animation_transition.take_scheduled_scan(owner) {
-            self.rendering_updates.borrow_mut().remove(scheduled.key);
+        if let Some(key) = self.animation_service.take_wake(owner) {
+            self.rendering_updates.borrow_mut().remove(key);
         }
     }
 
     pub(super) fn retire_animation_transition_state(&mut self, owner: super::WindowDocumentOwner) {
         self.cancel_animation_transition_deadline(owner);
-        let retained = self.animation_transition.remove_document(owner);
-        for animation in retained {
-            if animation.borrow().service_owner.is_none() {
-                super::super::element::rehome_animation_service(self, &animation);
-            }
-            super::super::element::refresh_animation_timeline(self, &animation);
-        }
+        super::super::animation::service::retire_document(self, owner);
     }
 
     fn schedule_animation_transition_deadline(&self, target: WindowDocumentTaskTarget) {
@@ -325,8 +317,9 @@ impl PageScriptHost {
         {
             return;
         }
-        let Some(deadline) =
-            super::super::element::next_animation_transition_deadline(self, target.owner())
+        let Some(deadline) = self
+            .animation_service
+            .next_deadline(target.owner(), Instant::now())
         else {
             return;
         };
@@ -350,10 +343,8 @@ impl PageScriptHost {
                 RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
             );
         });
-        self.animation_transition
-            .document_mut(target.owner())
-            .scheduled_scan =
-            Some(super::animation_transition::ScheduledAnimationScan { key, task });
+        self.animation_service
+            .schedule_wake(target.owner(), key, task);
     }
 
     /// Capture each current Document before changing the native environment.
@@ -622,21 +613,13 @@ impl PageScriptHost {
         let scope = &mut v8::ContextScope::new(scope, resolved.context);
         let dispatch_scope = target.dispatch_scope();
         let previous_scope = dispatch_scope.enter(scope);
-        let dispatched = if style_changed {
-            super::super::element::dispatch_animation_transition_scan(
-                scope,
-                host_ptr,
-                resolved.document_handle,
-                target.owner(),
-            )
-        } else {
-            super::super::element::dispatch_animation_timeline_tick(
-                scope,
-                host_ptr,
-                resolved.document_handle,
-                target.owner(),
-            )
-        };
+        let dispatched = super::super::animation::service::dispatch_animation_update(
+            scope,
+            host_ptr,
+            resolved.document_handle,
+            target.owner(),
+            style_changed,
+        );
         dispatch_scope.restore(scope, previous_scope);
         self.schedule_animation_transition_deadline(target);
         dispatched

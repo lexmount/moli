@@ -28,9 +28,7 @@ use std::collections::{HashMap, HashSet};
 use style::{properties::ComputedValues, servo_arc::Arc as ServoArc, stylesheets::CssRuleType};
 
 use super::super::super::super::PageScriptHost;
-use super::observation::{
-    ComputedStyleRead, RetainedStyleObservation, StyleComputationContext, StyleObservation,
-};
+use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_size_from_layout_snapshot;
 use super::{
     StyleMode, all_shorthand_applies_to, animation_shorthand_longhands, css_wide_keyword,
@@ -45,7 +43,7 @@ use super::{
 struct StyleResolutionContext<'a> {
     computation: StyleComputationContext,
     inputs: Option<&'a FullStyleWorldSnapshot>,
-    observation: Option<&'a dyn RetainedStyleObservation>,
+    observation: Option<&'a ComputedStyleRead<'a>>,
     retained_style: Option<(DomHandle, &'a StyloComputedStyleSnapshot)>,
 }
 
@@ -59,49 +57,10 @@ impl<'a> StyleResolutionContext<'a> {
         }
     }
 
-    const fn prepared(
-        computation: StyleComputationContext,
-        inputs: &'a FullStyleWorldSnapshot,
-    ) -> Self {
-        Self {
-            computation,
-            inputs: Some(inputs),
-            observation: None,
-            retained_style: None,
-        }
-    }
-
-    const fn retained(
-        computation: StyleComputationContext,
-        inputs: &'a FullStyleWorldSnapshot,
-        handle: DomHandle,
-        style: &'a StyloComputedStyleSnapshot,
-    ) -> Self {
-        Self {
-            computation,
-            inputs: Some(inputs),
-            observation: None,
-            retained_style: Some((handle, style)),
-        }
-    }
-
-    const fn retained_without_inputs(
-        computation: StyleComputationContext,
-        handle: DomHandle,
-        style: &'a StyloComputedStyleSnapshot,
-    ) -> Self {
-        Self {
-            computation,
-            inputs: None,
-            observation: None,
-            retained_style: Some((handle, style)),
-        }
-    }
-
     const fn observed(
         computation: StyleComputationContext,
         inputs: Option<&'a FullStyleWorldSnapshot>,
-        observation: &'a dyn RetainedStyleObservation,
+        observation: &'a ComputedStyleRead<'a>,
         handle: DomHandle,
         style: Option<&'a StyloComputedStyleSnapshot>,
     ) -> Self {
@@ -122,31 +81,22 @@ impl<'a> StyleResolutionContext<'a> {
         handle: DomHandle,
         property: &str,
     ) -> String {
-        if let Some(inputs) = self.inputs {
-            return computed_style_property_value_with_prepared_inputs(
-                runtime,
-                handle,
-                property,
-                inputs,
-                self.computation,
-                self.retained_style
-                    .filter(|(retained_handle, _)| *retained_handle == handle)
-                    .map(|(_, style)| style),
-            );
-        }
-        if let Some(observation) = self.observation
-            && let Some(style) = observation.style_snapshot(handle)
-        {
-            return computed_style_property_value_after_style_update(
-                runtime,
-                handle,
-                property,
-                self.computation,
-                None,
-                Some(observation),
-                Some(&style),
-                true,
-            );
+        if let Some(observation) = self.observation {
+            let style = observation.value_style_for(handle);
+            if style.is_some() || self.inputs.is_some() {
+                return computed_style_property_value_after_style_update(
+                    runtime,
+                    handle,
+                    property,
+                    StyleResolutionContext::observed(
+                        self.computation,
+                        self.inputs,
+                        observation,
+                        handle,
+                        style.as_ref(),
+                    ),
+                );
+            }
         }
         style_property_value_with_context(
             runtime,
@@ -174,7 +124,7 @@ impl<'a> StyleResolutionContext<'a> {
         }
         if let Some(observation) = self.observation {
             return observation
-                .style_snapshot(handle)
+                .canonical_style_for(handle)
                 .and_then(|style| style.property_value(property))
                 .unwrap_or_default();
         }
@@ -183,7 +133,7 @@ impl<'a> StyleResolutionContext<'a> {
 }
 
 impl<'a> ComputedStyleRead<'a> {
-    pub(in crate::native_bridge::element) fn handle_for_animation(&self) -> DomHandle {
+    pub(in crate::native_bridge) fn handle_for_animation(&self) -> DomHandle {
         self.handle
     }
     pub(crate) fn new(runtime: &'a PageScriptHost, handle: DomHandle) -> Self {
@@ -209,7 +159,7 @@ impl<'a> ComputedStyleRead<'a> {
         StyleResolutionContext::observed(
             self.context,
             None,
-            self.observation_inputs.as_ref(),
+            self,
             self.handle,
             self.stylo_style.as_ref(),
         )
@@ -224,13 +174,11 @@ impl<'a> ComputedStyleRead<'a> {
 
     /// Retain the before-change computed style without serializing every
     /// potentially transitioned longhand for every element.
-    pub(in crate::native_bridge::element) fn style_snapshot(
-        &self,
-    ) -> Option<&StyloComputedStyleSnapshot> {
+    pub(in crate::native_bridge) fn style_snapshot(&self) -> Option<&StyloComputedStyleSnapshot> {
         self.stylo_style.as_ref()
     }
 
-    pub(in crate::native_bridge::element) fn project_animation_samples(
+    pub(in crate::native_bridge) fn project_animation_samples(
         &self,
         samples: &[crate::animation_model::EffectSample],
     ) -> Option<StyloComputedStyleSnapshot> {
@@ -239,20 +187,21 @@ impl<'a> ComputedStyleRead<'a> {
             .runtime
             .animation_parent_style(self.handle)
             .map(|(handle, base)| {
-                self.observation_inputs
-                    .animation_style(handle, &base, self.sampled_at)
+                self.animation_samples().animation_style(
+                    &self.observation_inputs,
+                    handle,
+                    &base,
+                    self.sampled_at,
+                )
             });
-        Some(
-            self.project_animation_samples_from(
-                &base,
-                samples,
-                self.observation_inputs
-                    .animation_style_context(parent.as_ref()),
-            ),
-        )
+        Some(self.project_animation_samples_from(
+            &base,
+            samples,
+            self.animation_samples().context(parent.as_ref()),
+        ))
     }
 
-    pub(in crate::native_bridge::element) fn project_animation_samples_from(
+    pub(in crate::native_bridge) fn project_animation_samples_from(
         &self,
         base: &ServoArc<ComputedValues>,
         samples: &[crate::animation_model::EffectSample],
@@ -299,8 +248,12 @@ impl<'a> ComputedStyleRead<'a> {
         Some(
             self.sampled_values
                 .get_or_init(|| {
-                    self.observation_inputs
-                        .animation_style(self.handle, &base, self.sampled_at)
+                    self.animation_samples().animation_style(
+                        &self.observation_inputs,
+                        self.handle,
+                        &base,
+                        self.sampled_at,
+                    )
                 })
                 .clone(),
         )
@@ -380,8 +333,7 @@ impl<'a> ComputedStyleRead<'a> {
             self.handle,
             &pseudo,
             &[],
-            self.observation_inputs
-                .animation_style_context(Some(primary)),
+            self.animation_samples().context(Some(primary)),
         )
     }
 
@@ -389,27 +341,18 @@ impl<'a> ComputedStyleRead<'a> {
         let stylesheet_query_snapshot =
             computed_property_requires_stylesheet_sources(property, self.stylo_style.as_ref())
                 .then(|| self.observation_inputs.stylesheet_query_snapshot());
-        // Declaration reconciliation compares unanimated before/after styles.
-        // Ordinary CSSOM reads instead share layout's sampled inheritance chain.
-        let reconciling =
-            crate::native_bridge::element::animation_owner_for_node(self.runtime, self.handle)
-                .and_then(|owner| self.runtime.animation_transition_state().document(owner))
-                .is_some_and(|document| document.reconciling_style);
-        let sampled = (self.sample_animations && !reconciling)
-            .then(|| self.computed_values())
-            .flatten()
-            .map(StyloComputedStyleSnapshot::from_primary);
+        let style = self.value_style_for(self.handle);
         computed_style_property_value_after_style_update(
             self.runtime,
             self.handle,
             property,
-            self.context,
-            stylesheet_query_snapshot.as_deref(),
-            Some(self.observation_inputs.as_ref()),
-            sampled.as_ref().or(self.stylo_style.as_ref()),
-            // The main CSSOM path already sampled the complete inheritance
-            // chain. Reconciliation must retain its unanimated baseline too.
-            !reconciling && sampled.is_none(),
+            StyleResolutionContext::observed(
+                self.context,
+                stylesheet_query_snapshot.as_deref(),
+                self,
+                self.handle,
+                style.as_ref(),
+            ),
         )
     }
 

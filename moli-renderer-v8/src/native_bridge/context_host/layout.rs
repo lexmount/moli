@@ -460,7 +460,7 @@ impl PageScriptHost {
             return Err(LayoutError::ReentrantLayoutPass);
         }
         let document = self.document_handle();
-        if self.animation_transition_state().has_ticking_effects() {
+        if self.animation_service().has_ticking_effects() {
             // Sampling is demand-driven. A live effect invalidates only the
             // requested layout, without a periodic render or full DOM scan.
             self.document_layout_state

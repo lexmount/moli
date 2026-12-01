@@ -530,7 +530,7 @@ impl PageScriptHost {
             opfs_owner_state: None,
             history_queue: HistoryQueueState::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
-            animation_transition: super::animation_transition::AnimationTransitionState::default(),
+            animation_service: crate::native_bridge::animation::state::AnimationService::default(),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),
             view_transition_updates:

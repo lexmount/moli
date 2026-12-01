@@ -74,7 +74,7 @@ pub(super) fn synchronize_cancellations(
     scope: &mut v8::PinScope<'_, '_>,
     runtime: &PageScriptHost,
 ) {
-    for (animation, notification) in runtime.animation_transition_state().pending_cancellations() {
+    for (animation, notification) in runtime.animation_service().pending_cancellations() {
         for object in wrappers::animation_wrappers(scope, &animation) {
             publish_playback_promises(scope, object, &animation, notification);
         }
@@ -162,7 +162,7 @@ fn finish_notification_microtask(
         return;
     };
     let runtime = unsafe { &*host };
-    crate::native_bridge::element::refresh_animation_timeline(runtime, &instance);
+    crate::native_bridge::animation::service::refresh_animation_timeline(runtime, &instance);
     let now = runtime.animation_time();
     let ready = {
         let mut instance = instance.borrow_mut();
@@ -196,7 +196,9 @@ pub(super) fn commit_finish_notification<'s>(
         return;
     }
     if let Some(runtime) = runtime {
-        crate::native_bridge::element::queue_animation_finish_event(runtime, instance, now);
+        crate::native_bridge::animation::events::queue_animation_finish_event(
+            runtime, instance, now,
+        );
     }
     let mut wrappers = wrappers::animation_wrappers(scope, instance);
     if let Some(object) = object
