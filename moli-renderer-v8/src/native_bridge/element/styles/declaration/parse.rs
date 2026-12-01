@@ -49,6 +49,7 @@ mod property_access;
 pub(in crate::native_bridge::element::styles) use cssom_mutation::{
     InlineStylePropertyWrite, parse_style_property_entries_for_cssom_fallback_write,
     set_inline_style_css_text_with_pdb_storage, set_inline_style_property_with_pdb_storage,
+    try_commit_inline_animation_properties,
 };
 pub(crate) use cssom_mutation::{
     parse_inline_css_text_with_base, parse_style_property_entries_for_cssom_write,

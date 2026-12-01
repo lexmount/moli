@@ -17,6 +17,7 @@ pub(super) use parse::{
     parse_style_property_entries_for_cssom_write, set_inline_style_css_text_with_pdb_storage,
     set_inline_style_property_with_pdb_storage, set_style_entries_if_changed_with_inline_base_url,
     set_style_entries_with_inline_base_url, style_entries, style_entries_for_style_object,
+    try_commit_inline_animation_properties,
 };
 pub(crate) use parse::{
     cssom_style_entry_requires_structured_parser,
@@ -44,9 +45,9 @@ pub(super) use properties::{
 };
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 pub(crate) use values::{
-    active_css_animation_transform_value, active_css_animations, raw_inline_style_property_value,
-    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
-    serialize_transition_shorthand_from_longhands, style_property_value,
+    active_css_animations, raw_inline_style_property_value, serialize_animation_range_shorthand,
+    serialize_animation_shorthand_from_longhands, serialize_transition_shorthand_from_longhands,
+    style_property_value,
 };
 pub(super) use values::{
     computed_style_applies, style_css_text_for_computed, style_property_count_with_context,

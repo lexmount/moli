@@ -27,6 +27,8 @@ use crate::style_engine::{
 };
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
+mod commit_styles;
+use commit_styles::animation_commit_styles_callback;
 mod css_registry;
 pub(crate) mod css_timing;
 mod effect_timing;
@@ -409,29 +411,6 @@ pub(super) fn animation_reverse_callback<'s>(
     let result = playback::reverse(scope, animation);
     let is_paused = animation_play_state(scope, animation) == "paused";
     finish_script_playback_operation(scope, animation, result, was_paused != is_paused);
-}
-
-pub(super) fn animation_commit_styles_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    if get_private_object(scope, args.this(), ANIMATION_EFFECT_SLOT)
-        .is_some_and(|effect| !keyframe_effect_pseudo_element(scope, effect).is_null())
-    {
-        moli_v8_util::throw_dom_exception(
-            scope,
-            "NoModificationAllowedError",
-            "A pseudo-element has no inline style.",
-        );
-        return;
-    }
-    if let Some(target) = get_private_object(scope, args.this(), CSS_ANIMATION_TARGET_SLOT) {
-        commit_css_animation_styles(scope, target);
-    } else {
-        commit_animation_effect_styles(scope, args.this());
-    }
-    rv.set_undefined();
 }
 
 fn element_animate_callback<'s>(
@@ -1526,22 +1505,6 @@ pub(crate) fn css_animation_clock_is_running<'s>(
         && animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_none()
 }
 
-fn commit_css_animation_styles<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, target) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(transform) =
-        crate::native_bridge::element::active_css_animation_transform_value(runtime, handle)
-    else {
-        return;
-    };
-    set_target_style_property(scope, target, "transform", &transform);
-}
-
 fn finish_script_playback_operation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -1602,16 +1565,6 @@ fn apply_animation_effect_style<'s>(
     set_target_background_image(scope, target, &background_image);
 }
 
-fn commit_animation_effect_styles<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) {
-    for (target, property, value) in animation_effect_committable_style_properties(scope, animation)
-    {
-        set_target_style_property(scope, target, property, &value);
-    }
-}
-
 fn clear_animation_effect_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -1626,36 +1579,6 @@ fn clear_animation_effect_style<'s>(
         return;
     };
     set_target_background_image(scope, target, "");
-}
-
-fn animation_effect_committable_style_properties<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> Vec<(v8::Local<'s, v8::Object>, &'static str, String)> {
-    // This only extracts supported Web Animations keyframe object members.
-    // CSS property canonicalization and value normalization stay in the
-    // CSSStyleDeclaration setter reached by set_target_style_property().
-    const COMMITTABLE_PROPERTIES: &[(&str, &[&str])] = &[
-        ("backgroundImage", &["backgroundImage", "background-image"]),
-        ("borderColor", &["borderColor", "border-color"]),
-    ];
-
-    let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) else {
-        return Vec::new();
-    };
-    let Some(target) = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) else {
-        return Vec::new();
-    };
-    let Some(keyframes) = get_private_object(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT) else {
-        return Vec::new();
-    };
-    COMMITTABLE_PROPERTIES
-        .iter()
-        .filter_map(|(property, keyframe_names)| {
-            keyframes_style_value(scope, keyframes, keyframe_names)
-                .map(|value| (target, *property, value))
-        })
-        .collect()
 }
 
 fn animation_effect_style_property<'s>(

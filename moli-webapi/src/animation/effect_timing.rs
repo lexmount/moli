@@ -486,13 +486,13 @@ impl EffectTiming {
         (self.delay + self.active_duration() + self.end_delay).max(0.0)
     }
 
-    fn phase(&self, local_time: f64, backwards: bool) -> EffectPhase {
+    fn phase(&self, local_time: f64, backwards: bool, include_endpoints: bool) -> EffectPhase {
         let end_time = self.end_time();
         let start = self.delay.clamp(0.0, end_time);
         let end = (self.delay + self.active_duration()).clamp(0.0, end_time);
-        if local_time < start || (backwards && local_time == start) {
+        if local_time < start || (!include_endpoints && backwards && local_time == start) {
             EffectPhase::Before
-        } else if local_time > end || (!backwards && local_time == end) {
+        } else if local_time > end || (!include_endpoints && !backwards && local_time == end) {
             EffectPhase::After
         } else {
             EffectPhase::Active
@@ -508,7 +508,7 @@ impl EffectTiming {
     }
 
     pub fn is_current_or_in_effect(&self, local_time: f64, playback_rate: f64) -> bool {
-        let phase = self.phase(local_time, playback_rate < 0.0);
+        let phase = self.phase(local_time, playback_rate < 0.0, false);
         self.applies_in_phase(phase)
             || (phase == EffectPhase::Before && playback_rate > 0.0)
             || (phase == EffectPhase::After && playback_rate < 0.0)
@@ -521,7 +521,25 @@ impl EffectTiming {
 
     /// Returns the current iteration and transformed progress when the effect applies.
     pub fn sample(&self, local_time: f64, backwards: bool) -> Option<(f64, f64)> {
-        let phase = self.phase(local_time, backwards);
+        self.sample_with_interval(local_time, backwards, false)
+    }
+
+    /// Committing styles can sample both endpoints without a fill mode.
+    pub fn sample_including_endpoints(
+        &self,
+        local_time: f64,
+        backwards: bool,
+    ) -> Option<(f64, f64)> {
+        self.sample_with_interval(local_time, backwards, true)
+    }
+
+    fn sample_with_interval(
+        &self,
+        local_time: f64,
+        backwards: bool,
+        include_endpoints: bool,
+    ) -> Option<(f64, f64)> {
+        let phase = self.phase(local_time, backwards, include_endpoints);
         if !self.applies_in_phase(phase) {
             return None;
         }

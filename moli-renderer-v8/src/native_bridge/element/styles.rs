@@ -33,9 +33,8 @@ use declaration::{
     style_runtime_and_handle_from_object,
 };
 pub(crate) use declaration::{
-    StyleMode, active_css_animation_transform_value, active_css_animations,
-    cssom_style_entry_is_pdb_supplemental_side_entry, cssom_style_entry_requires_structured_parser,
-    cssom_style_property_affected_names_with_pdb,
+    StyleMode, active_css_animations, cssom_style_entry_is_pdb_supplemental_side_entry,
+    cssom_style_entry_requires_structured_parser, cssom_style_property_affected_names_with_pdb,
     cssom_style_property_mutation_affected_names_with_pdb,
     cssom_style_property_mutation_cleanup_names_with_pdb,
     cssom_style_property_uses_preferred_pdb_supplemental_entries,
@@ -49,7 +48,7 @@ pub(crate) use declaration::{
     style_entries_property_value_with_pdb, style_property_value,
 };
 pub(crate) use methods::{
-    ComputedTypedStyleValue, clear_inline_style_from_object,
+    ComputedTypedStyleValue, clear_inline_style_from_object, commit_animation_style_declarations,
     computed_typed_style_value_from_object, set_style_property_from_object,
     set_typed_style_property_from_object, style_declaration_is_computed,
     style_get_property_priority_callback, style_get_property_value_callback, style_item_callback,

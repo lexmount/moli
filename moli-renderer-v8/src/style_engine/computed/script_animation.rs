@@ -3,7 +3,7 @@ use std::{cmp::Ordering, collections::HashMap};
 use moli_selector::StyloElement;
 use moli_webapi::animation::{KeyframeEffectStyle, StyleKeyframe};
 use style::{
-    context::StyleContext,
+    context::{QuirksMode, StyleContext},
     dom::{AttributeTracker, TElement},
     properties::{
         ComputedValues, LonghandId, OwnedPropertyDeclarationId, PropertyId,
@@ -55,6 +55,60 @@ pub(super) fn apply_script_animations<'dom>(
     samples: &[ScriptAnimationSample],
     values: &mut AnimationValueMap,
 ) {
+    with_keyframe_computation(
+        context,
+        element,
+        base,
+        originating_style,
+        url,
+        |computation| {
+            computation.apply_samples(samples, values);
+        },
+    );
+}
+
+pub(super) fn committed_script_animation_values<'dom>(
+    context: &mut StyleContext<'_, StyloElement<'dom>>,
+    element: StyloElement<'dom>,
+    base: &ComputedValues,
+    url: &UrlExtraData,
+    lower: &[ScriptAnimationSample],
+    effect: &KeyframeEffectStyle,
+    timing: Option<(f64, f64)>,
+) -> Vec<AnimationValue> {
+    with_keyframe_computation(context, element, base, None, url, |computation| {
+        let mut values = AnimationValueMap::default();
+        computation.apply_samples(lower, &mut values);
+        computation
+            .tracks(effect)
+            .into_iter()
+            .filter_map(|(id, frames)| {
+                let underlying = values
+                    .remove(&id)
+                    .or_else(|| AnimationValue::from_computed_values(id.as_borrowed(), base));
+                let value = timing.and_then(|timing| {
+                    sample_property(
+                        frames,
+                        underlying.as_ref(),
+                        timing,
+                        effect.accumulate_iterations,
+                        true,
+                    )
+                });
+                value.or(underlying)
+            })
+            .collect()
+    })
+}
+
+fn with_keyframe_computation<'dom, R>(
+    context: &mut StyleContext<'_, StyloElement<'dom>>,
+    element: StyloElement<'dom>,
+    base: &ComputedValues,
+    originating_style: Option<&ComputedValues>,
+    url: &UrlExtraData,
+    resolve: impl FnOnce(&mut KeyframeComputation<'_>) -> R,
+) -> R {
     let stylist = context.shared.stylist;
     let parent = if originating_style.is_some() {
         None
@@ -66,7 +120,7 @@ pub(super) fn apply_script_animations<'dom>(
     let parent = originating_style.or(parent.as_deref());
     let initial = stylist.device().default_computed_values();
     let mut conditions = Default::default();
-    let mut computation = computed::Context::new_for_animation(
+    let computation = computed::Context::new_for_animation(
         StyleBuilder::for_derived_style(stylist.device(), Some(stylist), base, parent),
         stylist.quirks_mode(),
         &mut conditions,
@@ -74,18 +128,40 @@ pub(super) fn apply_script_animations<'dom>(
         &element,
         &mut context.thread_local.tree_counting_caches,
     );
-    let mut attributes = AttributeTracker::new(&element);
-    for sample in samples {
+    resolve(&mut KeyframeComputation {
+        context: computation,
+        attributes: AttributeTracker::new(&element),
+        base,
+        initial,
+        url,
+        quirks_mode: stylist.quirks_mode(),
+    })
+}
+
+struct KeyframeComputation<'a> {
+    context: computed::Context<'a>,
+    attributes: AttributeTracker<'a>,
+    base: &'a ComputedValues,
+    initial: &'a ComputedValues,
+    url: &'a UrlExtraData,
+    quirks_mode: QuirksMode,
+}
+
+impl KeyframeComputation<'_> {
+    fn tracks<'effect>(
+        &mut self,
+        effect: &'effect KeyframeEffectStyle,
+    ) -> HashMap<OwnedPropertyDeclarationId, Vec<PropertyKeyframe<'effect>>> {
         let mut tracks = HashMap::<OwnedPropertyDeclarationId, Vec<PropertyKeyframe>>::new();
-        for frame in &sample.effect.keyframes {
+        for frame in &effect.keyframes {
             for (id, value) in computed_keyframe_values(
                 frame,
-                &mut computation,
-                base,
-                initial,
-                url,
-                &mut attributes,
-                stylist.quirks_mode(),
+                &mut self.context,
+                self.base,
+                self.initial,
+                self.url,
+                &mut self.attributes,
+                self.quirks_mode,
             ) {
                 tracks.entry(id).or_default().push(PropertyKeyframe {
                     offset: frame.offset,
@@ -95,13 +171,25 @@ pub(super) fn apply_script_animations<'dom>(
                 });
             }
         }
-        for (id, frames) in tracks {
-            let underlying = values
-                .get(&id)
-                .cloned()
-                .or_else(|| AnimationValue::from_computed_values(id.as_borrowed(), base));
-            if let Some(value) = sample_property(frames, underlying.as_ref(), sample) {
-                values.insert(id, value);
+        tracks
+    }
+
+    fn apply_samples(&mut self, samples: &[ScriptAnimationSample], values: &mut AnimationValueMap) {
+        for sample in samples {
+            for (id, frames) in self.tracks(&sample.effect) {
+                let underlying = values
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| AnimationValue::from_computed_values(id.as_borrowed(), self.base));
+                if let Some(value) = sample_property(
+                    frames,
+                    underlying.as_ref(),
+                    (sample.iteration, sample.progress),
+                    sample.effect.accumulate_iterations,
+                    false,
+                ) {
+                    values.insert(id, value);
+                }
             }
         }
     }
@@ -192,7 +280,9 @@ impl PropertyKeyframe<'_> {
 fn sample_property(
     mut frames: Vec<PropertyKeyframe<'_>>,
     underlying: Option<&AnimationValue>,
-    sample: &ScriptAnimationSample,
+    (iteration, progress): (f64, f64),
+    accumulate_iterations: bool,
+    committing_styles: bool,
 ) -> Option<AnimationValue> {
     if frames.first()?.offset != 0.0 {
         frames.insert(0, PropertyKeyframe::implicit(0.0, underlying?));
@@ -200,9 +290,8 @@ fn sample_property(
     if frames.last()?.offset != 1.0 {
         frames.push(PropertyKeyframe::implicit(1.0, underlying?));
     }
-    let progress = sample.progress;
     let last = frames.last()?;
-    let accumulated = sample.effect.accumulate_iterations.then_some(&last.value);
+    let accumulated = accumulate_iterations.then_some(&last.value);
     let value_at = |frame: &PropertyKeyframe<'_>| {
         let procedure = match frame.composite {
             AnimationComposition::Replace => None,
@@ -214,11 +303,11 @@ fn sample_property(
             .and_then(|(underlying, procedure)| underlying.animate(&frame.value, procedure).ok())
             .unwrap_or_else(|| frame.value.clone());
         match accumulated {
-            Some(last) if sample.iteration >= 1.0 => last
+            Some(last) if iteration >= 1.0 => last
                 .animate(
                     &value,
                     Procedure::Accumulate {
-                        count: sample.iteration as u64,
+                        count: iteration as u64,
                     },
                 )
                 .unwrap_or(value),
@@ -240,6 +329,13 @@ fn sample_property(
     let progress = start.easing.map_or(distance, |easing| {
         easing.calculate_output(distance, BeforeFlag::Unset, 1e-7)
     });
+    // Commit the keyframe declaration at an exact endpoint.
+    if committing_styles && progress == 0.0 {
+        return Some(value_at(start));
+    }
+    if committing_styles && progress == 1.0 {
+        return Some(value_at(end));
+    }
     let (from, to) = (value_at(start), value_at(end));
     Some(
         from.animate(&to, Procedure::Interpolate { progress })
