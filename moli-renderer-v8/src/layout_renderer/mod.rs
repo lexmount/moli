@@ -4,7 +4,7 @@ mod screen_styles;
 #[cfg(test)]
 pub(crate) use inline_svg::parse_count as svg_parse_count;
 #[cfg(feature = "devtools")]
-pub(crate) use inline_svg::prepare_svg_paint;
+pub(crate) use inline_svg::{InlineSvgCache, prepare_svg_paint};
 pub(crate) use inline_svg::{
     SvgGeometry, decode_geometry as decode_frozen_svg_geometry, pending_svg_geometry,
     prepare_svg_geometry,
@@ -248,15 +248,22 @@ fn build_native_layout_pass_recursive(
                  style: &moli_layout::ResolvedLayoutStyle,
                  size,
                  input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-                    let decode =
-                        |input| inline_svg::decode_paint(node, input, size, publishes_geometry);
                     let decoded = if let Some(input) = input {
-                        decode(input)
+                        inline_svg::decode_paint(node, input, size, publishes_geometry)
                     } else {
-                        source
-                            .svg_input(node, style, size)
-                            .as_ref()
-                            .and_then(decode)
+                        source.svg_input(node, style, size).and_then(|input| {
+                            #[cfg(feature = "devtools")]
+                            if collect_screen_styles && request.retains_screen_paint() {
+                                return inline_svg::decode_screen_paint(
+                                    runtime,
+                                    node,
+                                    input,
+                                    size,
+                                    publishes_geometry,
+                                );
+                            }
+                            inline_svg::decode_paint(node, &input, size, publishes_geometry)
+                        })
                     };
                     let (image, objects) = decoded.map_or_else(
                         || (None, Vec::new()),

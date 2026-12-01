@@ -17,6 +17,8 @@ use super::realtime_rendering::RealtimeFrameState;
 #[cfg(feature = "devtools")]
 use super::screencast_paint::{RendererScreencastPaintSession, ScreenPaintConsumers};
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget};
+#[cfg(feature = "devtools")]
+use crate::layout_renderer::InlineSvgCache;
 use crate::{
     document_runtime::DomHandle,
     layout_renderer::{LayoutPassFeedback, screen_targets_allow_layout_reuse},
@@ -137,6 +139,8 @@ impl RealtimeLayoutState {
 
     pub(super) fn reset(&self) {
         self.clear_publication();
+        #[cfg(feature = "devtools")]
+        self.screen_paint_consumers.clear_inline_svg_cache();
         self.non_dom_revision.set(Some(0));
         self.scroll_projection_dirty.set(false);
         self.frame.borrow_mut().retire_document();
@@ -174,6 +178,17 @@ impl ScreenLayoutInputs {
 }
 
 impl PageScriptHost {
+    #[cfg(feature = "devtools")]
+    pub(crate) fn with_screen_inline_svg_cache<T>(
+        &self,
+        operation: impl FnOnce(&mut InlineSvgCache) -> T,
+    ) -> Option<T> {
+        self.realtime_layout_state
+            .as_ref()?
+            .screen_paint_consumers
+            .with_inline_svg_cache(operation)
+    }
+
     /// Capture the inputs before computing a fresh pass. A temporary viewport
     /// cannot replace Realtime's canonical screen tree or child viewports.
     pub(crate) fn prepare_layout_publication(
@@ -617,6 +632,8 @@ impl PageScriptHost {
                 .borrow_mut()
                 .clear_latest_layout();
             state.clear_publication();
+            #[cfg(feature = "devtools")]
+            state.screen_paint_consumers.clear_inline_svg_cache();
             self.did_publish_screen_layout(state, inputs, HashMap::new());
             return Ok(());
         };

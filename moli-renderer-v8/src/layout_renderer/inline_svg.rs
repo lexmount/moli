@@ -33,6 +33,122 @@ use crate::{
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
 const SERIALIZED_SOURCE_FIXED_INJECTION_RESERVE: usize = 512;
 
+/// Scenes sampled by active screen paint, indexed independently of box IDs.
+/// A new layout can reuse a decode after sampling its exact inputs.
+#[cfg(feature = "devtools")]
+#[derive(Default)]
+pub(crate) struct InlineSvgCache {
+    scenes: HashMap<DomHandle, CachedInlineSvg>,
+    input_bytes: usize,
+}
+
+#[cfg(feature = "devtools")]
+struct CachedInlineSvg {
+    input: InlineSvgInput<DomHandle>,
+    viewport: LayoutSize,
+    image: LayoutImageResource,
+    objects: Option<Vec<moli_image::SvgObjectGeometry>>,
+    bytes: usize,
+}
+
+#[cfg(feature = "devtools")]
+impl CachedInlineSvg {
+    fn matches(&self, input: &InlineSvgInput<DomHandle>, viewport: LayoutSize) -> bool {
+        self.viewport == viewport
+            && self.input.xml == input.xml
+            && self.input.styles.len() == input.styles.len()
+            && self
+                .input
+                .styles
+                .iter()
+                .zip(&input.styles)
+                .all(|(a, b)| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.len() == b.len()
+                            && a.iter().zip(b.iter()).all(|(a, b)| {
+                                a.name == b.name && a.value.as_str() == b.value.as_str()
+                            })
+                    }
+                    _ => false,
+                })
+    }
+}
+
+#[cfg(feature = "devtools")]
+impl InlineSvgCache {
+    fn geometry(
+        &self,
+        node: DomHandle,
+        input: &InlineSvgInput<DomHandle>,
+        viewport: LayoutSize,
+    ) -> Option<Vec<(DomHandle, LayoutQuad)>> {
+        let entry = self
+            .scenes
+            .get(&node)
+            .filter(|entry| entry.matches(input, viewport))?;
+        Some(object_quads(input, entry.objects.as_deref()?))
+    }
+
+    fn paint(
+        &mut self,
+        node: DomHandle,
+        mut input: InlineSvgInput<DomHandle>,
+        viewport: LayoutSize,
+        collect_geometry: bool,
+    ) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
+        let cached = self.scenes.get(&node).filter(|entry| {
+            (!collect_geometry || entry.objects.is_some()) && entry.matches(&input, viewport)
+        });
+        let reused = cached.is_some();
+        if moli_trace::cpu_profile_enabled() {
+            tracing::info!(target: "moli_cpu_profile", stage = "inline_svg_scene_cache",
+                node = node.index_u32(), reused);
+        }
+        let quads = |objects: Option<&[moli_image::SvgObjectGeometry]>| {
+            if collect_geometry {
+                objects.map_or_else(Vec::new, |objects| object_quads(&input, objects))
+            } else {
+                Vec::new()
+            }
+        };
+        if let Some(cached) = cached {
+            return Some((cached.image.clone(), quads(cached.objects.as_deref())));
+        }
+
+        let (image, objects) = decode_paint_scene(node, &input, viewport, collect_geometry)?;
+        let geometry = quads(objects.as_deref());
+        // Element identities can change while the inputs stay equal. Object
+        // indices are mapped to the current elements on each use.
+        input.elements = Vec::new();
+        let bytes = input.xml.capacity()
+            + input.styles.capacity() * std::mem::size_of::<Option<moli_image::SvgElementStyle>>()
+            + input.style_bytes
+            + std::mem::size_of::<CachedInlineSvg>()
+            + objects.as_ref().map_or(0, |objects| {
+                objects.capacity() * std::mem::size_of::<moli_image::SvgObjectGeometry>()
+            });
+        if let Some(old) = self.scenes.remove(&node) {
+            self.input_bytes -= old.bytes;
+        }
+        const MAX_RETAINED_INPUT_BYTES: usize = 4 * 1024 * 1024;
+        if self.input_bytes.saturating_add(bytes) <= MAX_RETAINED_INPUT_BYTES {
+            self.input_bytes += bytes;
+            self.scenes.insert(
+                node,
+                CachedInlineSvg {
+                    input,
+                    viewport,
+                    image: image.clone(),
+                    objects,
+                    bytes,
+                },
+            );
+        }
+        Some((image, geometry))
+    }
+}
+
 pub(super) fn replaced_metrics(element: &Element) -> ReplacedMetrics {
     let metadata = moli_image::svg_image_metadata_from_root_attributes(
         element.attribute("width").map(intrinsic_size_attribute),
@@ -124,7 +240,16 @@ pub(crate) fn prepare_svg_geometry(
                     let style = ResolvedLayoutStyle::from_stylo(computed);
                     collect_input(runtime, node, &style, size, &reads)
                 })
-                .map_or_else(Vec::new, |input| decode_geometry(node, &input, size));
+                .map_or_else(Vec::new, |input| {
+                    #[cfg(feature = "devtools")]
+                    if let Some(geometry) = runtime
+                        .with_screen_inline_svg_cache(|cache| cache.geometry(node, &input, size))
+                        .flatten()
+                    {
+                        return geometry;
+                    }
+                    decode_geometry(node, &input, size)
+                });
             (node, objects)
         })
         .collect()
@@ -299,15 +424,15 @@ pub(crate) fn decode_geometry(
     let Some(scene) = decode(root, input, viewport, moli_image::decode_inline_svg_scene) else {
         return Vec::new();
     };
-    object_quads(input, scene.objects)
+    object_quads(input, &scene.objects)
 }
 
 fn object_quads(
     input: &InlineSvgInput<DomHandle>,
-    objects: Vec<moli_image::SvgObjectGeometry>,
+    objects: &[moli_image::SvgObjectGeometry],
 ) -> Vec<(DomHandle, LayoutQuad)> {
     objects
-        .into_iter()
+        .iter()
         .filter_map(|geometry| {
             if geometry.element_index == 0 {
                 return None;
@@ -337,13 +462,27 @@ pub(super) fn decode_paint(
     viewport: LayoutSize,
     collect_geometry: bool,
 ) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
+    let (image, objects) = decode_paint_scene(root, input, viewport, collect_geometry)?;
+    let geometry = objects.map_or_else(Vec::new, |objects| object_quads(input, &objects));
+    Some((image, geometry))
+}
+
+fn decode_paint_scene(
+    root: DomHandle,
+    input: &InlineSvgInput<DomHandle>,
+    viewport: LayoutSize,
+    collect_geometry: bool,
+) -> Option<(
+    LayoutImageResource,
+    Option<Vec<moli_image::SvgObjectGeometry>>,
+)> {
     let (image, objects) = if collect_geometry {
         let scene = decode(root, input, viewport, moli_image::decode_inline_svg_scene)?;
-        (scene.image, object_quads(input, scene.objects))
+        (scene.image, Some(scene.objects))
     } else {
         (
             decode(root, input, viewport, moli_image::decode_inline_svg_image)?,
-            Vec::new(),
+            None,
         )
     };
     let size = image.tree().size();
@@ -356,6 +495,22 @@ pub(super) fn decode_paint(
         },
         objects,
     ))
+}
+
+#[cfg(feature = "devtools")]
+pub(super) fn decode_screen_paint(
+    runtime: &PageScriptHost,
+    node: DomHandle,
+    input: InlineSvgInput<DomHandle>,
+    viewport: LayoutSize,
+    collect_geometry: bool,
+) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
+    let mut input = Some(input);
+    runtime
+        .with_screen_inline_svg_cache(|cache| {
+            cache.paint(node, input.take()?, viewport, collect_geometry)
+        })
+        .unwrap_or_else(|| decode_paint(node, input.as_ref()?, viewport, collect_geometry))
 }
 
 #[cfg(feature = "devtools")]
@@ -376,7 +531,7 @@ pub(crate) fn prepare_svg_paint(
         None,
     ));
     let input = collect_input(runtime, node, style, viewport, &reads)?;
-    decode_paint(node, &input, viewport, collect_geometry)
+    decode_screen_paint(runtime, node, input, viewport, collect_geometry)
 }
 
 fn prepare_source(mut source: String) -> Option<String> {
