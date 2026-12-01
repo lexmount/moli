@@ -227,8 +227,24 @@ impl ScriptVm {
                             document_url,
                             request_url,
                         );
-                    let source_load =
-                        source_load_request.start(document_loader, document_loader.task_runner());
+                    let source_load = source_load_request.start(|script, document_character_set| {
+                        if self.should_intercept_parser_script_source_fetch(&script) {
+                            self.start_parser_script_source_fetch_interception(
+                                script,
+                                document_loader,
+                                document_character_set,
+                            )
+                        } else {
+                            crate::planning::SharedScriptSourceLoad::spawn_with_request_resource_type(
+                                script,
+                                document_loader.fetch_context().request_origin(),
+                                document_loader.request_client().clone(),
+                                document_loader.task_runner(),
+                                document_character_set,
+                                None,
+                            )
+                        }
+                    });
                     let completion_tx = self._context_host.borrow().resource_completion_sender();
                     let (pending_script_id, source_load) = source_load.into_parts();
                     let completed_source_load = source_load.clone();

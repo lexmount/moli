@@ -2443,16 +2443,18 @@ impl ScriptVm {
         document_url: Url,
         request_url: Url,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
+        request_handle: Option<SubresourceNetworkRequestHandle>,
     ) {
         self._context_host
             .borrow_mut()
-            .record_historical_get_subresource_network_result_with_initiator(
+            .record_historical_get_subresource_network_result_with_handle(
                 None,
                 document_url,
                 request_url,
                 SubresourceResourceType::Script,
                 SubresourceRequestInitiatorType::Parser,
                 result,
+                request_handle,
             );
     }
 }

@@ -376,6 +376,7 @@ impl PageVm {
                 document_url.clone(),
                 request_url.clone(),
                 network_result.as_ref(),
+                None,
             );
         PageResourceCompletionOutputEffect::CaptureRequired
     }

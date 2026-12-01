@@ -82,19 +82,11 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadRequest<Owner> {
 
     pub(crate) fn start(
         self,
-        loader: &crate::network::context::DocumentResourceLoader,
-        task_runner: crate::network::RendererResourceTaskRunner,
+        start_source_load: impl FnOnce(PreparedScript, Option<String>) -> SharedScriptSourceLoad,
     ) -> ParserDeferredClassicSourceLoad<Owner> {
-        let source_load = self.shared_load.unwrap_or_else(|| {
-            SharedScriptSourceLoad::spawn_with_request_resource_type(
-                self.script,
-                loader.fetch_context().request_origin(),
-                loader.request_client().clone(),
-                task_runner,
-                self.document_character_set,
-                None,
-            )
-        });
+        let source_load = self
+            .shared_load
+            .unwrap_or_else(|| start_source_load(self.script, self.document_character_set));
         ParserDeferredClassicSourceLoad {
             pending_script_id: self.pending_script_id,
             source_load,
@@ -198,6 +190,18 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadCompletion<Owner> {
 
     pub(crate) fn network_result(&self) -> Option<&crate::types::SharedNavigationResponseResult> {
         self.outcome.network_result.as_ref()
+    }
+
+    pub(crate) fn network_request_handle(
+        &self,
+    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
+        self.outcome.network_request_handle
+    }
+
+    pub(crate) fn take_network_result(
+        &mut self,
+    ) -> Option<crate::types::SharedNavigationResponseResult> {
+        self.outcome.network_result.take()
     }
 }
 

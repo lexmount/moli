@@ -349,7 +349,7 @@ impl DetachedParserScriptFetchContinuation {
                 &inner.request_origin,
                 &inner.request_client,
                 inner.document_character_set.as_deref(),
-                Some(moli_fetch::RequestResourceType::ParserBlockingScript),
+                None,
             )
             .await;
             inner.completer.finish(outcome);
