@@ -54,6 +54,7 @@ const CSS_ANIMATION_PAUSED_SLOT: &str = "__moliCssAnimationPaused";
 const CSS_ANIMATION_PLAY_STATE_OVERRIDE_SLOT: &str = "__moliCssAnimationPlayStateOverride";
 const CSS_ANIMATION_CANCEL_ELAPSED_SLOT: &str = "__moliCssAnimationCancelElapsed";
 const CSS_ANIMATION_SEEK_TIME_SLOT: &str = "__moliCssAnimationSeekTime";
+const CSS_ANIMATION_TIMELINE_OVERRIDE_SLOT: &str = "__moliCssAnimationTimelineOverride";
 const CSS_TRANSITION_PROPERTY_SLOT: &str = "__moliCssTransitionProperty";
 
 #[derive(WebApiFunctionTemplate)]
@@ -765,10 +766,30 @@ fn animation_timeline_setter<'s>(
         }
     };
     css_registry::synchronize_animation(scope, animation);
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
+        let overridden = v8::Boolean::new(scope, true).into();
+        set_private_value(
+            scope,
+            animation,
+            CSS_ANIMATION_TIMELINE_OVERRIDE_SLOT,
+            overridden,
+        );
+    }
+    if update_animation_timeline(scope, animation, timeline) {
+        request_css_animation_sample(scope, animation);
+        playback::schedule_if_needed(scope, animation);
+    }
+}
+
+fn update_animation_timeline<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    timeline: v8::Local<'s, v8::Value>,
+) -> bool {
     let old_document = animation_playback_document(scope, animation);
     let previous_time = read_animation_current_time(scope, animation);
     if !set_animation_timeline_value(scope, animation, timeline) {
-        return;
+        return false;
     }
     if old_document != animation_playback_document(scope, animation)
         && let Some((host, _)) = old_document
@@ -789,8 +810,7 @@ fn animation_timeline_setter<'s>(
         animation,
         playback::ClockChange::Timeline { previous_time },
     );
-    request_css_animation_sample(scope, animation);
-    playback::schedule_if_needed(scope, animation);
+    true
 }
 
 fn animation_current_time_getter<'s>(
