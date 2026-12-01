@@ -161,6 +161,9 @@ fn normalize_deep_serialized_value_for_bidi(value: &mut Value) {
         }
     }
     match map.get("type").and_then(Value::as_str) {
+        Some("platformobject") => {
+            map.insert("type".to_owned(), Value::String("object".to_owned()));
+        }
         Some("node") => {
             if let Some(payload) = map.get_mut("value") {
                 if let Some(shadow) = payload.get_mut("shadowRoot") {
