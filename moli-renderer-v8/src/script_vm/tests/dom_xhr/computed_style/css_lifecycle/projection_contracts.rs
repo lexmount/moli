@@ -540,6 +540,46 @@ async fn child_transition_uses_the_ancestor_animation_from_before_cancellation()
     }
 }
 
+#[tokio::test]
+async fn child_transition_keeps_unanimated_ancestor_style_during_recascade() {
+    for observe_parent in [true, false] {
+        super::playback_contracts::assert_async_sample(
+            r#"<!doctype html><style>
+                @keyframes paint { from, to { background-color: red } }
+                #outer { font-size: 10px }
+                #inner {
+                    width: 2em;
+                    animation: paint 1s linear both paused;
+                    transition: width 1s linear;
+                }
+            </style><div id=outer><div id=inner>x</div></div>"#,
+            &format!(
+                r#"
+                globalThis.result = null;
+                (async () => {{
+                    outer.getAnimations();
+                    inner.getAnimations();
+                    const before = getComputedStyle(inner).width;
+                    const running = new Promise(resolve =>
+                        inner.addEventListener('transitionrun', resolve, {{once:true}}));
+                    outer.style.fontSize = '30px';
+                    {}
+                    const transition = inner.getAnimations().find(a => a.transitionProperty === 'width');
+                    if (transition) {{
+                        transition.pause();
+                        transition.currentTime = 500;
+                    }}
+                    return [before, !!transition, getComputedStyle(inner).width];
+                }})().then(value => result = JSON.stringify(value), error => result = String(error));
+                "#,
+                if observe_parent { "outer.getAnimations();" } else { "await running;" },
+            ),
+            r#"["20px",true,"40px"]"#,
+        )
+        .await;
+    }
+}
+
 #[test]
 fn sampled_position_is_adjusted_from_the_authored_display() {
     assert_eq!(
