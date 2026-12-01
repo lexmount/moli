@@ -1,24 +1,28 @@
 //! Browser-owned resolved Grid tracks projected from the numeric backend.
 
 use style::Atom;
+use taffy::{
+    GridContainerStyle,
+    style::{GenericGridTemplateComponent, GenericRepetition, TemplateLineNames},
+};
 
 use crate::{
     LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutResolvedGridTrackList, LayoutResolvedGridTracks,
 };
 
 pub(crate) fn project_resolved_grid_tracks(
-    style: &taffy::Style<Atom>,
+    style: &impl GridContainerStyle<CustomIdent = Atom>,
     detailed: &taffy::DetailedGridInfo<Atom>,
 ) -> Option<LayoutResolvedGridTracks> {
     let row_line_names = expanded_line_names(
-        &style.grid_template_rows,
-        &style.grid_template_row_names,
+        style.grid_template_rows(),
+        style.grid_template_row_names(),
         usize::from(detailed.rows.explicit_tracks),
         usize::from(detailed.rows.auto_repetitions),
     )?;
     let column_line_names = expanded_line_names(
-        &style.grid_template_columns,
-        &style.grid_template_column_names,
+        style.grid_template_columns(),
+        style.grid_template_column_names(),
         usize::from(detailed.columns.explicit_tracks),
         usize::from(detailed.columns.auto_repetitions),
     )?;
@@ -67,41 +71,41 @@ fn to_blink_layout_unit(value: f32) -> Option<f32> {
     Some(raw as f32 / LAYOUT_SUBPIXELS_PER_CSS_PIXEL)
 }
 
-fn expanded_line_names(
-    template: &[taffy::GridTemplateComponent<Atom>],
-    template_line_names: &[Vec<Atom>],
+fn expanded_line_names<'a, R: GenericRepetition<CustomIdent = Atom>>(
+    template: Option<impl ExactSizeIterator<Item = GenericGridTemplateComponent<Atom, R>>>,
+    template_line_names: Option<impl TemplateLineNames<'a, Atom>>,
     explicit_track_count: usize,
     auto_repetitions: usize,
 ) -> Option<Vec<Vec<Atom>>> {
-    if template.is_empty() {
+    let Some(template) = template.filter(|tracks| tracks.len() != 0) else {
         return template_line_names
-            .is_empty()
+            .is_none_or(|names| names.len() == 0)
             .then(|| vec![Vec::new(); explicit_track_count.saturating_add(1)]);
-    }
+    };
+    let mut template_line_names = template_line_names?;
     if template_line_names.len() != template.len().saturating_add(1) {
         return None;
     }
 
-    let append_names = |line: &mut Vec<Atom>, names: &[Atom]| {
-        line.extend(names.iter().cloned());
-    };
     let mut lines = vec![Vec::new()];
     let mut expanded_track_count = 0usize;
     let mut saw_auto_repeat = false;
-    for (index, component) in template.iter().enumerate() {
-        append_names(lines.last_mut()?, template_line_names.get(index)?);
+    for component in template {
+        lines
+            .last_mut()?
+            .extend(template_line_names.next()?.cloned());
         match component {
-            taffy::GridTemplateComponent::Single(_) => {
+            GenericGridTemplateComponent::Single(_) => {
                 expanded_track_count = expanded_track_count.checked_add(1)?;
                 lines.push(Vec::new());
             }
-            taffy::GridTemplateComponent::Repeat(repeat) => {
-                if repeat.tracks.is_empty()
-                    || repeat.line_names.len() != repeat.tracks.len().saturating_add(1)
-                {
+            GenericGridTemplateComponent::Repeat(repeat) => {
+                let track_count = repeat.tracks().len();
+                let names = repeat.lines_names();
+                if track_count == 0 || names.len() != track_count.saturating_add(1) {
                     return None;
                 }
-                let repeat_count = match repeat.count {
+                let repeat_count = match repeat.count() {
                     taffy::RepetitionCount::Count(count) => usize::from(count),
                     taffy::RepetitionCount::AutoFill | taffy::RepetitionCount::AutoFit => {
                         if saw_auto_repeat {
@@ -112,11 +116,11 @@ fn expanded_line_names(
                     }
                 };
                 for _ in 0..repeat_count {
-                    append_names(lines.last_mut()?, repeat.line_names.first()?);
-                    for track_index in 0..repeat.tracks.len() {
+                    let mut names = names.clone();
+                    lines.last_mut()?.extend(names.next()?.cloned());
+                    for names in names {
                         expanded_track_count = expanded_track_count.checked_add(1)?;
-                        lines.push(Vec::new());
-                        append_names(lines.last_mut()?, repeat.line_names.get(track_index + 1)?);
+                        lines.push(names.cloned().collect());
                     }
                 }
             }
@@ -125,14 +129,14 @@ fn expanded_line_names(
     if !saw_auto_repeat && auto_repetitions != 0 {
         return None;
     }
-    append_names(lines.last_mut()?, template_line_names.get(template.len())?);
+    lines
+        .last_mut()?
+        .extend(template_line_names.next()?.cloned());
     if expanded_track_count > explicit_track_count {
         return None;
     }
 
-    // `grid-template-areas` can extend the explicit grid beyond the authored
-    // track list. Those extra tracks have no authored line names; generated
-    // area names do not serialize into the resolved track listing.
+    // The area template can add explicit tracks without authored line names.
     lines.resize_with(explicit_track_count.saturating_add(1), Vec::new);
     Some(lines)
 }
@@ -141,6 +145,25 @@ fn expanded_line_names(
 mod tests {
     use super::*;
     use taffy::style_helpers::TaffyAuto;
+
+    fn expand_explicit_line_names(
+        tracks: &[taffy::GridTemplateComponent<Atom>],
+        names: &[Vec<Atom>],
+        explicit_track_count: usize,
+        auto_repetitions: usize,
+    ) -> Option<Vec<Vec<Atom>>> {
+        let style = taffy::Style {
+            grid_template_rows: tracks.to_vec(),
+            grid_template_row_names: names.to_vec(),
+            ..taffy::Style::default()
+        };
+        expanded_line_names(
+            style.grid_template_rows(),
+            style.grid_template_row_names(),
+            explicit_track_count,
+            auto_repetitions,
+        )
+    }
 
     fn names(values: &[&str]) -> Vec<Atom> {
         values.iter().map(|value| Atom::from(*value)).collect()
@@ -164,7 +187,7 @@ mod tests {
         let line_names = vec![names(&["a"]), names(&["b"]), names(&["f"]), names(&["g"])];
 
         assert_eq!(
-            expanded_line_names(&template, &line_names, 6, 0),
+            expand_explicit_line_names(&template, &line_names, 6, 0),
             Some(vec![
                 vec!["a".into()],
                 vec!["b".into(), "c".into()],
@@ -189,7 +212,8 @@ mod tests {
             taffy::GridTemplateComponent::Single(track()),
         ];
         let line_names = vec![names(&["a"]), names(&["b"]), names(&["f"]), names(&["g"])];
-        let expanded = expanded_line_names(&template, &line_names, 12, 5).expect("valid expansion");
+        let expanded =
+            expand_explicit_line_names(&template, &line_names, 12, 5).expect("valid expansion");
 
         assert_eq!(expanded.len(), 13);
         assert_eq!(expanded[1], names(&["b", "c"]));
@@ -209,7 +233,7 @@ mod tests {
         )];
         let line_names = vec![Vec::new(), Vec::new()];
 
-        let expanded = expanded_line_names(&template, &line_names, 8, 5)
+        let expanded = expand_explicit_line_names(&template, &line_names, 8, 5)
             .expect("grid-template-areas may extend the explicit grid after auto-repeat");
 
         assert_eq!(expanded.len(), 9);

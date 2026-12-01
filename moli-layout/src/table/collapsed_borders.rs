@@ -6,6 +6,7 @@
 // color, and source order. The state remains pass-local and source-free.
 
 use std::{fmt::Debug, hash::Hash};
+use taffy::CoreStyle;
 
 use taffy::{Rect, ResolveOrZero, style_helpers};
 
@@ -495,12 +496,12 @@ fn set_layout_border<N>(world: &mut LayoutWorld<N>, id: LayoutBoxId, widths: Pai
 where
     N: Copy + Debug + Eq + Hash,
 {
-    world.boxes[id].style.taffy.border = Rect {
+    world.boxes[id].style.numeric.set_border(Rect {
         top: style_helpers::length(widths.top),
         right: style_helpers::length(widths.right),
         bottom: style_helpers::length(widths.bottom),
         left: style_helpers::length(widths.left),
-    };
+    });
 }
 
 fn border_edge(
@@ -509,8 +510,8 @@ fn border_edge(
     box_order: usize,
 ) -> Option<WinningEdge> {
     let widths = style
-        .taffy
-        .border
+        .numeric()
+        .border()
         .resolve_or_zero(None, resolve_stylo_calc_value);
     let colors = style.border_colors();
     let styles = style.border_styles();

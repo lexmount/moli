@@ -43,24 +43,24 @@ pub(crate) use numeric_reuse::{InlineMeasurementInputs, InlineNumericInputs, Inl
 /// represented as Parley inline objects and their final locations are written
 /// back after line layout.
 pub(crate) fn relative_atomic_inset_offset(
-    style: &taffy::Style<style::Atom>,
+    inset: taffy::Rect<taffy::LengthPercentageAuto>,
     containing_block_size: Size<f32>,
     container_direction: InlineDirection,
 ) -> Point<f32> {
     let inset = taffy::Rect {
-        left: style.inset.left.maybe_resolve(
+        left: inset.left.maybe_resolve(
             containing_block_size.width,
             crate::style::resolve_stylo_calc_value,
         ),
-        right: style.inset.right.maybe_resolve(
+        right: inset.right.maybe_resolve(
             containing_block_size.width,
             crate::style::resolve_stylo_calc_value,
         ),
-        top: style.inset.top.maybe_resolve(
+        top: inset.top.maybe_resolve(
             containing_block_size.height,
             crate::style::resolve_stylo_calc_value,
         ),
-        bottom: style.inset.bottom.maybe_resolve(
+        bottom: inset.bottom.maybe_resolve(
             containing_block_size.height,
             crate::style::resolve_stylo_calc_value,
         ),

@@ -1489,14 +1489,14 @@ where
         mut style: ResolvedLayoutStyle,
         text: Option<Arc<str>>,
     ) -> LayoutBox<N> {
-        if kind.is_internal_table_box() && style.taffy.aspect_ratio.is_some() {
+        if kind.is_internal_table_box() {
             // Keep the authored/computed value in `preferred_aspect_ratio`.
             // Only the numeric backend projection is suppressed: CSS Sizing
             // excludes internal table boxes from `aspect-ratio`, and the table
             // formatter supplies their used track and cell sizes. Chromium
             // represents the same boundary with its table-cell constraint
             // space before generic block-size resolution.
-            style.taffy.aspect_ratio = None;
+            style.numeric.suppress_aspect_ratio();
         }
         let capability_diagnostics =
             default_capability_diagnostics(kind, element_semantics.as_ref(), &style);

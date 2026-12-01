@@ -4,14 +4,14 @@ use parley::{AlignmentOptions, PositionedLayoutItem, YieldData};
 use style::Atom;
 use taffy::{
     AbsoluteAxis, AlignContent, AlignContentKeyword, AlignmentSafety, AutoSizeBehavior,
-    AvailableSpace, BlockContext, BlockFormattingContext, BoxSizing, CacheTree, Clear,
-    DetailedGridInfo, Dimension, Display, FlexDirection, FloatDirection, Layout,
-    LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve, NodeId, Point,
-    ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style, TraversePartialTree,
-    TraverseTree, compute_block_layout, compute_cached_layout, compute_flexbox_layout,
-    compute_grid_layout, compute_hidden_layout, compute_leaf_layout_with_context,
-    compute_root_layout, round_layout,
+    AvailableSpace, BlockContext, BlockFormattingContext, BlockItemStyle, BoxSizing, CacheTree,
+    Clear, CoreStyle, DetailedGridInfo, Dimension, Display, FlexDirection, FlexboxContainerStyle,
+    FloatDirection, Layout, LayoutBlockContainer, LayoutFlexboxContainer, LayoutGridContainer,
+    LayoutInput, LayoutOutput, LayoutPartialTree, LeafLayoutContext, Line, MaybeMath, MaybeResolve,
+    NodeId, Point, ResolveOrZero, RoundTree, RunMode, Size, SizingMode, SizingPurpose, Style,
+    TraversePartialTree, TraverseTree, compute_block_layout, compute_cached_layout,
+    compute_flexbox_layout, compute_grid_layout, compute_hidden_layout,
+    compute_leaf_layout_with_context, compute_root_layout, round_layout,
 };
 
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
         resolve_absolute_axis_margins,
     },
     replaced::{AvailableSpaceMargins, measure_replaced},
-    style::{InlineDirection, resolve_stylo_calc_value},
+    style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
     table::{compute_table_layout, is_table_root, is_table_structural, prepare_tables},
     world::InlineStaticPosition,
 };
@@ -410,7 +410,7 @@ where
             - parent_layout.padding.bottom
             - scrollbar.bottom;
         let direction = parent_box.style.direction();
-        let taffy_anchored_right = parent_box.style.taffy.direction == taffy::Direction::Rtl;
+        let taffy_anchored_right = parent_box.style.numeric().direction() == taffy::Direction::Rtl;
 
         for &child in &parent_box.layout_children {
             let child_box = &world.boxes[child];
@@ -437,7 +437,7 @@ where
             let y = if direction == InlineDirection::Rtl {
                 let relative_y = if child_box.style.position() == crate::LayoutPosition::Relative {
                     relative_atomic_inset_offset(
-                        &child_box.style.taffy,
+                        child_box.style.numeric().inset(),
                         Size {
                             width: content_right - content_left,
                             height: content_bottom - content_top,
@@ -875,8 +875,8 @@ where
         let output = world.compute_child_layout(marker.to_taffy(), inputs);
         let marker_style = &world.boxes[marker].style;
         let marker_margin = marker_style
-            .taffy
-            .margin
+            .numeric()
+            .margin()
             .resolve_or_zero(Some(parent_width), resolve_stylo_calc_value);
         let gap = marker_style.font_size() * 0.5;
         let direction = world.boxes[item].style.direction();
@@ -1105,7 +1105,7 @@ where
 {
     let placeholder_layout = world.boxes[placeholder].unrounded_layout;
     let container_origin = unrounded_global_origin(world, container);
-    let is_rtl = world.boxes[container].style.taffy.direction == taffy::Direction::Rtl;
+    let is_rtl = world.boxes[container].style.numeric().direction() == taffy::Direction::Rtl;
     let (x, horizontal_edge) = if is_rtl {
         (
             placeholder_layout.location.x
@@ -1170,7 +1170,7 @@ where
             - container_layout.padding.bottom)
             .max(0.0),
     };
-    let flex_direction = container_box.style.taffy.flex_direction;
+    let flex_direction = container_box.style.numeric().flex_direction();
     let is_column = matches!(
         flex_direction,
         FlexDirection::Column | FlexDirection::ColumnReverse
@@ -1192,16 +1192,18 @@ where
     };
     let cross_overflows = child_layout.size.get_abs(physical_cross_axis) + child_cross_margin_size
         > content_size.get_abs(physical_cross_axis);
-    let main_edge =
-        flex_main_axis_static_edge(Some(container_box.style.taffy.justify_content), is_reverse);
+    let main_edge = flex_main_axis_static_edge(
+        Some(container_box.style.numeric().justify_content()),
+        is_reverse,
+    );
     let cross_edge = FlexCrossAxisStaticContext {
-        align_self: child_box.style.taffy.align_self,
-        align_items: Some(container_box.style.taffy.align_items),
-        flex_wrap: container_box.style.taffy.flex_wrap,
+        align_self: child_box.style.numeric().align_self(),
+        align_items: Some(container_box.style.numeric().align_items()),
+        flex_wrap: container_box.style.numeric().flex_wrap(),
         child_writing_mode: child_box.style.writing_mode(),
-        child_direction: child_box.style.taffy.direction,
+        child_direction: child_box.style.numeric().direction(),
         container_writing_mode,
-        container_direction: container_box.style.taffy.direction,
+        container_direction: container_box.style.numeric().direction(),
         physical_axis: physical_cross_axis,
         overflows: cross_overflows,
     }
@@ -1215,7 +1217,7 @@ where
         content_origin,
         content_size,
         container_writing_mode,
-        container_box.style.taffy.direction,
+        container_box.style.numeric().direction(),
         inline_edge,
         block_edge,
     )
@@ -1310,7 +1312,7 @@ where
                 width: width as f32,
                 height: height as f32,
             },
-            direction: world.boxes[world.root].style.taffy.direction,
+            direction: world.boxes[world.root].style.numeric().direction(),
             writing_mode: world.boxes[world.root].style.writing_mode(),
             requires_inline_layout: false,
         };
@@ -1332,7 +1334,7 @@ where
                 width: rect.width,
                 height: rect.height,
             },
-            direction: containing_box.style.taffy.direction,
+            direction: containing_box.style.numeric().direction(),
             writing_mode: containing_box.style.writing_mode(),
             requires_inline_layout: true,
         };
@@ -1350,7 +1352,7 @@ where
             y: origin.y + layout.border.top,
         },
         size: padding_box_size,
-        direction: containing_box.style.taffy.direction,
+        direction: containing_box.style.numeric().direction(),
         writing_mode: containing_box.style.writing_mode(),
         requires_inline_layout: containing_box.inline_formatting_context,
     }
@@ -1411,9 +1413,9 @@ fn apply_static_position<N>(
 ) where
     N: Copy + Debug + Eq + Hash,
 {
-    let style = &world.boxes[child].style.taffy;
-    let both_horizontal_insets_auto = style.inset.left.is_auto() && style.inset.right.is_auto();
-    let both_vertical_insets_auto = style.inset.top.is_auto() && style.inset.bottom.is_auto();
+    let inset = world.boxes[child].style.numeric().inset();
+    let both_horizontal_insets_auto = inset.left.is_auto() && inset.right.is_auto();
+    let both_vertical_insets_auto = inset.top.is_auto() && inset.bottom.is_auto();
     if !both_horizontal_insets_auto && !both_vertical_insets_auto {
         return;
     }
@@ -1438,44 +1440,41 @@ fn layout_inline_absolute_child<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let child_writing_mode = world.boxes[child].style.writing_mode();
-    let style = world.boxes[child].style.taffy.clone();
-    if style.display == Display::None || !style.position.is_out_of_flow() {
+    let style = world.boxes[child].style.numeric();
+    if style.display() == Display::None || !style.position().is_out_of_flow() {
         return;
     }
 
     let area_width = area.size.width;
     let area_height = area.size.height;
     let percentage_basis = area.writing_mode.to_logical(area.size).inline_size;
-    let aspect_ratio = style.aspect_ratio;
+    let aspect_ratio = style.aspect_ratio();
     let margin = style
-        .margin
+        .margin()
         .map(|value| value.maybe_resolve(percentage_basis, resolve_stylo_calc_value));
     let padding = style
-        .padding
+        .padding()
         .resolve_or_zero(Some(percentage_basis), resolve_stylo_calc_value);
     let border = style
-        .border
+        .border()
         .resolve_or_zero(Some(percentage_basis), resolve_stylo_calc_value);
     let padding_border_sum = (padding + border).sum_axes();
-    let box_sizing_adjustment = if style.box_sizing == BoxSizing::ContentBox {
+    let box_sizing_adjustment = if style.box_sizing() == BoxSizing::ContentBox {
         padding_border_sum
     } else {
         Size::ZERO
     };
-    let left = style
-        .inset
+    let inset = style.inset();
+    let left = inset
         .left
         .maybe_resolve(area_width, resolve_stylo_calc_value);
-    let right = style
-        .inset
+    let right = inset
         .right
         .maybe_resolve(area_width, resolve_stylo_calc_value);
-    let top = style
-        .inset
+    let top = inset
         .top
         .maybe_resolve(area_height, resolve_stylo_calc_value);
-    let bottom = style
-        .inset
+    let bottom = inset
         .bottom
         .maybe_resolve(area_height, resolve_stylo_calc_value);
     let block_auto_behavior = match child_writing_mode.block_axis() {
@@ -1488,19 +1487,19 @@ fn layout_inline_absolute_child<N>(
         _ => AutoSizeBehavior::FitContent,
     };
     let style_size = style
-        .size
+        .size()
         .maybe_resolve(area.size, resolve_stylo_calc_value)
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
     let min_size = style
-        .min_size
+        .min_size()
         .maybe_resolve(area.size, resolve_stylo_calc_value)
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_sum.map(Some))
         .maybe_max(padding_border_sum);
     let max_size = style
-        .max_size
+        .max_size()
         .maybe_resolve(area.size, resolve_stylo_calc_value)
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
@@ -1739,16 +1738,16 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     type CoreContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type CustomIdent = Atom;
 
     fn get_core_container_style(&self, node_id: NodeId) -> Self::CoreContainerStyle<'_> {
         if let Some(viewport) = self.viewport_layout_for_node(node_id) {
-            &viewport.style
+            LayoutStyleView::explicit(&viewport.style)
         } else {
-            &self.boxes[LayoutBoxId::from_taffy(node_id)].style.taffy
+            self.boxes[LayoutBoxId::from_taffy(node_id)].style.numeric()
         }
     }
 
@@ -1824,9 +1823,9 @@ where
         let intrinsic_inputs = if !self.is_viewport_taffy_node(node_id) {
             let id = LayoutBoxId::from_taffy(node_id);
             if box_is_effectively_floated(self, id) {
-                let style = &self.boxes[id].style.taffy;
+                let style = self.boxes[id].style.numeric();
                 let margin = style
-                    .margin
+                    .margin()
                     .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
                 LayoutInput {
                     available_space: inputs
@@ -1963,11 +1962,11 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     type BlockContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type BlockItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -2028,11 +2027,11 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     type FlexboxContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type FlexboxItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -2050,11 +2049,11 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     type GridContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type GridItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -2084,7 +2083,7 @@ where
         let resolved_grid_tracks = expose_to_cssom
             .then(|| {
                 crate::grid::project_resolved_grid_tracks(
-                    &layout_box.style.taffy,
+                    &layout_box.style.numeric(),
                     &detailed_grid_info,
                 )
             })
@@ -2197,8 +2196,8 @@ where
         inputs.run_mode == RunMode::PerformHiddenLayout
             || self.boxes[LayoutBoxId::from_taffy(node_id)]
                 .style
-                .taffy
-                .display
+                .numeric()
+                .display()
                 == Display::None
     }
 
@@ -2340,7 +2339,7 @@ where
 
     fn compute_leaf(&mut self, id: LayoutBoxId, inputs: LayoutInput) -> LayoutOutput {
         let layout_box = &self.boxes[id];
-        let style = layout_box.style.taffy.clone();
+        let style = layout_box.style.numeric();
         let text = layout_box.text.clone();
         let font_size = layout_box.style.font_size();
         let line_height = layout_box.style.line_height();
@@ -2367,7 +2366,7 @@ where
                 || (parent_is_grid && inputs.axis == taffy::RequestedAxis::Both)
             {
                 AvailableSpaceMargins::Excluded
-            } else if !style.position.is_out_of_flow()
+            } else if !style.position().is_out_of_flow()
                 && (box_is_effectively_floated(self, id)
                     || layout_box
                         .layout_parent
@@ -2403,7 +2402,7 @@ where
         let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
         compute_leaf_layout_with_context(
             inputs,
-            style.as_ref(),
+            &style,
             context,
             resolve_stylo_calc_value,
             |known_dimensions, available_space| {
@@ -2432,7 +2431,8 @@ where
         block_context: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         let scrollbar_insets = self.get_scrollbar_insets(id.to_taffy());
-        let style = self.boxes[id].style.taffy.clone();
+        let numeric = self.boxes[id].style.numeric.clone();
+        let style = numeric.view();
         let writing_mode = self.boxes[id].style.writing_mode();
         let resolved_aspect_ratio = self.boxes[id].resolved_aspect_ratio();
         let is_floated = box_is_effectively_floated(self, id);
@@ -2472,7 +2472,7 @@ where
             });
         if let Some(measurement_inputs) = measurement_inputs
             && let Some(reuse) = self.inline_numeric_reuse.as_mut()
-            && let Some(output) = reuse.lookup_measurement(id, measurement_inputs, &style)
+            && let Some(output) = reuse.lookup_measurement(id, measurement_inputs, &numeric)
         {
             // The size cache preserves the effective constraints, purpose, and
             // baseline mode independently of the owner's accepted lines.
@@ -2486,7 +2486,7 @@ where
                 .is_some_and(|context| context.laid_out.is_some());
             if let Some(numeric_inputs) = final_numeric_inputs
                 && has_accepted_output
-                && let Some(output) = reuse.lookup(id, numeric_inputs, &style)
+                && let Some(output) = reuse.lookup(id, numeric_inputs, &numeric)
             {
                 // Pure-text results contain only local geometry. With no
                 // floats, the normal algorithm neither reads BFC offsets
@@ -2530,7 +2530,7 @@ where
         let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
         let mut output = compute_leaf_layout_with_context(
             leaf_inputs,
-            style.as_ref(),
+            &style,
             context,
             resolve_stylo_calc_value,
             |known_dimensions, available_space| {
@@ -2568,10 +2568,10 @@ where
                 .as_ref()
                 .expect("an inline measurement must retain its Parley layout");
             let padding = style
-                .padding
+                .padding()
                 .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
             let border = style
-                .border
+                .border()
                 .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
             let content_box_height = (output.size.height
                 - padding.top
@@ -2593,7 +2593,7 @@ where
                 height: content_box_height,
             };
             let block_offset = single_subject_block_alignment_offset(
-                Some(style.align_content),
+                Some(style.align_content()),
                 content_box_height - measurement.alignment_block_size,
             );
             measurement.translate_block_axis(block_offset);
@@ -2668,12 +2668,12 @@ where
             {
                 // A known-size shortcut does no text work. Storing it would
                 // allocate and charge a cache to avoid a few scalar operations.
-                reuse.store_measurement(id, measurement_inputs, style, output.clone());
+                reuse.store_measurement(id, measurement_inputs, numeric, output.clone());
             } else if final_layout_requested
                 && measurement_was_produced
                 && let Some(numeric_inputs) = final_numeric_inputs
             {
-                reuse.store(id, numeric_inputs, style, output.clone());
+                reuse.store(id, numeric_inputs, numeric, output.clone());
             }
         }
         self.boxes[id].inline_layout = Some(inline_context);
@@ -2754,8 +2754,8 @@ where
                 InlineObjectRole::Atomic => {
                     let margins = self.boxes[object.box_id]
                         .style
-                        .taffy
-                        .margin
+                        .numeric()
+                        .margin()
                         .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
                     let baseline = self.atomic_inline_baseline_kind(object.box_id);
                     let child_output = self.compute_atomic_inline_layout(
@@ -2793,16 +2793,16 @@ where
                 InlineObjectRole::StartEdge | InlineObjectRole::EndEdge => {
                     let child_style = &self.boxes[object.box_id].style;
                     let margins = child_style
-                        .taffy
-                        .margin
+                        .numeric()
+                        .margin()
                         .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
                     let padding = child_style
-                        .taffy
-                        .padding
+                        .numeric()
+                        .padding()
                         .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
                     let border = child_style
-                        .taffy
-                        .border
+                        .numeric()
+                        .border()
                         .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
                     let logical_start = object.role == InlineObjectRole::StartEdge;
                     let physical_left =
@@ -2849,8 +2849,8 @@ where
             || inputs.known_dimensions.width.is_some()
             || self.boxes[owner]
                 .style
-                .taffy
-                .size
+                .numeric()
+                .size()
                 .width
                 .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
                 .is_some();
@@ -2883,7 +2883,7 @@ where
                     self.boxes[owner].style.display(),
                     crate::LayoutDisplay::InlineBlock | crate::LayoutDisplay::InlineListItem
                 )
-                || self.boxes[owner].style.taffy.item_is_table);
+                || self.boxes[owner].style.numeric().is_table());
         let min_float_inputs = LayoutInput {
             available_space: Size {
                 width: AvailableSpace::MinContent,
@@ -2901,11 +2901,11 @@ where
                 .iter()
                 .filter(|object| object.role == InlineObjectRole::Float)
             {
-                let style = &self.boxes[object.box_id].style.taffy;
-                let float = style.float;
-                let clear = style.clear;
+                let style = self.boxes[object.box_id].style.numeric();
+                let float = style.float();
+                let clear = style.clear();
                 let margin = style
-                    .margin
+                    .margin()
                     .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
                 if matches!(clear, taffy::Clear::Left | taffy::Clear::Both) {
                     left_band = 0.0;
@@ -2950,25 +2950,25 @@ where
                 AvailableSpace::Definite(limit) => limit,
             })
             .max(0.0);
-        let owner_style = &self.boxes[owner].style.taffy;
+        let owner_style = self.boxes[owner].style.numeric();
         if shrink_to_fit
             && inputs.sizing_mode == SizingMode::InherentSize
             && let Some(mut minimum) = owner_style
-                .min_size
+                .min_size()
                 .width
                 .maybe_resolve(inputs.parent_size.width, resolve_stylo_calc_value)
         {
             // The leaf adapter constrains the outer box after measuring. Its
             // minimum must also constrain the paragraph before line alignment.
-            if owner_style.box_sizing == BoxSizing::BorderBox {
+            if owner_style.box_sizing() == BoxSizing::BorderBox {
                 let basis = inputs
                     .constraint_space(parent_writing_mode)
                     .margin_padding_percentage_basis();
                 let padding = owner_style
-                    .padding
+                    .padding()
                     .resolve_or_zero(basis, resolve_stylo_calc_value);
                 let border = owner_style
-                    .border
+                    .border()
                     .resolve_or_zero(basis, resolve_stylo_calc_value);
                 minimum -= padding.horizontal_axis_sum() + border.horizontal_axis_sum();
             }
@@ -3009,12 +3009,12 @@ where
                 .as_ref()
                 .is_some_and(|context| context.has_floats())
         {
-            let container_style = &self.boxes[owner].style.taffy;
+            let container_style = self.boxes[owner].style.numeric();
             let padding = container_style
-                .padding
+                .padding()
                 .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
             let border = container_style
-                .border
+                .border()
                 .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
             let padding_border = padding + border;
             if let Some(block_context) = block_context {
@@ -3129,8 +3129,8 @@ where
             // last baseline. A scrolling inline-block instead forces baseline
             // synthesis from its margin-box edge.
             crate::LayoutDisplay::InlineBlock | crate::LayoutDisplay::InlineListItem => {
-                (layout_box.style.taffy.overflow.x == taffy::Overflow::Visible
-                    && layout_box.style.taffy.overflow.y == taffy::Overflow::Visible)
+                let overflow = layout_box.style.numeric().overflow();
+                (overflow.x == taffy::Overflow::Visible && overflow.y == taffy::Overflow::Visible)
                     .then_some(AtomicInlineBaseline::Last)
             }
             // Flex, grid, and table formatting contexts expose their first
@@ -3157,8 +3157,7 @@ where
     ) -> Vec<f32> {
         let wraps = self.boxes[context.root_style]
             .style
-            .computed
-            .as_ref()
+            .stylo_computed_values()
             .is_none_or(|computed| {
                 computed.get_inherited_text().text_wrap_mode
                     == style::computed_values::text_wrap_mode::T::Wrap
@@ -3229,21 +3228,23 @@ where
                         continue;
                     }
                     let child = object.box_id;
-                    let style = self.boxes[child].style.taffy.clone();
-                    let direction = match style.float {
+                    let style = self.boxes[child].style.numeric();
+                    let clear = style.clear();
+                    let direction = match style.float() {
                         taffy::Float::Left => FloatDirection::Left,
                         taffy::Float::Right => FloatDirection::Right,
                         taffy::Float::None => continue,
                     };
                     let margin = style
-                        .margin
+                        .margin()
                         .resolve_or_zero(child_inputs.parent_size.width, resolve_stylo_calc_value);
                     // All floats receive the space remaining after horizontal
                     // margins, matching Taffy's block-float parent. Replaced
                     // measurement carries this ownership explicitly.
-                    let available_width = if style.size.width.is_min_content() {
+                    let preferred_width = style.size().width;
+                    let available_width = if preferred_width.is_min_content() {
                         AvailableSpace::MinContent
-                    } else if style.size.width.is_max_content() {
+                    } else if preferred_width.is_max_content() {
                         AvailableSpace::MaxContent
                     } else {
                         child_inputs
@@ -3267,7 +3268,7 @@ where
                         output.size + margin.sum_axes(),
                         state.line_y() as f32,
                         direction,
-                        style.clear,
+                        clear,
                         false,
                     );
                     floats.push(InlineFloatPlacement {
@@ -3336,8 +3337,8 @@ where
                     let style = &self.boxes[object.box_id].style;
                     let inline_level = style.hypothetical_display_is_inline_level();
                     let block_offset = if !inline_level
-                        && style.taffy.inset.top.is_auto()
-                        && style.taffy.inset.bottom.is_auto()
+                        && style.numeric().inset().top.is_auto()
+                        && style.numeric().inset().bottom.is_auto()
                         && let Some(placement) = line_placement
                     {
                         let has_preceding_content =
@@ -3381,7 +3382,7 @@ where
                     continue;
                 };
                 let inset_offset = relative_atomic_inset_offset(
-                    &self.boxes[object.box_id].style.taffy,
+                    self.boxes[object.box_id].style.numeric().inset(),
                     containing_block_size,
                     container_direction,
                 );
@@ -3412,15 +3413,15 @@ where
         parent_width: Option<f32>,
     ) {
         let scrollbar_size = self.get_scrollbar_insets(child.to_taffy()).sum_axes();
-        let style = &self.boxes[child].style.taffy;
+        let style = self.boxes[child].style.numeric();
         let padding = style
-            .padding
+            .padding()
             .resolve_or_zero(parent_width, resolve_stylo_calc_value);
         let border = style
-            .border
+            .border()
             .resolve_or_zero(parent_width, resolve_stylo_calc_value);
         let margin = style
-            .margin
+            .margin()
             .resolve_or_zero(parent_width, resolve_stylo_calc_value);
         self.boxes[child].unrounded_layout = Layout {
             order: u32::try_from(order).unwrap_or(u32::MAX),
@@ -3646,7 +3647,7 @@ mod cache_storage_tests;
 
 impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N> {
     type OofItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     fn get_oof_item_style(&self, node: NodeId) -> Self::OofItemStyle<'_> {
@@ -3683,9 +3684,9 @@ mod tests {
     use crate::{LayoutBoxKind, LayoutDisplay, LayoutWorld, PaintColor, ResolvedLayoutStyle};
     use style::Atom;
     use taffy::{
-        AutoSizeBehavior, AvailableSpace, Dimension, Layout, LayoutBlockContainer, LayoutInput,
-        LengthPercentageAuto, Line, NodeId, Point, RequestedAxis, RoundTree, RunMode, Size,
-        SizingMode, SizingPurpose, Style, TraversePartialTree, TraverseTree, WritingMode,
+        AutoSizeBehavior, AvailableSpace, CoreStyle, Dimension, Layout, LayoutBlockContainer,
+        LayoutInput, LengthPercentageAuto, Line, NodeId, Point, RequestedAxis, RoundTree, RunMode,
+        Size, SizingMode, SizingPurpose, Style, TraversePartialTree, TraverseTree, WritingMode,
     };
 
     fn synthetic_block_box(source: u8, style: Style<Atom>) -> crate::LayoutBox<u8> {
@@ -3953,12 +3954,20 @@ mod tests {
             .unwrap()
             .clone();
         world.inline_numeric_reuse.as_mut().unwrap().reset_hits();
-        let numeric_style = &mut world.boxes[0].style.taffy;
-        numeric_style.size.height = Dimension::length(150.0);
-        numeric_style.padding.top = taffy::LengthPercentage::length(7.0);
-        numeric_style.padding.bottom = taffy::LengthPercentage::length(11.0);
-        numeric_style.padding.left = taffy::LengthPercentage::length(13.0);
-        numeric_style.align_content = taffy::AlignContent::END;
+        let numeric_style = &mut world.boxes[0].style.numeric;
+        let size = numeric_style
+            .view()
+            .size()
+            .map_height(|_| Dimension::length(150.0));
+        let padding = taffy::Rect {
+            top: taffy::LengthPercentage::length(7.0),
+            bottom: taffy::LengthPercentage::length(11.0),
+            left: taffy::LengthPercentage::length(13.0),
+            ..numeric_style.view().padding()
+        };
+        numeric_style.set_size(size);
+        numeric_style.set_padding(padding);
+        numeric_style.set_align_content(taffy::AlignContent::END);
         assert!(style::servo_arc::Arc::ptr_eq(
             &computed,
             world.boxes[0].style.stylo_computed_values().unwrap(),

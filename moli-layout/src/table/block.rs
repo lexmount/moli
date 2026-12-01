@@ -18,12 +18,6 @@ pub(super) fn set_block<T>(mode: WritingMode, size: &mut Size<T>, value: T) {
     }
 }
 
-pub(super) fn clear_cell_block_sizing(style: &mut Style<Atom>, mode: WritingMode) {
-    set_block(mode, &mut style.size, Dimension::auto());
-    set_block(mode, &mut style.min_size, Dimension::auto().into());
-    set_block(mode, &mut style.max_size, Dimension::auto().into());
-}
-
 fn fixed(dimension: Dimension) -> Option<f32> {
     (dimension.tag() == taffy::CompactLength::LENGTH_TAG).then(|| dimension.value().max(0.0))
 }
@@ -175,7 +169,7 @@ impl TableContext {
             .iter()
             .map(|row| {
                 let dimension = mode
-                    .to_logical(world.boxes[row.id].style.taffy.size)
+                    .to_logical(world.boxes[row.id].style.numeric().size())
                     .block_size;
                 RowConstraint {
                     size: fixed(dimension).unwrap_or(0.0),
@@ -195,24 +189,24 @@ impl TableContext {
         let mut fallback_descents = vec![None::<f32>; rows.len()];
         for index in 0..self.structure.cells.len() {
             let cell = self.structure.cells[index];
-            let authored_style = &world.boxes[cell.id].style.taffy;
-            let dimension = mode.to_logical(authored_style.size).block_size;
+            let authored_style = world.boxes[cell.id].style.numeric();
+            let dimension = mode.to_logical(authored_style.size()).block_size;
             let cell_padding = authored_style
-                .padding
+                .padding()
                 .resolve_or_zero(Some(measurement_percentage_basis), resolve_stylo_calc_value);
             let final_padding = authored_style
-                .padding
+                .padding()
                 .resolve_or_zero(Some(cell_percentage_basis), resolve_stylo_calc_value);
             let cell_border = authored_style
-                .border
+                .border()
                 .resolve_or_zero(Some(cell_percentage_basis), resolve_stylo_calc_value);
             let cell_insets = block_sum(mode, cell_padding) + block_sum(mode, cell_border);
-            let css_size = outer_fixed_size(dimension, cell_insets, authored_style.box_sizing);
+            let css_size = outer_fixed_size(dimension, cell_insets, authored_style.box_sizing());
             let cell_percent = percent(dimension);
             let baseline_aligned = matches!(
                 world.boxes[cell.id].style.vertical_align().kind,
                 LayoutInlineAlignment::Baseline
-            ) && authored_style.align_content.keyword()
+            ) && authored_style.align_content().keyword()
                 == taffy::AlignContentKeyword::Normal;
             let inline = self.column_sizes[cell.column..cell.column + cell.column_span]
                 .iter()
@@ -244,7 +238,9 @@ impl TableContext {
                 vertical_margins_are_collapsible: Line::FALSE,
             };
             // Freeze the measurement basis while determining the row minimum.
-            self.cell_layouts[index].style.padding = cell_padding.map(style_helpers::length);
+            self.cell_layouts[index]
+                .style
+                .set_padding(cell_padding.map(style_helpers::length));
             let restricted = !preferred.is_auto() || fixed(dimension).is_some();
             let cell_id = self.structure.cells[index].id;
             let restored =
@@ -256,9 +252,11 @@ impl TableContext {
             let output = wrapper.with_grid_cell_style(index, |world, cell| {
                 world.measure_complete_layout(cell.to_taffy(), measure_inputs)
             });
-            self.cell_layouts[index].style.padding = final_padding.map(style_helpers::length);
+            self.cell_layouts[index]
+                .style
+                .set_padding(final_padding.map(style_helpers::length));
             for (id, style) in restored {
-                world.boxes[id].style.taffy = style;
+                world.boxes[id].style.numeric = style;
                 world.cache_clear(id.to_taffy());
             }
             let natural = mode.to_logical(output.size).block_size;
@@ -444,12 +442,11 @@ impl TableContext {
             tracks.push(self.block_border_spacing);
         }
         for (cell, layout) in self.structure.cells.iter().zip(&mut self.cell_layouts) {
-            layout.style.grid_row.start =
-                style_helpers::line((self.grid_rows[cell.row] + 1).min(i16::MAX as usize) as i16);
-            layout.style.grid_row.end = style_helpers::span(
+            layout.style.set_table_cell_rows((
+                (self.grid_rows[cell.row] + 1).min(i16::MAX as usize) as i16,
                 (self.grid_rows[cell.row + cell.row_span - 1] - self.grid_rows[cell.row] + 1)
                     .min(u16::MAX as usize) as u16,
-            );
+            ));
         }
         if tracks.is_empty() {
             tracks.push(
@@ -574,7 +571,7 @@ fn restrict_scrollable_percentage_children<N>(
     cell: LayoutBoxId,
     mode: WritingMode,
     restricted: bool,
-) -> Vec<(LayoutBoxId, crate::style::NumericLayoutStyle)>
+) -> Vec<(LayoutBoxId, NumericStyle)>
 where
     N: Copy + Debug + Eq + Hash,
 {
@@ -584,10 +581,10 @@ where
     let mut restored = Vec::new();
     for id in world.boxes[cell].layout_children.clone() {
         let child = &world.boxes[id];
-        let style = &child.style.taffy;
+        let style = child.style.numeric();
         if !child.is_replaced()
             && mode
-                .to_logical(style.size)
+                .to_logical(style.size())
                 .block_size
                 .may_have_percentage_dependence()
             && matches!(
@@ -596,16 +593,15 @@ where
             )
         {
             let minimum = mode
-                .to_logical(style.min_size)
+                .to_logical(style.min_size())
                 .block_size
                 .maybe_resolve(None, resolve_stylo_calc_value)
                 .unwrap_or(0.0);
-            restored.push((id, style.clone()));
-            set_block(
-                mode,
-                &mut world.boxes[id].style.taffy.size,
-                Dimension::length(minimum),
-            );
+            let mut size = style.size();
+            set_block(mode, &mut size, Dimension::length(minimum));
+            let numeric = &mut world.boxes[id].style.numeric;
+            restored.push((id, numeric.clone()));
+            numeric.set_size(size);
             world.cache_clear(id.to_taffy());
         }
     }
@@ -617,7 +613,12 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     for child in world.boxes[cell].layout_children.clone() {
-        if !world.boxes[child].style.taffy.position.is_out_of_flow() {
+        if !world.boxes[child]
+            .style
+            .numeric()
+            .position()
+            .is_out_of_flow()
+        {
             world.boxes[child].unrounded_layout.location.y += offset;
         }
     }

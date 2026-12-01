@@ -11,6 +11,7 @@
 //! a FrozenLayoutTree and can retain the inputs for an active screen paint
 //! consumer. Clip inheritance and paint order remain separate relations.
 
+use taffy::CoreStyle;
 mod coordinates;
 mod paint_space;
 mod paint_view;
@@ -1571,7 +1572,7 @@ where
                         )
                         && (!display.is_inline_flow() || layout_box.is_replaced()))
                     .then_some(CssSizing {
-                        box_kind: match layout_box.style.taffy.box_sizing {
+                        box_kind: match layout_box.style.numeric().box_sizing() {
                             taffy::BoxSizing::ContentBox => CssSizingBox::Content,
                             taffy::BoxSizing::BorderBox => CssSizingBox::Border,
                         },
@@ -1676,15 +1677,15 @@ where
     let containing_width = containing_width.max(0.0);
     let inline_box = &world.boxes[fragment.box_id];
     let style = &inline_box.style;
-    let padding = style.taffy.padding.resolve_or_zero(
+    let padding = style.numeric().padding().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
-    let border = style.taffy.border.resolve_or_zero(
+    let border = style.numeric().border().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
-    let margin = style.taffy.margin.resolve_or_zero(
+    let margin = style.numeric().margin().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
