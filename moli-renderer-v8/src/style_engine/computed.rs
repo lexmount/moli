@@ -1,4 +1,5 @@
 mod css_animation;
+mod css_keyframes;
 mod script_animation;
 pub(crate) use script_animation::{CssAnimationPosition, ScriptAnimationSample};
 mod marker;
@@ -80,6 +81,8 @@ pub(crate) fn take_style_resolution_context_count_for_test() -> usize {
 pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
     pub(crate) index: usize,
+    pub(crate) base_style: ServoArc<ComputedValues>,
+    pub(crate) keyframe_style_stamp: [u64; 6],
     pub(crate) uses_document_timeline: bool,
     pub(crate) timing: CssAnimationTiming,
     pub(crate) iterations: f64,
@@ -156,7 +159,7 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        style: &ComputedValues,
+        style: &ServoArc<ComputedValues>,
     ) -> Vec<CssAnimationMetadata> {
         if !style.get_ui().specifies_animations() {
             return Vec::new();
@@ -164,6 +167,17 @@ impl MoliStyleEngine {
         let Some(world) = self.active_owner_document_world(host, handle) else {
             return Vec::new();
         };
+        // Editing a keyframe rule can change the retained cascade while
+        // leaving the element's base computed style cache valid.
+        let generation = world.document_state.generation_snapshot();
+        let keyframe_style_stamp = [
+            u64::from(world.document.index_u32()),
+            host.dom_version(),
+            generation.computed_cache_generation,
+            generation.retained_style_system_generation,
+            generation.source_set_generation,
+            generation.target_context_epoch,
+        ];
         self.dom_adapter.with_bound_host(host, |dom_adapter| {
             let Some(element) = dom_adapter.element(host, handle) else {
                 return Vec::new();
@@ -188,6 +202,8 @@ impl MoliStyleEngine {
                         Some(CssAnimationMetadata {
                             name: name.to_string(),
                             index,
+                            base_style: style.clone(),
+                            keyframe_style_stamp,
                             uses_document_timeline: ui.animation_timeline_mod(index).is_auto(),
                             iterations,
                             fill: ui.animation_fill_mode_mod(index),

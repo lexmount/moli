@@ -36,6 +36,7 @@ struct ElementAnimationSamples {
 pub(super) struct StyleStamp {
     dom_version: u64,
     style_generation: u64,
+    stylesheet_generation: u64,
     viewport_generation: u64,
 }
 
@@ -227,11 +228,13 @@ impl PageScriptHost {
     }
 
     pub(super) fn animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
+        let (style_generation, stylesheet_generation) = self
+            .style_engine
+            .animation_style_generations_for_document(document);
         StyleStamp {
             dom_version: self.dom_host().dom_version(),
-            style_generation: self
-                .style_engine
-                .computed_cache_generation_for_document(document),
+            style_generation,
+            stylesheet_generation,
             viewport_generation: self.style_viewport_generation.get(),
         }
     }

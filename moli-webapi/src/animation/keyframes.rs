@@ -410,6 +410,75 @@ pub(super) fn snapshot<'s>(
     Some(v8::Array::new_with_elements(scope, &result))
 }
 
+pub struct CssKeyframe {
+    pub offset: f64,
+    pub easing: String,
+    pub composite: Option<AnimationComposition>,
+    pub declarations: Vec<(String, String)>,
+}
+
+pub(super) fn store_css_frames<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    frames: Vec<CssKeyframe>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    let mut records = Vec::with_capacity(frames.len());
+    let context = Context::member("KeyframeEffect", "getKeyframes");
+    for frame in frames {
+        let composite = match frame.composite {
+            Some(AnimationComposition::Replace) => CompositeOperationOrAuto::Replace,
+            Some(AnimationComposition::Add) => CompositeOperationOrAuto::Add,
+            Some(AnimationComposition::Accumulate) => CompositeOperationOrAuto::Accumulate,
+            None => CompositeOperationOrAuto::Auto,
+        };
+        let properties = frame
+            .declarations
+            .into_iter()
+            .map(|(css_name, value)| {
+                let idl_name = keyframe_idl_name(&css_name);
+                (StyleProperty { css_name, idl_name }, value)
+            })
+            .collect();
+        records.push(
+            store_frame(
+                scope,
+                Keyframe {
+                    offset: Some(frame.offset),
+                    computed_offset: frame.offset,
+                    easing: frame.easing,
+                    composite,
+                    properties,
+                },
+                context,
+            )
+            .ok()?
+            .into(),
+        );
+    }
+    Some(v8::Array::new_with_elements(scope, &records))
+}
+
+fn keyframe_idl_name(property: &str) -> String {
+    match property {
+        "float" => return "cssFloat".to_owned(),
+        "offset" => return "cssOffset".to_owned(),
+        name if name.starts_with("--") => return name.to_owned(),
+        _ => {}
+    }
+    let mut name = String::with_capacity(property.len());
+    let mut uppercase = false;
+    for character in property.chars() {
+        if character == '-' {
+            uppercase = true;
+        } else if uppercase {
+            name.push(character.to_ascii_uppercase());
+            uppercase = false;
+        } else {
+            name.push(character);
+        }
+    }
+    name
+}
+
 pub struct StyleKeyframe {
     pub offset: f64,
     pub easing: TimingFunction,
