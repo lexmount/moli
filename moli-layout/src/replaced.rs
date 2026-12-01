@@ -7,8 +7,8 @@
 
 use style::Atom;
 use taffy::{
-    AbsoluteAxis, AvailableSpace, BoxSizing, CoreStyle as _, MaybeMath, MaybeResolve,
-    RequestedAxis, ResolveOrZero as _, ResolvedAspectRatio, Size, SizingMode,
+    AbsoluteAxis, AvailableSpace, BoxSizing, CoreStyle, MaybeMath, MaybeResolve, RequestedAxis,
+    ResolveOrZero as _, ResolvedAspectRatio, Size, SizingMode,
 };
 
 use crate::{LayoutReplacedKind, ReplacedMetrics, style::resolve_stylo_calc_value};
@@ -249,7 +249,7 @@ pub(crate) fn measure_replaced(
     available_space_margins: AvailableSpaceMargins,
     context: &ReplacedContext,
     resolved_aspect_ratio: Option<ResolvedAspectRatio>,
-    style: &taffy::Style<Atom>,
+    style: &impl CoreStyle<CustomIdent = Atom>,
     writing_mode: taffy::WritingMode,
     sizing_mode: SizingMode,
     requested_axis: RequestedAxis,
@@ -285,19 +285,19 @@ pub(crate) fn measure_replaced(
             .then_some(0.0),
     });
     let mut preferred_size = style
-        .size
+        .size()
         .maybe_resolve(preferred_basis, resolve_stylo_calc_value)
         .maybe_sub(box_sizing_adjustment);
-    let mut min_size = style
-        .min_size
+    let authored_min_size = style.min_size();
+    let authored_max_size = style.max_size();
+    let mut min_size = authored_min_size
         .maybe_resolve(parent_size, resolve_stylo_calc_value)
         .maybe_sub(box_sizing_adjustment);
     // Available space is not an implicit `max-width`/`max-height`. Blink
     // resolves a replaced atomic inline's used size before line breaking and
     // lets an oversized result overflow; only authored max-size constraints
     // belong in this clamp.
-    let mut max_size = style
-        .max_size
+    let mut max_size = authored_max_size
         .maybe_resolve(preferred_basis, resolve_stylo_calc_value)
         .maybe_sub(box_sizing_adjustment)
         .maybe_max(min_size);
@@ -318,16 +318,16 @@ pub(crate) fn measure_replaced(
         let transferred_height = preferred_size.width.and_then(|width| {
             content_height_from_width(width, resolved_aspect_ratio, padding_border_sum)
         });
-        if is_min_or_max_content(style.min_size.width.into()) {
+        if is_min_or_max_content(authored_min_size.width.into()) {
             min_size.width = transferred_width;
         }
-        if is_min_or_max_content(style.min_size.height.into()) {
+        if is_min_or_max_content(authored_min_size.height.into()) {
             min_size.height = transferred_height;
         }
-        if is_min_or_max_content(style.max_size.width.into()) {
+        if is_min_or_max_content(authored_max_size.width.into()) {
             max_size.width = transferred_width;
         }
-        if is_min_or_max_content(style.max_size.height.into()) {
+        if is_min_or_max_content(authored_max_size.height.into()) {
             max_size.height = transferred_height;
         }
     }
@@ -347,8 +347,7 @@ pub(crate) fn measure_replaced(
     }
 
     if known_dimensions.width.is_some() || known_dimensions.height.is_some() {
-        let style_max_size = style
-            .max_size
+        let style_max_size = authored_max_size
             .maybe_resolve(preferred_basis, resolve_stylo_calc_value)
             .maybe_sub(box_sizing_adjustment)
             .maybe_max(min_size);
@@ -387,7 +386,7 @@ pub(crate) fn measure_replaced(
         // dimensions and definite author sizes above may still overflow.
         let inline_axis = writing_mode.inline_axis();
         let margin = style
-            .margin
+            .margin()
             .resolve_or_zero(parent_size.width, resolve_stylo_calc_value)
             .sum_axes()
             .get_abs(inline_axis);
@@ -405,11 +404,11 @@ pub(crate) fn measure_replaced(
                 // fit-content pass. A ratio-only SVG still stretches against its
                 // definite containing block in these probes (unlike an in-flow
                 // SVG inside a shrink-to-fit container, which contributes zero).
-                if !style.position.is_out_of_flow() {
+                if !style.position().is_out_of_flow() {
                     return None;
                 }
                 let insets = style
-                    .inset
+                    .inset()
                     .resolve_or_zero(parent_size, resolve_stylo_calc_value);
                 parent_size
                     .get_abs(inline_axis)
@@ -422,7 +421,7 @@ pub(crate) fn measure_replaced(
             // An unresolved percentage uses the default dimension for an
             // intrinsic contribution; an auto inline size contributes zero.
             None if style
-                .size
+                .size()
                 .get_abs(inline_axis)
                 .may_have_percentage_dependence() =>
             {

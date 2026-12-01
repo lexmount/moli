@@ -6,6 +6,7 @@ use crate::{
     inline::InlineLineFragment,
     style::{LayoutOverflowMode, ResolvedLayoutTransform},
 };
+use taffy::CoreStyle;
 
 /// Geometry needed to resolve scrollable overflow and no other projection
 /// concern. Keeping this sidecar smaller than `OutputProjection` lets automatic
@@ -302,7 +303,7 @@ impl OverflowProjection {
         } else {
             let relative = if child_box.style.position() == crate::LayoutPosition::Relative {
                 crate::inline::relative_atomic_inset_offset(
-                    &child_box.style.taffy,
+                    child_box.style.numeric().inset(),
                     taffy::Size {
                         width: self.geometries[parent_index].content_box.width,
                         height: self.geometries[parent_index].content_box.height,
