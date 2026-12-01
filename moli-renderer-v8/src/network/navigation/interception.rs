@@ -187,6 +187,14 @@ impl NavigationInterception {
         self.navigation_url = next_url;
         Ok(Some(redirect))
     }
+
+    pub fn follow_external_redirect(
+        &mut self,
+        head: &ResponseHead,
+    ) -> Result<Option<RedirectInfo>> {
+        self.loader.note_external_response_ready()?;
+        self.follow_redirect(head)
+    }
 }
 
 #[cfg(test)]

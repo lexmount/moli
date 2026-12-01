@@ -81,33 +81,7 @@ impl PreparedInterceptedNavigationRequest {
             .into()))
         } else {
             network::record_main_document_request_body(conn, &pending.navigation);
-            let prepared = if let Some((mut interception, journal)) = pending.interception.take() {
-                prior_journal = Some(navigation::merge_network_observations(
-                    prior_journal,
-                    journal,
-                ));
-                interception.apply_request_override(
-                    pending.navigation.requested_url.clone(),
-                    pending.navigation.request_method.clone(),
-                    pending.navigation.request_headers.clone(),
-                    pending.navigation.clone_request_body_bytes(),
-                    pending.navigation.request_body.as_deref().map(Arc::from),
-                    pending.navigation.redirect_headers.clone(),
-                );
-                if let Some(auth) = auth {
-                    interception.request_mut().set_auth(Some(auth.into()));
-                }
-                Ok(interception)
-            } else {
-                conn.prepare_navigation_request(
-                    pending
-                        .document_navigation_token
-                        .as_ref()
-                        .expect("request token"),
-                    &pending.navigation,
-                    auth,
-                )
-            };
+            let prepared = prepare_request_executor(conn, &mut pending, auth, &mut prior_journal);
             Some(prepared.map(|mut prepared| {
                 let intercept = conn
                     .target_fetch_subresource_interception_snapshot_for_owner(
@@ -234,14 +208,6 @@ impl PreparedInterceptedNavigationRequest {
                 self.prior_journal.take(),
                 journal,
             ));
-            let hop = request.request();
-            self.pending.navigation.requested_url = hop.url.clone();
-            self.pending.navigation.request_method = hop.method.clone();
-            self.pending.navigation.request_headers = hop.request_headers.clone();
-            self.pending.navigation.request_body_bytes = hop.body.clone();
-            self.pending.navigation.request_body = hop.body_text().map(|text| text.into_owned());
-            self.pending.navigation.redirect_chain = hop.redirect_chain().to_vec();
-            self.pending.navigation.redirect_headers = None;
             let pending = self.pending;
             let prior = self.prior_journal.take().unwrap_or_default();
             let redirected = driver.with_state(move |state| {
@@ -431,6 +397,69 @@ pub(crate) enum RedirectNavigation {
     Superseded,
 }
 
+fn prepare_request_executor(
+    conn: &mut CdpConnection,
+    pending: &mut PendingFetchNavigation,
+    auth: Option<SubresourceAuthCredentials>,
+    prior_journal: &mut Option<NetworkObservationJournal>,
+) -> Result<NavigationInterception> {
+    if let Some((mut interception, journal)) = pending.interception.take() {
+        *prior_journal = Some(navigation::merge_network_observations(
+            prior_journal.take(),
+            journal,
+        ));
+        interception.apply_request_override(
+            pending.navigation.requested_url.clone(),
+            pending.navigation.request_method.clone(),
+            pending.navigation.request_headers.clone(),
+            pending.navigation.clone_request_body_bytes(),
+            pending.navigation.request_body.as_deref().map(Arc::from),
+            pending.navigation.redirect_headers.clone(),
+        );
+        if let Some(auth) = auth {
+            interception.request_mut().set_auth(Some(auth.into()));
+        }
+        return Ok(interception);
+    }
+    conn.prepare_navigation_request(
+        pending
+            .document_navigation_token
+            .as_ref()
+            .expect("request token"),
+        &pending.navigation,
+        auth,
+    )
+}
+
+pub(super) fn prepare_fulfilled_redirect(
+    conn: &mut CdpConnection,
+    mut pending: PendingFetchNavigation,
+    status: u16,
+    headers: Vec<(String, Vec<u8>)>,
+) -> Result<RedirectNavigation> {
+    let (_, head) = conn.prepare_synthetic_navigation_head(
+        pending.document_navigation_token.as_ref(),
+        &pending.navigation,
+        pending.navigation.requested_url.clone(),
+        status,
+        headers,
+        pending.request_cookie_report.clone(),
+    )?;
+    let mut prior_journal = None;
+    let mut request = prepare_request_executor(conn, &mut pending, None, &mut prior_journal)?;
+    request.set_manual_redirects(true);
+    anyhow::ensure!(
+        request.follow_external_redirect(&head)?.is_some(),
+        "a fulfilled navigation redirect must have a destination"
+    );
+    Ok(prepare_navigation_redirect(
+        conn,
+        pending,
+        request,
+        prior_journal.unwrap_or_default(),
+    ))
+}
+
 pub(crate) fn prepare_navigation_redirect(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
@@ -451,6 +480,23 @@ pub(crate) fn prepare_navigation_redirect(
     else {
         return RedirectNavigation::Superseded;
     };
+    let hop = executor.request();
+    pending.navigation.requested_url = hop.url.clone();
+    pending.navigation.request_method = hop.method.clone();
+    pending.navigation.request_headers = hop.request_headers.clone();
+    pending.navigation.request_body_bytes = hop.body.clone();
+    pending.navigation.request_body = hop.body_text().map(|text| text.into_owned());
+    pending.navigation.redirect_chain = hop.redirect_chain().to_vec();
+    pending.navigation.redirect_headers = None;
+    pending.request_cookie_report = moli_fetch::observe_cookie_access_report_for_request(
+        &executor.resource_loader().request_client().cookie_store(),
+        &hop.url,
+        hop.network_cookie_context(),
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "navigation cookie diagnostics unavailable");
+        None
+    });
     pending.fetch_request_id = id;
     // The same selector and per-handler hop IDs serve root and child Documents.
     let paused = super::prepare_navigation_request_pause(conn, &mut pending);
