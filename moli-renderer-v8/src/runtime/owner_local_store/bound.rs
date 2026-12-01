@@ -782,12 +782,12 @@ pub(super) fn page_ready_descriptor_snapshot(
         descriptors.push(action_window);
         due_deadline_was_ready = true;
     }
+    entry.page_vm_mut().promote_due_page_timers();
     // An idle callback is eligible only when no ordinary task is ready,
-    // including a later deadline in the same timer heap. The earliest heap
-    // entry can be idle even though another timer has also become due.
+    // including non-idle work elsewhere in the ready timer queue.
     let timer = entry
         .page_vm()
-        .due_page_timer_ready_descriptor(
+        .ready_page_timer_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::ExcludeUnexpiredIdleCallbacks,
         )
         .or_else(|| {
@@ -795,7 +795,7 @@ pub(super) fn page_ready_descriptor_snapshot(
             // rather than a typed source. Its pending slot is runnable work
             // even before the handoff wake has been consumed.
             if descriptors.is_empty() && entry.pending_javascript_navigation_handoff().is_none() {
-                entry.page_vm().due_page_timer_ready_descriptor(
+                entry.page_vm().ready_page_timer_descriptor(
                     crate::page_task_queue::RendererPageTimerSelection::AnyReady,
                 )
             } else {

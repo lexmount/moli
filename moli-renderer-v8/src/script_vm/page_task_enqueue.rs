@@ -713,7 +713,7 @@ impl ScriptVm {
         }
     }
 
-    /// Execute one due timer heap head without checkpointing or callback
+    /// Execute one admitted timer without checkpointing or callback
     /// follow-up.
     ///
     /// Production callers must enter through the selected Page timer task,
@@ -748,6 +748,7 @@ impl ScriptVm {
     /// bypassed.
     #[cfg(test)]
     pub(crate) fn run_next_timeout_for_test(&mut self) -> Result<HostTimeoutRunResult> {
+        self.promote_due_timeouts(Instant::now());
         let result = self
             .run_next_timeout_body(crate::page_task_queue::RendererPageTimerSelection::AnyReady)?;
         if result.consumed_heap_head() {
@@ -771,12 +772,15 @@ impl ScriptVm {
         self.document_runtime.has_ready_timeout()
     }
 
-    pub(crate) fn promote_and_peek_ready_timeout(
+    pub(crate) fn promote_due_timeouts(&mut self, now: Instant) {
+        self.document_runtime.promote_due_timeouts(now);
+    }
+
+    pub(crate) fn peek_ready_timeout(
         &self,
         selection: crate::page_task_queue::RendererPageTimerSelection,
     ) -> Option<(Instant, Instant)> {
-        self.document_runtime
-            .promote_and_peek_ready_timeout(selection)
+        self.document_runtime.peek_ready_timeout(selection)
     }
 
     pub(crate) fn next_timeout_deadline(&self) -> Option<Instant> {

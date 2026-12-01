@@ -466,7 +466,8 @@ async fn resume_standalone_document_write_page(
             let mut descriptors = vec![
                 crate::page_task_queue::RendererPageReadyDescriptor::Networking { ready, owner },
             ];
-            if let Some(timer) = runtime.page_vm.due_page_timer_ready_descriptor(
+            runtime.page_vm.promote_due_page_timers();
+            if let Some(timer) = runtime.page_vm.ready_page_timer_descriptor(
                 crate::page_task_queue::RendererPageTimerSelection::AnyReady,
             ) {
                 descriptors.push(timer);

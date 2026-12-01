@@ -786,7 +786,7 @@ impl HostTimeoutScheduler {
     /// Execute the body of one due timer task without a microtask checkpoint.
     ///
     /// The Page selected-task dispatcher owns the checkpoint and post-callback
-    /// reconciliation. Keeping it out of the heap executor also prevents the
+    /// reconciliation. Keeping it out of the timer executor also prevents the
     /// old inner-context plus outer-context double checkpoint.
     pub(crate) fn run_next_body(
         &mut self,
@@ -796,9 +796,7 @@ impl HostTimeoutScheduler {
         let now_ms = crate::window_host::current_time_ms();
         let Some(timer) = self
             .scheduler
-            .take_next_ready_matching(Instant::now(), |task| {
-                task.matches_selection(selection, now_ms)
-            })
+            .take_next_ready_matching(|task| task.matches_selection(selection, now_ms))
         else {
             return HostTimeoutRunResult::Idle;
         };
@@ -807,18 +805,22 @@ impl HostTimeoutScheduler {
 
     #[cfg(test)]
     pub(crate) fn has_ready_timer(&self) -> bool {
-        self.scheduler.has_ready_timer(Instant::now())
+        self.scheduler
+            .next_deadline()
+            .is_some_and(|time| time <= Instant::now())
     }
 
-    pub(crate) fn promote_and_peek_ready_timer(
+    pub(crate) fn promote_due(&mut self, now: Instant) {
+        self.scheduler.promote_due(now);
+    }
+
+    pub(crate) fn peek_ready_timer(
         &self,
         selection: RendererPageTimerSelection,
     ) -> Option<(Instant, Instant)> {
         let now_ms = crate::window_host::current_time_ms();
         self.scheduler
-            .promote_and_peek_ready_matching(Instant::now(), |task| {
-                task.matches_selection(selection, now_ms)
-            })
+            .peek_ready_matching(|task| task.matches_selection(selection, now_ms))
     }
 
     fn run_timer(
