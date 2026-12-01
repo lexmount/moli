@@ -14,7 +14,7 @@ use crate::context_bootstrap::{
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
-use crate::style_engine::CssAnimationSample;
+use crate::style_engine::{CssAnimationPseudoElement, CssAnimationSample};
 use moli_webapi::animation::animation_creation_order;
 
 #[derive(Default)]
@@ -82,9 +82,9 @@ impl DocumentAnimationEvent<'_> {
         }
     }
 
-    fn transition_target(&self) -> Option<DomHandle> {
+    fn transition_target(&self) -> Option<(DomHandle, Option<CssAnimationPseudoElement>)> {
         match self {
-            Self::Transition(event) => Some(event.target),
+            Self::Transition(event) => Some((event.target, event.pseudo_element)),
             _ => None,
         }
     }
@@ -380,13 +380,16 @@ impl PageScriptHost {
                 .then_with(|| {
                     let left_target = left.transition_target();
                     let right_target = right.transition_target();
-                    if let (Some(left_target), Some(right_target)) = (left_target, right_target) {
+                    if let (Some((left_target, left_pseudo)), Some((right_target, right_pseudo))) =
+                        (left_target, right_target)
+                    {
                         return self
                             .dom_host()
                             .compare_handles_in_shadow_including_tree_order(
                                 left_target,
                                 right_target,
                             )
+                            .then_with(|| left_pseudo.cmp(&right_pseudo))
                             .then_with(|| left.animation_order().cmp(&right.animation_order()));
                     }
                     if left_target.is_some() || right_target.is_some() {

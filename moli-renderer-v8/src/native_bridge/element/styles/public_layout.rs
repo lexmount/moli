@@ -145,14 +145,13 @@ pub(super) fn read_live_style_property<'s>(
         ));
     }
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    let transition_style = read.transition_style();
+    let transition_styles = read.transition_styles();
     let animations =
         (!runtime.css_animation_samples_are_current(handle)).then(|| read.active_css_animations());
-    unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+    unsafe { &mut *runtime_ptr }.observe_css_transition_style_read(
         scope,
         handle,
-        None,
-        transition_style,
+        transition_styles,
     );
     if let Some(metadata) = animations {
         // A style read can discover new CSS animations or cancel animations

@@ -1,6 +1,7 @@
 mod css_animation;
 mod css_transition;
 pub(crate) use css_animation::AnimationStyleTarget;
+pub(crate) use css_transition::{CssTransitionStyle, CssTransitionStyles};
 mod css_keyframes;
 mod script_animation;
 pub(crate) use script_animation::{CssAnimationPosition, ScriptAnimationSample};
@@ -101,7 +102,7 @@ impl CssAnimationMetadata {
     }
 }
 
-// CSS Animations composite order for the generated pseudos of one element.
+// CSS animation and transition composite order for the generated pseudos of one element.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
 pub(crate) enum CssAnimationPseudoElement {
@@ -111,10 +112,10 @@ pub(crate) enum CssAnimationPseudoElement {
 }
 
 impl CssAnimationPseudoElement {
+    pub(crate) const ALL: [Self; 3] = [Self::Marker, Self::Before, Self::After];
+
     pub(crate) fn from_index(index: u32) -> Option<Self> {
-        [Self::Marker, Self::Before, Self::After]
-            .get(index as usize)
-            .copied()
+        Self::ALL.get(index as usize).copied()
     }
 
     pub(crate) const fn selector(self) -> &'static str {
@@ -257,28 +258,18 @@ impl MoliStyleEngine {
         style: &StyloComputedStyleSnapshot,
         marker: Option<&ServoArc<ComputedValues>>,
     ) -> Vec<CssAnimationMetadata> {
-        let mut sources = [
-            (None, Some(&style.primary)),
-            (Some(CssAnimationPseudoElement::Marker), marker),
-            (
-                Some(CssAnimationPseudoElement::Before),
-                style
-                    .before
-                    .as_ref()
-                    .filter(|style| !style.ineffective_content_property()),
-            ),
-            (
-                Some(CssAnimationPseudoElement::After),
-                style
-                    .after
-                    .as_ref()
-                    .filter(|style| !style.ineffective_content_property()),
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(pseudo, base)| Some((pseudo, base?)))
-        .filter(|(_, base)| base.get_ui().specifies_animations() && !base.clone_display().is_none())
-        .peekable();
+        let mut sources = std::iter::once((None, Some(&style.primary)))
+            .chain(
+                CssAnimationPseudoElement::ALL
+                    .into_iter()
+                    .zip(style.generated_pseudo_styles(marker))
+                    .map(|(pseudo, base)| (Some(pseudo), base)),
+            )
+            .filter_map(|(pseudo, base)| Some((pseudo, base?)))
+            .filter(|(_, base)| {
+                base.get_ui().specifies_animations() && !base.clone_display().is_none()
+            })
+            .peekable();
         if sources.peek().is_none() {
             return Vec::new();
         }
@@ -482,6 +473,21 @@ impl StyloComputedStyleSnapshot {
 
     pub(crate) fn computed_values(&self) -> ServoArc<ComputedValues> {
         self.primary.clone()
+    }
+
+    pub(crate) fn generated_pseudo_styles<'a>(
+        &'a self,
+        marker: Option<&'a ServoArc<ComputedValues>>,
+    ) -> [Option<&'a ServoArc<ComputedValues>>; 3] {
+        [
+            marker,
+            self.before
+                .as_ref()
+                .filter(|style| !style.ineffective_content_property()),
+            self.after
+                .as_ref()
+                .filter(|style| !style.ineffective_content_property()),
+        ]
     }
 
     pub(crate) fn into_element_computed_values(

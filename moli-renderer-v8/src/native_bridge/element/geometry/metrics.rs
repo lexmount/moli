@@ -166,6 +166,7 @@ fn node_box_metric_from_object<'s>(
     metric: &str,
 ) -> Result<i32, moli_layout::LayoutError> {
     if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, object) {
+        unsafe { &mut *runtime_ptr }.flush_css_transition_styles_for_node(scope, handle);
         let metrics = read_element_metrics(unsafe { &*runtime_ptr }, handle)?;
         return Ok(metrics
             .as_ref()

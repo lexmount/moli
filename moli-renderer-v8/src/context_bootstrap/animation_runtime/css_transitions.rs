@@ -9,6 +9,7 @@ use style_traits::ToCss;
 use super::*;
 
 const CSS_TRANSITION_OWNER_SLOT: &str = "__moliCssTransitionOwner";
+const CSS_TRANSITION_PSEUDO_ELEMENT_SLOT: &str = "__moliCssTransitionPseudoElement";
 const CSS_TRANSITION_CANCEL_TIME_SLOT: &str = "__moliCssTransitionCancelTime";
 
 #[derive(WebApiObject)]
@@ -23,6 +24,24 @@ pub(crate) fn owner<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     get_private_object(scope, animation, CSS_TRANSITION_OWNER_SLOT)
+}
+
+pub(crate) fn pseudo_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<CssAnimationPseudoElement> {
+    let index = animation_time_slot(scope, animation, CSS_TRANSITION_PSEUDO_ELEMENT_SLOT)?;
+    CssAnimationPseudoElement::from_index(index as u32)
+}
+
+fn pseudo_selector<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    pseudo: Option<CssAnimationPseudoElement>,
+) -> v8::Local<'s, v8::Value> {
+    match pseudo {
+        Some(pseudo) => v8str(scope, pseudo.selector()).into(),
+        None => v8::null(scope).into(),
+    }
 }
 
 pub(crate) fn style_change_time<'s>(
@@ -55,10 +74,12 @@ pub(crate) fn displayed_effect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
     target: v8::Local<'s, v8::Object>,
+    pseudo: Option<CssAnimationPseudoElement>,
 ) -> Option<ScriptAnimationSample> {
     let (effect, iteration, progress) = script_animation_progress(scope, animation)?;
+    let selector = pseudo_selector(scope, pseudo);
     if get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) != Some(target)
-        || !keyframe_effect_pseudo_element(scope, effect).is_null()
+        || !keyframe_effect_pseudo_element(scope, effect).strict_equals(selector)
     {
         return None;
     }
@@ -74,22 +95,24 @@ pub(crate) fn base_effects<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host: *mut PageScriptHost,
     handle: DomHandle,
+    pseudo: Option<CssAnimationPseudoElement>,
 ) -> Vec<ScriptAnimationSample> {
     let mut animations = element_registry::for_node(scope, host, handle);
     animations.retain(|animation| owner(scope, *animation).is_none());
-    let pseudo = v8::null(scope).into();
-    collect_script_animation_samples(scope, host, animations, pseudo)
+    let selector = pseudo_selector(scope, pseudo);
+    collect_script_animation_samples(scope, host, animations, selector)
 }
 
 pub(crate) fn new_transition<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
-    style: &ComputedValues,
+    styled_target: (&ComputedValues, Option<CssAnimationPseudoElement>),
     model: &mut Transition,
     from: AnimationValue,
     replaced: Option<(&Transition, &EffectTiming)>,
     now: f64,
 ) -> Option<(v8::Local<'s, v8::Object>, EffectTiming)> {
+    let (style, pseudo) = styled_target;
     let context = target.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let id = model.property_animation.property_id();
@@ -133,9 +156,14 @@ pub(crate) fn new_transition<'s>(
         .bind(scope)
         .ok()?;
     let timeline = timeline::element_timeline(scope, target)?;
-    let null = v8::null(scope).into();
-    let effect =
-        moli_webapi::animation::new_keyframe_effect_object(scope, target.into(), null, null)?;
+    let selector = pseudo_selector(scope, pseudo);
+    let options = v8::null(scope).into();
+    let effect = moli_webapi::animation::new_keyframe_effect_object(
+        scope,
+        target.into(),
+        selector,
+        options,
+    )?;
     let frames = [(0.0, from), (1.0, to)]
         .into_iter()
         .map(|(offset, value)| {
@@ -159,6 +187,10 @@ pub(crate) fn new_transition<'s>(
     initialize_animation_object(scope, animation, effect.into(), timeline.into());
     effect_timing::attach(scope, effect, animation);
     set_private_value(scope, animation, CSS_TRANSITION_OWNER_SLOT, target.into());
+    if let Some(pseudo) = pseudo {
+        let index = v8::Integer::new_from_unsigned(scope, pseudo as u32).into();
+        set_private_value(scope, animation, CSS_TRANSITION_PSEUDO_ELEMENT_SLOT, index);
+    }
     if scope.get_slot::<AnimationStyleUpdateHook>().is_none() {
         scope.set_slot(AnimationStyleUpdateHook(
             css_registry::synchronize_animation,
@@ -363,10 +395,13 @@ pub(crate) fn construct_event<'s>(
     let context = animation.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
     let property = get_private_value(scope, animation, CSS_TRANSITION_PROPERTY_SLOT)?;
+    let selector = pseudo_element(scope, animation).map_or("", CssAnimationPseudoElement::selector);
+    let pseudo = v8str(scope, selector);
     super::super::events::construct_css_transition_event(
         scope,
         animation,
         property.try_into().ok()?,
+        pseudo,
         event.name,
         event.elapsed_time,
     )

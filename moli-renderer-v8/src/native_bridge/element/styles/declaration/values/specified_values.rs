@@ -1,7 +1,8 @@
 use super::*;
+use crate::style_engine::{CssTransitionStyles, MarkerStyleDecision, marker_style_decision};
 
 impl ComputedStyleRead<'_> {
-    pub(crate) fn transition_style(&self) -> Option<ServoArc<ComputedValues>> {
+    pub(crate) fn transition_styles(&self) -> Option<CssTransitionStyles> {
         let style = self.stylo_style.as_ref()?;
         if style.has_display_none()
             || !self.runtime.dom_host().is_connected(self.handle)
@@ -11,7 +12,23 @@ impl ComputedStyleRead<'_> {
         {
             return None;
         }
-        Some(style.computed_values())
+        let primary = style.computed_values();
+        let marker = self.generated_marker_style(&primary);
+        let pseudos = style.generated_pseudo_styles(marker.as_ref()).map(|style| {
+            style
+                .filter(|style| !style.clone_display().is_none())
+                .cloned()
+        });
+        Some(CssTransitionStyles { primary, pseudos })
+    }
+
+    fn generated_marker_style(&self, primary: &ComputedValues) -> Option<ServoArc<ComputedValues>> {
+        if !primary.clone_display().is_list_item() {
+            return None;
+        }
+        self.pseudo_computed_values("marker").filter(|marker| {
+            marker_style_decision(primary, marker) != MarkerStyleDecision::Suppressed
+        })
     }
 
     pub(crate) fn active_css_animations(&self) -> Vec<crate::style_engine::CssAnimationMetadata> {
@@ -22,15 +39,7 @@ impl ComputedStyleRead<'_> {
             return Vec::new();
         }
         let primary = style.computed_values();
-        let marker = if primary.clone_display().is_list_item() {
-            self.pseudo_computed_values("marker").filter(|marker| {
-                marker.get_ui().specifies_animations()
-                    && crate::style_engine::marker_style_decision(&primary, marker)
-                        != crate::style_engine::MarkerStyleDecision::Suppressed
-            })
-        } else {
-            None
-        };
+        let marker = self.generated_marker_style(&primary);
         let animations = self.runtime.css_animations_from_current_observation(
             self.handle,
             style,

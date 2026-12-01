@@ -2,15 +2,23 @@ use std::collections::{HashMap, HashSet};
 
 use style::{
     animation::{AnimationState, ElementAnimationSet, Transition},
-    properties::{ComputedValues, animated_properties::AnimationValue},
+    properties::animated_properties::AnimationValue,
     servo_arc::Arc,
 };
 use style_traits::ToCss;
 
 use super::{PageScriptHost, WindowDocumentTaskTarget, css_animations::StyleStamp};
 use crate::native_bridge::element::StyleObservation;
+use crate::style_engine::{CssAnimationPseudoElement, CssTransitionStyle, CssTransitionStyles};
 use crate::{context_bootstrap::css_transitions as animation, document_runtime::DomHandle};
 use moli_webapi::animation::{animation_creation_order, effect_timing::EffectTiming};
+
+const TRANSITION_TARGETS: [Option<CssAnimationPseudoElement>; 4] = [
+    None,
+    Some(CssAnimationPseudoElement::Marker),
+    Some(CssAnimationPseudoElement::Before),
+    Some(CssAnimationPseudoElement::After),
+];
 
 #[derive(Default)]
 pub(super) struct CssTransitions {
@@ -26,8 +34,8 @@ struct TransitionDocument {
 }
 
 struct TransitionElement {
-    style: Arc<ComputedValues>,
-    effects: Vec<TransitionEffect>,
+    styles: CssTransitionStyles,
+    effects: [Vec<TransitionEffect>; TRANSITION_TARGETS.len()],
 }
 
 struct TransitionEffect {
@@ -39,6 +47,7 @@ struct TransitionEffect {
 
 pub(super) struct PendingTransitionEvent {
     pub target: DomHandle,
+    pub pseudo_element: Option<CssAnimationPseudoElement>,
     pub animation: v8::Global<v8::Object>,
     pub animation_order: u64,
     pub event: animation::TransitionEvent,
@@ -92,15 +101,15 @@ impl PageScriptHost {
                     && state.is_none_or(|state| !state.elements.contains_key(&handle))
             })
             .filter_map(|handle| {
-                let style = if handle == root {
-                    root_style.transition_style()
+                let styles = if handle == root {
+                    root_style.transition_styles()
                 } else {
-                    observation.read(handle).transition_style()
+                    observation.read(handle).transition_styles()
                 }?;
                 Some((
                     handle,
                     TransitionElement {
-                        style,
+                        styles,
                         effects: Default::default(),
                     },
                 ))
@@ -140,72 +149,131 @@ impl PageScriptHost {
                 .filter(|handle| state.elements.contains_key(handle))
                 .collect::<Vec<_>>();
             for handle in handles {
-                self.observe_transition_style_in_document(scope, document, handle, None, None);
+                self.observe_transition_styles_in_document(scope, document, handle, None, None);
             }
         }
     }
 
-    pub(crate) fn observe_css_transition_style<'s>(
+    pub(crate) fn observe_css_transition_styles<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         handle: DomHandle,
         target: Option<v8::Local<'s, v8::Object>>,
-        style: Option<Arc<ComputedValues>>,
+        styles: Option<CssTransitionStyles>,
     ) {
         let Some(document) = self.window_document_task_target_for_node(scope, handle) else {
             return;
         };
-        self.observe_transition_style_in_document(scope, document, handle, target, style);
+        self.observe_transition_styles_in_document(scope, document, handle, target, styles);
     }
 
-    fn observe_transition_style_in_document<'s>(
+    pub(crate) fn observe_css_transition_style_read<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        handle: DomHandle,
+        styles: Option<CssTransitionStyles>,
+    ) {
+        let Some(document) = self.window_document_task_target_for_node(scope, handle) else {
+            return;
+        };
+        let observes_document = styles
+            .as_ref()
+            .is_some_and(CssTransitionStyles::specifies_transitions);
+        self.observe_transition_styles_in_document(scope, document, handle, None, styles);
+        if observes_document
+            && let Some(document_handle) = self.dom_host().owner_document_handle(handle)
+        {
+            self.observe_transition_events(document);
+            self.refresh_css_transition_styles(scope, document, document_handle, Some(handle));
+        }
+    }
+
+    pub(crate) fn flush_css_transition_styles_for_node(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+    ) {
+        if self.css_transitions.documents.is_empty() || !self.dom_host().is_connected(handle) {
+            return;
+        }
+        if let Some(target) = self.window_document_task_target_for_node(scope, handle)
+            && let Some(document) = self.dom_host().owner_document_handle(handle)
+        {
+            self.refresh_css_transition_styles(scope, target, document, None);
+        }
+    }
+
+    fn observe_transition_styles_in_document<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         document: WindowDocumentTaskTarget,
         handle: DomHandle,
         target: Option<v8::Local<'s, v8::Object>>,
-        style: Option<Arc<ComputedValues>>,
+        styles: Option<CssTransitionStyles>,
     ) {
         let old = self
             .css_transitions
             .documents
             .get_mut(&document)
             .and_then(|state| state.elements.remove(&handle));
-        let Some(style) = style else {
+        let Some(styles) = styles else {
             if let Some(old) = old {
-                self.retire_css_transition_effects(scope, document, handle, old.effects);
+                self.retire_css_transition_effects(
+                    scope,
+                    document,
+                    handle,
+                    old.effects.into_iter().flatten(),
+                );
             }
             return;
         };
-        let mut effects = Vec::new();
         let mut retired = Vec::new();
-        if let Some(old) = old {
-            if Arc::ptr_eq(&old.style, &style)
-                || (old.effects.is_empty() && !style.get_ui().specifies_transitions())
-            {
-                effects = old.effects;
-            } else {
-                let host_ptr = self as *mut Self;
-                let target = target.or_else(|| {
-                    self.native_bridge_mut()
-                        .wrap_handle(scope, host_ptr, handle)
-                });
-                if let Some(target) = target
-                    && let Some(now) = animation::style_change_time(scope, target)
+        let effects = if let Some(mut old) = old {
+            let host_ptr = self as *mut Self;
+            let mut clock = None;
+            for (pseudo, active) in TRANSITION_TARGETS.into_iter().zip(&mut old.effects) {
+                let Some(before) = old.styles.for_target(pseudo) else {
+                    continue;
+                };
+                let Some(after) = styles.for_target(pseudo) else {
+                    retired.append(active);
+                    continue;
+                };
+                if Arc::ptr_eq(before.values, after.values)
+                    || (active.is_empty() && !after.values.get_ui().specifies_transitions())
                 {
-                    (effects, retired) =
-                        self.update_transition_effects(scope, target, handle, &style, old, now);
-                } else {
-                    effects = old.effects;
+                    continue;
                 }
+                let Some((target, now)) = *clock.get_or_insert_with(|| {
+                    let target = target.or_else(|| {
+                        self.native_bridge_mut()
+                            .wrap_handle(scope, host_ptr, handle)
+                    })?;
+                    Some((target, animation::style_change_time(scope, target)?))
+                }) else {
+                    continue;
+                };
+                let (effects, mut removed) = self.update_transition_effects(
+                    scope,
+                    target,
+                    handle,
+                    (before, after),
+                    std::mem::take(active),
+                    now,
+                );
+                *active = effects;
+                retired.append(&mut removed);
             }
-        }
+            old.effects
+        } else {
+            Default::default()
+        };
         self.css_transitions
             .documents
             .entry(document)
             .or_default()
             .elements
-            .insert(handle, TransitionElement { style, effects });
+            .insert(handle, TransitionElement { styles, effects });
         self.retire_css_transition_effects(scope, document, handle, retired);
     }
 
@@ -214,11 +282,11 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         target: v8::Local<'s, v8::Object>,
         handle: DomHandle,
-        style: &Arc<ComputedValues>,
-        previous: TransitionElement,
+        styles: (CssTransitionStyle<'_>, CssTransitionStyle<'_>),
+        mut old: Vec<TransitionEffect>,
         now: f64,
     ) -> (Vec<TransitionEffect>, Vec<TransitionEffect>) {
-        let mut old = previous.effects;
+        let pseudo = styles.1.pseudo.map(|(pseudo, _)| pseudo);
         for effect in &mut old {
             let animation = v8::Local::new(scope, &effect.animation);
             animation::synchronize_clock(scope, animation, &mut effect.model, now);
@@ -229,11 +297,11 @@ impl PageScriptHost {
             ..ElementAnimationSet::default()
         };
         let host_ptr = self as *mut Self;
-        let effects = animation::base_effects(scope, host_ptr, handle);
+        let effects = animation::base_effects(scope, host_ptr, handle, pseudo);
         let (before, after) = self.style_engine.update_css_transitions(
             self.dom_host(),
             handle,
-            (&previous.style, style),
+            styles,
             &effects,
             now,
             &mut transition_set,
@@ -246,7 +314,7 @@ impl PageScriptHost {
             old.iter()
                 .filter_map(|effect| {
                     let object = v8::Local::new(scope, &effect.animation);
-                    animation::displayed_effect(scope, object, target)
+                    animation::displayed_effect(scope, object, target, pseudo)
                 })
                 .collect()
         };
@@ -254,6 +322,7 @@ impl PageScriptHost {
             self.dom_host(),
             handle,
             &before,
+            styles.0.pseudo.map(|(_, owner)| owner),
             &displayed_effects,
         );
         let mut new_effects = Vec::with_capacity(created.len());
@@ -276,9 +345,15 @@ impl PageScriptHost {
                         )
                 })
                 .map(|effect| (&effect.model, &effect.original_timing));
-            if let Some((animation, original_timing)) =
-                animation::new_transition(scope, target, &after, &mut model, from, replaced, now)
-            {
+            if let Some((animation, original_timing)) = animation::new_transition(
+                scope,
+                target,
+                (&after, pseudo),
+                &mut model,
+                from,
+                replaced,
+                now,
+            ) {
                 new_effects.push(TransitionEffect {
                     model,
                     original_timing,
@@ -310,16 +385,18 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         document: WindowDocumentTaskTarget,
         handle: DomHandle,
-        effects: Vec<TransitionEffect>,
+        effects: impl IntoIterator<Item = TransitionEffect>,
     ) {
         for effect in effects {
             let object = v8::Local::new(scope, &effect.animation);
             let reset_ready = animation::disassociate(scope, object);
             let sample = animation::sample(scope, object, effect.phase);
+            let pseudo_element = animation::pseudo_element(scope, object);
             if let Some(state) = self.css_transitions.documents.get_mut(&document) {
                 state.pending.extend(sample.events.into_iter().map(|event| {
                     PendingTransitionEvent {
                         target: handle,
+                        pseudo_element,
                         animation: effect.animation.clone(),
                         animation_order: animation_creation_order(scope, object),
                         event,
@@ -333,11 +410,11 @@ impl PageScriptHost {
     }
 
     pub(super) fn observe_transition_events(&mut self, target: WindowDocumentTaskTarget) {
-        self.css_transitions
-            .documents
-            .entry(target)
-            .or_default()
-            .observe_all = true;
+        let state = self.css_transitions.documents.entry(target).or_default();
+        if !state.observe_all {
+            state.observe_all = true;
+            state.styles = None;
+        }
     }
 
     pub(super) fn queue_css_transition_style_changes(&mut self) {
@@ -360,7 +437,8 @@ impl PageScriptHost {
             }
             if state.observe_all
                 || state.elements.values().any(|element| {
-                    !element.effects.is_empty() || element.style.get_ui().specifies_transitions()
+                    element.effects.iter().any(|effects| !effects.is_empty())
+                        || element.styles.specifies_transitions()
                 })
             {
                 dirty.push(*target);
@@ -379,12 +457,13 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn sample_css_transition_events(
+    fn refresh_css_transition_styles(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         target: WindowDocumentTaskTarget,
         document: DomHandle,
-    ) -> Vec<PendingTransitionEvent> {
+        observed: Option<DomHandle>,
+    ) {
         let stamp = self.animation_style_stamp(document);
         if let Some(state) = self.css_transitions.documents.get(&target)
             && state.styles != Some(stamp)
@@ -399,44 +478,63 @@ impl PageScriptHost {
                     },
                 ));
             }
+            if let Some(observed) = observed {
+                handles.remove(&observed);
+            }
             let mut observation = StyleObservation::new(self);
             let snapshots = handles
                 .into_iter()
                 .map(|handle| {
                     let style = (self.dom_host().is_connected(handle)
                         && self.dom_host().owner_document_handle(handle) == Some(document))
-                    .then(|| observation.read(handle).transition_style())
+                    .then(|| observation.read(handle).transition_styles())
                     .flatten();
                     (handle, style)
                 })
                 .collect::<Vec<_>>();
+            if let Some(state) = self.css_transitions.documents.get_mut(&target) {
+                state.styles = Some(stamp);
+            }
             for (handle, style) in snapshots {
-                self.observe_transition_style_in_document(scope, target, handle, None, style);
+                self.observe_transition_styles_in_document(scope, target, handle, None, style);
             }
         }
+    }
+
+    pub(super) fn sample_css_transition_events(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: WindowDocumentTaskTarget,
+        document: DomHandle,
+    ) -> Vec<PendingTransitionEvent> {
+        self.refresh_css_transition_styles(scope, target, document, None);
         let Some(state) = self.css_transitions.documents.get_mut(&target) else {
             return Vec::new();
         };
-        state.styles = Some(stamp);
         let mut pending = std::mem::take(&mut state.pending);
         let mut needs_frame = false;
         for (handle, element) in &mut state.elements {
-            for effect in &mut element.effects {
-                let object = v8::Local::new(scope, &effect.animation);
-                let sample = animation::sample(scope, object, effect.phase);
-                effect.phase = sample.phase;
-                needs_frame |= sample.needs_frame;
-                pending.extend(
-                    sample
-                        .events
-                        .into_iter()
-                        .map(|event| PendingTransitionEvent {
-                            target: *handle,
-                            animation: effect.animation.clone(),
-                            animation_order: animation_creation_order(scope, object),
-                            event,
-                        }),
-                );
+            for (pseudo_element, effects) in
+                TRANSITION_TARGETS.into_iter().zip(&mut element.effects)
+            {
+                for effect in effects {
+                    let object = v8::Local::new(scope, &effect.animation);
+                    let sample = animation::sample(scope, object, effect.phase);
+                    effect.phase = sample.phase;
+                    needs_frame |= sample.needs_frame;
+                    pending.extend(
+                        sample
+                            .events
+                            .into_iter()
+                            .map(|event| PendingTransitionEvent {
+                                target: *handle,
+                                pseudo_element,
+                                animation: effect.animation.clone(),
+                                animation_order: animation_creation_order(scope, object),
+                                event,
+                            }),
+                    );
+                }
             }
         }
         if needs_frame {
