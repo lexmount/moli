@@ -1744,6 +1744,7 @@ impl RendererOwnerLocalStore {
                 .expect("phase-one admission requires a resident continuation");
             pending.phase_one_restore_requirement()
         };
+        entry.page_vm_mut().promote_due_page_timers();
         let page_turn_is_runnable = !bound::page_ready_descriptor_snapshot(entry, task_sources)
             .eligible
             .is_empty();
@@ -1775,6 +1776,7 @@ impl RendererOwnerLocalStore {
             ..
         } = page_slot;
         let entry = turn_scheduler.resident_mut()?;
+        entry.page_vm_mut().promote_due_page_timers();
         let snapshot = bound::page_ready_descriptor_snapshot(entry, task_sources);
         if !snapshot.eligible.is_empty() {
             return Some(PageOwnerTurnReadiness::Runnable);
@@ -2874,12 +2876,15 @@ impl RendererOwnerLocalStore {
         let replacement_lifecycle = {
             let (page_vm, pending_document_lifecycle_turn) =
                 entry.page_vm_and_document_lifecycle_turn_mut();
-            page_vm
+            let reconciliation = page_vm
                 .reconcile_document_replacement_lifecycle_after_owner_action(
                     replacement_lifecycle_snapshot,
                     pending_document_lifecycle_turn,
                 )
-                .await
+                .await;
+            page_vm
+                .enqueue_ready_main_document_load_check(pending_document_lifecycle_turn.as_ref());
+            reconciliation
         };
         let runtime_command_completion = if replacement_lifecycle.is_ok()
             && entry.page_vm().has_pending_runtime_command_lifecycle()

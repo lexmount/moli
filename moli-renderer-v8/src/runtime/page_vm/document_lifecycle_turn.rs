@@ -13,7 +13,7 @@ use crate::PageVmInitStage;
 use crate::local_executor::is_on_named_owner_execution_lane_for;
 use crate::page_task_queue::PostParsePageOwnedWork;
 use crate::runtime::{RendererDocumentLifecycleIdentity, RendererDocumentLifecycleWaitOutcome};
-use crate::script_vm::PostParseLifecycleAdvance;
+use crate::script_vm::{PostParseLifecycleAdvance, PostParseStageBoundary};
 
 use super::super::document_lifecycle_turn::{
     DocumentLifecycleTurnAction, DocumentLifecycleTurnOutcome, PendingDocumentLifecycleTurn,
@@ -263,7 +263,6 @@ impl PageVm {
             document,
             stage,
             owner_turn_is_runnable: true,
-            load_check_ready_at: None,
             driver,
             completed_task: None,
             completion_action: None,
@@ -283,10 +282,30 @@ impl PageVm {
         ))
     }
 
+    pub(in crate::runtime) async fn advance_scheduled_post_parse_lifecycle_one_owner_turn(
+        &mut self,
+        pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
+        document: RendererDocumentLifecycleIdentity,
+    ) -> Result<DocumentLifecycleTurnOutcome> {
+        self.advance_post_parse_lifecycle(pending_document_lifecycle_turn, document, true)
+            .await
+    }
+
+    #[cfg(test)]
     pub(in crate::runtime) async fn advance_post_parse_lifecycle_one_owner_turn(
         &mut self,
         pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
         document: RendererDocumentLifecycleIdentity,
+    ) -> Result<DocumentLifecycleTurnOutcome> {
+        self.advance_post_parse_lifecycle(pending_document_lifecycle_turn, document, false)
+            .await
+    }
+
+    async fn advance_post_parse_lifecycle(
+        &mut self,
+        pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
+        document: RendererDocumentLifecycleIdentity,
+        queue_window_load: bool,
     ) -> Result<DocumentLifecycleTurnOutcome> {
         debug_assert!(
             is_on_named_owner_execution_lane_for(&self.local_executor),
@@ -320,7 +339,21 @@ impl PageVm {
             ));
         }
         let stage = pending.stage;
-        let completion_action = pending.completion_action;
+        let completion_action = pending.completion_action.or_else(|| {
+            if queue_window_load
+                && stage == PageVmInitStage::Load
+                && self
+                    .vm()
+                    .current_main_document_task_owner()
+                    .and_then(|owner| self.vm().current_main_document_load_completion_state(owner))
+                    .is_some()
+            {
+                return pending.driver.completion_action_for_reached_boundary(Some(
+                    PostParseStageBoundary::WindowLoad,
+                ));
+            }
+            None
+        });
         if let Some(outcome) = self.transition_lifecycle_for_pending_top_level_navigation(
             pending_document_lifecycle_turn,
             document,
@@ -419,7 +452,25 @@ impl PageVm {
                 .map_err(anyhow::Error::msg)?
         };
         match advance {
-            PostParseLifecycleAdvance::PageOwnedTask(task) => {
+            PostParseLifecycleAdvance::PageOwnedTask(mut task) => {
+                if queue_window_load
+                    && let Some(owner) = task.window_load_owner()
+                    && self
+                        .vm_mut()
+                        .document_runtime
+                        .enqueue_main_document_completion_recheck(owner)
+                {
+                    // Leave the load boundary in the Document's post-parse plan
+                    // until the queued check can claim it.
+                    self.page_task_queue
+                        .enqueue_front_post_parse_work_preserving_order([
+                            task.take_work_for_execution()
+                        ]);
+                    return Ok(DocumentLifecycleTurnOutcome::blocked(
+                        DocumentLifecycleTurnAction::None,
+                        document,
+                    ));
+                }
                 self.execute_and_complete_selected_post_parse_page_owned_task(
                     &request_client,
                     pending_document_lifecycle_turn,
@@ -574,7 +625,6 @@ impl PageVm {
             document,
             stage: PageVmInitStage::Load,
             owner_turn_is_runnable: true,
-            load_check_ready_at: None,
             driver,
             completed_task: None,
             completion_action: None,
@@ -603,7 +653,6 @@ impl PageVm {
             document: retired_document,
             stage,
             owner_turn_is_runnable: _,
-            load_check_ready_at: _,
             driver,
             completed_task,
             completion_action,
@@ -626,7 +675,6 @@ impl PageVm {
             document,
             stage,
             owner_turn_is_runnable: true,
-            load_check_ready_at: None,
             driver,
             completed_task,
             completion_action,
@@ -654,7 +702,6 @@ impl PageVm {
             document,
             stage,
             owner_turn_is_runnable: true,
-            load_check_ready_at: None,
             driver,
             completed_task: None,
             completion_action: None,

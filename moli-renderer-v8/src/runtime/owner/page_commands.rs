@@ -459,8 +459,10 @@ impl RendererOwnerHandle {
         .await;
         match wait_result {
             Ok(PageVmIdleWaitAdvance::Completed)
-                if matches!(state, PageVmIdleWaitState::EventLoop)
-                    && has_ready_page_tasks_on_bound_owner_local_store(token, &mut entry) =>
+                if matches!(state, PageVmIdleWaitState::EventLoop) && {
+                    entry.page_vm_mut().promote_due_page_timers();
+                    has_ready_page_tasks_on_bound_owner_local_store(token, &mut entry)
+                } =>
             {
                 self.restore_live_page_entry(token, entry);
                 RenderRuntimeDispatchOutcome::ContinueNextTurn(Box::new(

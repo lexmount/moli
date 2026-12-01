@@ -582,7 +582,7 @@ impl ScriptVm {
     /// lifecycle polling and protocol waits must never call it to discover
     /// hidden work. Runtime/module producers outside this boundary publish
     /// their own typed continuation directly.
-    fn publish_post_parse_action_runtime_followups(&mut self) {
+    pub(crate) fn publish_post_parse_action_runtime_followups(&mut self) {
         debug_assert!(
             self.has_main_document_runtime_route(),
             "post-parse action settlement requires the stable Page route"
