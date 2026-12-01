@@ -107,7 +107,7 @@ impl DomHost {
             return DomMutationEffects::default();
         }
         let mut effects = DomMutationEffects::changed();
-        self.finish_focus_tree_change(focus_before, false, &mut effects);
+        self.finish_focus_tree_change(focus_before, false, false, &mut effects);
         effects
     }
 

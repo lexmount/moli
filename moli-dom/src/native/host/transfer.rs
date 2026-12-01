@@ -152,18 +152,12 @@ impl DomHost {
             }
         }
         if source
-            .active_element
+            .element_focus
             .get()
+            .anchor()
             .is_some_and(|node| plan.membership.contains(&node))
         {
-            source.active_element.set(None);
-        }
-        if source
-            .focus_transition_common_ancestor
-            .get()
-            .is_some_and(|node| plan.membership.contains(&node))
-        {
-            source.focus_transition_common_ancestor.set(None);
+            source.element_focus.set(super::focus::ElementFocus::None);
         }
         source
             .hovered_elements
