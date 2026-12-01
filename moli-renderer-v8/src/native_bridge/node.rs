@@ -752,14 +752,6 @@ pub(crate) fn node_runtime_and_handle_from_object(
     }
 }
 
-pub(crate) fn object_is_node_wrapper_or_detached<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> bool {
-    node_runtime_and_handle_from_object(scope, object).is_ok()
-        || receiver_has_detached_state(scope, object)
-}
-
 pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,

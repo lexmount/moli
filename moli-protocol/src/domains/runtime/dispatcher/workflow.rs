@@ -223,14 +223,6 @@ impl RuntimeWorkflow {
                     return Ok(result);
                 }
             }
-            materialize_devtools_script_dom_collection_remote_value_using(
-                self,
-                &mut result,
-                options.as_ref(),
-                &target,
-                realm.as_ref(),
-            )
-            .await;
             materialize_devtools_script_deep_serialized_root_value_using(
                 self,
                 &mut result,

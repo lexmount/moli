@@ -19,9 +19,8 @@ pub(in crate::script_vm) fn wrap_remote_object<'s>(
 /// Returns the embedder-owned CDP subtype for a value while V8 Inspector is
 /// constructing its `Runtime.RemoteObject`.
 ///
-/// Moli's reflector lookup is document-local, so enter the object's creation
-/// context before resolving its wrapper identity. This also covers a node from
-/// an iframe returned through a different execution context.
+/// Collections and Nodes can share native internal field layouts. Consult
+/// the explicit Node brand in the object's own execution context.
 pub(super) fn subtype<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
@@ -29,7 +28,7 @@ pub(super) fn subtype<'s>(
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     let creation_context = object.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, creation_context);
-    if !crate::native_bridge::object_is_node_wrapper_or_detached(scope, object) {
+    if !crate::web_api_interfaces::Node::is_instance(scope, object) {
         return None;
     }
     Some(inspector_string_buffer("node"))
@@ -41,6 +40,7 @@ pub(super) fn deep_serialize<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
     contexts: &super::context_registry::DocumentInspectorContextRegistry,
+    max_depth: i32,
     parameters: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::inspector::DeepSerializationResult<'s>> {
     use super::context_registry::{DocumentInspectorContextGroupId, InspectorRootFrameId};
@@ -48,12 +48,22 @@ pub(super) fn deep_serialize<'s>(
 
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     v8::tc_scope!(let scope, scope);
-    if let Some(payload) =
-        crate::native_bridge::inspector_nodes::serialize_node(scope, object, parameters)
+    if let Some(brand) = moli_webapi_declare::web_api_object_type(scope, object)
+        && let Some((kind, value)) = crate::native_bridge::serialize_collection(
+            scope,
+            object,
+            brand.name(),
+            max_depth,
+            parameters,
+        )
+        .or_else(|| {
+            crate::native_bridge::inspector_nodes::serialize_node(scope, object, parameters)
+                .map(|payload| ("node", Some(payload.into())))
+        })
     {
         return Some(v8::inspector::DeepSerializationResult::Value {
-            kind: inspector_string_buffer("node").take()?,
-            value: Some(payload.into()),
+            kind: inspector_string_buffer(kind).take()?,
+            value,
         });
     }
     let context_id =

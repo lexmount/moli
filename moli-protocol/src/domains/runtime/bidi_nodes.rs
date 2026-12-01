@@ -95,54 +95,6 @@ pub(super) fn bidi_node_serialization_options(
     }
 }
 
-pub(super) fn devtools_serialization_options_for_node_probe(
-    node_options: &BidiNodeSerializationOptions,
-) -> DevToolsSerializationOptions {
-    DevToolsSerializationOptions {
-        max_object_depth: Some(0),
-        max_dom_depth: (node_options.value_depth >= 0).then_some(node_options.value_depth as u64),
-        include_shadow_tree: bidi_include_shadow_tree_serialization_value(node_options)
-            .map(str::to_owned),
-    }
-}
-
-fn bidi_include_shadow_tree_serialization_value(
-    node_options: &BidiNodeSerializationOptions,
-) -> Option<&'static str> {
-    match node_options.include_shadow_tree {
-        BidiIncludeShadowTree::None => None,
-        BidiIncludeShadowTree::Open => Some("open"),
-        BidiIncludeShadowTree::All => Some("all"),
-    }
-}
-
-pub(super) fn bidi_node_remote_value_from_snapshot(
-    snapshot: &DocumentNodeSnapshot,
-    shared_id: DevToolsRemoteHandleId,
-    options: &BidiNodeSerializationOptions,
-) -> Value {
-    bidi_node_remote_value_from_snapshot_with_budget(
-        snapshot,
-        shared_id,
-        options,
-        MAX_DOM_OUTPUT_TREE_DEPTH,
-    )
-}
-
-fn bidi_node_remote_value_from_snapshot_with_budget(
-    snapshot: &DocumentNodeSnapshot,
-    shared_id: DevToolsRemoteHandleId,
-    options: &BidiNodeSerializationOptions,
-    remaining_tree_depth: usize,
-) -> Value {
-    build_bidi_node_remote_value_from_snapshot(
-        snapshot,
-        shared_id.into_string(),
-        *options,
-        remaining_tree_depth,
-    )
-}
-
 pub(super) fn bidi_node_value_from_snapshot(
     snapshot: &DocumentNodeSnapshot,
     options: &BidiNodeSerializationOptions,
@@ -188,25 +140,6 @@ enum BidiSnapshotFrame<'a> {
         child_slots: Option<Vec<usize>>,
         result_slot: usize,
     },
-}
-
-fn build_bidi_node_remote_value_from_snapshot(
-    snapshot: &DocumentNodeSnapshot,
-    shared_id: String,
-    options: BidiNodeSerializationOptions,
-    remaining_tree_depth: usize,
-) -> Value {
-    let mut slots = Vec::new();
-    let result_slot = push_bidi_snapshot_value_slot(&mut slots);
-    let mut stack = vec![BidiSnapshotFrame::EnterRemote {
-        snapshot,
-        shared_id,
-        options,
-        remaining_tree_depth,
-        result_slot,
-    }];
-    run_bidi_snapshot_frames(&mut slots, &mut stack);
-    slots[result_slot].take().unwrap_or(Value::Null)
 }
 
 fn build_bidi_node_value_from_snapshot(
@@ -725,7 +658,7 @@ mod tests {
         BidiIncludeShadowTree, BidiNodeSerializationOptions,
         bidi_node_remote_value_from_deep_serialized_node,
         bidi_node_remote_value_from_deep_serialized_remote_value,
-        bidi_node_remote_value_from_snapshot_with_budget,
+        bidi_node_value_from_snapshot_with_budget,
     };
 
     fn deep_serialized_node_remote(value: Value) -> DevToolsRemoteValue {
@@ -908,25 +841,15 @@ mod tests {
             include_shadow_tree: BidiIncludeShadowTree::All,
         };
 
-        let value = bidi_node_remote_value_from_snapshot_with_budget(
-            &snapshot,
-            DevToolsRemoteHandleId::from("ROOT-NODE"),
-            &options,
-            1,
-        );
+        let value = bidi_node_value_from_snapshot_with_budget(&snapshot, &options, 0);
 
-        assert_eq!(value["sharedId"], json!("ROOT-NODE"));
-        assert!(value["value"].get("children").is_none());
+        assert_eq!(value["nodeType"], json!(1));
+        assert!(value.get("children").is_none());
 
-        let value = bidi_node_remote_value_from_snapshot_with_budget(
-            &snapshot,
-            DevToolsRemoteHandleId::from("ROOT-NODE"),
-            &options,
-            2,
-        );
+        let value = bidi_node_value_from_snapshot_with_budget(&snapshot, &options, 1);
 
         assert_eq!(
-            value["value"]["children"][0]["sharedId"],
+            value["children"][0]["sharedId"],
             json!("moli:bidi-renderer-node:2000000008")
         );
     }
@@ -942,14 +865,9 @@ mod tests {
             include_shadow_tree: BidiIncludeShadowTree::All,
         };
 
-        let value = bidi_node_remote_value_from_snapshot_with_budget(
-            &snapshot,
-            DevToolsRemoteHandleId::from("ROOT-NODE"),
-            &options,
-            2,
-        );
+        let value = bidi_node_value_from_snapshot_with_budget(&snapshot, &options, 1);
 
-        assert_eq!(value["sharedId"], json!("ROOT-NODE"));
-        assert_eq!(value["value"]["children"], json!([]));
+        assert_eq!(value["nodeType"], json!(1));
+        assert_eq!(value["children"], json!([]));
     }
 }
