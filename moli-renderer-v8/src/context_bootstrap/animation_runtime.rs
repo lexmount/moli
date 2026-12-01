@@ -553,8 +553,10 @@ fn element_get_animations_callback<'s>(
 ) {
     let mut values = Vec::new();
     if let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
-        let animations =
-            crate::native_bridge::element::animations_for_element(unsafe { &*runtime }, handle);
+        let animations = crate::native_bridge::animation::sampling::animations_for_element(
+            unsafe { &*runtime },
+            handle,
+        );
         promises::synchronize_cancellations(scope, unsafe { &*runtime });
         for instance in animations {
             if let Some(object) = wrappers::wrapper(scope, args.this(), &instance) {

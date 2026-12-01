@@ -19,10 +19,8 @@ use super::{
             STYLE_DECLARATION_PSEUDO_ELEMENT_SLOT, STYLE_DECLARATION_READ_DOCUMENT_SLOT,
             cache_computed_style_target, clamp_scroll_position, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
-            observable_event_relative_position, perform_click_default_action_for_dispatched_event,
-            prepare_legacy_activation_for_dispatched_click,
-            queue_animation_start_for_listener_target, queue_scroll_observable_effects,
-            throw_scroll_layout_error,
+            observable_event_offset, perform_click_default_action_for_dispatched_event,
+            prepare_legacy_activation_for_dispatched_click, queue_scroll_observable_effects,
         },
         enter_active_child_window_scope, enter_top_level_lightweight_popup_scope,
         node_runtime_and_handle_from_object, node_runtime_and_handle_from_object_or_detached,
@@ -41,6 +39,7 @@ use crate::event_listener_args::{
     AddEventListenerArgs, RemoveEventListenerArgs, parse_listener_args,
 };
 use crate::native_bridge::OwnerDispatchScope;
+use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
 use moli_webapi::events::{
     construct_native_event, init::EventInit, kind::EventSubclassKind,

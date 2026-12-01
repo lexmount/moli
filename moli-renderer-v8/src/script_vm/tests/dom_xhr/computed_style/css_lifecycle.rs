@@ -24,6 +24,36 @@ mod signed_delays;
 mod style_triggers;
 mod transition_timing;
 
+#[test]
+fn css_lifecycle_scan_reuses_canonical_document_preparation() {
+    let html = format!(
+        "<!doctype html><meta name='color-scheme' content='light dark'><style>\
+         @keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}\
+         .probe {{ animation: fade 60s linear both paused }}</style>{}",
+        "<div class=probe></div>".repeat(64),
+    );
+    let mut vm = new_parsed_test_vm("https://css-lifecycle.test/scan-preparation", &html);
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, host| {
+        let runtime = unsafe { &*host };
+        let owner = runtime
+            .current_window_document_task_target(scope)
+            .unwrap()
+            .owner();
+        let document = runtime.document_handle();
+        let before = runtime.style_observation_environment_resolutions_for_test();
+        crate::native_bridge::animation::service::dispatch_animation_update(
+            scope, host, document, owner, true,
+        );
+        assert_eq!(
+            runtime.style_observation_environment_resolutions_for_test() - before,
+            1,
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[tokio::test]
 async fn css_lifecycle_infinite_animation_with_positive_delay_does_not_overflow() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -465,11 +495,12 @@ async fn css_lifecycle_document_replacement_cancels_old_deadlines() {
             {
                 let host = vm._context_host.borrow();
                 assert!(
-                    crate::native_bridge::element::next_animation_transition_deadline(
-                        &host,
-                        crate::native_bridge::WindowDocumentOwner::Frame(old_owner)
-                    )
-                    .is_some()
+                    host.animation_service()
+                        .next_deadline(
+                            crate::native_bridge::WindowDocumentOwner::Frame(old_owner),
+                            std::time::Instant::now(),
+                        )
+                        .is_some()
                 );
             }
             vm.eval("replaceDocument()").unwrap();
@@ -483,9 +514,9 @@ async fn css_lifecycle_document_replacement_cancels_old_deadlines() {
         let host = vm._context_host.borrow();
         assert_ne!(host.current_main_document_task_owner(), Some(old_owner));
         assert!(
-            host.animation_transition_state()
-                .document(crate::native_bridge::WindowDocumentOwner::Frame(old_owner))
-                .is_none()
+            !host
+                .animation_service()
+                .has_document(crate::native_bridge::WindowDocumentOwner::Frame(old_owner))
         );
     }
 }

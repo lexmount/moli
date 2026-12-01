@@ -676,7 +676,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
-        if self.animation_transition_state().has_ticking_effects() {
+        if self.animation_service().has_ticking_effects() {
             // Sampling can change used values without a DOM mutation or Stylo restyle.
             // Revalidate retained boxes against the sampled styles in this pass.
             return None;
@@ -733,6 +733,12 @@ impl PageScriptHost {
                 self.ensure_current_screen_layout(LayoutFlushReason::SynchronousGeometry)
             }
         }
+    }
+
+    fn animation_layout_sample(&self) -> Option<Instant> {
+        self.animation_service()
+            .has_ticking_effects()
+            .then(|| self.animation_time())
     }
 
     pub(crate) fn ensure_observable_document_layout(
