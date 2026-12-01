@@ -341,6 +341,8 @@ pub(crate) struct ElementAnimationTransitionState {
     /// Keep completed effects too: timing edits update the same animation,
     /// and an unrelated style scan must not admit it again.
     pub(crate) animations: Vec<Animation>,
+    /// A transition canceled by script still has a CSS owner until its
+    /// declaration cancels or replaces it.
     pub(crate) running_transitions: Vec<RunningTransition>,
     /// Keep the end value after the effect stops contributing. The same
     /// after-change value cannot start another transition for this property.
