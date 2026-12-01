@@ -24,6 +24,18 @@ struct TimingOptions {
 }
 
 struct TimingDuration(EffectDuration);
+
+impl TimingDuration {
+    fn from_milliseconds(value: f64) -> Result<Self, webidl::WebIdlError> {
+        if value.is_nan() || value < 0.0 {
+            return Err(webidl::WebIdlError::custom_message(
+                "duration must be non-negative",
+            ));
+        }
+        Ok(Self(EffectDuration::from_seconds(value / 1000.0)))
+    }
+}
+
 impl<'s> webidl::WebIdlConverter<'s> for TimingDuration {
     type Options = ();
     fn convert(
@@ -42,13 +54,28 @@ impl<'s> webidl::WebIdlConverter<'s> for TimingDuration {
             ));
         }
         let value = webidl::convert::<webidl::UnrestrictedDouble>(scope, value, context)?.0;
-        if value.is_nan() || value < 0.0 {
-            return Err(webidl::WebIdlError::custom_message(
-                "duration must be non-negative",
-            ));
-        }
-        Ok(Self(EffectDuration::from_seconds(value / 1000.0)))
+        Self::from_milliseconds(value)
     }
+}
+
+pub(super) fn initialize_timing<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    effect: &Effect,
+) -> Option<()> {
+    let context = webidl::Context::argument("KeyframeEffect", 3);
+    let options = if value.is_object() || value.is_null_or_undefined() {
+        webidl::convert::<webidl::Dictionary<TimingOptions>>(scope, value, context)
+            .map(|dictionary| dictionary.0)
+    } else {
+        webidl::convert::<webidl::UnrestrictedDouble>(scope, value, context)
+            .and_then(|number| TimingDuration::from_milliseconds(number.0))
+            .map(|duration| TimingOptions {
+                duration: Some(duration),
+                ..Default::default()
+            })
+    };
+    apply_timing(scope, effect, options)
 }
 
 pub(super) fn update_timing<'s>(
@@ -56,33 +83,25 @@ pub(super) fn update_timing<'s>(
     value: v8::Local<'s, v8::Value>,
     effect: &Effect,
 ) -> Option<()> {
-    let options = if value.is_number() {
-        let duration = match webidl::convert::<TimingDuration>(
-            scope,
-            value,
-            webidl::Context::member("KeyframeEffect", "duration"),
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return None;
-            }
-        };
-        TimingOptions {
-            duration: Some(duration),
-            ..Default::default()
-        }
-    } else {
-        match webidl::convert::<webidl::Dictionary<TimingOptions>>(
-            scope,
-            value,
-            webidl::Context::argument("KeyframeEffect", 3),
-        ) {
-            Ok(value) => value.0,
-            Err(error) => {
-                webidl::throw_error(scope, &error);
-                return None;
-            }
+    let options = webidl::convert::<webidl::Dictionary<TimingOptions>>(
+        scope,
+        value,
+        webidl::Context::argument("updateTiming", 1),
+    )
+    .map(|dictionary| dictionary.0);
+    apply_timing(scope, effect, options)
+}
+
+fn apply_timing(
+    scope: &mut v8::PinScope<'_, '_>,
+    effect: &Effect,
+    options: Result<TimingOptions, webidl::WebIdlError>,
+) -> Option<()> {
+    let options = match options {
+        Ok(options) => options,
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return None;
         }
     };
     let easing = if let Some(value) = options.easing {

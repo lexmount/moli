@@ -238,10 +238,8 @@ pub(super) fn animation_constructor_callback<'s>(
     } else {
         args.get(0)
     };
-    let timeline = if args.length() < 2 {
+    let timeline = if args.get(1).is_undefined() {
         native::default_timeline(scope)
-    } else if args.get(1).is_null_or_undefined() {
-        v8::null(scope).into()
     } else {
         args.get(1)
     };
@@ -268,7 +266,7 @@ pub(super) fn keyframe_effect_constructor_callback<'s>(
         return;
     };
     let effect = std::rc::Rc::new(std::cell::RefCell::new(KeyframeEffect::new(None)));
-    if timing::update_timing(scope, args.get(2), &effect).is_none() {
+    if timing::initialize_timing(scope, args.get(2), &effect).is_none() {
         return;
     }
     let target_handle = target

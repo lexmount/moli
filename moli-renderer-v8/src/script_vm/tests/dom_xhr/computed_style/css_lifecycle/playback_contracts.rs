@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn animation_constructor_defaults_an_undefined_timeline() {
+    assert_sample(
+        "<!doctype html><div id=box></div>",
+        r#"
+        const effect = new KeyframeEffect(box, {opacity: [0, 1]}, 1000);
+        const implicit = new Animation(effect);
+        const forwarded = new Animation(effect, undefined);
+        const detached = new Animation(effect, null);
+        JSON.stringify([
+            implicit.timeline === document.timeline,
+            forwarded.timeline === document.timeline,
+            detached.timeline === null
+        ]);
+        "#,
+        "[true,true,true]",
+    );
+}
+
+#[test]
+fn timing_constructors_use_a_union_and_update_timing_uses_a_dictionary() {
+    assert_sample(
+        "<!doctype html><div id=box data-duration=500></div>",
+        r#"
+        const frames = {opacity: [0, 1]};
+        const constructed = new KeyframeEffect(box, frames, "1000");
+        const animated = box.animate(frames, box.dataset.duration);
+        let error;
+        try { constructed.updateTiming(250); } catch (e) { error = e.name; }
+        const unchanged = constructed.getTiming().duration;
+        constructed.updateTiming({duration: 60});
+        JSON.stringify([
+            unchanged, animated.effect.getTiming().duration, error, constructed.getTiming().duration
+        ]);
+        "#,
+        r#"[1000,500,"TypeError",60]"#,
+    );
+}
+
+#[tokio::test]
+async fn setting_start_time_completes_pending_play_on_a_detached_css_timeline() {
+    assert_async_sample(
+        r#"<!doctype html><style>
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+            #box { animation: fade 100s linear both paused }
+            </style><div id=box></div>"#,
+        r#"
+        globalThis.result = null;
+        (async () => {
+            const a = box.getAnimations()[0];
+            box.style.animationTimeline = 'none';
+            const detached = a.timeline === null;
+            a.play();
+            const wasPending = a.pending;
+            let ready = 'pending';
+            a.ready.then(() => ready = 'resolved');
+            a.startTime = 123;
+            await Promise.resolve();
+            return [detached, wasPending, a.startTime, a.pending, ready];
+        })().then(value => result = JSON.stringify(value), error => result = String(error));
+        "#,
+        r#"[true,true,123,false,"resolved"]"#,
+    )
+    .await;
+}
+
+#[test]
 fn timing_snapshots_keep_authored_auto_and_sample_final_iterations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-contract.test/timing-snapshots",

@@ -85,20 +85,27 @@ impl MoliStyleEngine {
         host: &DomHost,
         handle: DomHandle,
     ) -> bool {
+        let Some(document) = host.owner_document_handle(handle) else {
+            return false;
+        };
         self.dom_adapter.with_bound_host(host, |adapter| {
-            let Some(mut element) = adapter.element(host, handle) else {
-                return false;
-            };
+            let mut current = handle;
             loop {
+                let Some(element) = adapter.element(host, current) else {
+                    return false;
+                };
                 if element.borrow_data().is_none_or(|data| {
                     !data.has_styles() || data.styles.primary().clone_display().is_none()
                 }) {
                     return false;
                 }
-                let Some(parent) = element.traversal_parent() else {
-                    return true;
+                let Some(parent) = host.flat_tree_parent(current) else {
+                    return false;
                 };
-                element = parent;
+                if parent == document {
+                    return true;
+                }
+                current = parent;
             }
         })
     }

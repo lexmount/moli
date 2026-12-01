@@ -159,6 +159,33 @@ fn commit_styles_requires_a_rendered_target_that_can_have_inline_style() {
 }
 
 #[test]
+fn commit_styles_requires_flat_tree_membership() {
+    assert_eq!(
+        sample(
+            "<!doctype html><div id=host><span id=light>light</span></div>",
+            r#"
+            const shadow = host.attachShadow({mode: 'open'});
+            const attempt = target => {
+                const a = target.animate({opacity: [0, 1]}, 1000);
+                a.pause();
+                a.currentTime = 500;
+                try { a.commitStyles(); } catch (error) { return error.name; }
+                return target.style.opacity;
+            };
+            const unslotted = attempt(light);
+            shadow.innerHTML = '<slot><span id=fallback>fallback</span></slot>';
+            const fallback = shadow.getElementById('fallback');
+            const slotted = attempt(light);
+            const replacedFallback = attempt(fallback);
+            light.remove();
+            JSON.stringify([unslotted, slotted, replacedFallback, attempt(fallback)]);
+            "#,
+        ),
+        r#"["InvalidStateError","0.5","InvalidStateError","0.5"]"#,
+    );
+}
+
+#[test]
 fn retargeted_css_animations_keep_owner_order_and_commit_the_exact_stack_prefix() {
     assert_eq!(
         sample(
