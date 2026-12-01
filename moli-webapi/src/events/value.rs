@@ -100,7 +100,10 @@ impl ValueEventKind {
 
     fn length(self) -> i32 {
         match self {
-            Self::Blob | Self::PictureInPicture | Self::MediaStreamTrack | Self::MediaKeyMessage => 2,
+            Self::Blob
+            | Self::PictureInPicture
+            | Self::MediaStreamTrack
+            | Self::MediaKeyMessage => 2,
             _ => 1,
         }
     }

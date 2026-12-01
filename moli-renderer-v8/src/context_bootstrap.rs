@@ -70,9 +70,9 @@ mod media_metadata;
 mod media_recorder;
 mod media_streams;
 pub(crate) use media_streams::constraints::MediaTrackConstraintsTask;
-pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 #[cfg(test)]
 pub(crate) use media_streams::inert_track_for_test;
+pub(crate) use navigator_runtime::EncryptedMediaRequestTask;
 mod payment_request;
 pub(crate) mod remote_playback;
 mod video_color_space;
@@ -644,8 +644,7 @@ pub(crate) use self::shared::{
 pub(crate) use self::shared::{
     console_arg_remote_object_json, console_label_arguments, current_console_stack,
     forward_native_console_arguments, initialize_console_namespace,
-    install_console_message_buffers_for_context,
-    install_registered_window_console_memory,
+    install_console_message_buffers_for_context, install_registered_window_console_memory,
     snapshot_console_message_details_for_current_context,
     snapshot_console_messages_for_current_context,
 };
