@@ -111,9 +111,9 @@ pub(in crate::native_bridge) fn element_attach_shadow_callback<'s>(
         return;
     }
     let existing_root = runtime.dom_host().shadow_root_handle(handle);
-    let Some(root_handle) = runtime
+    let Some((root_handle, effects)) = runtime
         .dom_host_mut()
-        .attach_shadow_root_with_init(handle, shadow_init)
+        .attach_shadow_root_with_init_effects(handle, shadow_init)
     else {
         throw_dom_exception(
             scope,
@@ -123,6 +123,7 @@ pub(in crate::native_bridge) fn element_attach_shadow_callback<'s>(
         );
         return;
     };
+    runtime.note_focus_state_changes(effects.style().focus_state_changes());
     runtime
         .dom_host_mut()
         .set_shadow_root_available_to_element_internals(

@@ -686,6 +686,7 @@ fn retained_stylo_invalidator_uses_focus_state_snapshot_for_outer_dependency() {
     assert!(host.append_child(loose, loose_marker));
     assert!(host.append_child(loose_marker, loose_middle));
     assert!(host.append_child(loose_middle, loose_target));
+    host.focus_element(scoped_marker);
 
     let mut engine = MoliStyleEngine::new();
     let document_url = url::Url::parse("https://example.test/").unwrap();
@@ -716,9 +717,8 @@ fn retained_stylo_invalidator_uses_focus_state_snapshot_for_outer_dependency() {
         2
     );
 
-    host.set_active_element_handle(Some(loose_marker));
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    engine.invalidate_for_focus_change(&host, Some(scoped_marker), Some(loose_marker), &media);
+    let changes = host.focus_element(loose_marker);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(

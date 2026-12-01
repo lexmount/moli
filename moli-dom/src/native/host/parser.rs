@@ -87,6 +87,31 @@ impl DomHost {
         template_id: DomHandle,
         attrs: &[crate::dom::native::Attribute],
     ) -> bool {
+        self.attach_declarative_shadow_for_parser_effects(host_id, template_id, attrs)
+            .did_change()
+    }
+
+    pub fn attach_declarative_shadow_for_parser_effects(
+        &mut self,
+        host_id: DomHandle,
+        template_id: DomHandle,
+        attrs: &[crate::dom::native::Attribute],
+    ) -> DomMutationEffects {
+        let focus_before = self.focus_before_tree_change(host_id, std::slice::from_ref(&host_id));
+        if !self.attach_declarative_shadow(host_id, template_id, attrs) {
+            return DomMutationEffects::default();
+        }
+        let mut effects = DomMutationEffects::changed();
+        self.finish_focus_tree_change(focus_before, false, &mut effects);
+        effects
+    }
+
+    fn attach_declarative_shadow(
+        &mut self,
+        host_id: DomHandle,
+        template_id: DomHandle,
+        attrs: &[crate::dom::native::Attribute],
+    ) -> bool {
         let Some(mode) = attrs
             .iter()
             .find(|attr| attr.local_name() == "shadowrootmode")

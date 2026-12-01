@@ -380,9 +380,15 @@ impl ParserDomMutationConsumer for PhaseOneParserOwner<'_> {
         template_id: NativeNodeId,
         attrs: Vec<Attribute>,
     ) -> bool {
-        self.vm
+        let effects = self
+            .vm
             .document_runtime
-            .attach_declarative_shadow_for_parser_in_live_dom_host(host_id, template_id, attrs)
+            .attach_declarative_shadow_for_parser_in_live_dom_host(host_id, template_id, attrs);
+        let attached = effects.did_change();
+        if !effects.style().focus_state_changes().is_empty() {
+            self.consume_parser_mutation_effects(effects);
+        }
+        attached
     }
 
     fn associate_parser_form_owner(&mut self, target: NativeNodeId, form: NativeNodeId) -> bool {

@@ -455,20 +455,24 @@ impl DomHost {
         did_change
     }
 
-    pub fn set_popover_open(&mut self, handle: DomHandle, open: bool) -> bool {
+    pub fn set_popover_open(&mut self, handle: DomHandle, open: bool) -> DomMutationEffects {
+        let focus_before = self.focus_before_top_layer_change(handle);
         let did_change = {
             let Some(element) = self
                 .node_mut(handle)
                 .and_then(|node| node.data_mut().as_element_mut())
             else {
-                return false;
+                return DomMutationEffects::default();
             };
             element.set_popover_open(open)
         };
-        if did_change {
-            self.record_mutation(MutationScope::LocalState, [handle]);
+        if !did_change {
+            return DomMutationEffects::default();
         }
-        did_change
+        self.record_mutation(MutationScope::LocalState, [handle]);
+        let mut effects = DomMutationEffects::changed();
+        self.finish_focus_mutation(focus_before, &mut effects);
+        effects
     }
 
     pub fn set_web_mcp_activity(&mut self, handle: DomHandle, form: bool, submit: bool) -> bool {
@@ -483,11 +487,22 @@ impl DomHost {
     }
 
     pub fn set_dialog_modal(&mut self, handle: DomHandle, modal: bool) -> bool {
-        let did_change = self.dom.set_dialog_modal(handle, modal);
-        if did_change {
-            self.record_mutation(MutationScope::LocalState, [handle]);
+        self.set_dialog_modal_effects(handle, modal).did_change()
+    }
+
+    pub fn set_dialog_modal_effects(
+        &mut self,
+        handle: DomHandle,
+        modal: bool,
+    ) -> DomMutationEffects {
+        let focus_before = self.focus_before_top_layer_change(handle);
+        if !self.dom.set_dialog_modal(handle, modal) {
+            return DomMutationEffects::default();
         }
-        did_change
+        self.record_mutation(MutationScope::LocalState, [handle]);
+        let mut effects = DomMutationEffects::changed();
+        self.finish_focus_mutation(focus_before, &mut effects);
+        effects
     }
 
     pub fn set_dialog_return_value(&mut self, handle: DomHandle, value: &str) -> bool {

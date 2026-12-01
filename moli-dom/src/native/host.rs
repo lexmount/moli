@@ -16,6 +16,7 @@ mod clone;
 mod collections;
 mod document;
 mod flat_tree;
+mod focus;
 #[cfg(test)]
 mod frame_candidate_tests;
 mod html_serialization;
@@ -27,6 +28,7 @@ mod subtree;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
+pub use focus::DomFocusStateChange;
 pub use html_serialization::{
     ShadowRootInclusion, ShadowRootMarkupProfile, ShadowRootRegistryAttributePolicy,
 };

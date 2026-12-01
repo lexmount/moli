@@ -18,11 +18,23 @@ pub struct StyleMutationSnapshots {
     elements: IndexMap<NodeId, ElementSnapshot>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct ElementSnapshot {
-    old_state: Option<ElementState>,
+    old_state: ElementState,
+    recorded_state: ElementState,
     old_custom_states: Option<Vec<String>>,
     old_attributes: IndexMap<(Option<String>, String), Option<String>>,
+}
+
+impl Default for ElementSnapshot {
+    fn default() -> Self {
+        Self {
+            old_state: ElementState::empty(),
+            recorded_state: ElementState::empty(),
+            old_custom_states: None,
+            old_attributes: IndexMap::new(),
+        }
+    }
 }
 
 impl StyleMutationSnapshots {
@@ -42,11 +54,19 @@ impl StyleMutationSnapshots {
     }
 
     pub fn record_state(&mut self, element: NodeId, old_state: ElementState) {
+        self.record_state_bits(element, ElementState::all(), old_state);
+    }
+
+    pub fn record_state_bits(
+        &mut self,
+        element: NodeId,
+        changed: ElementState,
+        old_state: ElementState,
+    ) {
         self.elements
             .entry(element)
             .or_default()
-            .old_state
-            .get_or_insert(old_state);
+            .record_state_bits(changed, old_state);
     }
 
     pub fn record_custom_states(&mut self, element: NodeId, previous: Vec<String>) {
@@ -68,7 +88,7 @@ impl StyleMutationSnapshots {
     pub fn merge(&mut self, incoming: Self) {
         for (handle, incoming) in incoming.elements {
             let target = self.elements.entry(handle).or_default();
-            target.old_state = target.old_state.or(incoming.old_state);
+            target.record_state_bits(incoming.recorded_state, incoming.old_state);
             if target.old_custom_states.is_none() {
                 target.old_custom_states = incoming.old_custom_states;
             }
@@ -110,6 +130,11 @@ impl StyleDomHostBinding<'_> {
 }
 
 impl ElementSnapshot {
+    fn record_state_bits(&mut self, changed: ElementState, old_state: ElementState) {
+        self.old_state |= old_state & (changed - self.recorded_state);
+        self.recorded_state |= changed;
+    }
+
     fn to_stylo(
         &self,
         host: &DomHost,
@@ -117,8 +142,15 @@ impl ElementSnapshot {
         current_state: impl FnOnce() -> ElementState,
     ) -> Option<Snapshot> {
         let element = host.node(handle)?.as_element()?;
+        let current_state = std::cell::LazyCell::new(current_state);
+        let state = if self.recorded_state.is_all() {
+            Some(self.old_state)
+        } else {
+            (!self.recorded_state.is_empty())
+                .then(|| (*current_state - self.recorded_state) | self.old_state)
+        };
         let mut snapshot = Snapshot {
-            state: self.old_state,
+            state,
             custom_states: self.old_custom_states.as_ref().map(|states| {
                 states
                     .iter()
@@ -191,7 +223,7 @@ impl ElementSnapshot {
             };
             let was_link = element.hyperlink_href_from(href).is_some()
                 || (element.is_html_element("link") && href("").is_some());
-            let mut state = snapshot.state.unwrap_or_else(current_state);
+            let mut state = snapshot.state.unwrap_or_else(|| *current_state);
             state.remove(ElementState::VISITED_OR_UNVISITED);
             state.set(ElementState::UNVISITED, was_link);
             snapshot.state = Some(state);
@@ -213,53 +245,6 @@ fn snapshot_attribute_value(id: &AttrIdentifier, value: String) -> AttrValue {
     AttrValue::from(value)
 }
 
-pub fn stylo_focus_change_handles(
-    host: &DomHost,
-    previous: Option<NodeId>,
-    next: Option<NodeId>,
-) -> impl Iterator<Item = NodeId> {
-    let mut handles = indexmap::IndexSet::new();
-    for focused in [previous, next].into_iter().flatten() {
-        handles.extend(host.focus_within_ancestors(Some(focused)));
-        let mut current = focused;
-        while let Some(shadow_host) = host
-            .containing_shadow_root(current)
-            .and_then(|root| host.shadow_root_host(root))
-        {
-            handles.insert(shadow_host);
-            current = shadow_host;
-        }
-    }
-    handles.into_iter()
-}
-
-pub fn stylo_focus_state_matches_handle(host: &DomHost, focused: NodeId, handle: NodeId) -> bool {
-    if focused == handle {
-        return true;
-    }
-    let mut current = focused;
-    while let Some(shadow_root) = host.containing_shadow_root(current) {
-        let Some(shadow_host) = host.shadow_root_host(shadow_root) else {
-            return false;
-        };
-        if shadow_host == handle {
-            return true;
-        }
-        current = shadow_host;
-    }
-    false
-}
-
-/// Match the old `:focus-within` state when reconstructing a Stylo snapshot.
-pub fn stylo_focus_within_state_matches_handle(
-    host: &DomHost,
-    focused: NodeId,
-    handle: NodeId,
-) -> bool {
-    host.focus_within_ancestors(Some(focused))
-        .any(|ancestor| ancestor == handle)
-}
-
 pub fn stylo_shadow_root_host_participates_in_style_scope(host: &DomHost, root: NodeId) -> bool {
     host.shadow_root_host(root)
         .is_some_and(|shadow_host| stylo_shadow_host_participates_in_style_scope(host, shadow_host))
@@ -273,4 +258,27 @@ fn stylo_shadow_host_participates_in_style_scope(host: &DomHost, shadow_host: No
         || host
             .owner_document_handle(shadow_host)
             .is_some_and(|document| document != host.document_handle())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_snapshot_merging_preserves_the_first_value_of_each_bit() {
+        let element = NodeId::new(1);
+        let mut first = StyleMutationSnapshots::default();
+        first.record_state_bits(element, ElementState::FOCUS, ElementState::FOCUS);
+        let mut second = StyleMutationSnapshots::default();
+        second.record_state_bits(element, ElementState::FOCUS_WITHIN, ElementState::empty());
+        second.record_state(element, ElementState::FOCUS_WITHIN | ElementState::DISABLED);
+        first.merge(second);
+
+        let snapshot = &first.elements[&element];
+        assert_eq!(snapshot.recorded_state, ElementState::all());
+        assert_eq!(
+            snapshot.old_state,
+            ElementState::FOCUS | ElementState::DISABLED
+        );
+    }
 }

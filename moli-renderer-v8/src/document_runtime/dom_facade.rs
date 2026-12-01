@@ -413,9 +413,9 @@ impl DocumentRuntime {
         host_id: DomHandle,
         template_id: DomHandle,
         attrs: Vec<crate::dom::native::Attribute>,
-    ) -> bool {
+    ) -> DomMutationEffects {
         self.dom_host_mut_for_active_parser_step()
-            .attach_declarative_shadow_for_parser(host_id, template_id, &attrs)
+            .attach_declarative_shadow_for_parser_effects(host_id, template_id, &attrs)
     }
 
     pub(crate) fn associate_parser_form_owner_in_live_dom_host(

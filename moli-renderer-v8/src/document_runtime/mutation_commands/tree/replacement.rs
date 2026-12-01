@@ -99,8 +99,6 @@ impl DocumentRuntime {
             insertion_plan.insertion_roots,
             inserted_was_connected,
         );
-        let focus_within_before_insert =
-            self.focus_within_path_before_tree_change(parent, insertion_plan.insertion_roots);
         let removal_plan = self.tree_removal_plan(host_ptr, parent, old_child);
         let (inserted, removed, prepublished_removals) = if unsafe { &*host_ptr }
             .has_dom_debugger_dom_breakpoints()
@@ -142,10 +140,11 @@ impl DocumentRuntime {
             prepublished_removals.extend(
                 self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, old_child),
             );
-            let removed = self.remove_child_effects_in_structural_scope(parent, old_child);
+            let mut removed = self.remove_child_effects_in_structural_scope(parent, old_child);
             if !removed.did_change() {
                 return false;
             }
+            unsafe { &mut *host_ptr }.note_focus_state_changes(&removed.take_focus_state_changes());
 
             if fragment_children.is_some()
                 && !self.remove_tree_insertion_roots_with_dom_debugger(
@@ -196,12 +195,6 @@ impl DocumentRuntime {
         if !removed.did_change() {
             return false;
         }
-        let previous_focus_within = if focus_within_before_insert.is_empty() {
-            &removal_plan.focus_within_handles_before_remove
-        } else {
-            &focus_within_before_insert
-        };
-        unsafe { &mut *host_ptr }.update_focus_within_after_tree_change(previous_focus_within);
         let mut effects = inserted;
         effects.merge(removed);
         if self.dom_host.mutation_records_enabled() {

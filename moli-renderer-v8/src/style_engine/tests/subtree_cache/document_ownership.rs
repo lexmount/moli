@@ -215,8 +215,14 @@ fn detached_document_focus_change_pending_work_uses_owner_document_world() {
             .is_some()
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    engine.invalidate_for_focus_change(&host, None, Some(detached), &media);
+    engine.invalidate_focus_state_changes(
+        &host,
+        &[crate::dom::native::DomFocusStateChange {
+            element: detached,
+            was_focused: Some(false),
+            was_focus_within: None,
+        }],
+    );
 
     assert_eq!(
         engine.pending_style_invalidation_work_item_count_for_document_for_test(document),
@@ -295,9 +301,7 @@ fn empty_focus_change_does_not_use_active_document_world() {
     let host = test_host();
     let document = host.document_handle();
     let mut engine = MoliStyleEngine::new();
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-
-    engine.invalidate_for_focus_change(&host, None, None, &media);
+    engine.invalidate_focus_state_changes(&host, &[]);
 
     assert_eq!(
         engine.pending_style_invalidation_work_item_count_for_document_for_test(document),

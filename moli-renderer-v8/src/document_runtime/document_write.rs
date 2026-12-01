@@ -330,8 +330,14 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
         ) {
             return false;
         }
-        self.runtime
-            .attach_declarative_shadow_for_parser_in_live_dom_host(host_id, template_id, attrs)
+        let effects = self
+            .runtime
+            .attach_declarative_shadow_for_parser_in_live_dom_host(host_id, template_id, attrs);
+        let attached = effects.did_change();
+        if !effects.style().focus_state_changes().is_empty() {
+            self.consume_parser_mutation_effects(effects);
+        }
+        attached
     }
 
     fn associate_parser_form_owner(&mut self, target: DomHandle, form: DomHandle) -> bool {

@@ -92,7 +92,17 @@ impl DomMutationEffects {
         previous_assigned_nodes: Vec<DomHandle>,
         assigned_nodes: Vec<DomHandle>,
     ) {
-        let change = DomSlotAssignmentChange::new(slot, previous_assigned_nodes, assigned_nodes);
+        self.add_slot_assignment_change(DomSlotAssignmentChange::new(
+            slot,
+            previous_assigned_nodes,
+            assigned_nodes,
+        ));
+    }
+
+    pub(in crate::native::host) fn add_slot_assignment_change(
+        &mut self,
+        change: DomSlotAssignmentChange,
+    ) {
         if change.previous_assigned_nodes == change.assigned_nodes {
             return;
         }

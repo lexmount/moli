@@ -52,6 +52,19 @@ impl PendingNativeInvalidation {
         self.snapshots.merge(snapshots);
     }
 
+    pub(super) fn record_state_bits(
+        &mut self,
+        host: &DomHost,
+        element: DomHandle,
+        changed: ElementState,
+        old_state: ElementState,
+    ) {
+        self.original_parents
+            .insert(host.parent_node(element).unwrap_or(element));
+        self.snapshots
+            .record_state_bits(element, changed, old_state);
+    }
+
     pub(super) fn record_mutations(
         &mut self,
         engine: &MoliStyleEngine,

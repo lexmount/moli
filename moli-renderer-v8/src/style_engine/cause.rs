@@ -12,11 +12,6 @@ pub(super) enum PendingStyleInvalidationCause {
         element: DomHandle,
         old_custom_states: Vec<String>,
     },
-    FocusChange {
-        previous: Option<DomHandle>,
-        next: Option<DomHandle>,
-        previous_focus_within: Vec<DomHandle>,
-    },
     TargetChange {
         previous: Option<DomHandle>,
         next: Option<DomHandle>,

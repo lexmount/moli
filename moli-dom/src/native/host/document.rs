@@ -71,8 +71,7 @@ impl DomHost {
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
-            active_element: Cell::new(None),
-            focus_within_root: Cell::new(None),
+            element_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
             mutation_observer_records_enabled: Cell::new(false),
             devtools_mutation_records_enabled: Cell::new(false),
@@ -735,75 +734,6 @@ impl DomHost {
                             .is_some_and(|(_, fragment)| names.contains(&Some(fragment)))
                 })
             })
-    }
-
-    /// The last focused handle can remain available until a pending blur is dispatched.
-    pub fn active_element_raw(&self) -> Option<DomHandle> {
-        self.active_element.get()
-    }
-
-    pub fn active_element_handle(&self) -> Option<DomHandle> {
-        self.active_element_raw().filter(|handle| {
-            self.node(*handle)
-                .is_some_and(|node| node.is_element() && node.is_connected())
-        })
-    }
-
-    pub fn set_active_element_handle(&self, handle: Option<DomHandle>) {
-        self.set_element_focus(handle, handle);
-    }
-
-    pub fn set_element_focus(
-        &self,
-        handle: Option<DomHandle>,
-        focus_within_root: Option<DomHandle>,
-    ) {
-        let previous = self.active_element.replace(handle);
-        let previous_focus_within_root = self.focus_within_root.replace(focus_within_root);
-        if previous != handle || previous_focus_within_root != focus_within_root {
-            self.record_mutation(
-                MutationScope::QueryState,
-                [
-                    previous,
-                    handle,
-                    previous_focus_within_root,
-                    focus_within_root,
-                ]
-                .into_iter()
-                .flatten(),
-            );
-        }
-    }
-
-    pub fn element_matches_focus(&self, handle: DomHandle) -> bool {
-        let Some(active) = self.active_element_handle() else {
-            return false;
-        };
-        if active == handle {
-            return true;
-        }
-        let mut current = active;
-        while let Some(root) = self.containing_shadow_root(current) {
-            let Some(host) = self.shadow_root_host(root) else {
-                return false;
-            };
-            if host == handle {
-                return true;
-            }
-            current = host;
-        }
-        false
-    }
-
-    pub fn element_matches_focus_within(&self, handle: DomHandle) -> bool {
-        self.focus_within_ancestors(self.focus_within_root())
-            .any(|ancestor| ancestor == handle)
-    }
-
-    pub fn focus_within_root(&self) -> Option<DomHandle> {
-        self.focus_within_root
-            .get()
-            .filter(|handle| self.is_connected(*handle))
     }
 
     pub fn hovered_element_handles(&self) -> Vec<DomHandle> {
@@ -1944,8 +1874,7 @@ impl DomHost {
     /// Keep the retired Document and its nodes addressable while admitting a
     /// fresh main Document into the same LocalWindow's DOM arena.
     pub fn replace_main_document(&mut self, document: &Document) -> DomHandle {
-        self.active_element.set(None);
-        self.focus_within_root.set(None);
+        self.element_focus.set(Default::default());
         self.hovered_elements.borrow_mut().clear();
         let handle = self.dom.replace_main_document(document);
         self.record_mutation(MutationScope::QueryState, [handle]);
@@ -1984,6 +1913,18 @@ impl DomHost {
         init: ShadowRootInit,
     ) -> Option<DomHandle> {
         self.attach_shadow_root_with_init_internal(host, init, false)
+    }
+
+    pub fn attach_shadow_root_with_init_effects(
+        &mut self,
+        host: DomHandle,
+        init: ShadowRootInit,
+    ) -> Option<(DomHandle, DomMutationEffects)> {
+        let focus_before = self.focus_before_tree_change(host, std::slice::from_ref(&host));
+        let root = self.attach_shadow_root_with_init(host, init)?;
+        let mut effects = DomMutationEffects::changed();
+        self.finish_focus_tree_change(focus_before, false, &mut effects);
+        Some((root, effects))
     }
 
     pub(super) fn attach_declarative_shadow_root_with_init(
@@ -2929,10 +2870,11 @@ impl DomHost {
         &self,
         slot_handle: DomHandle,
         nodes: Vec<DomHandle>,
-    ) -> Vec<DomSlotAssignmentChange> {
+    ) -> DomMutationEffects {
         if !self.is_html_element_named(slot_handle, "slot") {
-            return Vec::new();
+            return DomMutationEffects::default();
         }
+        let focus_before = self.focus_before_slot_assignment();
         let deduped = nodes.into_iter().collect::<IndexSet<_>>();
         let mut impacted_slots = IndexSet::from([slot_handle]);
         {
@@ -2967,10 +2909,14 @@ impl DomHost {
             .iter()
             .map(DomSlotAssignmentChange::slot)
             .collect::<Vec<_>>();
-        self.slots_in_tree_order(&changed_slots)
-            .into_iter()
-            .filter_map(|slot| changes.iter().find(|change| change.slot() == slot).cloned())
-            .collect()
+        let mut effects = DomMutationEffects::default();
+        for slot in self.slots_in_tree_order(&changed_slots) {
+            if let Some(change) = changes.iter().find(|change| change.slot() == slot) {
+                effects.add_slot_assignment_change(change.clone());
+            }
+        }
+        self.finish_focus_mutation(focus_before, &mut effects);
+        effects
     }
 
     pub fn slots_in_tree_order(&self, slots: &[DomHandle]) -> Vec<DomHandle> {

@@ -1,5 +1,4 @@
-use crate::dom::native::{ContentEditableState, DomHost, Element, FocusSupport, Node};
-use dom::ElementState as StyloElementState;
+use crate::dom::native::{ContentEditableState, Element, FocusSupport, Node};
 
 use super::super::{PageScriptHost, document, node::node_runtime_and_handle_from_args};
 use super::forms::{
@@ -457,12 +456,11 @@ pub(crate) fn update_focus(
 ) -> bool {
     let runtime = unsafe { &mut *runtime_ptr };
     let previous = runtime.active_element_handle();
-    update_focus_from_previous_with_previous_focus_within(
+    update_focus_from_previous(
         scope,
         runtime_ptr,
         previous,
         next,
-        None,
         FocusSelection::Initialize,
     )
 }
@@ -476,14 +474,7 @@ pub(crate) fn update_focus_preserving_selection(
     next: Option<DomHandle>,
 ) {
     let previous = unsafe { &*runtime_ptr }.active_element_handle();
-    update_focus_from_previous_with_previous_focus_within(
-        scope,
-        runtime_ptr,
-        previous,
-        next,
-        None,
-        FocusSelection::Preserve,
-    );
+    update_focus_from_previous(scope, runtime_ptr, previous, next, FocusSelection::Preserve);
 }
 
 pub(crate) fn reset_focus_from_previous_handle(
@@ -491,38 +482,23 @@ pub(crate) fn reset_focus_from_previous_handle(
     runtime_ptr: *mut PageScriptHost,
     previous: DomHandle,
 ) {
-    update_focus_from_previous_with_previous_focus_within(
+    if unsafe { &*runtime_ptr }.dom_host().active_element_raw() != Some(previous) {
+        return;
+    }
+    update_focus_from_previous(
         scope,
         runtime_ptr,
         Some(previous),
-        None,
         None,
         FocusSelection::Preserve,
     );
 }
 
-pub(crate) fn reset_focus_from_previous_handle_with_previous_focus_within(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    previous: DomHandle,
-    previous_focus_within: Vec<DomHandle>,
-) {
-    update_focus_from_previous_with_previous_focus_within(
-        scope,
-        runtime_ptr,
-        Some(previous),
-        None,
-        Some(previous_focus_within),
-        FocusSelection::Preserve,
-    );
-}
-
-fn update_focus_from_previous_with_previous_focus_within(
+fn update_focus_from_previous(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
     previous: Option<DomHandle>,
     mut next: Option<DomHandle>,
-    previous_focus_within: Option<Vec<DomHandle>>,
     selection: FocusSelection,
 ) -> bool {
     if previous == next {
@@ -535,13 +511,7 @@ fn update_focus_from_previous_with_previous_focus_within(
         if next.is_none() {
             runtime.unfocus_frame_owner(previous_handle);
         }
-        next = clear_element_focus_and_dispatch_blur(
-            scope,
-            runtime_ptr,
-            previous_handle,
-            next,
-            previous_focus_within,
-        );
+        next = clear_element_focus_and_dispatch_blur(scope, runtime_ptr, previous_handle, next);
     }
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some() {
@@ -551,7 +521,7 @@ fn update_focus_from_previous_with_previous_focus_within(
         runtime.dom_host().owner_document_handle(handle) == next_document
             && (previous.is_none() || is_focusable(runtime, handle))
     }) else {
-        runtime.set_element_focus(None, None, None, None);
+        runtime.clear_element_focus(None);
         return false;
     };
     let window_with_callbacks =
@@ -565,10 +535,10 @@ fn update_focus_from_previous_with_previous_focus_within(
             || runtime.dom_host().owner_document_handle(next_handle) != next_document
             || !is_focusable(runtime, next_handle)
     }) {
-        runtime.set_element_focus(None, None, None, None);
+        runtime.clear_element_focus(None);
         return false;
     }
-    runtime.set_element_focus(None, next, next, None);
+    runtime.set_element_focus(next_handle);
     dispatch_element_focus_events(scope, runtime_ptr, previous, next_handle, selection)
 }
 
@@ -577,32 +547,9 @@ fn clear_element_focus_and_dispatch_blur(
     runtime_ptr: *mut PageScriptHost,
     previous: DomHandle,
     mut next: Option<DomHandle>,
-    previous_focus_within: Option<Vec<DomHandle>>,
 ) -> Option<DomHandle> {
     let runtime = unsafe { &mut *runtime_ptr };
-    let dom = runtime.dom_host();
-    let previous_focus_within = previous_focus_within.unwrap_or_else(|| {
-        dom.focus_within_ancestors(dom.focus_within_root())
-            .collect()
-    });
-    // The shared suffix of both focus paths keeps matching
-    // :focus-within while the old element's blur callbacks run.
-    let common_ancestor = next.and_then(|target| {
-        let next_path = dom.focus_within_ancestors(Some(target)).collect::<Vec<_>>();
-        previous_focus_within
-            .iter()
-            .rev()
-            .zip(next_path.iter().rev())
-            .take_while(|(previous, next)| previous == next)
-            .last()
-            .map(|(&ancestor, _)| ancestor)
-    });
-    runtime.set_element_focus(
-        Some(previous),
-        None,
-        common_ancestor,
-        Some(previous_focus_within),
-    );
+    runtime.clear_element_focus(next);
     let next_value = wrap_handle_value(scope, runtime_ptr, next);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
     if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
@@ -645,12 +592,12 @@ fn blur_focused_frame(
         PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
         let runtime = unsafe { &*runtime_ptr };
         if runtime.is_focused_window(parent_window) && runtime.active_element_handle() == active {
-            clear_element_focus_and_dispatch_blur(scope, runtime_ptr, frame, None, None);
+            clear_element_focus_and_dispatch_blur(scope, runtime_ptr, frame, None);
         }
         return;
     }
     if let Some(active) = active {
-        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, active, None, None);
+        clear_element_focus_and_dispatch_blur(scope, runtime_ptr, active, None);
     }
     let runtime = unsafe { &mut *runtime_ptr };
     if runtime.active_element_handle().is_some()
@@ -660,7 +607,7 @@ fn blur_focused_frame(
     {
         return;
     }
-    runtime.set_element_focus(None, None, None, None);
+    runtime.clear_element_focus(None);
     PageScriptHost::focus_window(scope, runtime_ptr, parent_window);
 }
 
@@ -710,38 +657,6 @@ fn dispatch_element_focus_events(
     }
     schedule_focus_blur_if_needed(scope, runtime_ptr, next_handle);
     still_focused()
-}
-
-pub(super) fn update_top_layer_membership(
-    runtime: &mut PageScriptHost,
-    handle: DomHandle,
-    update: impl FnOnce(&mut DomHost) -> bool,
-) -> bool {
-    let was_in_top_layer = runtime.dom_host().is_in_top_layer(handle);
-    if !update(runtime.dom_host_mut()) {
-        return false;
-    }
-    let in_top_layer = runtime.dom_host().is_in_top_layer(handle);
-    if was_in_top_layer != in_top_layer {
-        let ancestors = runtime
-            .dom_host()
-            .focus_within_ancestors_above(handle)
-            .collect::<Vec<_>>();
-        for ancestor in ancestors {
-            let old_state = runtime
-                .retained_current_element_state(ancestor)
-                .map(|mut state| {
-                    state.set(StyloElementState::FOCUS_WITHIN, in_top_layer);
-                    state
-                });
-            runtime.note_element_state_style_activity_with_old_state(
-                ancestor,
-                StyloElementState::FOCUS_WITHIN,
-                old_state,
-            );
-        }
-    }
-    true
 }
 
 fn dispatch_interest_event_if_needed(

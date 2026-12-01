@@ -26,18 +26,6 @@ impl DomHost {
         .filter(|&handle| self.element(handle).is_some())
     }
 
-    /// Ancestors whose selector state can change when `element` enters or
-    /// leaves the top layer while focus is inside it.
-    pub fn focus_within_ancestors_above(
-        &self,
-        element: DomHandle,
-    ) -> impl Iterator<Item = DomHandle> {
-        self.focus_within_ancestors(
-            self.flat_tree_parent(element)
-                .filter(|_| self.element_matches_focus_within(element)),
-        )
-    }
-
     pub fn is_in_top_layer(&self, handle: DomHandle) -> bool {
         self.element(handle)
             .is_some_and(|element| element.dialog_modal() || element.popover_open())

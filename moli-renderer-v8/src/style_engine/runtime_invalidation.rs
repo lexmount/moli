@@ -8,7 +8,10 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 
 #[cfg(test)]
 use crate::protocol_types::EmulatedMediaOverrides;
-use crate::{document_runtime::DomHandle, dom::native::DomHost};
+use crate::{
+    document_runtime::DomHandle,
+    dom::native::{DomFocusStateChange, DomHost},
+};
 
 use super::{
     MoliStyleEngine, StyleMutationEffect, cause::PendingStyleInvalidationCause,
@@ -144,42 +147,39 @@ impl MoliStyleEngine {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn invalidate_for_focus_change(
+    pub(crate) fn invalidate_focus_state_changes(
         &mut self,
         host: &DomHost,
-        previous: Option<DomHandle>,
-        next: Option<DomHandle>,
-        _emulated_media: &EmulatedMediaOverrides,
+        changes: &[DomFocusStateChange],
     ) {
-        self.invalidate_focus_change(
-            host,
-            previous,
-            next,
-            host.focus_within_ancestors(previous).collect(),
-        );
-    }
-
-    pub(crate) fn invalidate_focus_change(
-        &mut self,
-        host: &DomHost,
-        previous: Option<DomHandle>,
-        next: Option<DomHandle>,
-        previous_focus_within: Vec<DomHandle>,
-    ) {
-        let document_scopes =
-            focus_change_document_scopes(host, previous, next, previous_focus_within);
-        for scope in document_scopes {
-            let world = self.world_for_document(scope.document);
-            self.queue_state_snapshot(
-                &world,
-                host,
-                PendingStyleInvalidationCause::FocusChange {
-                    previous: scope.previous,
-                    next: scope.next,
-                    previous_focus_within: scope.previous_focus_within,
-                },
-            );
+        for &DomFocusStateChange {
+            element,
+            was_focused,
+            was_focus_within,
+        } in changes
+        {
+            let Some(document) = owner_document_for_handle(host, element) else {
+                continue;
+            };
+            let mut changed = StyloElementState::empty();
+            let mut old_state = StyloElementState::empty();
+            if let Some(focused) = was_focused {
+                let bits = StyloElementState::FOCUS | StyloElementState::FOCUSRING;
+                changed.insert(bits);
+                old_state.set(bits, focused);
+            }
+            if let Some(within) = was_focus_within {
+                changed.insert(StyloElementState::FOCUS_WITHIN);
+                old_state.set(StyloElementState::FOCUS_WITHIN, within);
+            }
+            let world = self.world_for_document(document);
+            world.document_state.note_style_input_change();
+            if world_has_style_state(self, &world) {
+                world
+                    .pending_invalidations
+                    .borrow_mut()
+                    .record_state_bits(host, element, changed, old_state);
+            }
         }
     }
 
@@ -360,13 +360,7 @@ impl MoliStyleEngine {
             return;
         }
         let mut snapshots = moli_selector::StyleMutationSnapshots::default();
-        snapshot_state_change(
-            host,
-            &self.dom_adapter,
-            world.document,
-            &mut snapshots,
-            cause,
-        );
+        snapshot_state_change(host, &self.dom_adapter, &mut snapshots, cause);
         pending.extend_snapshots(host, snapshots);
     }
 
@@ -543,48 +537,10 @@ fn owner_document_for_handle(host: &DomHost, handle: DomHandle) -> Option<DomHan
     host.owner_document_handle(handle)
 }
 
-struct FocusChangeDocumentScope {
-    document: DomHandle,
-    previous: Option<DomHandle>,
-    next: Option<DomHandle>,
-    previous_focus_within: Vec<DomHandle>,
-}
-
 struct TargetChangeDocumentScope {
     document: DomHandle,
     previous: Option<DomHandle>,
     next: Option<DomHandle>,
-}
-
-fn focus_change_document_scopes(
-    host: &DomHost,
-    previous: Option<DomHandle>,
-    next: Option<DomHandle>,
-    previous_focus_within: Vec<DomHandle>,
-) -> Vec<FocusChangeDocumentScope> {
-    let mut scopes = Vec::new();
-    if let Some(previous) = previous {
-        let Some(document) = owner_document_for_handle(host, previous) else {
-            return scopes;
-        };
-        let scope = focus_change_scope_for_document(&mut scopes, document);
-        scope.previous = Some(previous);
-    }
-    if let Some(next) = next {
-        let Some(document) = owner_document_for_handle(host, next) else {
-            return scopes;
-        };
-        let scope = focus_change_scope_for_document(&mut scopes, document);
-        scope.next = Some(next);
-    }
-    for handle in previous_focus_within {
-        let Some(document) = owner_document_for_handle(host, handle) else {
-            continue;
-        };
-        let scope = focus_change_scope_for_document(&mut scopes, document);
-        push_unique_handle(&mut scope.previous_focus_within, handle);
-    }
-    scopes
 }
 
 fn target_change_document_scopes(
@@ -610,24 +566,6 @@ fn target_change_document_scopes(
     scopes
 }
 
-fn focus_change_scope_for_document(
-    scopes: &mut Vec<FocusChangeDocumentScope>,
-    document: DomHandle,
-) -> &mut FocusChangeDocumentScope {
-    if let Some(index) = scopes.iter().position(|scope| scope.document == document) {
-        return &mut scopes[index];
-    }
-    scopes.push(FocusChangeDocumentScope {
-        document,
-        previous: None,
-        next: None,
-        previous_focus_within: Vec::new(),
-    });
-    scopes
-        .last_mut()
-        .expect("scope was just pushed and must be present")
-}
-
 fn target_change_scope_for_document(
     scopes: &mut Vec<TargetChangeDocumentScope>,
     document: DomHandle,
@@ -643,12 +581,6 @@ fn target_change_scope_for_document(
     scopes
         .last_mut()
         .expect("scope was just pushed and must be present")
-}
-
-fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
-    if !handles.contains(&handle) {
-        handles.push(handle);
-    }
 }
 
 #[cfg(test)]

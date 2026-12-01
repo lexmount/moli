@@ -7,7 +7,7 @@ use crate::{
     style_engine,
     util::{utf16_split_units_lossy, utf16_units},
 };
-use moli_dom::native::{DomAttributeMutationOutcome, Element, Node, NodeType};
+use moli_dom::native::{Element, Node, NodeType};
 
 use super::*;
 
@@ -151,14 +151,16 @@ impl DocumentRuntime {
             };
             prepublished_removals
                 .extend(unsafe { &mut *host_ptr }.break_on_dom_debugger_will_remove_dom_node(root));
-            let removed = self.remove_child_effects_in_structural_scope_with_state_preservation(
-                old_parent,
-                root,
-                is_atomic_move,
-            );
+            let mut removed = self
+                .remove_child_effects_in_structural_scope_with_state_preservation(
+                    old_parent,
+                    root,
+                    is_atomic_move,
+                );
             if !removed.did_change() {
                 return false;
             }
+            unsafe { &mut *host_ptr }.note_focus_state_changes(&removed.take_focus_state_changes());
             effects.merge(removed);
         }
         true
@@ -306,20 +308,7 @@ impl DocumentRuntime {
                     )
             })
             .collect::<Vec<_>>();
-        let previous_focus_within = if self.dom_host.node(handle).is_some_and(|node| {
-            matches!(
-                node.node_type(),
-                NodeType::Element | NodeType::DocumentFragment
-            )
-        }) {
-            self.focus_within_path_before_tree_change(handle, &[])
-        } else {
-            Vec::new()
-        };
         let effects = self.dom_host.set_text_content_effects(handle, value);
-        if !effects.slots().assignment_changes().is_empty() {
-            unsafe { &mut *host_ptr }.update_focus_within_after_tree_change(&previous_focus_within);
-        }
         if break_after_character_data_change && effects.did_change() {
             unsafe { &mut *host_ptr }.break_on_dom_debugger_character_data_modified(handle);
         }
@@ -717,9 +706,8 @@ impl DocumentRuntime {
             host_ptr, handle, None, name, state,
         );
         let (effects, old_value) = self
-            .mutate_slot_sensitive_attribute(host_ptr, handle, None, name, |dom| {
-                dom.set_attribute_mutation_outcome(handle, name, value)
-            })
+            .dom_host
+            .set_attribute_mutation_outcome(handle, name, value)
             .into_parts();
         if old_value.as_deref() != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, name);
@@ -914,9 +902,8 @@ impl DocumentRuntime {
             );
         }
         let (effects, old_value) = self
-            .mutate_slot_sensitive_attribute(host_ptr, handle, None, name, |dom| {
-                dom.remove_attribute_mutation_outcome(handle, name)
-            })
+            .dom_host
+            .remove_attribute_mutation_outcome(handle, name)
             .into_parts();
         if old_value.is_some() {
             self.note_inline_style_attribute_activity(host_ptr, handle, name);
@@ -1051,9 +1038,8 @@ impl DocumentRuntime {
             scope, host_ptr, handle, namespace, local_name,
         );
         let (effects, old_value) = self
-            .mutate_slot_sensitive_attribute(host_ptr, handle, namespace, local_name, |dom| {
-                dom.remove_attribute_ns_mutation_outcome(handle, namespace, local_name)
-            })
+            .dom_host
+            .remove_attribute_ns_mutation_outcome(handle, namespace, local_name)
             .into_parts();
         if old_value.is_some() {
             self.note_inline_style_attribute_activity(host_ptr, handle, local_name);
@@ -1190,9 +1176,8 @@ impl DocumentRuntime {
             host_ptr, handle, namespace, local_name, state,
         );
         let (effects, old_value) = self
-            .mutate_slot_sensitive_attribute(host_ptr, handle, namespace, local_name, |dom| {
-                dom.set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
-            })
+            .dom_host
+            .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
             .into_parts();
         if old_value.as_deref() != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, local_name);
@@ -1422,43 +1407,20 @@ impl DocumentRuntime {
         }
     }
 
-    fn mutate_slot_sensitive_attribute(
+    pub(crate) fn assign_nodes_to_slot(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        handle: DomHandle,
-        namespace: Option<&str>,
-        name: &str,
-        mutate: impl FnOnce(&mut DomHost) -> DomAttributeMutationOutcome,
-    ) -> DomAttributeMutationOutcome {
-        let dom = &self.dom_host;
-        let affects_slot_assignment = namespace.is_none_or(str::is_empty)
-            && ((name.eq_ignore_ascii_case("slot")
-                && dom
-                    .parent_node(handle)
-                    .and_then(|parent| dom.shadow_root_handle(parent))
-                    .is_some())
-                || (name.eq_ignore_ascii_case("name")
-                    && dom.is_html_element_named(handle, "slot")
-                    && dom.containing_shadow_root(handle).is_some()));
-        if affects_slot_assignment {
-            self.mutate_slot_assignment(host_ptr, mutate)
-        } else {
-            mutate(&mut self.dom_host)
-        }
-    }
-
-    pub(crate) fn mutate_slot_assignment<R>(
-        &mut self,
-        host_ptr: *mut PageScriptHost,
-        mutate: impl FnOnce(&mut DomHost) -> R,
-    ) -> R {
-        let previous_path = self
-            .dom_host
-            .focus_within_ancestors(self.dom_host.focus_within_root())
-            .collect::<Vec<_>>();
-        let result = mutate(&mut self.dom_host);
-        unsafe { &mut *host_ptr }.update_focus_within_after_tree_change(&previous_path);
-        result
+        slot: DomHandle,
+        nodes: Vec<DomHandle>,
+    ) {
+        let effects = self.dom_host.assign_nodes_to_slot(slot, nodes);
+        self.apply_runtime_mutation_effects(
+            scope,
+            host_ptr,
+            effects,
+            RuntimeMutationOptions::js_dom_api(),
+        );
     }
 
     fn retained_old_style_state_for_impact(
@@ -1505,18 +1467,6 @@ impl DocumentRuntime {
         state: StyloElementState,
     ) -> Vec<(DomHandle, StyloElementState)> {
         let mut impacts = Vec::new();
-        if state.contains(StyloElementState::POPOVER_OPEN)
-            && self
-                .dom_host
-                .element(handle)
-                .is_some_and(Element::popover_open)
-        {
-            impacts.extend(
-                self.dom_host
-                    .focus_within_ancestors_above(handle)
-                    .map(|ancestor| (ancestor, StyloElementState::FOCUS_WITHIN)),
-            );
-        }
         if state.intersects(StyloElementState::VALIDITY_STATES) {
             self.push_validity_container_impacts(handle, &mut impacts);
         }
