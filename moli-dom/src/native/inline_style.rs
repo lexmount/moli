@@ -930,6 +930,21 @@ pub fn box_shorthand_value_components(value: &str) -> Option<Vec<String>> {
 /// Splits only top-level comma layers while preserving nested component text.
 /// The caller is responsible for using this only after grammar validation.
 pub fn top_level_comma_separated_component_values(value: &str) -> Option<Vec<String>> {
+    split_top_level_comma_components(
+        value,
+        moli_css_parse::normalize_cssom_component_value_serialization,
+    )
+}
+
+/// Split a value list without losing the original numeric token spelling.
+pub fn top_level_comma_separated_component_sources(value: &str) -> Option<Vec<String>> {
+    split_top_level_comma_components(value, |source| Some(source.to_owned()))
+}
+
+fn split_top_level_comma_components(
+    value: &str,
+    mut serialize: impl FnMut(&str) -> Option<String>,
+) -> Option<Vec<String>> {
     let input = value;
     let mut input = Parser::new(input);
     let mut layers = Vec::new();
@@ -944,7 +959,13 @@ pub fn top_level_comma_separated_component_values(value: &str) -> Option<Vec<Str
         match token {
             Token::WhiteSpace(_) | Token::Comment(_) => continue,
             Token::Comma => {
-                push_top_level_comma_component(&input, &mut layers, &mut layer_start, layer_end)?;
+                push_top_level_comma_component(
+                    &input,
+                    &mut layers,
+                    &mut layer_start,
+                    layer_end,
+                    &mut serialize,
+                )?;
                 layer_end = None;
                 continue;
             }
@@ -962,7 +983,13 @@ pub fn top_level_comma_separated_component_values(value: &str) -> Option<Vec<Str
         layer_end = Some(input.position());
     }
 
-    push_top_level_comma_component(&input, &mut layers, &mut layer_start, layer_end)?;
+    push_top_level_comma_component(
+        &input,
+        &mut layers,
+        &mut layer_start,
+        layer_end,
+        &mut serialize,
+    )?;
     Some(layers)
 }
 
@@ -1029,10 +1056,11 @@ fn push_top_level_comma_component(
     layers: &mut Vec<String>,
     layer_start: &mut Option<SourcePosition>,
     layer_end: Option<SourcePosition>,
+    serialize: &mut impl FnMut(&str) -> Option<String>,
 ) -> Option<()> {
     let start = layer_start.take()?;
     let raw = input.slice(start..layer_end?);
-    layers.push(moli_css_parse::normalize_cssom_component_value_serialization(raw)?);
+    layers.push(serialize(raw)?);
     Some(())
 }
 

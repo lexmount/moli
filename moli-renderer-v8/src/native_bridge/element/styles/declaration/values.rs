@@ -212,6 +212,18 @@ impl<'a> ComputedStyleRead<'a> {
         )
     }
 
+    pub(in crate::native_bridge::element::styles) fn animated_property(
+        &self,
+        property: &str,
+    ) -> Option<String> {
+        computed_properties::animated_property_value(
+            self.runtime,
+            self.handle,
+            property,
+            self.resolution_context(),
+        )
+    }
+
     pub(crate) fn rendered_style_facts(&self) -> Option<ComputedRenderedStyleFacts> {
         Some(self.stylo_style.as_ref()?.rendered_style_facts())
     }

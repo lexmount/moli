@@ -63,25 +63,8 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "direction" {
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
-    if matches!(property, "left" | "right" | "top" | "bottom")
-        && let Some(midpoint) =
-            active_css_animation_midpoint_px_with_resolution(runtime, handle, property, resolution)
-    {
-        return format!("{midpoint}px");
-    }
-    if property == "transform"
-        && let Some(transform) =
-            active_css_animation_transform_value_with_resolution(runtime, handle, resolution)
-    {
-        return transform;
-    }
-    if color_property_is_resolved_color(property)
-        && let Some(value) =
-            active_css_animation_static_value(runtime, handle, property, resolution)
-    {
-        return resolve_computed_color_property_value(
-            runtime, handle, property, &value, resolution,
-        );
+    if let Some(value) = animated_property_value(runtime, handle, property, resolution) {
+        return value;
     }
     if property == "animation" {
         return computed_animation_shorthand_value(runtime, handle, context);
@@ -203,6 +186,35 @@ pub(super) fn computed_style_property_value_after_style_update(
         })
         .unwrap_or(value);
     resolve_moli_computed_style_value(runtime, handle, property, &value, context, resolution)
+}
+
+pub(super) fn animated_property_value(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    property: &str,
+    resolution: StyleResolutionContext<'_>,
+) -> Option<String> {
+    if matches!(property, "left" | "right" | "top" | "bottom")
+        && let Some(midpoint) =
+            active_css_animation_midpoint_px_with_resolution(runtime, handle, property, resolution)
+    {
+        return Some(format!("{midpoint}px"));
+    }
+    if property == "transform"
+        && let Some(transform) =
+            active_css_animation_transform_value_with_resolution(runtime, handle, resolution)
+    {
+        return Some(transform);
+    }
+    if color_property_is_resolved_color(property)
+        && let Some(value) =
+            active_css_animation_static_value(runtime, handle, property, resolution)
+    {
+        return Some(resolve_computed_color_property_value(
+            runtime, handle, property, &value, resolution,
+        ));
+    }
+    None
 }
 
 pub(super) fn computed_property_requires_stylesheet_sources(

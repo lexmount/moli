@@ -231,3 +231,42 @@ async fn worker_navigator_surface_is_available() {
         r#"{"navigatorOwn":true,"ctorOwn":true,"navigatorType":"object","ctorType":"function","ctorName":"WorkerNavigator","protoCtor":"WorkerNavigator","tag":"[object WorkerNavigator]","instanceofWorkerNavigator":true,"ownUserAgent":false,"userAgentGetterType":"function","appCodeName":"Mozilla","appName":"Netscape","appVersionStartsWithWebKit":false,"platformType":"string","userAgentStartsWithWebKit":false,"product":"Gecko","language":"en-US","languages":["en-US"],"onLineType":"boolean","hardwareConcurrencyPositive":true,"deviceMemoryPositive":true,"assignError":"TypeError","serviceWorkerType":"object","serviceWorkerControllerIsNull":true,"serviceWorkerRegisterType":"function","serviceWorkerGetRegistrationType":"function","serviceWorkerAddEventListenerType":"function","serviceWorkerOncontrollerchangeIsNull":true,"storageCtorOwn":true,"storageEstimateCtorOwn":true,"storageType":"object","storageTag":"[object StorageManager]","storageInstanceof":true,"storageOwnEstimate":false,"storageOwnPersisted":false,"storageOwnPersist":false,"storageOwnGetDirectory":false,"storageKeys":[],"storageProtoPersisted":true,"storageProtoEstimate":true,"storageProtoPersist":false,"storageProtoGetDirectory":true,"storagePersistedName":"persisted","storagePersistedLength":0,"storageEstimateName":"estimate","storageEstimateLength":0,"storageGetDirectoryName":"getDirectory","storageGetDirectoryLength":0,"storagePersistType":"undefined","persisted":false,"estimateTag":"[object StorageEstimate]","estimateKeys":["quota","usage","usageDetails"],"estimateQuota":1073741824,"estimateUsage":0,"estimateUsageDetailsTag":"[object Object]","estimateUsageDetailsKeys":[],"illegalReceiverError":"TypeError","spoofedReceiverError":"TypeError"}"#
     );
 }
+
+#[tokio::test]
+async fn worker_css_transforms_use_native_objects_numeric_conversion_and_matrices() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        try {
+            const skew = new CSSSkewX(new CSSUnitValue(45, 'deg'));
+            const skewY = new CSSSkewY(new CSSUnitValue(45, 'deg'));
+            const transform = Object.getPrototypeOf(CSSSkewX);
+            const matrix = skew.toMatrix();
+            const sum = new CSSMathSum(new CSSUnitValue(20, 'px'), new CSSUnitValue(12, 'px')).to('px');
+            let branded = false;
+            try { transform.prototype.toMatrix.call(new Proxy(skew, {})); }
+            catch (e) { branded = e instanceof TypeError; }
+            const hidden = ['CSSTransformComponent', 'CSSTransformValue', 'CSSTranslate',
+                'CSSRotate', 'CSSScale', 'CSSSkew', 'CSSPerspective', 'CSSMatrixComponent'];
+            postMessage(hidden.every(name => typeof globalThis[name] === 'undefined') &&
+                transform.name === 'CSSTransformComponent' && skew instanceof transform &&
+                matrix instanceof DOMMatrix && Math.abs(matrix.c - 1) < 1e-10 &&
+                Math.abs(skewY.toMatrix().b - 1) < 1e-10 &&
+                sum instanceof CSSUnitValue && sum.value === 32 && sum.unit === 'px' &&
+                typeof CSSStyleValue.parse === 'undefined' &&
+                typeof CSSNumericValue.parse === 'undefined' && branded &&
+                DOMMatrix.length === 0 && DOMMatrixReadOnly.length === 0 &&
+                !(new DOMMatrixReadOnly() instanceof DOMMatrix) &&
+                !Object.hasOwn(DOMMatrixReadOnly.prototype, 'toString') &&
+                !('setMatrixValue' in DOMMatrix.prototype));
+        } catch (e) { postMessage(String(e)); }
+        close();
+        "#.into(),
+        "https://worker-transforms.test/main.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("timed out")
+        .expect("channel closed");
+    assert_eq!(expect_post_json(message), "true");
+}

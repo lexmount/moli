@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use style::{
     moli_declaration_block::{
         CssDeclarationBlock as NativeBlock, CssDeclarationEntry, CssMutationProjection,
@@ -10,14 +12,36 @@ use style::{
     shared_lock::{Locked, SharedRwLock},
 };
 
+use crate::CssDeclaredNumericValue;
+
 /// A writable CSSOM block or the immutable block already shared with Stylo.
 #[derive(Clone, Debug)]
-pub struct CssDeclarationBlock(BlockStorage);
+pub struct CssDeclarationBlock {
+    storage: BlockStorage,
+    #[expect(
+        clippy::box_collection,
+        reason = "Keep the field pointer-sized when Typed OM has not written numeric values"
+    )]
+    typed_numeric_values: Option<Box<HashMap<&'static str, CssDeclaredNumericValue>>>,
+}
 
 #[derive(Clone, Debug)]
 enum BlockStorage {
     Owned(PropertyDeclarationBlock),
     Published(Arc<Locked<PropertyDeclarationBlock>>),
+}
+
+impl BlockStorage {
+    fn empty() -> Self {
+        Self::Owned(PropertyDeclarationBlock::new())
+    }
+
+    fn into_declarations(self) -> PropertyDeclarationBlock {
+        match self {
+            Self::Owned(block) => block,
+            Self::Published(block) => block.read_with(&SharedRwLock::read_only().read()).clone(),
+        }
+    }
 }
 
 impl Default for CssDeclarationBlock {
@@ -28,32 +52,32 @@ impl Default for CssDeclarationBlock {
 
 impl PartialEq for CssDeclarationBlock {
     fn eq(&self, other: &Self) -> bool {
-        self.with_declarations(|left| other.with_declarations(|right| left == right))
+        self.typed_numeric_values == other.typed_numeric_values
+            && self.with_declarations(|left| other.with_declarations(|right| left == right))
     }
 }
 
 impl CssDeclarationBlock {
     pub fn new(block: PropertyDeclarationBlock) -> Self {
-        Self(BlockStorage::Owned(block))
+        Self {
+            storage: BlockStorage::Owned(block),
+            typed_numeric_values: None,
+        }
     }
 
     pub fn into_inner(self) -> PropertyDeclarationBlock {
-        match self.0 {
-            BlockStorage::Owned(block) => block,
-            BlockStorage::Published(block) => {
-                block.read_with(&SharedRwLock::read_only().read()).clone()
-            }
-        }
+        self.storage.into_declarations()
     }
 
     pub fn publish(&mut self) -> Arc<Locked<PropertyDeclarationBlock>> {
-        if let BlockStorage::Published(block) = &self.0 {
+        if let BlockStorage::Published(block) = &self.storage {
             return block.clone();
         }
+        let storage = std::mem::replace(&mut self.storage, BlockStorage::empty());
         // A read-only Stylo lock permits use with the consuming style system's
         // read guard. No selector or stylesheet can mutate these declarations.
-        let block = Arc::new(SharedRwLock::read_only().wrap(std::mem::take(self).into_inner()));
-        self.0 = BlockStorage::Published(block.clone());
+        let block = Arc::new(SharedRwLock::read_only().wrap(storage.into_declarations()));
+        self.storage = BlockStorage::Published(block.clone());
         block
     }
 
@@ -61,7 +85,7 @@ impl CssDeclarationBlock {
         &self,
         read: impl FnOnce(&PropertyDeclarationBlock) -> T,
     ) -> T {
-        match &self.0 {
+        match &self.storage {
             BlockStorage::Owned(block) => read(block),
             BlockStorage::Published(block) => {
                 read(block.read_with(&SharedRwLock::read_only().read()))
@@ -70,9 +94,10 @@ impl CssDeclarationBlock {
     }
 
     fn mutate<T>(&mut self, operation: impl FnOnce(&mut PropertyDeclarationBlock) -> T) -> T {
-        let mut block = std::mem::take(self).into_inner();
+        let storage = std::mem::replace(&mut self.storage, BlockStorage::empty());
+        let mut block = storage.into_declarations();
         let result = operation(&mut block);
-        *self = Self::new(block);
+        self.storage = BlockStorage::Owned(block);
         result
     }
 
@@ -152,7 +177,9 @@ impl CssDeclarationBlock {
         {
             return CssMutationProjection::removal(parsed.affected_names(), false);
         }
-        self.mutate(|block| parsed.replace_with_projection(block))
+        let result = self.mutate(|block| parsed.replace_with_projection(block));
+        self.forget_typed_numeric_values(&result.affected_names);
+        result
     }
 
     pub fn apply_parsed_property(
@@ -160,6 +187,9 @@ impl CssDeclarationBlock {
         parsed: ParsedCssomProperty,
         compare_single_declaration: bool,
     ) -> bool {
+        if self.typed_numeric_values.is_some() {
+            self.forget_typed_numeric_values(&parsed.affected_names());
+        }
         if compare_single_declaration
             && parsed.is_single_declaration()
             && parsed.is_ordinary_declaration_list()
@@ -181,7 +211,94 @@ impl CssDeclarationBlock {
         let Ok(property) = PropertyId::parse_enabled_for_all_content(name) else {
             return CssRemoveResult::default();
         };
-        self.remove_property_by_id(&property)
+        let result = self.remove_property_by_id(&property);
+        if result.changed {
+            self.invalidate_typed_numeric_values_for_property(name);
+        }
+        result
+    }
+
+    pub fn typed_numeric_value(&self, name: &str) -> Option<&CssDeclaredNumericValue> {
+        let values = self.typed_numeric_values.as_ref()?;
+        let key = PropertyId::parse_enabled_for_all_content(name)
+            .ok()?
+            .longhand_id()?
+            .name();
+        values.get(key)
+    }
+
+    /// Retain the native Typed OM source for a declaration already accepted by Stylo.
+    pub fn retain_typed_numeric_value(
+        &mut self,
+        name: &str,
+        value: CssDeclaredNumericValue,
+    ) -> bool {
+        let valid = match &value {
+            CssDeclaredNumericValue::Unit(unit)
+            | CssDeclaredNumericValue::RangeRestrictedUnit(unit) => unit.value.is_finite(),
+            CssDeclaredNumericValue::Expression(source) => !source.is_empty(),
+        };
+        if !valid || !self.property_is_declared(name) {
+            return false;
+        }
+        let Some(id) = PropertyId::parse_enabled_for_all_content(name)
+            .ok()
+            .and_then(|id| id.longhand_id())
+        else {
+            return false;
+        };
+        self.typed_numeric_values
+            .get_or_insert_with(Default::default)
+            .insert(id.name(), value);
+        true
+    }
+
+    /// Carry metadata across a CSS compatibility rewrite when the
+    /// corresponding native declaration survived.
+    pub fn retain_unaffected_typed_numeric_values(
+        &mut self,
+        previous: &Self,
+        changed_property: &str,
+    ) {
+        let Some(previous_values) = previous.typed_numeric_values.as_ref() else {
+            return;
+        };
+        let affected = Self::affected_names_for_property(changed_property).unwrap_or_default();
+        for (&name, value) in previous_values.iter() {
+            if name != changed_property
+                && !affected.iter().any(|affected| affected == name)
+                && self.property_is_declared(name)
+                && self.property_value(name) == previous.property_value(name)
+            {
+                self.typed_numeric_values
+                    .get_or_insert_with(Default::default)
+                    .insert(name, value.clone());
+            }
+        }
+    }
+
+    pub fn invalidate_typed_numeric_values_for_property(&mut self, name: &str) -> bool {
+        if self.typed_numeric_values.is_some()
+            && let Some(affected) = Self::affected_names_for_property(name)
+        {
+            return self.forget_typed_numeric_values(&affected);
+        }
+        false
+    }
+
+    fn forget_typed_numeric_values(&mut self, affected: &[String]) -> bool {
+        let Some(values) = self.typed_numeric_values.as_mut() else {
+            return false;
+        };
+        let before = values.len();
+        for name in affected {
+            values.remove(name.as_str());
+        }
+        let changed = values.len() != before;
+        if values.is_empty() {
+            self.typed_numeric_values = None;
+        }
+        changed
     }
 
     fn remove_property_by_id(&mut self, property: &PropertyId) -> CssRemoveResult {

@@ -10,7 +10,18 @@ use super::super::{
         webgl_rendering_context_constructor_callback,
     },
     css_fontface_runtime::font_face_constructor_callback,
-    css_runtime::{css_keyword_value_constructor_callback, css_unit_value_constructor_callback},
+    css_runtime::{
+        css_keyword_value_constructor_callback, css_math_clamp_constructor_callback,
+        css_math_invert_constructor_callback, css_math_max_constructor_callback,
+        css_math_min_constructor_callback, css_math_negate_constructor_callback,
+        css_math_product_constructor_callback, css_math_sum_constructor_callback,
+        css_matrix_component_constructor_callback, css_perspective_constructor_callback,
+        css_rotate_constructor_callback, css_scale_constructor_callback,
+        css_skew_constructor_callback, css_skew_x_constructor_callback,
+        css_skew_y_constructor_callback, css_transform_value_constructor_callback,
+        css_translate_constructor_callback, css_unit_value_constructor_callback,
+        css_unparsed_value_constructor_callback, css_variable_reference_value_constructor_callback,
+    },
     css_stylesheet_runtime::css_style_sheet_constructor_callback,
     dom_quad::dom_quad_constructor_callback,
     encoded_video_chunk::encoded_video_chunk_constructor_callback,
@@ -972,6 +983,150 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
                 css_unit_value_constructor_callback
             ))
             .length(2)
+            .build(scope)
+        }
+        ConstructorKind::CssMathSum => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathSum,
+                css_math_sum_constructor_callback
+            ))
+            .length(0)
+            .build(scope)
+        }
+        ConstructorKind::CssMathProduct => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathProduct,
+                css_math_product_constructor_callback
+            ))
+            .length(0)
+            .build(scope)
+        }
+        ConstructorKind::CssMathNegate => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathNegate,
+                css_math_negate_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssMathInvert => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathInvert,
+                css_math_invert_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssMathMin => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathMin,
+                css_math_min_constructor_callback
+            ))
+            .length(0)
+            .build(scope)
+        }
+        ConstructorKind::CssMathMax => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathMax,
+                css_math_max_constructor_callback
+            ))
+            .length(0)
+            .build(scope)
+        }
+        ConstructorKind::CssMathClamp => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMathClamp,
+                css_math_clamp_constructor_callback
+            ))
+            .length(3)
+            .build(scope)
+        }
+        ConstructorKind::CssTransformValue => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSTransformValue,
+                css_transform_value_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssTranslate => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSTranslate,
+                css_translate_constructor_callback
+            ))
+            .length(2)
+            .build(scope)
+        }
+        ConstructorKind::CssRotate => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSRotate,
+                css_rotate_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssScale => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSScale,
+                css_scale_constructor_callback
+            ))
+            .length(2)
+            .build(scope)
+        }
+        ConstructorKind::CssSkew => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSSkew,
+                css_skew_constructor_callback
+            ))
+            .length(2)
+            .build(scope)
+        }
+        ConstructorKind::CssSkewX => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSSkewX,
+                css_skew_x_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssSkewY => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSSkewY,
+                css_skew_y_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssPerspective => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSPerspective,
+                css_perspective_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssMatrixComponent => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSMatrixComponent,
+                css_matrix_component_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssUnparsedValue => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSUnparsedValue,
+                css_unparsed_value_constructor_callback
+            ))
+            .length(1)
+            .build(scope)
+        }
+        ConstructorKind::CssVariableReferenceValue => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::CSSVariableReferenceValue,
+                css_variable_reference_value_constructor_callback
+            ))
+            .length(1)
             .build(scope)
         }
         ConstructorKind::FontFace => {

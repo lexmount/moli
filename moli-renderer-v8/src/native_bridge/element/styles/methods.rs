@@ -69,6 +69,35 @@ pub(crate) fn style_set_property_callback<'s>(
         &name,
         &parsed.value,
         priority,
+        None,
+    );
+}
+
+pub(crate) fn set_typed_style_property_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+    value: &str,
+    priority: bool,
+    numeric: Option<moli_css_parse::CssDeclaredNumericValue>,
+) {
+    let Ok((runtime_ptr, handle, StyleMode::Inline)) =
+        style_runtime_and_handle_from_object(scope, style)
+    else {
+        return;
+    };
+    if !supported_declared_property(property) {
+        return;
+    }
+    set_live_inline_style_property(
+        scope,
+        style,
+        runtime_ptr,
+        handle,
+        property,
+        value,
+        priority,
+        numeric,
     );
 }
 
@@ -80,8 +109,18 @@ pub(super) fn set_live_inline_style_property<'s>(
     name: &str,
     value: &str,
     priority: bool,
+    numeric: Option<moli_css_parse::CssDeclaredNumericValue>,
 ) {
-    if !try_write_inline_style_property(scope, style, runtime_ptr, handle, name, value, priority) {
+    if !try_write_inline_style_property(
+        scope,
+        style,
+        runtime_ptr,
+        handle,
+        name,
+        value,
+        priority,
+        numeric,
+    ) {
         crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
             scope,
             runtime_ptr,
@@ -99,6 +138,7 @@ fn try_write_inline_style_property<'s>(
     name: &str,
     value: &str,
     priority: bool,
+    numeric: Option<moli_css_parse::CssDeclaredNumericValue>,
 ) -> bool {
     match set_inline_style_property_with_pdb_storage(
         scope,
@@ -107,6 +147,7 @@ fn try_write_inline_style_property<'s>(
         name,
         value,
         priority,
+        numeric.as_ref(),
     ) {
         InlineStylePropertyWrite::AttributeWritten => return true,
         InlineStylePropertyWrite::NoAttributeWrite => return false,
@@ -168,6 +209,8 @@ fn try_write_inline_style_property<'s>(
         handle,
         &entries,
         inline_base_url.as_ref(),
+        name,
+        numeric,
     )
 }
 
@@ -234,7 +277,7 @@ pub(crate) fn style_get_property_value_callback<'s>(
     }
 }
 
-pub(crate) fn computed_style_property_value_from_object<'s>(
+pub(crate) fn style_property_value_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
     property: &str,
@@ -242,9 +285,6 @@ pub(crate) fn computed_style_property_value_from_object<'s>(
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return None;
     };
-    if mode != StyleMode::Computed {
-        return None;
-    }
     if style_object_forces_empty_computed(scope, style, mode) {
         return Some(String::new());
     }
@@ -252,16 +292,13 @@ pub(crate) fn computed_style_property_value_from_object<'s>(
     read_live_style_property(scope, style, runtime, handle, mode, property)
 }
 
-pub(crate) fn computed_style_property_names_from_object<'s>(
+pub(crate) fn style_property_names_from_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     style: v8::Local<'s, v8::Object>,
 ) -> Option<Vec<String>> {
     let Ok((runtime_ptr, handle, mode)) = style_runtime_and_handle_from_object(scope, style) else {
         return None;
     };
-    if mode != StyleMode::Computed {
-        return None;
-    }
     if style_object_forces_empty_computed(scope, style, mode) {
         return Some(Vec::new());
     }
@@ -270,6 +307,101 @@ pub(crate) fn computed_style_property_names_from_object<'s>(
     Some(style_property_names_with_context(
         runtime, handle, mode, context,
     ))
+}
+
+pub(crate) fn style_typed_numeric_value_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+) -> Option<moli_css_parse::CssDeclaredNumericValue> {
+    let (runtime_ptr, handle, StyleMode::Inline) =
+        style_runtime_and_handle_from_object(scope, style).ok()?
+    else {
+        return None;
+    };
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.element_inline_style_csp_state(handle)
+        == crate::style_engine::InlineStyleCspState::BlockedAttribute
+    {
+        return None;
+    }
+    runtime
+        .element_inline_style_declaration_state(handle)?
+        .block
+        .typed_numeric_value(property)
+        .cloned()
+}
+
+/// Typed OM observes computed values, before CSSOM resolves percentages and
+/// auto sizes against layout. Reuse the declaration's document/viewport and
+/// retained style observation rather than reading serialized used values.
+pub(crate) fn computed_typed_style_value_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+    property: &str,
+) -> Option<moli_css_parse::ParsedTypedStyleValue> {
+    let (runtime_ptr, handle, StyleMode::Computed) =
+        style_runtime_and_handle_from_object(scope, style).ok()?
+    else {
+        return None;
+    };
+    if style_object_forces_empty_computed(scope, style, StyleMode::Computed) {
+        return None;
+    }
+    let runtime = unsafe { &*runtime_ptr };
+    let context =
+        live_style_read_context(scope, style, runtime, handle, StyleMode::Computed, None)?;
+    let read = super::ComputedStyleRead::new_with_context(runtime, handle, context);
+    if let Some(animated) = read.animated_property(property) {
+        let base_url = style_base_url(runtime, handle);
+        if let Some(parsed) =
+            moli_css_parse::parse_typed_style_value(property, &animated, Some(&base_url))
+        {
+            return Some(parsed);
+        }
+    }
+    let computed = read.computed_values()?;
+    let id = style::properties::PropertyId::parse_enabled_for_all_content(property).ok()?;
+    if let style::properties::PropertyId::Custom(name) = &id
+        && computed.custom_properties().inherited.get(name).is_none()
+        && computed
+            .custom_properties()
+            .non_inherited
+            .get(name)
+            .is_none()
+    {
+        return None;
+    }
+    let mut css_text = String::new();
+    computed
+        .computed_or_resolved_property_value(id.clone(), None, &mut css_text)
+        .ok()?;
+    if css_text.is_empty() && !property.starts_with("--") {
+        return None;
+    }
+    let values = if property.starts_with("--") {
+        Some(style::typed_om::TypedValueList {
+            values: [style::typed_om::TypedValue::Unparsed(
+                moli_css_parse::reify_unparsed_style_value(&css_text, None)?,
+            )]
+            .into_iter()
+            .collect(),
+        })
+    } else {
+        id.longhand_id()
+            .and_then(|id| computed.property_value_to_typed_value_list(id))
+    };
+    if values.is_none()
+        && matches!(
+            property,
+            "background-image" | "border-image-source" | "list-style-image" | "mask-image"
+        )
+    {
+        // Generated image objects carry the property's resolved CSS text.
+        // The existing CSSOM reader resolves colors in those image functions.
+        css_text = read.property(property);
+    }
+    Some(moli_css_parse::ParsedTypedStyleValue { css_text, values })
 }
 
 pub(crate) fn style_remove_property_callback<'s>(
@@ -314,8 +446,15 @@ pub(crate) fn style_remove_property_callback<'s>(
     } else {
         previous
     };
-    let write =
-        set_inline_style_property_with_pdb_storage(scope, runtime_ptr, handle, &name, "", false);
+    let write = set_inline_style_property_with_pdb_storage(
+        scope,
+        runtime_ptr,
+        handle,
+        &name,
+        "",
+        false,
+        None,
+    );
     if !matches!(write, InlineStylePropertyWrite::NeedsCompatibilityEntries) {
         if matches!(write, InlineStylePropertyWrite::NoAttributeWrite) {
             crate::custom_elements::dispatch_unchanged_attribute_changed_callback(
@@ -365,6 +504,7 @@ pub(crate) fn style_remove_property_callback<'s>(
         handle,
         &entries,
         inline_base_url.as_ref(),
+        &name,
     );
     if let Some(previous) = v8_string(scope, &previous) {
         rv.set(previous.into());
@@ -448,5 +588,33 @@ fn throw_style_declaration_method_illegal_invocation(
     throw_type_error(
         scope,
         &format!("Failed to execute '{method}' on 'CSSStyleDeclaration': Illegal invocation."),
+    );
+}
+
+/// Whether this native CSS declaration represents computed rather than specified style.
+pub(crate) fn style_declaration_is_computed<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) -> bool {
+    style_runtime_and_handle_from_object(scope, style)
+        .is_ok_and(|(_, _, mode)| mode == StyleMode::Computed)
+}
+
+pub(crate) fn clear_inline_style_from_object<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    style: v8::Local<'s, v8::Object>,
+) {
+    let Ok((runtime_ptr, handle, StyleMode::Inline)) =
+        style_runtime_and_handle_from_object(scope, style)
+    else {
+        return;
+    };
+    let base_url = style_base_url(unsafe { &*runtime_ptr }, handle);
+    super::declaration::set_inline_style_css_text_with_pdb_storage(
+        scope,
+        runtime_ptr,
+        handle,
+        "",
+        &base_url,
     );
 }

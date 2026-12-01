@@ -11,15 +11,19 @@ const CSS_KEYWORD_VALUE_VALUE_SLOT: &str = "__moliCssKeywordValueValue";
 const CSS_UNIT_VALUE_VALUE_SLOT: &str = "__moliCssUnitValueValue";
 const CSS_UNIT_VALUE_UNIT_SLOT: &str = "__moliCssUnitValueUnit";
 
-const VALID_UNIT_NAMES: &[&str] = &[
-    "number", "percent", "em", "ex", "ch", "ic", "rem", "lh", "rlh", "vw", "vh", "vi", "vb",
-    "vmin", "vmax", "cm", "mm", "q", "in", "pt", "pc", "px", "deg", "grad", "rad", "turn", "s",
-    "ms", "hz", "khz", "dpi", "dpcm", "dppx", "fr",
-];
+mod factories;
+pub use factories::install as install_numeric_factories;
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::CSSStyleValue)]
 struct CssStyleValueObjectDeclaration {
+    #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
+    text: String,
+}
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::CSSImageValue)]
+struct CssImageValueObjectDeclaration {
     #[webapi(slot = CSS_STYLE_VALUE_TEXT_SLOT)]
     text: String,
 }
@@ -40,7 +44,7 @@ struct CssUnitValueObjectDeclaration {
     unit: String,
 }
 
-const STYLE_PROPERTY_MAP_STYLE_SLOT: &str = "__moliStylePropertyMapStyle";
+pub const STYLE_PROPERTY_MAP_STYLE_SLOT: &str = "__moliStylePropertyMapStyle";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::StylePropertyMapReadOnly)]
@@ -83,7 +87,7 @@ struct CssUnitValuePrototypeDeclaration {
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "CSSUnitValue")]
 struct CssUnitValueConstructorArgs {
-    #[webidl(required)]
+    #[webidl(required, converter = "double")]
     value: f64,
     #[webidl(required)]
     unit: String,
@@ -182,6 +186,52 @@ pub fn css_unit_value_constructor_callback<'s>(
     rv.set(args.this().into());
 }
 
+pub fn new_keyword_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: String,
+) -> v8::Local<'s, v8::Object> {
+    CssKeywordValueObjectDeclaration::new(value)
+        .bind(scope)
+        .expect("CSSKeywordValue should bind")
+}
+
+pub fn new_unit_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: f64,
+    unit: String,
+) -> v8::Local<'s, v8::Object> {
+    CssUnitValueObjectDeclaration::new(value, unit)
+        .bind(scope)
+        .expect("CSSUnitValue declaration should bind")
+}
+
+pub fn new_style_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: &str,
+) -> v8::Local<'s, v8::Object> {
+    CssStyleValueObjectDeclaration::new(text.to_owned())
+        .bind(scope)
+        .expect("CSSStyleValue declaration should bind")
+}
+
+pub fn new_image_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    text: &str,
+) -> v8::Local<'s, v8::Object> {
+    CssImageValueObjectDeclaration::new(text.to_owned())
+        .bind(scope)
+        .expect("CSSImageValue declaration should bind")
+}
+
+pub fn style_value_text<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Object>,
+) -> Option<String> {
+    get_private_value(scope, value, CSS_STYLE_VALUE_TEXT_SLOT)
+        .and_then(|value| v8::Local::<v8::String>::try_from(value).ok())
+        .map(|value| value.to_rust_string_lossy(scope))
+}
+
 pub fn style_value_from_text<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     text: &str,
@@ -237,9 +287,9 @@ fn parse_single_unit_value(text: &str) -> Option<(f64, String)> {
         .ok()
 }
 
-fn normalize_unit_name(unit: &str) -> Option<String> {
+pub fn normalize_unit_name(unit: &str) -> Option<String> {
     let unit = unit.to_ascii_lowercase();
-    VALID_UNIT_NAMES.contains(&unit.as_str()).then_some(unit)
+    (factories::VALID_UNIT_NAMES.contains(&unit.as_str()) || unit == "x").then_some(unit)
 }
 
 fn css_style_value_to_string_callback<'s>(
@@ -379,7 +429,7 @@ fn css_unit_value_unit_getter_callback<'s>(
     }
 }
 
-fn css_unit_value_number<'s>(
+pub fn css_unit_value_number<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<f64> {
@@ -387,7 +437,7 @@ fn css_unit_value_number<'s>(
         .and_then(|value| value.number_value(scope))
 }
 
-fn css_keyword_value<'s>(
+pub fn css_keyword_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
@@ -396,7 +446,7 @@ fn css_keyword_value<'s>(
         .map(|value| value.to_rust_string_lossy(scope))
 }
 
-fn css_unit_value_unit<'s>(
+pub fn css_unit_value_unit<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
 ) -> Option<String> {
