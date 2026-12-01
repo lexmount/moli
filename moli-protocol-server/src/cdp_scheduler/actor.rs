@@ -9,6 +9,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+use futures_util::FutureExt;
 use moli_core::{RendererOutputFence, RendererOutputTransportMessage};
 use moli_protocol::{
     BackgroundNavigationCompletion, BackgroundProtocolEvent, CommandDispatchContext,
@@ -36,13 +37,17 @@ use super::command_task::{
     spawn_command_wait, spawn_owned_wait,
 };
 use super::frontend_control::CdpFrontendControlState;
+use super::protocol_residence::FencedDelivery;
 use super::{
     CdpBackgroundEventReceiver, CdpBackgroundNavigationCompletionReceiver, CdpOwnerActorLifecycle,
-    CdpRendererPublicationReceiver, CdpScheduler, CdpSchedulerEventReceivers,
-    CommandResponseFlushPermit, CommandStartAction, CommandTaskStep, CommandTurnOutput,
-    ProtocolAdapterScheduler, ProtocolAdapterSchedulerAdvance, ProtocolAdapterSchedulerInput,
-    ProtocolOutputSequence,
+    CdpRendererPublicationReceiver, CdpSchedulerEventReceivers, CommandResponseFlushPermit,
+    CommandStartAction, CommandTaskStep, CommandTurnOutput, ProtocolAdapterScheduler,
+    ProtocolAdapterSchedulerAdvance, ProtocolAdapterSchedulerInput, ProtocolOutputSequence,
 };
+
+type CdpScheduler = super::CdpScheduler<CdpReply>;
+
+const SCHEDULER_TURN_INTERVAL: usize = 4;
 
 struct PendingRuntimeDeferredReplyState {
     pending: PendingCdpCommandDispatch,
@@ -159,7 +164,7 @@ enum SchedulerInput {
 
 pub(crate) enum CdpReply {
     Command(Box<CompletedCommandReply>),
-    RuntimeInspector(Box<RuntimeInspectorResponseReady>, RendererOutputFence),
+    RuntimeInspector(Box<RuntimeInspectorResponseReady>),
 }
 
 pub(crate) struct CompletedCommandReply {
@@ -170,24 +175,6 @@ pub(crate) struct CompletedCommandReply {
 impl std::fmt::Debug for CdpReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CdpReply").finish_non_exhaustive()
-    }
-}
-
-impl CdpReply {
-    pub(super) fn is_ready(
-        &self,
-        queues: &super::SchedulerQueues,
-        state: &moli_protocol::ProtocolWorkflowState<'_>,
-    ) -> bool {
-        let delivered = |fence| queues.renderer_fence_is_delivered(state, fence);
-        match self {
-            Self::Command(command) => command
-                .output
-                .renderer_output_dependencies()
-                .iter()
-                .all(delivered),
-            Self::RuntimeInspector(_, fence) => delivered(fence),
-        }
     }
 }
 
@@ -276,21 +263,12 @@ impl SchedulerInputReceivers {
             })
     }
 
-    fn try_recv_with_renderer_priority(&mut self) -> Option<SchedulerInput> {
-        self.take_buffered_input().or_else(|| {
-            self.renderer_publication_rx
-                .try_recv()
-                .ok()
-                .map(SchedulerInput::RendererPublication)
-        })
-    }
-
     async fn recv(
         &mut self,
         deferred_runtime_response_rx: &mut mpsc::UnboundedReceiver<RuntimeInspectorResponseReady>,
         has_pending_runtime_deferred_reply: bool,
         adapter_scheduler: &mut ProtocolAdapterScheduler,
-        embedder_input_exclusive: bool,
+        receive_adapter_turn: bool,
     ) -> Option<SchedulerInput> {
         if let Some(input) = self.take_buffered_input() {
             return Some(input);
@@ -321,7 +299,7 @@ impl SchedulerInputReceivers {
                 maybe_publication = self.renderer_publication_rx.recv() => {
                     maybe_publication.map(SchedulerInput::RendererPublication)
                 }
-                input = adapter_scheduler.recv_input(), if !embedder_input_exclusive => {
+                input = adapter_scheduler.recv_input(), if receive_adapter_turn => {
                     Some(SchedulerInput::AdapterScheduler(input))
                 }
             }
@@ -349,7 +327,7 @@ impl SchedulerInputReceivers {
                 maybe_response = deferred_runtime_response_rx.recv() => {
                     maybe_response.map(|response| SchedulerInput::DeferredRuntimeInspectorResponse(Box::new(response)))
                 }
-                input = adapter_scheduler.recv_input(), if !embedder_input_exclusive => {
+                input = adapter_scheduler.recv_input(), if receive_adapter_turn => {
                     Some(SchedulerInput::AdapterScheduler(input))
                 }
             }
@@ -399,6 +377,7 @@ async fn run_cdp_scheduler_actor(
     let mut in_flight_commands = InFlightCommands::new();
     let mut blocked_commands = VecDeque::new();
     let mut next_in_flight_command_token = 0_u64;
+    let mut busy_input_turns = 0;
     let frontend_control = CdpFrontendControlState::new(frontend_receivers.control_tx.clone());
 
     loop {
@@ -438,29 +417,45 @@ async fn run_cdp_scheduler_actor(
             }
         }
         let embedder_input_exclusive = embedder_input_is_exclusive(&in_flight_commands);
-        // A ready reply gets a delivery turn even with client or Renderer input queued.
-        if !embedder_input_exclusive
-            && let Some(advance) = scheduler.try_advance_ready_cdp_reply_delivery()
-            && !deliver_adapter_scheduler_advance(
-                &frontend_router,
-                &mut scheduler,
-                &mut scheduler_input_rx,
-                &mut adapter_scheduler,
-                &mut pending_runtime_deferred_replies,
-                advance,
-            )
-            .await
-        {
-            break;
-        }
-        // A pending reply can need a publication still in the transport.
-        // Give queued Renderer input one turn before polling for new commands.
-        if !embedder_input_exclusive && scheduler.queues.has_pending_cdp_reply() {
-            let input = scheduler_input_rx.try_recv_with_renderer_priority();
-            if scheduler_input_rx.renderer_publication_rx.is_closed() {
+        let input_backlog = !frontend_receivers.command_rx.is_empty()
+            || scheduler_input_rx
+                .renderer_publication_rx
+                .diagnostics()
+                .pending_messages
+                != 0;
+        busy_input_turns = if input_backlog {
+            busy_input_turns + 1
+        } else {
+            0
+        };
+        // During sustained input traffic, service both resident work and the
+        // inputs that unblock it through the ordinary scheduler selectors.
+        if busy_input_turns == SCHEDULER_TURN_INTERVAL {
+            busy_input_turns = 0;
+            if !embedder_input_exclusive
+                && let Some(advance) = scheduler.try_advance_ready_turn()
+                && !deliver_adapter_scheduler_advance(
+                    &frontend_router,
+                    &mut scheduler,
+                    &mut scheduler_input_rx,
+                    &mut adapter_scheduler,
+                    &mut pending_runtime_deferred_replies,
+                    advance,
+                )
+                .await
+            {
                 break;
             }
-            if let Some(input) = input {
+            if let Some(input) = scheduler_input_rx
+                .recv(
+                    &mut deferred_runtime_response_rx,
+                    !pending_runtime_deferred_replies.is_empty(),
+                    &mut adapter_scheduler,
+                    false,
+                )
+                .now_or_never()
+            {
+                let Some(input) = input else { break };
                 trace_scheduler_input(&input, "scheduler_input_received");
                 if !handle_scheduler_input(
                     &frontend_router,
@@ -639,7 +634,7 @@ async fn run_cdp_scheduler_actor(
                 &mut deferred_runtime_response_rx,
                 !pending_runtime_deferred_replies.is_empty(),
                 &mut adapter_scheduler,
-                embedder_input_exclusive,
+                !embedder_input_exclusive,
             ) => {
                 let Some(input) = maybe_input else {
                     break;
@@ -787,9 +782,10 @@ async fn handle_scheduler_input(
         }
         SchedulerInput::DeferredRuntimeInspectorResponse(response) => {
             if let Some(fence) = response.renderer_output_predecessor() {
-                scheduler
-                    .queues
-                    .enqueue_cdp_reply(CdpReply::RuntimeInspector(response, fence));
+                scheduler.queues.enqueue_delivery(FencedDelivery {
+                    dependencies: Some(fence).into(),
+                    payload: CdpReply::RuntimeInspector(response),
+                });
                 true
             } else {
                 handle_deferred_runtime_inspector_response_result(
@@ -1448,7 +1444,7 @@ async fn deliver_adapter_scheduler_advance(
     scheduler_input_rx: &mut SchedulerInputReceivers,
     adapter_scheduler: &mut ProtocolAdapterScheduler,
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
-    advance: ProtocolAdapterSchedulerAdvance,
+    advance: ProtocolAdapterSchedulerAdvance<CdpReply>,
 ) -> bool {
     let trace_started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
     let (kind, ok) = match advance {
@@ -1463,8 +1459,12 @@ async fn deliver_adapter_scheduler_advance(
             .await;
             ("protocol_residence_completed", ok)
         }
-        ProtocolAdapterSchedulerAdvance::CdpReply(reply) => {
-            let ok = match reply {
+        ProtocolAdapterSchedulerAdvance::Delivery(delivery) => {
+            let FencedDelivery {
+                dependencies: _dependencies,
+                payload,
+            } = delivery;
+            let ok = match payload {
                 CdpReply::Command(command) => {
                     deliver_completed_command_output(
                         frontend_router,
@@ -1477,7 +1477,7 @@ async fn deliver_adapter_scheduler_advance(
                     )
                     .await
                 }
-                CdpReply::RuntimeInspector(response, _fence) => {
+                CdpReply::RuntimeInspector(response) => {
                     handle_deferred_runtime_inspector_response_result(
                         frontend_router,
                         scheduler,
@@ -2002,15 +2002,16 @@ async fn flush_completed_command_output(
     pending_runtime_deferred_replies: &mut VecDeque<PendingRuntimeDeferredReplyState>,
     adapter_scheduler: &mut ProtocolAdapterScheduler,
     metadata: &InFlightCommandMetadata,
-    output: CommandTurnOutput,
+    mut output: CommandTurnOutput,
 ) -> bool {
     if !output.renderer_output_dependencies().is_empty() {
-        scheduler
-            .queues
-            .enqueue_cdp_reply(CdpReply::Command(Box::new(CompletedCommandReply {
+        scheduler.queues.enqueue_delivery(FencedDelivery {
+            dependencies: output.take_renderer_output_dependencies(),
+            payload: CdpReply::Command(Box::new(CompletedCommandReply {
                 metadata: metadata.clone(),
                 output,
-            })));
+            })),
+        });
         return true;
     }
     deliver_completed_command_output(
@@ -2621,7 +2622,12 @@ mod tests {
         const REPLY_ID: u64 = 100;
         tokio::task::LocalSet::new()
             .run_until(async {
-                for (command_backlog, renderer_backlog) in [(true, false), (false, true), (true, true)] {
+                for (command_backlog, renderer_backlog, depends_on_another_stream) in [
+                    (true, false, false),
+                    (false, true, false),
+                    (true, true, false),
+                    (true, true, true),
+                ] {
                     let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
                         PageId::new_for_testing(181),
                     );
@@ -2646,12 +2652,40 @@ mod tests {
                         stream,
                     );
                     let (mut scheduler, protocol_work_completion_rx) =
-                        CdpScheduler::new(connection);
+                        CdpScheduler::new_with_delivery(connection);
                     scheduler.ingest_renderer_publication(
                         RendererOutputStreamControl::Opened { stream }.into(),
                     );
-                    if !renderer_backlog {
+                    if !renderer_backlog || depends_on_another_stream {
                         scheduler.ingest_renderer_publication(publication(1));
+                    }
+                    if depends_on_another_stream {
+                        let predecessor = RendererOutputCursor::new_for_test(
+                            RendererOutputStreamIdentity::new_page_for_protocol_test(
+                                PageId::new_for_testing(182),
+                            ),
+                            1,
+                        );
+                        let event = |method| {
+                            ProtocolOutputSequence::from_background_event(
+                                BackgroundProtocolEvent::inspector_message(
+                                    json!({"method": method, "sessionId": "browser-session"}),
+                                    None,
+                                ),
+                            )
+                        };
+                        scheduler.queues.enqueue_renderer_output_publication(
+                            cursor(1),
+                            event("Runtime.consoleAPICalled"),
+                        );
+                        scheduler.queues.enqueue_renderer_output_publication(
+                            predecessor,
+                            event("Page.frameNavigated"),
+                        );
+                        scheduler.queues.bind_renderer_delivery_predecessor(
+                            cursor(1),
+                            Some(predecessor),
+                        );
                     }
                     let state = scheduler.state.handle();
                     let (permit, flush_context) = state
@@ -2664,7 +2698,7 @@ mod tests {
                     let router = CdpFrontendRouter::new();
                     let (sink, mut writer) =
                         crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(
-                            BACKLOG as usize + 1,
+                            BACKLOG as usize + 3,
                         );
                     router
                         .register_browser_frontend(1, "browser-session".into(), sink)
@@ -2678,7 +2712,7 @@ mod tests {
                         panic!("fixture command has a registered frontend");
                     };
                     let metadata = command_metadata(&command);
-                    let output = CommandTurnOutput::new(
+                    let mut output = CommandTurnOutput::new(
                         ProtocolOutputSequence::from_background_event(
                             BackgroundProtocolEvent::command_success(
                                 metadata.id,
@@ -2697,12 +2731,13 @@ mod tests {
                             .unwrap();
                         after_delivery.send(tail_projected).expect("fixture waits for the callback");
                     });
-                    scheduler
-                        .queues
-                        .enqueue_cdp_reply(CdpReply::Command(Box::new(CompletedCommandReply {
+                    scheduler.queues.enqueue_delivery(FencedDelivery {
+                        dependencies: output.take_renderer_output_dependencies(),
+                        payload: CdpReply::Command(Box::new(CompletedCommandReply {
                             metadata,
                             output,
-                        })));
+                        })),
+                    });
 
                     let (control_tx, control_rx) = mpsc::unbounded_channel();
                     let (command_tx, command_rx) = mpsc::channel(BACKLOG as usize);
@@ -2721,7 +2756,8 @@ mod tests {
                         }
                     }
                     if renderer_backlog {
-                        for sequence in 1..=BACKLOG {
+                        let first = if depends_on_another_stream { 2 } else { 1 };
+                        for sequence in first..=BACKLOG {
                             renderer_tx
                                 .send(publication(sequence))
                                 .expect("fixture renderer stream is open");
@@ -2759,19 +2795,28 @@ mod tests {
                         .expect("the queued reply and its callback are delivered")
                         .expect("the reply invokes its callback");
                     assert!(*flushed.borrow(), "the reply releases its flush permit");
-                    let preceding_replies = std::iter::from_fn(|| {
-                        (!writer.is_empty()).then(|| writer.take_message())
-                    })
-                    .position(|message| message["id"] == REPLY_ID)
-                    .expect("the fenced reply reached the writer");
-                    if command_backlog && renderer_backlog {
-                        assert!(
-                            preceding_replies < BACKLOG as usize,
-                            "the Renderer publication and fenced reply waited behind all {preceding_replies} client commands"
-                        );
-                    } else {
-                        assert_eq!(preceding_replies, 0, "the ready reply precedes the client backlog");
+                    let mut preceding_messages = Vec::new();
+                    loop {
+                        let message = writer.take_message();
+                        if message["id"] == REPLY_ID {
+                            break;
+                        }
+                        preceding_messages.push(message);
                     }
+                    let preceding_replies = preceding_messages
+                        .iter()
+                        .filter(|message| message["id"].is_u64())
+                        .count();
+                    if depends_on_another_stream {
+                        assert_eq!(
+                            preceding_messages.iter().filter_map(|message| message["method"].as_str()).collect::<Vec<_>>(),
+                            ["Page.frameNavigated", "Runtime.consoleAPICalled"],
+                        );
+                    }
+                    assert!(
+                        preceding_replies < BACKLOG as usize,
+                        "the Renderer publication and fenced reply waited behind all {preceding_replies} client commands"
+                    );
                     assert!(
                         !tail_projected,
                         "the reply completes before the Renderer backlog is projected"
@@ -2819,7 +2864,7 @@ mod tests {
                 for stream in streams {
                     moli_protocol::test_support::bind_renderer_page_output_stream_to_retired_owner(&mut connection, stream);
                 }
-                let (mut scheduler, protocol_completions) = CdpScheduler::new(connection);
+                let (mut scheduler, protocol_completions) = CdpScheduler::new_with_delivery(connection);
                 let state = scheduler.state.handle();
                 let (permit, context) = state.with_state(|state| state.begin_command_response_flush_permit()).unwrap();
                 let flushed = moli_protocol::test_support::command_response_flush_observer(&context);
@@ -2911,7 +2956,7 @@ mod tests {
             &mut connection,
             stream,
         );
-        let (mut scheduler, _) = CdpScheduler::new(connection);
+        let (mut scheduler, _) = CdpScheduler::new_with_delivery(connection);
         assert!(
             scheduler
                 .ingest_renderer_publication(RendererOutputStreamControl::Opened { stream }.into())
@@ -3043,7 +3088,8 @@ mod tests {
     #[tokio::test]
     async fn internal_attach_registers_only_a_session_still_open_at_flush_confirmation() {
         for phase in ["open", "closing", "closed"] {
-            let (scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
+            let (scheduler, _protocol_completions) =
+                CdpScheduler::new_with_delivery(CdpConnection::new());
             let attached = scheduler
                 .state
                 .handle()
@@ -3124,7 +3170,7 @@ mod tests {
                     };
                     let metadata = command_metadata(&command);
                     let (mut scheduler, _protocol_completions) =
-                        CdpScheduler::new(CdpConnection::new());
+                        CdpScheduler::new_with_delivery(CdpConnection::new());
                     let (permit, context) = scheduler
                         .state
                         .with_state(|state| state.begin_command_response_flush_permit())
@@ -3209,7 +3255,7 @@ mod tests {
             .run_until(async {
                 let router = CdpFrontendRouter::new();
                 let (mut scheduler, _protocol_completions) =
-                    CdpScheduler::new(CdpConnection::new());
+                    CdpScheduler::new_with_delivery(CdpConnection::new());
                 let (permit, context) = scheduler
                     .state
                     .with_state(|state| state.begin_command_response_flush_permit())
@@ -3282,9 +3328,12 @@ mod tests {
     async fn revoked_fetch_handler_rejects_a_success_already_queued_before_reenable() {
         tokio::task::LocalSet::new().run_until(async {
             for legacy_transport in [false, true] {
-            let (mut scheduler, receivers) = CdpScheduler::new_with_initial_state_runtime_config(
+            let (mut scheduler, receivers) = CdpScheduler::new_with_default_target_runtime_initialization(
                 moli_protocol::CdpInitialStoragePartition::memory(),
                 moli_core::runtime::NavigationRuntimeConfig::default(),
+                None,
+                crate::cdp_scheduler::DefaultTargetRuntimeInitialization::Materialized,
+                crate::config::DEFAULT_SCREENCAST_INTERVAL_MS,
             );
             let (attached, initial_work, predecessor) = scheduler.state.handle().process_message_for_test(&json!({
                 "id": 1, "method": "Target.attachToTarget",
@@ -3494,7 +3543,7 @@ mod tests {
         router
             .register_browser_frontend(1, "audit-browser-session".to_owned(), sink)
             .unwrap();
-        let (mut scheduler, _receivers) = CdpScheduler::new(CdpConnection::new());
+        let (mut scheduler, _receivers) = CdpScheduler::new_with_delivery(CdpConnection::new());
         let event = |message| {
             BackgroundProtocolEvent::inspector_message(
                 json!({"method": "Runtime.consoleAPICalled", "sessionId": "audit-browser-session",
@@ -3531,7 +3580,8 @@ mod tests {
 
     #[test]
     fn unmatched_runtime_inspector_response_is_not_downgraded_to_protocol_output() {
-        let (mut scheduler, _protocol_completions) = CdpScheduler::new(CdpConnection::new());
+        let (mut scheduler, _protocol_completions) =
+            CdpScheduler::new_with_delivery(CdpConnection::new());
 
         let output = route_unmatched_runtime_inspector_response(
             &mut scheduler,

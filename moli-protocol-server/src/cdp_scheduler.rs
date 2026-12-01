@@ -108,10 +108,10 @@ pub(crate) enum CommandStartAction {
     },
 }
 
-pub(crate) struct CdpScheduler {
+pub(crate) struct CdpScheduler<T = std::convert::Infallible> {
     state: moli_protocol::ProtocolStateOwner,
     protocol_tasks: protocol_task::ProtocolTaskSupervisor,
-    queues: SchedulerQueues,
+    queues: SchedulerQueues<T>,
     page_screencasts: HashMap<Option<String>, PageScreencastSchedule>,
     page_screencast_interval_ms: u32,
 }
@@ -122,7 +122,7 @@ enum DefaultTargetRuntimeInitialization {
     Deferred,
 }
 
-impl CdpScheduler {
+impl<T> CdpScheduler<T> {
     pub(crate) fn local_file_policy(&self) -> moli_fetch::LocalFilePolicy {
         self.state
             .with_state(|state| state.local_file_policy())
@@ -389,7 +389,7 @@ fn drain_pending_background_events(
     ProtocolOutputSequence::from_background_events(events)
 }
 
-impl CdpScheduler {
+impl<T> CdpScheduler<T> {
     pub(crate) fn register_automation_javascript_dialog_handler(
         &mut self,
         protocol: FrontendProtocol,
@@ -676,7 +676,7 @@ impl CdpScheduler {
     }
 
     #[cfg(test)]
-    pub(crate) fn new(
+    fn new_with_delivery(
         conn: CdpConnection,
     ) -> (
         Self,
@@ -691,6 +691,18 @@ impl CdpScheduler {
             ),
             receiver,
         )
+    }
+}
+
+impl CdpScheduler {
+    #[cfg(test)]
+    pub(crate) fn new(
+        conn: CdpConnection,
+    ) -> (
+        Self,
+        mpsc::UnboundedReceiver<protocol_task::ProtocolWorkCompletion>,
+    ) {
+        Self::new_with_delivery(conn)
     }
 
     pub(crate) fn new_with_initial_state_runtime_config(
@@ -717,7 +729,9 @@ impl CdpScheduler {
             DEFAULT_SCREENCAST_INTERVAL_MS,
         )
     }
+}
 
+impl<T> CdpScheduler<T> {
     pub(crate) fn new_with_deferred_default_target_runtime_and_screencast_interval(
         initial_storage_partition: CdpInitialStoragePartition,
         navigation_runtime_config: NavigationRuntimeConfig,
@@ -909,7 +923,9 @@ impl CdpScheduler {
             }
         }
     }
+}
 
+impl CdpScheduler {
     #[cfg(test)]
     pub(crate) async fn execute_automation_command_with_protocol_messages(
         &mut self,
@@ -921,7 +937,9 @@ impl CdpScheduler {
         )
         .await
     }
+}
 
+impl<T> CdpScheduler<T> {
     pub(crate) fn execute_immediate_automation_command(
         &mut self,
         command: AutomationCommand,
@@ -1172,7 +1190,7 @@ impl CdpScheduler {
         tokio::sync::oneshot::Receiver<
             Vec<moli_protocol::automation::RuntimeExecutionContextEvent>,
         >,
-    > + use<> {
+    > + use<T> {
         let owner = self.state.handle();
         move |context| {
             owner
@@ -1293,7 +1311,9 @@ impl CdpScheduler {
             .with_state(|state| state.release_devtools_document_lifecycle_wait_key(context, key))
             .expect("live protocol actor state");
     }
+}
 
+impl CdpScheduler {
     pub(crate) async fn execute_automation_command_with_external_load_wait(
         &mut self,
         receivers: &mut CdpSchedulerEventReceivers,
@@ -1955,6 +1975,15 @@ impl CdpScheduler {
         )
     }
 
+    #[cfg(test)]
+    fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
+        self.try_advance_ready_turn()
+            .map(ProtocolAdapterSchedulerAdvance::into_protocol_output)
+            .unwrap_or_default()
+    }
+}
+
+impl<T> CdpScheduler<T> {
     pub(crate) fn complete_ready_protocol_residences_after_command(
         &mut self,
     ) -> ProtocolOutputSequence {
@@ -1981,10 +2010,7 @@ impl CdpScheduler {
             .expect("live protocol actor state")
             && head.sequence() <= cursor.sequence()
         {
-            output.append(
-                self.complete_ready_turn(ReadyProtocolTurn::RendererOutput(head))
-                    .into_protocol_output(),
-            );
+            output.append(self.deliver_renderer_output(head));
         }
         output
     }
@@ -2089,10 +2115,10 @@ impl CdpScheduler {
                 })
                 .expect("live protocol actor state");
             if let Some(index) = ready {
-                output.append(
-                    self.complete_ready_turn(ReadyProtocolTurn::Work(queue, index))
-                        .into_protocol_output(),
-                );
+                let QueuedWork::Protocol(work) = self.queues.take_work(queue, index) else {
+                    panic!("the bounded protocol turn selected protocol work");
+                };
+                output.append(self.complete_protocol_work_turn(queue, work));
             }
         }
         output
@@ -2136,45 +2162,16 @@ impl CdpScheduler {
                     self.queues
                         .work_queue(queue)
                         .iter()
-                        .position(|work| self.queued_work_is_ready(work, &state))
+                        .position(|work| match work {
+                            QueuedWork::Protocol(work) => self.work_is_ready(work, &state, true),
+                            QueuedWork::Delivery(work) => {
+                                self.queues.delivery_is_ready(&state, work)
+                            }
+                        })
                         .map(|index| ReadyProtocolTurn::Work(queue, index))
                 })
             })
             .expect("live protocol actor state")
-    }
-
-    fn queued_work_is_ready(
-        &self,
-        work: &QueuedWork,
-        state: &moli_protocol::ProtocolWorkflowState<'_>,
-    ) -> bool {
-        match work {
-            QueuedWork::Protocol(work) => self.work_is_ready(work, state, true),
-            QueuedWork::CdpReply(reply) => reply.is_ready(&self.queues, state),
-        }
-    }
-
-    fn try_advance_ready_cdp_reply_delivery(&mut self) -> Option<ProtocolAdapterSchedulerAdvance> {
-        let queue = WorkQueue::BrowserOutput;
-        let index = self
-            .state
-            .with_state(|state| {
-                let work = self.queues.work_queue(queue);
-                // Make progress toward a deliverable reply using the existing
-                // Browser output order, including any earlier ready work.
-                let has_ready_reply = work.iter().any(|work| match work {
-                    QueuedWork::CdpReply(reply) => reply.is_ready(&self.queues, &state),
-                    QueuedWork::Protocol(_) => false,
-                });
-                if has_ready_reply {
-                    work.iter()
-                        .position(|work| self.queued_work_is_ready(work, &state))
-                } else {
-                    None
-                }
-            })
-            .expect("live protocol actor state")?;
-        Some(self.complete_ready_turn(ReadyProtocolTurn::Work(queue, index)))
     }
 
     pub(crate) async fn complete_interleaved_scheduler_input(
@@ -2619,22 +2616,12 @@ impl CdpScheduler {
             .state
             .with_state(|state| self.queues.ready_stream_head(cursor.stream(), &state))
             .expect("live protocol actor state");
-        (head == Some(cursor)).then(|| {
-            self.complete_ready_turn(ReadyProtocolTurn::RendererOutput(cursor))
-                .into_protocol_output()
-        })
+        (head == Some(cursor)).then(|| self.deliver_renderer_output(cursor))
     }
 
-    fn try_advance_ready_turn(&mut self) -> Option<ProtocolAdapterSchedulerAdvance> {
+    fn try_advance_ready_turn(&mut self) -> Option<ProtocolAdapterSchedulerAdvance<T>> {
         self.next_ready_turn()
             .map(|turn| self.complete_ready_turn(turn))
-    }
-
-    #[cfg(test)]
-    fn complete_next_protocol_residence(&mut self) -> ProtocolOutputSequence {
-        self.try_advance_ready_turn()
-            .map(ProtocolAdapterSchedulerAdvance::into_protocol_output)
-            .unwrap_or_default()
     }
 
     pub(crate) fn project_protocol_local_command_outputs_now(
@@ -2648,49 +2635,63 @@ impl CdpScheduler {
         self.apply_protocol_only_turn_outcome(outcome)
     }
 
-    fn complete_ready_turn(&mut self, turn: ReadyProtocolTurn) -> ProtocolAdapterSchedulerAdvance {
+    fn complete_ready_turn(
+        &mut self,
+        turn: ReadyProtocolTurn,
+    ) -> ProtocolAdapterSchedulerAdvance<T> {
         let started = moli_trace::cdp_runtime_trace_enabled().then(Instant::now);
         let output = match turn {
-            ReadyProtocolTurn::RendererOutput(cursor) => {
-                self.queues.next_lane = 1;
-                let events = self
-                    .queues
-                    .take_renderer_output(cursor)
-                    .into_background_events();
-                self.route_current_protocol_output(events)
-            }
-            ReadyProtocolTurn::Work(queue, index) => {
-                self.queues.next_lane = match queue {
-                    WorkQueue::BrowserOutput => 2,
-                    WorkQueue::OwnerAction => 0,
-                };
-                let work = match self.queues.take_work(queue, index) {
-                    QueuedWork::Protocol(work) => work,
-                    QueuedWork::CdpReply(reply) => {
-                        return ProtocolAdapterSchedulerAdvance::CdpReply(reply);
-                    }
-                };
-                let work = match queue {
-                    WorkQueue::BrowserOutput => work,
-                    WorkQueue::OwnerAction => match self.try_start_protocol_work(work) {
-                        Ok(()) => return ProtocolAdapterSchedulerAdvance::Idle,
-                        Err(work) => *work,
-                    },
-                };
-                let outcome = self
-                    .state
-                    .with_state(|state| state.try_complete_protocol_scheduler_work_turn(work))
-                    .expect("live protocol actor state")
-                    .unwrap_or_else(|work| {
-                        panic!("asynchronous owner action must use the task supervisor: {work:?}")
-                    });
-                self.apply_protocol_only_turn_outcome(outcome)
-            }
+            ReadyProtocolTurn::RendererOutput(cursor) => self.deliver_renderer_output(cursor),
+            ReadyProtocolTurn::Work(queue, index) => match self.queues.take_work(queue, index) {
+                QueuedWork::Protocol(work) => self.complete_protocol_work_turn(queue, work),
+                QueuedWork::Delivery(delivery) => {
+                    self.queues.next_lane = 2;
+                    return ProtocolAdapterSchedulerAdvance::Delivery(delivery);
+                }
+            },
         };
         if let Some(started) = started {
             tracing::info!(target:"moli_cdp_runtime", stage="protocol_residence_completion_done", ?turn, messages=output.len(), elapsed_us=%started.elapsed().as_micros());
         }
         ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output)
+    }
+
+    fn deliver_renderer_output(
+        &mut self,
+        cursor: moli_core::RendererOutputCursor,
+    ) -> ProtocolOutputSequence {
+        self.queues.next_lane = 1;
+        let events = self
+            .queues
+            .take_renderer_output(cursor)
+            .into_background_events();
+        self.route_current_protocol_output(events)
+    }
+
+    fn complete_protocol_work_turn(
+        &mut self,
+        queue: WorkQueue,
+        work: ProtocolSchedulerWork,
+    ) -> ProtocolOutputSequence {
+        self.queues.next_lane = match queue {
+            WorkQueue::BrowserOutput => 2,
+            WorkQueue::OwnerAction => 0,
+        };
+        let work = match queue {
+            WorkQueue::BrowserOutput => work,
+            WorkQueue::OwnerAction => match self.try_start_protocol_work(work) {
+                Ok(()) => return ProtocolOutputSequence::empty(),
+                Err(work) => *work,
+            },
+        };
+        let outcome = self
+            .state
+            .with_state(|state| state.try_complete_protocol_scheduler_work_turn(work))
+            .expect("live protocol actor state")
+            .unwrap_or_else(|work| {
+                panic!("asynchronous owner action must use the task supervisor: {work:?}")
+            });
+        self.apply_protocol_only_turn_outcome(outcome)
     }
 
     pub(crate) fn drain_background_navigation_completion(

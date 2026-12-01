@@ -1,9 +1,23 @@
 use std::collections::{HashMap, VecDeque};
 
 use moli_core::{RendererOutputCursor, RendererOutputStreamIdentity};
-use moli_protocol::{ProtocolSchedulerWork, ProtocolSchedulerWorkKind};
+use moli_protocol::{ProtocolSchedulerWork, ProtocolSchedulerWorkKind, RendererOutputDependencies};
 
-use super::{ProtocolOutputSequence, actor::CdpReply};
+use super::ProtocolOutputSequence;
+
+pub(crate) struct FencedDelivery<T> {
+    pub(super) dependencies: RendererOutputDependencies,
+    pub(super) payload: T,
+}
+
+impl<T> std::fmt::Debug for FencedDelivery<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FencedDelivery")
+            .field("dependencies", &self.dependencies)
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProtocolSchedulerStep {
@@ -26,16 +40,16 @@ pub(super) enum ReadyProtocolTurn {
 #[derive(Debug)]
 // Work already resides in a heap-backed queue. Keep common protocol work inline.
 #[allow(clippy::large_enum_variant)]
-pub(super) enum QueuedWork {
+pub(super) enum QueuedWork<T> {
     Protocol(ProtocolSchedulerWork),
-    CdpReply(CdpReply),
+    Delivery(FencedDelivery<T>),
 }
 
-impl QueuedWork {
+impl<T> QueuedWork<T> {
     pub(super) fn protocol(&self) -> Option<&ProtocolSchedulerWork> {
         match self {
             Self::Protocol(work) => Some(work),
-            Self::CdpReply(_) => None,
+            Self::Delivery(_) => None,
         }
     }
 }
@@ -57,17 +71,17 @@ pub(super) struct RendererOutputPublicationWork {
 }
 
 #[derive(Debug)]
-pub(super) struct SchedulerQueues {
+pub(super) struct SchedulerQueues<T> {
     renderer_outputs:
         HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputPublicationWork>>,
     active_streams: VecDeque<RendererOutputStreamIdentity>,
-    browser_output: VecDeque<QueuedWork>,
-    owner_actions: VecDeque<QueuedWork>,
+    browser_output: VecDeque<QueuedWork<T>>,
+    owner_actions: VecDeque<QueuedWork<T>>,
     next_protocol_work_publish_sequence: u64,
     pub(super) next_lane: usize,
 }
 
-impl Default for SchedulerQueues {
+impl<T> Default for SchedulerQueues<T> {
     fn default() -> Self {
         Self {
             renderer_outputs: HashMap::new(),
@@ -80,7 +94,7 @@ impl Default for SchedulerQueues {
     }
 }
 
-impl SchedulerQueues {
+impl<T> SchedulerQueues<T> {
     pub(super) fn protocol_residence_len(&self) -> usize {
         self.renderer_outputs
             .values()
@@ -90,14 +104,14 @@ impl SchedulerQueues {
             + self.owner_actions.len()
     }
 
-    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<QueuedWork> {
+    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<QueuedWork<T>> {
         match queue {
             WorkQueue::OwnerAction => &self.owner_actions,
             WorkQueue::BrowserOutput => &self.browser_output,
         }
     }
 
-    pub(super) fn take_work(&mut self, queue: WorkQueue, index: usize) -> QueuedWork {
+    pub(super) fn take_work(&mut self, queue: WorkQueue, index: usize) -> QueuedWork<T> {
         let queue = match queue {
             WorkQueue::OwnerAction => &mut self.owner_actions,
             WorkQueue::BrowserOutput => &mut self.browser_output,
@@ -105,23 +119,21 @@ impl SchedulerQueues {
         queue.remove(index).expect("selected work exists")
     }
 
-    pub(super) fn enqueue_cdp_reply(&mut self, reply: CdpReply) {
-        self.browser_output.push_back(QueuedWork::CdpReply(reply));
-    }
-
-    pub(super) fn has_pending_cdp_reply(&self) -> bool {
+    pub(super) fn enqueue_delivery(&mut self, delivery: FencedDelivery<T>) {
         self.browser_output
-            .iter()
-            .any(|work| matches!(work, QueuedWork::CdpReply(_)))
+            .push_back(QueuedWork::Delivery(delivery));
     }
 
-    pub(super) fn renderer_fence_is_delivered(
+    pub(super) fn delivery_is_ready(
         &self,
         state: &moli_protocol::ProtocolWorkflowState<'_>,
-        fence: &moli_core::RendererOutputFence,
+        delivery: &FencedDelivery<T>,
     ) -> bool {
-        let cursor = fence.cursor();
-        state.renderer_output_cursor_is_projected(cursor) && self.renderer_output(cursor).is_none()
+        delivery.dependencies.iter().all(|fence| {
+            let cursor = fence.cursor();
+            state.renderer_output_cursor_is_projected(cursor)
+                && self.renderer_output(cursor).is_none()
+        })
     }
 
     #[cfg(test)]

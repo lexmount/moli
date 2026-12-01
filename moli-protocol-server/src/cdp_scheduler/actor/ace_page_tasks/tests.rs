@@ -21,7 +21,7 @@ async fn ace_page_task_waiter_rejoins_once_and_releases_input_blocking() {
         .run_until(async {
             for abort_recovery in [false, true] {
                 let (mut scheduler, _protocol_completions) =
-                    CdpScheduler::new(CdpConnection::new());
+                    CdpScheduler::new_with_delivery(CdpConnection::new());
                 let router = CdpFrontendRouter::new();
                 let mut inputs = empty_scheduler_inputs();
                 let mut deferred = VecDeque::new();

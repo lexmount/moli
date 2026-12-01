@@ -2135,7 +2135,7 @@ fn renderer_output_handoff_keeps_before_and_after_response_order() {
 fn concrete_renderer_output_precedes_work_published_by_the_same_ingress() {
     let publication = renderer_publication(PageId::new_for_testing(7), 1);
     let cursor = publication_cursor(&publication);
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_renderer_output_publication(
         cursor,
         ProtocolOutputSequence::from_messages(vec![json!({"method": "Page.loadEventFired"})]),
@@ -2464,7 +2464,7 @@ fn concrete_protocol_output_preserves_protocol_publish_order() {
 #[test]
 #[should_panic(expected = "protocol work must be admitted in exact publication order")]
 fn concrete_protocol_output_rejects_duplicate_publication_sequence() {
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1"));
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(1, "FRAME-1-DUPLICATE"));
 }
@@ -2472,7 +2472,7 @@ fn concrete_protocol_output_rejects_duplicate_publication_sequence() {
 #[test]
 #[should_panic(expected = "protocol work must be admitted in exact publication order")]
 fn concrete_protocol_output_rejects_missing_earlier_publication() {
-    let mut queues = SchedulerQueues::default();
+    let mut queues = SchedulerQueues::<std::convert::Infallible>::default();
     queues.enqueue_protocol_work(root_frame_stopped_loading_work(2, "FRAME-2"));
 }
 
