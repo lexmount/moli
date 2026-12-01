@@ -1800,6 +1800,7 @@ mod dependency_tests {
         let mut world = LayoutWorld::new(box_for(0), false);
         let first = world.root;
         let second = world.boxes.insert(box_for(1));
+        drop(cache);
         world.source_mapping.extend([(0, first), (1, second)]);
         let mut retained = RetainedLayoutWorld {
             world,
