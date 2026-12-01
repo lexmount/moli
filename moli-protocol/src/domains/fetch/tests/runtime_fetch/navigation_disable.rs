@@ -164,6 +164,14 @@ async fn main_navigation_after_interceptor_removal(
     assert_eq!(terminals.len(), 1);
     assert_eq!(terminals[0]["method"], "Network.loadingFinished");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
+    if !(detach && originator) {
+        wait_until_scheduler_message(
+            &mut ctx,
+            "the initiating session receives its navigation reply",
+            |event| event["id"] == 44_002,
+        )
+        .await;
+    }
     assert_eq!(
         ctx.sent
             .iter()

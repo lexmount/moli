@@ -17,6 +17,13 @@ struct CommitFixture {
 }
 
 async fn commit_fixture(replace_existing: bool) -> CommitFixture {
+    prepare_commit_fixture(replace_existing, None).await
+}
+
+async fn prepare_commit_fixture(
+    replace_existing: bool,
+    streamed_html: Option<&str>,
+) -> CommitFixture {
     let (mut ctx, mut token, mut navigation) = super::navigation_error::navigation_fixture();
     if replace_existing {
         ctx.with_fixture(|conn| {
@@ -46,8 +53,40 @@ async fn commit_fixture(replace_existing: bool) -> CommitFixture {
             .claim_background_navigation_completion(&token, None)
             .unwrap()
     });
-    let prepared = ctx
-        .with_fixture(|conn| {
+    let prepared = if let Some(html) = streamed_html {
+        let (chunks_tx, chunks_rx) = mpsc::unbounded_channel();
+        chunks_tx.send(html.as_bytes().to_vec()).unwrap();
+        drop(chunks_tx);
+        let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
+        completion_tx.send(Ok(())).unwrap();
+        let response = moli_fetch::StreamingRawResponse::new(
+            navigation.requested_url.clone(),
+            200,
+            vec![("content-type".into(), b"text/html".to_vec())],
+            None,
+            Vec::new(),
+            false,
+            Vec::new(),
+            chunks_rx,
+            moli_fetch::FetchCancelHandle::new(),
+            completion_rx,
+        );
+        ctx.with_fixture(|conn| {
+            conn.prepare_streaming_navigation_response(
+                Some(&token),
+                &navigation,
+                moli_fetch::NetworkFetchResult::without_request_observation(response),
+                Default::default(),
+                None,
+                Vec::new(),
+            )
+        })
+        .unwrap()
+        .run(None)
+        .await
+        .unwrap()
+    } else {
+        ctx.with_fixture(|conn| {
             conn.prepare_synthetic_navigation_response(
                 Some(&token),
                 &navigation,
@@ -63,7 +102,8 @@ async fn commit_fixture(replace_existing: bool) -> CommitFixture {
         .unwrap()
         .run()
         .await
-        .unwrap();
+        .unwrap()
+    };
     let NavigationLoadOutcome::ResponseCommitReady(prepared) = prepared else {
         panic!("fixture must stop before the renderer commit");
     };
@@ -663,9 +703,19 @@ async fn early_journal_load_rechecks_network_idle_when_navigation_finishes() {
             let tail = ctx
                 .route_fixture_background_turns(&mut completions, outcome)
                 .await;
-            assert_eq!(milestone_count(&tail, "networkAlmostIdle"), 1, "{tail:#?}");
-            assert_eq!(milestone_count(&tail, "networkIdle"), 1, "{tail:#?}");
             ctx.sent.extend(tail);
+            assert_eq!(
+                milestone_count(&ctx.sent, "networkAlmostIdle"),
+                1,
+                "{:#?}",
+                ctx.sent
+            );
+            assert_eq!(
+                milestone_count(&ctx.sent, "networkIdle"),
+                1,
+                "{:#?}",
+                ctx.sent
+            );
             assert_eq!(milestone_count(&ctx.sent, "load"), 1);
             assert_eq!(
                 ctx.sent
@@ -688,6 +738,126 @@ async fn early_journal_load_rechecks_network_idle_when_navigation_finishes() {
                     .count(),
                 1
             );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn streamed_body_and_load_settle_before_stopping_prepared_navigation() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let html = "<!doctype html><title>streamed</title><p>original body</p>";
+            let CommitFixture {
+                mut ctx,
+                token,
+                navigation,
+                prepared,
+                mut completions,
+            } = prepare_commit_fixture(true, Some(html)).await;
+            ctx.enable_page_events_for_test(Some("SID-1"));
+            ctx.process_async(json!({
+                "id": 8, "sessionId": "SID-1", "method": "Network.enable",
+            }))
+            .await;
+            ctx.expect_result(8, json!({}), Some("SID-1"));
+            ctx.process_async(json!({
+                "id": 9, "sessionId": "SID-1", "method": "Page.setLifecycleEventsEnabled",
+                "params": { "enabled": true },
+            }))
+            .await;
+            ctx.expect_result(9, json!({}), Some("SID-1"));
+            ctx.sent.clear();
+
+            ctx.with_fixture(|conn| {
+                conn.start_background_prepared_navigation_commit(
+                    token.clone(),
+                    navigation.clone(),
+                    prepared,
+                )
+            });
+            let held_adoption = ctx
+                .route_load_before_navigation_completion_for_test(
+                    &navigation.loader_id,
+                    completions.recv(),
+                )
+                .await
+                .expect("Native commit completes before its protocol adoption");
+            let timestamp = ctx
+                .sent
+                .iter()
+                .find(|message| {
+                    message["method"] == "Page.lifecycleEvent"
+                        && message["params"]["name"] == "load"
+                        && message["params"]["loaderId"] == navigation.loader_id
+                })
+                .expect("the new document's subscribed Load is visible before adoption")["params"]
+                ["timestamp"]
+                .clone();
+            let load_events = |messages: &[Value]| {
+                messages
+                    .iter()
+                    .filter_map(|message| {
+                        if message["sessionId"] != "SID-1" {
+                            return None;
+                        }
+                        match message["method"].as_str()? {
+                            "Network.loadingFinished"
+                                if message["params"]["requestId"] == navigation.loader_id =>
+                            {
+                                assert_eq!(message["params"]["encodedDataLength"], html.len());
+                                Some("Network.loadingFinished")
+                            }
+                            "Page.loadEventFired"
+                                if message["params"]["timestamp"] == timestamp =>
+                            {
+                                Some("Page.loadEventFired")
+                            }
+                            "Page.lifecycleEvent"
+                                if message["params"]["name"] == "load"
+                                    && message["params"]["loaderId"] == navigation.loader_id =>
+                            {
+                                Some("Page.lifecycleEvent")
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let expected = [
+                "Network.loadingFinished",
+                "Page.loadEventFired",
+                "Page.lifecycleEvent",
+            ];
+            assert_eq!(load_events(&ctx.sent), expected);
+            assert!(!ctx.sent.iter().any(|message| message["id"] == 1));
+            assert!(ctx.with_fixture(|conn| {
+                conn.accepts_pending_document_navigation_for_owner(&navigation.owner, &token)
+            }));
+            ctx.process_async(json!({
+                "id": 10, "sessionId": "SID-1", "method": "Network.getResponseBody",
+                "params": { "requestId": navigation.loader_id },
+            }))
+            .await;
+            ctx.expect_result(
+                10,
+                json!({"body": html, "base64Encoded": false}),
+                Some("SID-1"),
+            );
+            ctx.process_async(json!({
+                "id": 11, "sessionId": "SID-1", "method": "Page.stopLoading",
+            }))
+            .await;
+            ctx.expect_result(11, json!({}), Some("SID-1"));
+            assert!(!ctx.with_fixture(|conn| {
+                conn.accepts_pending_document_navigation_for_owner(&navigation.owner, &token)
+            }));
+            let outcome =
+                ctx.with_fixture(|conn| conn.admit_background_navigation_completion(held_adoption));
+            let tail = ctx
+                .route_fixture_background_turns(&mut completions, outcome)
+                .await;
+            ctx.sent.extend(tail);
+            assert_eq!(load_events(&ctx.sent), expected);
         })
         .await;
 }

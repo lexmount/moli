@@ -1947,19 +1947,10 @@ impl TestContext {
     }
 
     fn queue_ready_renderer_delivery(&mut self, work: &mut VecDeque<TestSchedulerWork>) {
-        let mut blocked = std::collections::HashSet::new();
-        for _ in 0..self.pending_renderer_delivery.len() {
-            let (cursor, mut output) = self.pending_renderer_delivery.pop_front().unwrap();
-            if !blocked.contains(&cursor.stream()) {
-                let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
-                let events = self.retain_renderer_insertion_output(Some(cursor), ready);
-                if !events.is_empty() {
-                    work.push_back(TestSchedulerWork::ProtocolEvents(events));
-                }
-            }
-            if !output.is_empty() {
-                blocked.insert(cursor.stream());
-                self.pending_renderer_delivery.push_back((cursor, output));
+        while let Some((cursor, output)) = self.pending_renderer_delivery.pop_front() {
+            let events = self.retain_renderer_insertion_output(Some(cursor), output);
+            if !events.is_empty() {
+                work.push_back(TestSchedulerWork::ProtocolEvents(events));
             }
         }
     }
@@ -2755,13 +2746,8 @@ pub(crate) async fn collect_ready_scheduler_output(
         .collect::<VecDeque<_>>();
     while let Some(event) = queue.pop_front() {
         let outcome = match event {
-            Input::Event(CdpSchedulerEvent::RendererOutputProjected { mut output, .. }) => {
-                let ready = BackgroundProtocolEvent::take_ready_renderer_output_prefix(&mut output);
-                assert!(
-                    output.is_empty(),
-                    "a pending Renderer output reservation requires TestContext"
-                );
-                crate::conn::CdpTurnOutcome::new_with_protocol_events(ready, Vec::new())
+            Input::Event(CdpSchedulerEvent::RendererOutputProjected { output, .. }) => {
+                crate::conn::CdpTurnOutcome::new_with_protocol_events(output, Vec::new())
             }
             Input::Event(CdpSchedulerEvent::ProtocolTaskPrepared { pending }) => {
                 let completed = pending.wait().await;

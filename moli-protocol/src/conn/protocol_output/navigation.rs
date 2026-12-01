@@ -281,8 +281,8 @@ impl CdpConnection {
                     .with_renderer_output_predecessor(None)
             }
             BackgroundNavigationCompletion::MainDocumentBody(completion) => {
-                completion.record_if_current(self);
-                CdpTurnOutcome::new_with_protocol_events(Vec::new(), self.take_scheduler_events())
+                let events = completion.record_if_current(self);
+                CdpTurnOutcome::new_with_protocol_events(events, self.take_scheduler_events())
                     .with_renderer_output_predecessor(None)
             }
             BackgroundNavigationCompletion::Lifecycle(completion) => {

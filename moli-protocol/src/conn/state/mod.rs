@@ -72,8 +72,7 @@ pub(crate) use page_slot::TargetPageSlot;
 pub(crate) use page_slot::{
     BackgroundNavigationClaimError, CommittedRendererDocumentBinding, DocumentNavigationToken,
     InitialAuxiliaryNavigation, InitialDocumentPageBuildWaiter, LoadPublicationState,
-    PendingInitialNavigation, RendererDocumentLifecycleWaiterId, RendererDocumentLoadPrefix,
-    TargetPageAbsenceReason,
+    PendingInitialNavigation, RendererDocumentLifecycleWaiterId, TargetPageAbsenceReason,
 };
 pub use page_slot::{DocumentStartScript, IsolatedWorldDefinition, RuntimeBindingDefinition};
 

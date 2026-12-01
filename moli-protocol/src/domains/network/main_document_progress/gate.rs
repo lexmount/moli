@@ -1,17 +1,23 @@
 use moli_protocol_cdp_defs::LocalCdpEvent;
 use parking_lot::{Mutex, MutexGuard};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::automation::AutomationEvent;
 use serde_json::Value;
 
-use crate::conn::{BackgroundEventSender, BackgroundProtocolEvent, build_event};
+use crate::conn::{BackgroundEventSender, BackgroundProtocolEvent, CdpConnection, build_event};
 
-use super::{MainDocumentNavigationProgressEvent, MainDocumentNavigationProgressEventBatches};
+use super::{
+    MainDocumentNavigationProgressEvent, MainDocumentNavigationProgressEventBatches,
+    StreamingMainDocumentProgress,
+};
 
 #[derive(Clone)]
 pub(crate) struct MainDocumentProgressGate {
     queue: MainDocumentProgressQueueHandle,
+    streaming_body: Option<Rc<RefCell<Option<StreamingMainDocumentProgress>>>>,
 }
 
 impl std::fmt::Debug for MainDocumentProgressGate {
@@ -143,7 +149,73 @@ impl MainDocumentProgressGate {
     }
 
     pub(super) fn from_queue(queue: MainDocumentProgressQueueHandle) -> Self {
-        Self { queue }
+        Self {
+            queue,
+            streaming_body: None,
+        }
+    }
+
+    pub(super) fn with_streaming_body(mut self, body: StreamingMainDocumentProgress) -> Self {
+        self.streaming_body = Some(Rc::new(RefCell::new(Some(body))));
+        self
+    }
+
+    pub(crate) fn publish_captured_body(
+        &mut self,
+        conn: &mut CdpConnection,
+        out: &mut Vec<BackgroundProtocolEvent>,
+    ) {
+        self.record_captured_body(conn);
+        self.drain_visible_until_into_background_events(
+            MainDocumentProgressOutputBoundary::BodyFinishedVisible,
+            out,
+        );
+    }
+
+    fn record_captured_body(&self, conn: &mut CdpConnection) {
+        let captured = self.streaming_body.as_ref().and_then(|streaming_body| {
+            let mut progress = streaming_body.borrow_mut();
+            let body = progress.as_ref()?.take_captured_body()?;
+            Some((progress.take().expect("one capture owner"), body))
+        });
+        if let Some((progress, body)) = captured
+            && let Some(event) = progress.record_captured_body(conn, body)
+        {
+            self.queue.lock_drain().append_source_ready_emission(
+                MainDocumentProgressPhase::BodyFinished,
+                MainDocumentProgressEmission::new(
+                    MainDocumentProgressPhase::BodyFinished,
+                    MainDocumentProgressEventBatch::from_events(vec![event]),
+                ),
+            );
+        }
+    }
+
+    pub(super) fn expose_body_captured_by_navigation(&self, conn: &mut CdpConnection) {
+        if self.streaming_body.is_some() {
+            self.record_captured_body(conn);
+            let mut drain = self.queue.lock_drain();
+            if drain.output_queue.response_received_emitted {
+                drain.mark_output_visible_until(
+                    MainDocumentProgressOutputBoundary::BodyFinishedVisible,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn publish_prepared_response_metadata(
+        &mut self,
+        out: &mut Vec<BackgroundProtocolEvent>,
+    ) {
+        // A buffered response is ready before the native commit. Streaming
+        // navigation still owns its request and header prefix, which may be
+        // carried by the command that started the request.
+        if self.streaming_body.is_none() {
+            self.drain_visible_until_into_background_events(
+                MainDocumentProgressOutputBoundary::ResponseMetadataVisible,
+                out,
+            );
+        }
     }
 
     fn drain_visible_until_into_background_events(

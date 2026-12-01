@@ -87,14 +87,10 @@ pub(in crate::domains) fn project_main_document_commit(
         }
 
         let mut events = Vec::new();
-        if let Some(progress) = conn.prepared_main_document_progress_for_owner(
-            owner,
-            source_document,
-            &commit.loader_id,
-        ) {
-            crate::domains::network::MainDocumentProgressBackgroundEventBarrier::drain_until_response_metadata_visible(
-                &mut events, progress,
-            );
+        if let Some(mut progress) =
+            conn.main_document_progress_for_source(owner, source_document, &commit.loader_id)
+        {
+            progress.publish_prepared_response_metadata(&mut events);
         }
         events.extend(main_document_commit_background_events(conn, owner, &commit));
         context.command.protocol_events_mut().extend(events);

@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use crate::conn::command_admission::CommandAdmissionQueue;
 
-use crate::domains::network::{MainDocumentProgressGate, PreparedMainDocumentNetworkProgress};
+use crate::domains::network::MainDocumentProgressGate;
 
 use super::page_residence_token::{TargetPageResidencePublisher, TargetPageResidenceToken};
 use super::{NavigationRequestId, RendererPageResidenceIdentity, TargetPageAttachmentId};
@@ -157,7 +157,7 @@ struct PendingRendererDocumentCommit {
     same_document_url: Option<url::Url>,
     early_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
     early_document_title: Option<moli_core::RendererDocumentTitleChanged>,
-    network_progress: Option<PreparedMainDocumentNetworkProgress>,
+    network_progress: Option<MainDocumentProgressGate>,
 }
 
 impl Drop for PendingNavigationRequest {
@@ -206,9 +206,8 @@ struct RendererDocumentLifecycleProtocolState {
     /// advance only when their records reach ordered protocol ingress.
     at_adoption: Option<RendererDocumentLifecycleSnapshot>,
     authoritative: RendererDocumentLifecycleProtocolCursor,
-    visible: RendererDocumentLifecycleProtocolCursor,
     load_output_cursor: Option<moli_core::RendererOutputCursor>,
-    load_visibility: RendererDocumentLoadVisibility,
+    main_document_progress: Option<MainDocumentProgressGate>,
     load_publications: Vec<crate::domains::activity::MainDocumentLoadPublication>,
 }
 
@@ -287,20 +286,6 @@ fn apply_renderer_document_lifecycle_event_to_snapshot(
             });
         }
     }
-}
-
-#[derive(Debug, Default)]
-struct RendererDocumentLoadVisibility {
-    barrier_loader_id: Option<String>,
-    visible_after_prefix: Option<RendererDocumentLifecycleProtocolCursor>,
-    unbound_events: Vec<RendererDocumentLifecycleEvent>,
-    network_prefix: Option<RendererDocumentLoadPrefix>,
-}
-
-#[derive(Debug)]
-pub(crate) struct RendererDocumentLoadPrefix {
-    pub(crate) cursor: moli_core::RendererOutputCursor,
-    pub(crate) reservation: crate::conn::output::RendererOutputReservation,
 }
 
 #[derive(Debug)]
@@ -911,7 +896,7 @@ impl TargetPageSlot {
         attachment: moli_core::page::RendererAgentAttachmentId,
         fact: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
         inspector_endpoint: Option<moli_core::page::RendererPageInspectorEndpoint>,
-        network_progress: Option<PreparedMainDocumentNetworkProgress>,
+        network_progress: Option<MainDocumentProgressGate>,
     ) -> bool {
         if fact.frame_id != token.target_id || fact.loader_id != token.loader_id {
             return false;
@@ -936,13 +921,21 @@ impl TargetPageSlot {
         true
     }
 
-    pub(crate) fn prepared_main_document_progress(
-        &mut self,
+    pub(crate) fn main_document_progress_for_source(
+        &self,
         source: RendererDocumentLifecycleIdentity,
         loader_id: &str,
-    ) -> Option<&mut MainDocumentProgressGate> {
-        let request = self.pending_navigation_request.as_mut()?;
-        let commit = request.renderer_commit.as_mut()?;
+    ) -> Option<MainDocumentProgressGate> {
+        if let Some(binding) = self.renderer_document_lifecycle_binding()
+            && binding.loader_id == loader_id
+            && binding.renderer_frame == source.frame
+            && binding.renderer_document == source.document
+            && let Some(progress) = &self.renderer_document_lifecycle.main_document_progress
+        {
+            return Some(progress.clone());
+        }
+        let request = self.pending_navigation_request.as_ref()?;
+        let commit = request.renderer_commit.as_ref()?;
         let document = commit.native_document?;
         if request.token.loader_id != loader_id
             || document.frame != source.frame
@@ -950,10 +943,11 @@ impl TargetPageSlot {
         {
             return None;
         }
-        match commit.network_progress.as_mut()? {
-            PreparedMainDocumentNetworkProgress::Captured(gate) => Some(gate),
-            PreparedMainDocumentNetworkProgress::AwaitingBody => None,
-        }
+        commit.network_progress.clone()
+    }
+
+    pub(crate) fn bind_main_document_progress(&mut self, progress: MainDocumentProgressGate) {
+        self.renderer_document_lifecycle.main_document_progress = Some(progress);
     }
 
     pub(crate) fn take_prepared_document_lifecycle_events(
@@ -1538,7 +1532,6 @@ impl TargetPageSlot {
         self.renderer_document_lifecycle = RendererDocumentLifecycleProtocolState {
             binding: Some(binding),
             authoritative: cursor,
-            visible: cursor,
             ..Default::default()
         };
         self.root_post_load_observation = None;
@@ -1572,96 +1565,6 @@ impl TargetPageSlot {
                 terminated: None,
             },
         );
-    }
-
-    pub(crate) fn begin_renderer_document_load_visibility_barrier(
-        &mut self,
-        loader_id: &str,
-    ) -> bool {
-        let binding_matches = self
-            .renderer_document_lifecycle
-            .binding
-            .as_ref()
-            .is_some_and(|binding| binding.loader_id == loader_id);
-        if !binding_matches {
-            return false;
-        }
-        if let Some(active_loader_id) = self
-            .renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id
-            .as_deref()
-        {
-            return active_loader_id == loader_id;
-        }
-        debug_assert!(
-            self.renderer_document_lifecycle
-                .load_visibility
-                .visible_after_prefix
-                .is_none(),
-            "a new load visibility barrier must not inherit deferred events"
-        );
-        self.renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id = Some(loader_id.to_owned());
-        true
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_renderer_document_load_visibility_barrier(
-        &mut self,
-        loader_id: &str,
-    ) -> Option<Vec<RendererDocumentLifecycleEvent>> {
-        self.release_renderer_document_load_visibility(loader_id)
-            .map(|(events, _)| events)
-    }
-
-    pub(crate) fn release_renderer_document_load_visibility(
-        &mut self,
-        loader_id: &str,
-    ) -> Option<(
-        Vec<RendererDocumentLifecycleEvent>,
-        Option<RendererDocumentLoadPrefix>,
-    )> {
-        if self
-            .renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id
-            .as_deref()
-            != Some(loader_id)
-        {
-            return None;
-        }
-        let visibility = std::mem::take(&mut self.renderer_document_lifecycle.load_visibility);
-        if let Some(visible) = visibility.visible_after_prefix {
-            self.renderer_document_lifecycle.visible = visible;
-        }
-        Some((visibility.unbound_events, visibility.network_prefix))
-    }
-
-    pub(crate) fn cancel_renderer_document_load_visibility_barrier(
-        &mut self,
-        loader_id: &str,
-    ) -> bool {
-        if self
-            .renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id
-            .as_deref()
-            != Some(loader_id)
-        {
-            return false;
-        }
-        self.renderer_document_lifecycle.load_visibility = Default::default();
-        true
-    }
-
-    #[cfg(test)]
-    fn renderer_document_load_visibility_barrier_active(&self) -> bool {
-        self.renderer_document_lifecycle
-            .load_visibility
-            .barrier_loader_id
-            .is_some()
     }
 
     /// The renderer may publish Started before its native commit record. Once
@@ -1713,15 +1616,7 @@ impl TargetPageSlot {
         prefix.retain(matches_document);
         prefix.append(events);
         *events = prefix;
-        let pending_loader = matches!(
-            commit.network_progress,
-            Some(PreparedMainDocumentNetworkProgress::AwaitingBody)
-        )
-        .then(|| binding.loader_id.clone());
         self.start_reserved_document_lifecycle(binding, start);
-        if let Some(loader_id) = pending_loader {
-            self.begin_renderer_document_load_visibility_barrier(&loader_id);
-        }
     }
 
     #[cfg(test)]
@@ -1730,17 +1625,13 @@ impl TargetPageSlot {
         events: Vec<RendererDocumentLifecycleEvent>,
     ) -> Vec<RendererDocumentLifecycleEvent> {
         self.ingest_renderer_document_lifecycle_at_source(events, None)
-            .0
     }
 
     pub(crate) fn ingest_renderer_document_lifecycle_at_source(
         &mut self,
         mut events: Vec<RendererDocumentLifecycleEvent>,
         source: Option<moli_core::RendererOutputCursor>,
-    ) -> (
-        Vec<RendererDocumentLifecycleEvent>,
-        Option<(usize, crate::conn::BackgroundProtocolEvent)>,
-    ) {
+    ) -> Vec<RendererDocumentLifecycleEvent> {
         self.bind_prepared_journal_lifecycle(&mut events);
         let binding_is_current = self.renderer_document_lifecycle_binding().is_some();
         let handoff_pending = self.prepared_document_navigation_handoff().is_some();
@@ -1774,29 +1665,10 @@ impl TargetPageSlot {
                     "dropping renderer lifecycle events for stale protocol binding"
                 );
             }
-            return (Vec::new(), None);
+            return Vec::new();
         }
         let mut accepted = Vec::new();
-        let mut reserved_prefix = None;
         for event in events {
-            let load_visibility_barrier_active = self
-                .renderer_document_lifecycle
-                .load_visibility
-                .barrier_loader_id
-                .is_some();
-            let load_visibility_tail_started = self
-                .renderer_document_lifecycle
-                .load_visibility
-                .visible_after_prefix
-                .is_some();
-            let defer_load_visibility = load_visibility_barrier_active
-                && (load_visibility_tail_started
-                    || matches!(
-                        event.kind,
-                        RendererDocumentLifecycleEventKind::Milestone(
-                            RendererDocumentLifecycleMilestone::Load
-                        )
-                    ));
             let Some(binding) = self.renderer_document_lifecycle.binding.as_ref().cloned() else {
                 tracing::debug!(
                     sequence = event.sequence,
@@ -1881,34 +1753,17 @@ impl TargetPageSlot {
             self.renderer_document_lifecycle
                 .authoritative
                 .observe(event);
-            if defer_load_visibility {
-                let visible = self.renderer_document_lifecycle.visible;
-                let visibility = &mut self.renderer_document_lifecycle.load_visibility;
-                visibility
-                    .visible_after_prefix
-                    .get_or_insert(visible)
-                    .observe(event);
-                if let Some(cursor) = source {
-                    if visibility.network_prefix.is_none() {
-                        let (reservation, marker) =
-                            crate::conn::BackgroundProtocolEvent::reserve_renderer_output();
-                        visibility.network_prefix = Some(RendererDocumentLoadPrefix {
-                            cursor,
-                            reservation,
-                        });
-                        self.renderer_document_lifecycle.load_output_cursor = Some(cursor);
-                        reserved_prefix = Some((accepted.len(), marker));
-                    }
-                    accepted.push(event);
-                } else {
-                    visibility.unbound_events.push(event);
-                }
-            } else {
-                self.renderer_document_lifecycle.visible.observe(event);
-                accepted.push(event);
+            if matches!(
+                event.kind,
+                RendererDocumentLifecycleEventKind::Milestone(
+                    RendererDocumentLifecycleMilestone::Load
+                )
+            ) {
+                self.renderer_document_lifecycle.load_output_cursor = source;
             }
+            accepted.push(event);
         }
-        (accepted, reserved_prefix)
+        accepted
     }
 
     pub(crate) fn adopted_renderer_document_lifecycle_binding(
@@ -1949,7 +1804,7 @@ impl TargetPageSlot {
     pub(crate) fn renderer_document_lifecycle_visible_snapshot(
         &self,
     ) -> Option<RendererDocumentLifecycleSnapshot> {
-        self.renderer_document_lifecycle.visible.snapshot
+        self.renderer_document_lifecycle.authoritative.snapshot
     }
 
     pub(crate) fn renderer_document_load_output_cursor(
@@ -2762,18 +2617,6 @@ mod renderer_document_lifecycle_tests {
             "LOADER-9".to_owned(),
         );
         assert_eq!(accepted, vec![started, dcl]);
-        assert!(slot.begin_renderer_document_load_visibility_barrier("LOADER-9"));
-        assert!(slot.renderer_document_load_visibility_barrier_active());
-        assert!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-stale")
-                .is_none()
-        );
-        assert!(slot.renderer_document_load_visibility_barrier_active());
-        assert_eq!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-9"),
-            Some(Vec::new())
-        );
-        assert!(!slot.renderer_document_load_visibility_barrier_active());
         assert_eq!(
             slot.renderer_document_lifecycle_binding()
                 .unwrap()
@@ -2798,344 +2641,6 @@ mod renderer_document_lifecycle_tests {
                 .load
                 .is_none()
         );
-    }
-
-    #[test]
-    fn load_visibility_barrier_exposes_dcl_and_defers_only_load_delivery() {
-        let page_id = moli_core::PageId::new_for_testing(10);
-        let document = RendererDocumentToken::new_for_testing(page_id, 1);
-        let epoch = RendererLifecycleEpoch(1);
-        let started = event(
-            document,
-            epoch,
-            1,
-            RendererDocumentLifecycleEventKind::Started {
-                reason: RendererLifecycleStartReason::InitialDocument,
-            },
-        );
-        let dcl = event(
-            document,
-            epoch,
-            2,
-            RendererDocumentLifecycleEventKind::Milestone(
-                RendererDocumentLifecycleMilestone::DomContentLoaded,
-            ),
-        );
-        let load = event(
-            document,
-            epoch,
-            3,
-            RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
-        );
-        let terminated = event(
-            document,
-            epoch,
-            4,
-            RendererDocumentLifecycleEventKind::Terminated {
-                last_reached: Some(RendererDocumentLifecycleMilestone::Load),
-                reason: RendererDocumentTerminationReason::Stopped,
-            },
-        );
-        let mut slot = page_slot_with_attachment();
-        slot.set_page_attachment_id_for_test(5);
-        let navigation =
-            slot.start_document_navigation("FRAME-10".to_owned(), "LOADER-10".to_owned());
-        assert!(slot.commit_pending_document_navigation_if_matches(&navigation));
-        assert_eq!(
-            slot.bind_and_ingest(
-                RendererPageCreationArtifacts {
-                    active_document: document,
-                    active_epoch: epoch,
-                    lifecycle_snapshot: RendererDocumentLifecycleSnapshot {
-                        frame: started.frame,
-                        document,
-                        epoch,
-                        started: RendererLifecycleEventStamp {
-                            sequence: 1,
-                            timestamp_micros: 10,
-                        },
-                        dom_content_loaded: None,
-                        load: None,
-                        terminated: None,
-                    },
-                },
-                vec![started],
-                Some(navigation),
-                "FRAME-10".to_owned(),
-                "LOADER-10".to_owned(),
-            ),
-            vec![started]
-        );
-        assert!(slot.begin_renderer_document_load_visibility_barrier("LOADER-10"));
-        let (load_waiter_id, load_waiter_binding) = slot
-            .register_renderer_document_lifecycle_waiter(
-                RendererDocumentLifecycleMilestone::Load,
-                "LOADER-10",
-            )
-            .expect("load waiter should bind to the authoritative document state");
-
-        assert_eq!(
-            slot.ingest_renderer_document_lifecycle_events(vec![dcl, load, terminated]),
-            vec![dcl],
-            "DOMContentLoaded remains visible while the ordered tail from load is gated"
-        );
-        assert_eq!(
-            slot.renderer_document_lifecycle_authoritative_snapshot()
-                .and_then(|snapshot| snapshot.load),
-            Some(RendererLifecycleEventStamp {
-                sequence: 3,
-                timestamp_micros: 30,
-            }),
-            "load readiness is authoritative even while its protocol event is hidden"
-        );
-        assert_eq!(
-            slot.renderer_document_lifecycle_waiter_outcome(
-                load_waiter_id,
-                load_waiter_binding.renderer_document,
-                load_waiter_binding.renderer_epoch,
-                &load_waiter_binding.frame_id,
-                &load_waiter_binding.loader_id,
-            ),
-            Some(RendererDocumentLifecycleWaitOutcome::Reached(
-                RendererLifecycleEventStamp {
-                    sequence: 3,
-                    timestamp_micros: 30,
-                }
-            )),
-            "navigation waiters observe authoritative load readiness"
-        );
-        let visible_before_release = slot
-            .renderer_document_lifecycle_visible_snapshot()
-            .expect("visible lifecycle cursor");
-        assert_eq!(
-            visible_before_release.dom_content_loaded,
-            Some(RendererLifecycleEventStamp {
-                sequence: 2,
-                timestamp_micros: 20,
-            })
-        );
-        assert_eq!(visible_before_release.load, None);
-        assert_eq!(visible_before_release.terminated, None);
-        assert_eq!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-10"),
-            Some(vec![load, terminated]),
-            "events after load must not overtake the delayed load milestone"
-        );
-        let visible_after_release = slot
-            .renderer_document_lifecycle_visible_snapshot()
-            .expect("released visible lifecycle cursor");
-        assert_eq!(
-            visible_after_release.load,
-            Some(RendererLifecycleEventStamp {
-                sequence: 3,
-                timestamp_micros: 30,
-            })
-        );
-        assert_eq!(
-            visible_after_release.terminated,
-            Some(RendererLifecycleTerminationStamp {
-                sequence: 4,
-                timestamp_micros: 40,
-                reason: RendererDocumentTerminationReason::Stopped,
-            })
-        );
-    }
-
-    #[test]
-    fn cancelling_load_visibility_barrier_discards_tail_without_revealing_it() {
-        let page_id = moli_core::PageId::new_for_testing(16);
-        let document = RendererDocumentToken::new_for_testing(page_id, 1);
-        let epoch = RendererLifecycleEpoch(1);
-        let started = event(
-            document,
-            epoch,
-            1,
-            RendererDocumentLifecycleEventKind::Started {
-                reason: RendererLifecycleStartReason::InitialDocument,
-            },
-        );
-        let load = event(
-            document,
-            epoch,
-            2,
-            RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
-        );
-        let mut slot = page_slot_with_attachment();
-        slot.bind_and_ingest(
-            RendererPageCreationArtifacts {
-                active_document: document,
-                active_epoch: epoch,
-                lifecycle_snapshot: RendererDocumentLifecycleSnapshot {
-                    frame: started.frame,
-                    document,
-                    epoch,
-                    started: RendererLifecycleEventStamp {
-                        sequence: 1,
-                        timestamp_micros: 10,
-                    },
-                    dom_content_loaded: None,
-                    load: None,
-                    terminated: None,
-                },
-            },
-            vec![started],
-            None,
-            "FRAME-16".to_owned(),
-            "LOADER-16".to_owned(),
-        );
-        assert!(slot.begin_renderer_document_load_visibility_barrier("LOADER-16"));
-        assert!(
-            slot.ingest_renderer_document_lifecycle_events(vec![load])
-                .is_empty()
-        );
-        assert!(
-            slot.renderer_document_lifecycle_authoritative_snapshot()
-                .is_some_and(|snapshot| snapshot.load.is_some())
-        );
-        assert!(slot.cancel_renderer_document_load_visibility_barrier("LOADER-16"));
-        assert!(!slot.renderer_document_load_visibility_barrier_active());
-        assert!(
-            slot.renderer_document_lifecycle_visible_snapshot()
-                .is_some_and(|snapshot| snapshot.load.is_none()),
-            "discarding a stale output tail must not make it replayable"
-        );
-        assert!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-16")
-                .is_none()
-        );
-        assert!(!slot.cancel_renderer_document_load_visibility_barrier("LOADER-16"));
-    }
-
-    #[test]
-    fn load_visibility_barrier_keeps_later_epoch_behind_deferred_load_tail() {
-        let page_id = moli_core::PageId::new_for_testing(11);
-        let document = RendererDocumentToken::new_for_testing(page_id, 1);
-        let first_epoch = RendererLifecycleEpoch(1);
-        let second_epoch = RendererLifecycleEpoch(2);
-        let started = event(
-            document,
-            first_epoch,
-            1,
-            RendererDocumentLifecycleEventKind::Started {
-                reason: RendererLifecycleStartReason::InitialDocument,
-            },
-        );
-        let dcl = event(
-            document,
-            first_epoch,
-            2,
-            RendererDocumentLifecycleEventKind::Milestone(
-                RendererDocumentLifecycleMilestone::DomContentLoaded,
-            ),
-        );
-        let load = event(
-            document,
-            first_epoch,
-            3,
-            RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
-        );
-        let terminated = event(
-            document,
-            first_epoch,
-            4,
-            RendererDocumentLifecycleEventKind::Terminated {
-                last_reached: Some(RendererDocumentLifecycleMilestone::Load),
-                reason: RendererDocumentTerminationReason::RestartedByDocumentOpen,
-            },
-        );
-        let restarted = event(
-            document,
-            second_epoch,
-            5,
-            RendererDocumentLifecycleEventKind::Started {
-                reason: RendererLifecycleStartReason::ExplicitDocumentOpen,
-            },
-        );
-        let restarted_dcl = event(
-            document,
-            second_epoch,
-            6,
-            RendererDocumentLifecycleEventKind::Milestone(
-                RendererDocumentLifecycleMilestone::DomContentLoaded,
-            ),
-        );
-        let mut slot = page_slot_with_attachment();
-        slot.set_page_attachment_id_for_test(6);
-        let navigation =
-            slot.start_document_navigation("FRAME-11".to_owned(), "LOADER-11".to_owned());
-        assert!(slot.commit_pending_document_navigation_if_matches(&navigation));
-        assert_eq!(
-            slot.bind_and_ingest(
-                RendererPageCreationArtifacts {
-                    active_document: document,
-                    active_epoch: first_epoch,
-                    lifecycle_snapshot: RendererDocumentLifecycleSnapshot {
-                        frame: started.frame,
-                        document,
-                        epoch: first_epoch,
-                        started: RendererLifecycleEventStamp {
-                            sequence: 1,
-                            timestamp_micros: 10,
-                        },
-                        dom_content_loaded: None,
-                        load: None,
-                        terminated: None,
-                    },
-                },
-                vec![started, dcl],
-                Some(navigation),
-                "FRAME-11".to_owned(),
-                "LOADER-11".to_owned(),
-            ),
-            vec![started, dcl]
-        );
-        assert!(slot.begin_renderer_document_load_visibility_barrier("LOADER-11"));
-        assert!(
-            slot.ingest_renderer_document_lifecycle_events(vec![
-                load,
-                terminated,
-                restarted,
-                restarted_dcl,
-            ])
-            .is_empty(),
-            "nothing after the hidden load may overtake its visibility boundary"
-        );
-
-        let authoritative = slot
-            .renderer_document_lifecycle_authoritative_snapshot()
-            .expect("authoritative restarted lifecycle");
-        assert_eq!(authoritative.epoch, second_epoch);
-        assert_eq!(
-            authoritative.dom_content_loaded,
-            Some(RendererLifecycleEventStamp {
-                sequence: 6,
-                timestamp_micros: 60,
-            })
-        );
-        let visible = slot
-            .renderer_document_lifecycle_visible_snapshot()
-            .expect("visible lifecycle before release");
-        assert_eq!(visible.epoch, first_epoch);
-        assert_eq!(visible.dom_content_loaded.unwrap().sequence, 2);
-        assert_eq!(visible.load, None);
-
-        assert_eq!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-11"),
-            Some(vec![load, terminated, restarted, restarted_dcl])
-        );
-        let visible = slot
-            .renderer_document_lifecycle_visible_snapshot()
-            .expect("visible lifecycle after release");
-        assert_eq!(visible.epoch, second_epoch);
-        assert_eq!(
-            visible.dom_content_loaded,
-            Some(RendererLifecycleEventStamp {
-                sequence: 6,
-                timestamp_micros: 60,
-            })
-        );
-        assert_eq!(visible.load, None);
-        assert_eq!(visible.terminated, None);
     }
 
     #[test]
@@ -3309,7 +2814,7 @@ mod renderer_document_lifecycle_tests {
     }
 
     #[test]
-    fn successor_document_binding_discards_deferred_tail_but_preserves_reached_waiter() {
+    fn successor_document_binding_preserves_reached_waiter() {
         let page_id = moli_core::PageId::new_for_testing(14);
         let document = RendererDocumentToken::new_for_testing(page_id, 1);
         let epoch = RendererLifecycleEpoch(1);
@@ -3375,18 +2880,13 @@ mod renderer_document_lifecycle_tests {
             3,
             RendererDocumentLifecycleEventKind::Milestone(RendererDocumentLifecycleMilestone::Load),
         );
-        assert!(slot.begin_renderer_document_load_visibility_barrier("LOADER-14"));
         assert_eq!(
             slot.ingest_renderer_document_lifecycle_events(vec![load]),
-            Vec::new()
-        );
-        assert!(
-            slot.renderer_document_lifecycle_authoritative_snapshot()
-                .is_some_and(|snapshot| snapshot.load.is_some())
+            vec![load]
         );
         assert!(
             slot.renderer_document_lifecycle_visible_snapshot()
-                .is_some_and(|snapshot| snapshot.load.is_none())
+                .is_some_and(|snapshot| snapshot.load.is_some())
         );
 
         let successor = RendererDocumentToken::new_for_testing(page_id, 2);
@@ -3422,12 +2922,6 @@ mod renderer_document_lifecycle_tests {
             "LOADER-15".to_owned(),
         );
 
-        assert!(!slot.renderer_document_load_visibility_barrier_active());
-        assert!(
-            slot.release_renderer_document_load_visibility_barrier("LOADER-14")
-                .is_none(),
-            "a successor binding must discard the previous document's deferred tail"
-        );
         assert!(
             slot.renderer_document_lifecycle_visible_snapshot()
                 .is_some_and(|snapshot| snapshot.document == successor && snapshot.load.is_none())

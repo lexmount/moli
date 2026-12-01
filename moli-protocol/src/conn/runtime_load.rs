@@ -33,7 +33,7 @@ use crate::conn::state::{
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
     CompletedMainDocumentNetworkEvents, MainDocumentBodyNetworkProgress,
-    MainDocumentBodyProgressSource, PreparedMainDocumentNetworkProgress,
+    MainDocumentBodyProgressSource, MainDocumentProgressGate, StreamingMainDocumentCapture,
 };
 
 mod captured_response;
@@ -496,6 +496,7 @@ struct ResponseCommitBodyCapture {
     // channel. Its bytes are already available to the browser; waiting for
     // that replay before releasing the commit reply would deadlock the parser.
     captured_body: Option<CapturedBody>,
+    streaming_body: Option<StreamingMainDocumentCapture>,
 }
 
 impl ResponseCommitBodyCapture {
@@ -550,31 +551,41 @@ impl ResponseCommitReady {
         &mut self,
         conn: &mut CdpConnection,
         state: &NavigationDispatchState,
-    ) -> Option<PreparedMainDocumentNetworkProgress> {
-        if self.network_error_page.is_some()
-            || !matches!(
-                self.body_network_progress_state,
-                Some(MainDocumentBodyNetworkProgress::CompletedBody(_))
-            )
-        {
+    ) -> Option<MainDocumentProgressGate> {
+        if self.network_error_page.is_some() {
             return None;
         }
-        let Some(body) = self.body_capture.as_ref()?.captured_body.clone() else {
-            return state
-                .request_id
-                .as_ref()
-                .map(|_| PreparedMainDocumentNetworkProgress::AwaitingBody);
+        let body = self.body_capture.as_ref()?;
+        let progress = self.body_network_progress_state.take()?;
+        let gate = match (&body.captured_body, progress) {
+            (Some(body), progress @ MainDocumentBodyNetworkProgress::CompletedBody(_)) => {
+                CompletedDocumentProgressTransfer::new_captured(
+                    body.clone(),
+                    self.synthetic_body,
+                    progress,
+                )
+                .into_progress_gate(conn, state, &self.final_url)
+            }
+            (captured, progress) => {
+                let capture = body
+                    .streaming_body
+                    .clone()
+                    .unwrap_or_else(|| Arc::new(parking_lot::Mutex::new(captured.clone())));
+                self.body_progress_source.prepare_streaming_progress(
+                    conn,
+                    state,
+                    self.final_url.clone(),
+                    self.response_headers.clone(),
+                    self.response_from_cache,
+                    self.synthetic_body,
+                    capture,
+                    progress,
+                )
+            }
         };
-        let progress = self
-            .body_network_progress_state
-            .take()
-            .expect("checked completed body progress");
-        let gate =
-            CompletedDocumentProgressTransfer::new_captured(body, self.synthetic_body, progress)
-                .into_progress_gate(conn, state, &self.final_url);
         self.body_network_progress_state =
             Some(MainDocumentBodyNetworkProgress::Prepared(gate.clone()));
-        Some(PreparedMainDocumentNetworkProgress::Captured(gate))
+        Some(gate)
     }
 
     pub(crate) fn renderer_devtools_agent_token(
@@ -707,6 +718,10 @@ impl ResponseCommitReady {
             .take()
             .expect("response commit-ready value must retain body network progress");
         let auxiliary_document_response = self.auxiliary_document_response.take();
+        let prepared_progress = match &body_network_progress_state {
+            MainDocumentBodyNetworkProgress::Prepared(gate) => Some(gate.clone()),
+            _ => None,
+        };
         let document_progress_transfer = if let Some(sink) = self.body_completion_sink.take() {
             let timing_started = self.timing_started;
             let timing_enabled = timing_started.is_some();
@@ -734,6 +749,7 @@ impl ResponseCommitReady {
                 sink.send(
                     body,
                     body_progress_source,
+                    prepared_progress,
                     final_url,
                     response_headers,
                     response_from_cache,
@@ -752,8 +768,10 @@ impl ResponseCommitReady {
                     self.requested_url
                 )
             })?;
-            self.body_progress_source
-                .emit_body_finished(captured_body.len());
+            if prepared_progress.is_none() {
+                self.body_progress_source
+                    .emit_body_finished(captured_body.len());
+            }
             CompletedDocumentProgressTransfer::new_captured(
                 captured_body,
                 self.synthetic_body,
@@ -858,6 +876,7 @@ fn spawn_streaming_body_capture(
     initial_chunk: Option<Vec<u8>>,
     body_tx: mpsc::Sender<Vec<u8>>,
     completion_tx: oneshot::Sender<Result<()>>,
+    captured: StreamingMainDocumentCapture,
 ) -> tokio::task::JoinHandle<Result<CapturedBody>> {
     tokio::spawn(async move {
         // Publish completion before closing the parser's body channel, as the
@@ -896,6 +915,9 @@ fn spawn_streaming_body_capture(
                 .context("failed to finish captured page body")
         }
         .await;
+        if let Ok(body) = &result {
+            *captured.lock() = Some(body.clone());
+        }
         complete_body_capture(result, completion_tx)
     })
 }
@@ -1036,6 +1058,7 @@ impl BackgroundNavigationBodyCompletionSink {
         self,
         body: Result<CapturedBody>,
         body_progress_source: MainDocumentBodyProgressSource,
+        prepared_progress: Option<MainDocumentProgressGate>,
         final_url: Url,
         response_headers: Vec<(String, Vec<u8>)>,
         response_from_cache: bool,
@@ -1047,6 +1070,7 @@ impl BackgroundNavigationBodyCompletionSink {
                 body,
                 false,
                 body_progress_source,
+                prepared_progress,
                 final_url,
                 response_headers,
                 response_from_cache,
@@ -1738,8 +1762,14 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
                 head.cookie_set_reports = response_cookie_reports.clone();
                 (producer.clone(), head)
             });
-    let body_capture_task =
-        spawn_streaming_body_capture(response, initial_body_chunk, body_tx, completion_tx);
+    let streaming_body = StreamingMainDocumentCapture::default();
+    let body_capture_task = spawn_streaming_body_capture(
+        response,
+        initial_body_chunk,
+        body_tx,
+        completion_tx,
+        streaming_body.clone(),
+    );
     let prepare_await_started = std::time::Instant::now();
     let prepared_page = match prepared_future.await {
         Ok(prepared_page) => prepared_page,
@@ -1768,6 +1798,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             body_capture: Some(ResponseCommitBodyCapture {
                 task: body_capture_task,
                 captured_body: None,
+                streaming_body: Some(streaming_body),
             }),
             body_completion_sink,
             body_progress_source: body_progress_source_for_body_finish,
@@ -3653,6 +3684,7 @@ async fn prepare_captured_document_response_with_engine_async(
         body_capture: Some(ResponseCommitBodyCapture {
             task: body_capture_task,
             captured_body: Some(captured_body),
+            streaming_body: None,
         }),
         body_completion_sink: None,
         body_progress_source,
@@ -3860,12 +3892,19 @@ mod tests {
         );
         let (body_tx, mut body_rx) = tokio::sync::mpsc::channel(1);
         let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-        let task = super::spawn_streaming_body_capture(response, None, body_tx, completion_tx);
+        let task = super::spawn_streaming_body_capture(
+            response,
+            None,
+            body_tx,
+            completion_tx,
+            super::StreamingMainDocumentCapture::default(),
+        );
         assert_eq!(body_rx.recv().await.unwrap(), b"partial body");
         assert!(body_rx.recv().await.is_none());
         let navigation_error = super::ResponseCommitBodyCapture {
             task,
             captured_body: None,
+            streaming_body: None,
         }
         .resolve()
         .await
@@ -3896,6 +3935,7 @@ mod tests {
         let error = super::ResponseCommitBodyCapture {
             task,
             captured_body: None,
+            streaming_body: None,
         }
         .resolve()
         .await

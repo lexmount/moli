@@ -205,7 +205,6 @@ impl SchedulerQueues {
     ) -> Option<RendererOutputCursor> {
         let head = self.renderer_outputs.get(&stream)?.front()?;
         (!head.projection_pending
-            && head.output.renderer_output_has_ready_prefix()
             && !self.delivery_predecessor_is_pending(head.delivery_predecessor)
             && head
                 .predecessors
@@ -224,16 +223,12 @@ impl SchedulerQueues {
             .get_mut(&stream)
             .expect("selected stream is active");
         let head = fifo
-            .front_mut()
+            .pop_front()
             .expect("selected stream owns a publication");
         assert_eq!(
             head.renderer_output_cursor, cursor,
             "only the stream head can be delivered"
         );
-        let output = head.output.take_ready_renderer_output_prefix();
-        if head.output.is_empty() {
-            fifo.pop_front();
-        }
         let index = self
             .active_streams
             .iter()
@@ -245,7 +240,7 @@ impl SchedulerQueues {
         } else {
             self.active_streams.push_back(stream);
         }
-        output
+        head.output
     }
 
     #[cfg(test)]
