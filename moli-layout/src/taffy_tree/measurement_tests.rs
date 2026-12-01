@@ -541,10 +541,23 @@ fn inline_measurements_revalidate_full_constraints_and_numeric_style() {
         for baselines in [false, true] {
             let mut cold = text_world(false);
             if index % 2 == 1 {
-                world.boxes[0].style.taffy.min_size.width = taffy::style_helpers::length(80.0);
-                cold.boxes[0].style.taffy.min_size.width = taffy::style_helpers::length(80.0);
+                for world in [&mut world, &mut cold] {
+                    let style = &mut world.boxes[0].style.numeric;
+                    style.set_min_size(
+                        style
+                            .view()
+                            .min_size()
+                            .map_width(|_| taffy::style_helpers::length(80.0)),
+                    );
+                }
             } else {
-                world.boxes[0].style.taffy.min_size.width = taffy::style_helpers::auto();
+                let style = &mut world.boxes[0].style.numeric;
+                style.set_min_size(
+                    style
+                        .view()
+                        .min_size()
+                        .map_width(|_| taffy::style_helpers::auto()),
+                );
             }
             let expected = measure(&mut cold, probe, baselines);
             assert_eq!(measure(&mut world, probe, baselines), expected);
@@ -595,11 +608,27 @@ fn inline_measurement_fixed_width_survives_unused_parent_width_changes() {
         let mut cold = text_world(false);
         if absolute_edges {
             for world in [&mut world, &mut cold] {
-                let style = &mut world.boxes[0].style.taffy;
-                style.padding.left = taffy::style_helpers::length(8.0);
-                style.border.right = taffy::style_helpers::length(1.0);
-                style.min_size.width = taffy::style_helpers::length(40.0);
-                style.max_size.width = taffy::style_helpers::length(90.0);
+                let style = &mut world.boxes[0].style.numeric;
+                style.set_padding(taffy::Rect {
+                    left: taffy::style_helpers::length(8.0),
+                    ..style.view().padding()
+                });
+                style.set_border(taffy::Rect {
+                    right: taffy::style_helpers::length(1.0),
+                    ..style.view().border()
+                });
+                style.set_min_size(
+                    style
+                        .view()
+                        .min_size()
+                        .map_width(|_| taffy::style_helpers::length(40.0)),
+                );
+                style.set_max_size(
+                    style
+                        .view()
+                        .max_size()
+                        .map_width(|_| taffy::style_helpers::length(90.0)),
+                );
             }
         }
         let first = measure(&mut world, narrow, true);
@@ -817,12 +846,14 @@ fn inline_measurement_width_dependencies_remain_in_the_key() {
             narrow.known_dimensions_are_definite.width = false;
         } else {
             for world in [&mut world, &mut cold] {
-                let style = &mut world.boxes[0].style.taffy;
+                let style = &mut world.boxes[0].style.numeric;
+                let mut padding = style.view().padding();
                 if dependency == 1 {
-                    style.padding.top = taffy::style_helpers::percent(0.5);
+                    padding.top = taffy::style_helpers::percent(0.5);
                 } else {
-                    style.padding.left = taffy::style_helpers::percent(0.5);
+                    padding.left = taffy::style_helpers::percent(0.5);
                 }
+                style.set_padding(padding);
             }
         }
         let wide = LayoutInput {

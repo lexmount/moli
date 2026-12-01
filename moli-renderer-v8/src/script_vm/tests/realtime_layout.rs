@@ -460,6 +460,52 @@ async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
 }
 
 #[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_repaints_a_block_with_unused_grid_tracks_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(concat!(
+                "<!doctype html><style>body{margin:0}",
+                "#target{display:block;width:80px;height:40px;background-color:red;",
+                "grid-template-columns:[first] 20px [second] repeat(2,30px) [last]}",
+                "</style><div id=target></div>",
+            ));
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            let session = crate::runtime::RendererScreencastPaintSession::default();
+            let paint = |vm: &mut StandaloneScriptVmHarness| {
+                vm.paint_current_screen_layout(
+                    Some(&session),
+                    viewport,
+                    moli_layout::PaintCaptureRequest::viewport(),
+                    moli_layout::LayoutFlushReason::Screenshot,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            let observe = r#"(() => {
+                const rect = target.getBoundingClientRect();
+                return JSON.stringify([
+                    rect.x, rect.y, rect.width, rect.height,
+                    getComputedStyle(target).gridTemplateColumns
+                ]);
+            })()"#;
+            let before = paint(&mut vm);
+            let expected = r#"[0,0,80,40,"[first] 20px [second] repeat(2, 30px) [last]"]"#;
+            assert_eq!(vm.eval(observe).unwrap(), expected);
+            let passes = vm.layout_pass_observability_for_test().1;
+
+            vm.eval("target.style.backgroundColor='blue'").unwrap();
+            let after = paint(&mut vm);
+            assert_ne!(after, before);
+            assert_eq!(vm.eval(observe).unwrap(), expected);
+            assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+        })
+        .await;
+}
+
+#[cfg(feature = "devtools")]
 #[tokio::test]
 async fn realtime_projects_transform_damage_until_auto_gutter_changes() {
     tokio::task::LocalSet::new()

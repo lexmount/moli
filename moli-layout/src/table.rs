@@ -13,16 +13,17 @@ use std::{fmt::Debug, hash::Hash, sync::Arc};
 
 use style::Atom;
 use taffy::{
-    AutoSizeBehavior, AvailableSpace, CacheTree, DetailedGridInfo, Dimension, Display,
-    GridAutoFlow, IntrinsicSizeResult, Layout, LayoutGridContainer, LayoutInput, LayoutOutput,
-    LayoutPartialTree, Line, LogicalSize, MaybeResolve, NodeId, Point, Rect, RequestedAxis,
-    ResolveOrZero, RunMode, Size, SizingMode, SizingPurpose, Style, TraversePartialTree,
-    TraverseTree, WritingMode, compute_grid_layout, style_helpers,
+    AutoSizeBehavior, AvailableSpace, CacheTree, CoreStyle, DetailedGridInfo, Dimension, Display,
+    FlexboxContainerStyle, FlexboxItemStyle, GridAutoFlow, GridContainerStyle, IntrinsicSizeResult,
+    Layout, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree, Line, LogicalSize,
+    MaybeResolve, NodeId, Point, Rect, RequestedAxis, ResolveOrZero, RunMode, Size, SizingMode,
+    SizingPurpose, Style, TraversePartialTree, TraverseTree, WritingMode, compute_grid_layout,
+    style_helpers,
 };
 
 use crate::{
     LayoutBoxId, LayoutBoxKind, LayoutWorld,
-    style::{LayoutInlineAlignment, NumericLayoutStyle, resolve_stylo_calc_value},
+    style::{LayoutInlineAlignment, LayoutStyleView, NumericStyle, resolve_stylo_calc_value},
 };
 
 mod block;
@@ -43,7 +44,7 @@ use structure::TableCell;
 pub(crate) use structure::TableStructure;
 
 struct TableCellLayout {
-    style: NumericLayoutStyle,
+    style: NumericStyle,
     block_layout: Option<block::CellBlockLayout>,
 }
 
@@ -153,7 +154,7 @@ fn apply_parent_facing_table_inline_constraints<N>(
     let mut cell_spans = Vec::new();
     for cell in structure.first_row_cells() {
         let (constraint, _) = authored_table_cell_inline_constraint(
-            &world.boxes[cell.id].style.taffy,
+            &world.boxes[cell.id].style.numeric(),
             style.writing_mode(),
             TableLayoutMode::Fixed,
         );
@@ -167,33 +168,39 @@ fn apply_parent_facing_table_inline_constraints<N>(
         TableLayoutMode::Fixed,
     );
 
-    let style = &mut world.boxes[root].style.taffy;
+    let style = world.boxes[root].style.numeric();
     let padding = style
-        .padding
+        .padding()
         .resolve_or_zero(None, resolve_stylo_calc_value);
     let grid_padding = if collapsed {
         padding
     } else {
         add_table_spacing(padding, spacing)
     };
-    let border = style.border.resolve_or_zero(None, resolve_stylo_calc_value);
+    let border = style
+        .border()
+        .resolve_or_zero(None, resolve_stylo_calc_value);
     let grid_inline_insets = grid_padding.left + grid_padding.right + border.left + border.right;
     let internal_spacing = spacing.width.max(0.0) * column_count.saturating_sub(1) as f32;
     let min_border_box_size =
         fixed_grid_min_inline_size(&columns) + grid_inline_insets + internal_spacing;
     let parent_inline_insets = padding.left + padding.right + border.left + border.right;
-    let min_style_size = if style.box_sizing == taffy::BoxSizing::ContentBox {
+    let min_style_size = if style.box_sizing() == taffy::BoxSizing::ContentBox {
         (min_border_box_size - parent_inline_insets).max(0.0)
     } else {
         min_border_box_size
     };
 
-    let current = Dimension::from(style.min_size.width);
+    let mut min_size = style.min_size();
+    let current = Dimension::from(min_size.width);
     if current.is_auto() {
-        style.min_size.width = Dimension::length(min_style_size).into();
+        min_size.width = Dimension::length(min_style_size).into();
     } else if current.tag() == taffy::CompactLength::LENGTH_TAG {
-        style.min_size.width = Dimension::length(current.value().max(min_style_size)).into();
+        min_size.width = Dimension::length(current.value().max(min_style_size)).into();
+    } else {
+        return;
     }
+    world.boxes[root].style.numeric.set_min_size(min_size);
 }
 
 pub(crate) fn compute_table_layout<N>(
@@ -228,15 +235,15 @@ where
                 context.writing_mode,
                 RunMode::ComputeSize,
             );
-            let style = &world.boxes[root].style.taffy;
+            let style = world.boxes[root].style.numeric();
             let basis = space.margin_padding_percentage_basis();
             let decorations = style
-                .padding
+                .padding()
                 .resolve_or_zero(basis, resolve_stylo_calc_value)
                 + style
-                    .border
+                    .border()
                     .resolve_or_zero(basis, resolve_stylo_calc_value);
-            let adjustment = if style.box_sizing == taffy::BoxSizing::ContentBox {
+            let adjustment = if style.box_sizing() == taffy::BoxSizing::ContentBox {
                 context
                     .writing_mode
                     .to_logical(decorations.sum_axes())
@@ -256,11 +263,11 @@ where
             // captions. A parent may pass that authored size as a known size
             // before it has measured the complete wrapper.
             let mut grid_minimum =
-                resolve(context.writing_mode.to_logical(style.size).block_size).unwrap_or(0.0);
+                resolve(context.writing_mode.to_logical(style.size()).block_size).unwrap_or(0.0);
             if let Some(parent) = world.boxes[root].layout_parent {
                 let parent_style = &world.boxes[parent].style;
                 let main_axis = if matches!(
-                    parent_style.taffy.flex_direction,
+                    parent_style.numeric().flex_direction(),
                     taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
                 ) {
                     parent_style.writing_mode().inline_axis()
@@ -269,9 +276,9 @@ where
                 };
                 if parent_style.display().is_flex_container()
                     && main_axis == context.writing_mode.block_axis()
-                    && style.flex_shrink == 0.0
+                    && style.flex_shrink() == 0.0
                 {
-                    grid_minimum = grid_minimum.max(resolve(style.flex_basis).unwrap_or(0.0));
+                    grid_minimum = grid_minimum.max(resolve(style.flex_basis()).unwrap_or(0.0));
                 }
             }
             space.known_size.block_size = Some((block_size - captions).max(grid_minimum));
@@ -361,12 +368,39 @@ where
     let collapsed = root_style.table_border_is_collapsed();
     let spacing = table_spacing(root_style, collapsed);
     let writing_mode = root_style.writing_mode();
-    let mut style = root_style.taffy.as_ref().clone();
-    style.display = Display::Grid;
-    style.item_is_table = true;
-    style.grid_auto_flow = GridAutoFlow::RowDense;
-    style.grid_auto_columns.clear();
-    style.grid_auto_rows.clear();
+    let authored = root_style.numeric();
+    // The table algorithm owns this virtual grid and supplies all its tracks.
+    let placeholder_track: taffy::TrackSizingFunction = style_helpers::auto();
+    let mut style = Style {
+        display: Display::Grid,
+        item_is_table: true,
+        grid_auto_flow: GridAutoFlow::RowDense,
+        grid_template_columns: vec![placeholder_track.into(); structure.column_count],
+        grid_template_rows: vec![style_helpers::auto(); structure.rows.len().max(1)],
+        size: authored.size(),
+        min_size: authored.min_size(),
+        max_size: authored.max_size(),
+        padding: authored.padding(),
+        border: authored.border(),
+        margin: authored.margin(),
+        box_sizing: authored.box_sizing(),
+        direction: authored.direction(),
+        overflow: authored.overflow(),
+        scrollbar_width: authored.scrollbar_width(),
+        aspect_ratio: authored.aspect_ratio(),
+        contain: authored.contain(),
+        position: authored.position(),
+        inset: authored.inset(),
+        align_content: authored.align_content(),
+        justify_content: authored.justify_content(),
+        align_items: authored.align_items(),
+        justify_items: GridContainerStyle::justify_items(&authored),
+        gap: Size {
+            width: style_helpers::length(spacing.width),
+            height: style_helpers::length(spacing.height),
+        },
+        ..Style::DEFAULT
+    };
     let layout_mode = if root_style.uses_fixed_table_layout() {
         TableLayoutMode::Fixed
     } else {
@@ -379,7 +413,7 @@ where
         .map(|section| {
             let layout_box = &world.boxes[section.id];
             let dimension = writing_mode
-                .to_logical(layout_box.style.taffy.size)
+                .to_logical(layout_box.style.numeric().size())
                 .block_size;
             let is_group = matches!(
                 layout_box.kind,
@@ -404,44 +438,34 @@ where
         .iter()
         .map(|cell| {
             let authored = &world.boxes[cell.id].style;
-            let mut style = authored.taffy.clone();
-            style.margin = Rect::ZERO.map(style_helpers::length);
-            if style.align_content.keyword() == taffy::AlignContentKeyword::Normal {
-                style.align_content = match authored.vertical_align().kind {
+            let mut style = authored.numeric.clone();
+            if style.view().align_content().keyword() == taffy::AlignContentKeyword::Normal {
+                style.set_align_content(match authored.vertical_align().kind {
                     LayoutInlineAlignment::Middle => taffy::AlignContent::CENTER,
                     LayoutInlineAlignment::Bottom => taffy::AlignContent::END,
                     LayoutInlineAlignment::Top => taffy::AlignContent::START,
                     LayoutInlineAlignment::Baseline
                     | LayoutInlineAlignment::TextTop
                     | LayoutInlineAlignment::TextBottom => taffy::AlignContent::NORMAL,
-                };
+                });
             }
-            style.grid_column = Line {
-                start: style_helpers::line((cell.column + 1).min(i16::MAX as usize) as i16),
-                end: style_helpers::span(cell.column_span as u16),
-            };
-            style.grid_row = Line {
-                start: style_helpers::line((cell.row + 1).min(i16::MAX as usize) as i16),
-                end: style_helpers::span(cell.row_span as u16),
-            };
-            clear_table_cell_inline_sizing(&mut style, writing_mode);
-            if writing_mode.is_horizontal() {
-                block::clear_cell_block_sizing(&mut style, writing_mode);
-            }
+            style.set_table_cell_tracks(
+                (
+                    (cell.row + 1).min(i16::MAX as usize) as i16,
+                    cell.row_span as u16,
+                ),
+                (
+                    (cell.column + 1).min(i16::MAX as usize) as i16,
+                    cell.column_span as u16,
+                ),
+            );
+            style.apply_table_cell_sizing(writing_mode);
             TableCellLayout {
                 style,
                 block_layout: None,
             }
         })
         .collect();
-    let placeholder_track: taffy::TrackSizingFunction = style_helpers::auto();
-    style.grid_template_columns =
-        std::iter::repeat_n(placeholder_track.into(), structure.column_count).collect();
-    style.grid_template_rows = vec![style_helpers::auto(); structure.rows.len().max(1)];
-    style.gap = Size {
-        width: style_helpers::length(spacing.width),
-        height: style_helpers::length(spacing.height),
-    };
     if !collapsed {
         let padding = style
             .padding
@@ -503,7 +527,7 @@ where
 {
     let mut tracks = vec![TableColumnConstraint::auto(); structure.column_count];
     for column in &structure.columns {
-        let authored = world.boxes[column.id].style.taffy.size.width;
+        let authored = world.boxes[column.id].style.numeric().size().width;
         tracks[column.tracks()].fill(dimension_track(authored));
     }
     tracks
@@ -521,8 +545,10 @@ impl TableContext {
         N: Copy + Debug + Eq + Hash,
     {
         for &caption in &self.structure.captions {
-            let style = &world.boxes[caption].style.taffy;
-            let margin = style.margin.resolve_or_zero(None, resolve_stylo_calc_value);
+            let style = world.boxes[caption].style.numeric();
+            let margin = style
+                .margin()
+                .resolve_or_zero(None, resolve_stylo_calc_value);
             let output = world.compute_child_size(
                 caption.to_taffy(),
                 LayoutInput {
@@ -772,27 +798,30 @@ fn dimension_track(dimension: Dimension) -> TableColumnConstraint {
 
 /// Returns the authored constraint and the inline insets used by width limits.
 fn authored_table_cell_inline_constraint(
-    style: &Style<Atom>,
+    style: &impl CoreStyle<CustomIdent = Atom>,
     table_writing_mode: WritingMode,
     mode: TableLayoutMode,
 ) -> (TableCellInlineConstraint, f32) {
     let padding = style
-        .padding
+        .padding()
         .resolve_or_zero(None, resolve_stylo_calc_value);
-    let border = style.border.resolve_or_zero(None, resolve_stylo_calc_value);
+    let border = style
+        .border()
+        .resolve_or_zero(None, resolve_stylo_calc_value);
     let inline_insets = physical_inline_sum(table_writing_mode, padding)
         + physical_inline_sum(table_writing_mode, border);
-    let logical_size = table_writing_mode.to_logical(style.size);
-    let preferred = outer_fixed_size(logical_size.inline_size, inline_insets, style.box_sizing);
+    let logical_size = table_writing_mode.to_logical(style.size());
+    let preferred = outer_fixed_size(logical_size.inline_size, inline_insets, style.box_sizing());
     let percent = (logical_size.inline_size.tag() == taffy::CompactLength::PERCENT_TAG)
         .then(|| logical_size.inline_size.value().max(0.0));
-    let percent_border_padding =
-        if mode.is_fixed() && percent.is_some() && style.box_sizing == taffy::BoxSizing::ContentBox
-        {
-            inline_insets
-        } else {
-            0.0
-        };
+    let percent_border_padding = if mode.is_fixed()
+        && percent.is_some()
+        && style.box_sizing() == taffy::BoxSizing::ContentBox
+    {
+        inline_insets
+    } else {
+        0.0
+    };
     (
         TableCellInlineConstraint {
             min_inline_size: 0.0,
@@ -814,23 +843,23 @@ fn table_cell_inline_constraint<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
-    let style = &world.boxes[cell].style.taffy;
+    let style = world.boxes[cell].style.numeric();
     let (mut constraint, inline_insets) =
-        authored_table_cell_inline_constraint(style, table_writing_mode, mode);
+        authored_table_cell_inline_constraint(&style, table_writing_mode, mode);
     let preferred = constraint
         .is_constrained
         .then_some(constraint.max_inline_size);
-    let logical_min_size = table_writing_mode.to_logical(style.min_size);
-    let logical_max_size = table_writing_mode.to_logical(style.max_size);
+    let logical_min_size = table_writing_mode.to_logical(style.min_size());
+    let logical_max_size = table_writing_mode.to_logical(style.max_size());
     let css_min = outer_fixed_size(
         logical_min_size.inline_size.into(),
         inline_insets,
-        style.box_sizing,
+        style.box_sizing(),
     );
     let css_max = outer_fixed_size(
         logical_max_size.inline_size.into(),
         inline_insets,
-        style.box_sizing,
+        style.box_sizing(),
     );
     let (content_min, content_max) = if mode.is_fixed() {
         let max = if preferred.is_none() {
@@ -937,12 +966,6 @@ fn physical_inline_sum(writing_mode: WritingMode, rect: Rect<f32>) -> f32 {
     }
 }
 
-fn clear_table_cell_inline_sizing(style: &mut Style<Atom>, writing_mode: WritingMode) {
-    set_physical_inline_dimension(writing_mode, &mut style.size, Dimension::auto());
-    set_physical_inline_dimension(writing_mode, &mut style.min_size, Dimension::auto().into());
-    set_physical_inline_dimension(writing_mode, &mut style.max_size, Dimension::auto().into());
-}
-
 fn set_physical_inline_dimension<T>(writing_mode: WritingMode, size: &mut Size<T>, value: T) {
     if writing_mode.is_horizontal() {
         size.width = value;
@@ -964,9 +987,9 @@ where
 {
     let start = y;
     for (order, caption) in captions.iter().copied().enumerate() {
-        let style = world.boxes[caption].style.taffy.clone();
+        let style = world.boxes[caption].style.numeric();
         let margin = style
-            .margin
+            .margin()
             .resolve_or_zero(Some(width), resolve_stylo_calc_value);
         y += margin.top;
         let inputs = LayoutInput {
@@ -1229,15 +1252,15 @@ fn set_box_layout<N>(
 ) where
     N: Copy + Debug + Eq + Hash,
 {
-    let style = &world.boxes[id].style.taffy;
+    let style = world.boxes[id].style.numeric();
     let padding = style
-        .padding
+        .padding()
         .resolve_or_zero(parent_width, resolve_stylo_calc_value);
     let border = style
-        .border
+        .border()
         .resolve_or_zero(parent_width, resolve_stylo_calc_value);
     let margin = style
-        .margin
+        .margin()
         .resolve_or_zero(parent_width, resolve_stylo_calc_value);
     world.boxes[id].unrounded_layout = Layout {
         order: u32::try_from(order).unwrap_or(u32::MAX),
@@ -1308,11 +1331,11 @@ where
         let cell = self.context.structure.cells[cell_index].id;
         self.world.cache_clear(cell.to_taffy());
         let authored_style = std::mem::replace(
-            &mut self.world.boxes[cell].style.taffy,
+            &mut self.world.boxes[cell].style.numeric,
             self.context.cell_layouts[cell_index].style.clone(),
         );
         let result = operation(self.world, cell);
-        self.world.boxes[cell].style.taffy = authored_style;
+        self.world.boxes[cell].style.numeric = authored_style;
         self.world.cache_clear(cell.to_taffy());
         result
     }
@@ -1399,7 +1422,7 @@ where
     where
         Self: 'a;
     type GridItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -1408,7 +1431,9 @@ where
     }
 
     fn get_grid_child_style(&self, child_node_id: NodeId) -> Self::GridItemStyle<'_> {
-        &self.context.cell_layouts[usize::from(child_node_id)].style
+        self.context.cell_layouts[usize::from(child_node_id)]
+            .style
+            .view()
     }
 
     fn set_detailed_grid_info(
@@ -1553,7 +1578,8 @@ mod tests {
         assert_eq!(world.boxes[group].unrounded_layout.size.height, 80.0);
         assert_eq!(world.boxes[cells[0]].unrounded_layout.size.height, 20.0);
         assert_eq!(world.boxes[cells[1]].unrounded_layout.size.height, 60.0);
-        world.boxes[group].style.taffy.size.height = Dimension::length(120.0);
+        let style = &mut world.boxes[group].style.numeric;
+        style.set_size(style.view().size().map_height(|_| Dimension::length(120.0)));
         prepared.invalidate_cached_layout_paths(&mut world, &[group], false);
         let changed = world.compute_child_layout(root.to_taffy(), inputs);
         assert_eq!(changed.size.height, 140.0);

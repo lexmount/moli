@@ -7,6 +7,7 @@
 //! primitives used by block boxes.
 
 use std::{collections::HashMap, fmt::Debug, hash::Hash};
+use taffy::CoreStyle;
 
 use taffy::ResolveOrZero;
 
@@ -50,8 +51,8 @@ where
         };
         let style = &projection.world.boxes[id.index()].style;
         let widths = style
-            .taffy
-            .border
+            .numeric()
+            .border()
             .resolve_or_zero(None, crate::style::resolve_stylo_calc_value);
         let widths = PaintEdgeSizes::new(widths.top, widths.right, widths.bottom, widths.left);
         let Some(outsets) = border_image_outsets(style, widths) else {
@@ -152,15 +153,15 @@ pub(super) fn project_inline_box_fragments<N>(
             continue;
         }
         let style = inline_box.style();
-        let padding = style.taffy.padding.resolve_or_zero(
+        let padding = style.numeric().padding().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
-        let border = style.taffy.border.resolve_or_zero(
+        let border = style.numeric().border().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
-        let margin = style.taffy.margin.resolve_or_zero(
+        let margin = style.numeric().margin().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
