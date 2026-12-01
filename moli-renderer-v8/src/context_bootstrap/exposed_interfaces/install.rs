@@ -3,14 +3,15 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow};
 use moli_v8_util::install_web_api_intrinsic_resolver;
 
-use super::materialize::{exposed_interface_lazy_getter, resolve_web_api_intrinsic};
+use super::materialize::{
+    exposed_interface_eager_getter, exposed_interface_lazy_getter, resolve_web_api_intrinsic,
+};
 #[cfg(test)]
 use super::metadata::STORAGE_INTERFACE_NAMES;
 use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::specs::ConstructorSpec;
-use crate::definitions::define_global_template_value;
 use crate::util::{
     constructor_object, constructor_prototype_object, initialize_ecmascript_intrinsic_registry,
     register_ecmascript_intrinsic, registered_ecmascript_constructor,
@@ -32,7 +33,7 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     global_template: v8::Local<'s, v8::ObjectTemplate>,
     registry: &Rc<ExposedInterfaceTemplateRegistry>,
-) -> Result<()> {
+) {
     let mut interfaces = registry
         .metadata_entries()
         .iter()
@@ -43,28 +44,25 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
     // independently of how the native constructor tables are assembled.
     interfaces.sort_unstable_by_key(|entry| entry.name);
     for metadata in interfaces {
-        match metadata.installation {
+        // Keep eager and lazy interface names in the same V8 template tier.
+        // Bootstrap captures the eager constructor directly from its template.
+        let getter = match metadata.installation {
             GlobalInstallation::Eager => {
-                let template = registry.get_or_build_template(scope, metadata.id)?;
-                define_global_template_value(
-                    scope,
-                    global_template,
-                    metadata.name,
-                    template.into(),
-                )?;
+                v8::LazyDataPropertyConfiguration::new(exposed_interface_eager_getter)
             }
             GlobalInstallation::Lazy => {
-                let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
-                global_template.set_lazy_data_property_with_configuration(
-                    v8str(scope, metadata.name).into(),
-                    v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
-                        .data(data.into())
-                        .property_attribute(v8::PropertyAttribute::DONT_ENUM)
-                        .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
-                );
+                v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
             }
-            GlobalInstallation::NotExposed => {}
-        }
+            GlobalInstallation::NotExposed => continue,
+        };
+        let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
+        global_template.set_lazy_data_property_with_configuration(
+            v8str(scope, metadata.name).into(),
+            getter
+                .data(data.into())
+                .property_attribute(v8::PropertyAttribute::DONT_ENUM)
+                .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
+        );
     }
     for &(alias, interface) in LEGACY_WINDOW_INTERFACE_ALIASES {
         let Some(interface_id) = registry.id_by_name(interface) else {
@@ -79,7 +77,6 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
                 .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
         );
     }
-    Ok(())
 }
 
 pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(

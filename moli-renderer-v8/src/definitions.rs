@@ -45,17 +45,6 @@ pub(crate) fn define_global_value(
     Ok(())
 }
 
-pub(crate) fn define_global_template_value(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    global: v8::Local<'_, v8::ObjectTemplate>,
-    name: &'static str,
-    value: v8::Local<'_, v8::Data>,
-) -> Result<()> {
-    let key = v8str(scope, name);
-    global.set_with_attr(key.into(), value, v8::PropertyAttribute::DONT_ENUM);
-    Ok(())
-}
-
 pub(crate) fn define_function_accessor_property(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,

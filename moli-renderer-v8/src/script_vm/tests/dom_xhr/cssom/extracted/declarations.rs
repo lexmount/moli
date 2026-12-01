@@ -925,6 +925,9 @@ fn css_style_declaration_exposes_named_properties_on_instances() {
     !Object.hasOwn(CSSStyleDeclaration.prototype, 'transform'),
     !Object.hasOwn(CSSStyleDeclaration.prototype, 'webkitTransform'),
     !Object.hasOwn(CSSStyleProperties.prototype, 'color'),
+    Reflect.ownKeys(CSSStyleDeclaration.prototype).map(String).join(',') ===
+      'cssText,length,parentRule,cssFloat,getPropertyPriority,getPropertyValue,item,removeProperty,' +
+      'setProperty,constructor,Symbol(Symbol.toStringTag),Symbol(Symbol.iterator)',
   ].every(Boolean);
 })()
 "#,
