@@ -18,7 +18,7 @@ pub(crate) fn document_cookie_for_receiver<'s>(
     if !document_cookie_origin_allows_access(scope, runtime, handle) {
         return None;
     }
-    match runtime.host_document().cookie_for_url(&url) {
+    match runtime.cookie_for_url(&url) {
         Ok(cookie) => Some(cookie),
         Err(error) => {
             let message = v8::String::new(scope, &error.to_string())?;
@@ -49,7 +49,7 @@ pub(crate) fn set_document_cookie_for_receiver<'s>(
     if !document_cookie_origin_allows_access(scope, runtime, handle) {
         return false;
     }
-    match runtime.host_document_mut().set_cookie_for_url(&url, cookie) {
+    match runtime.set_cookie_for_url(&url, cookie) {
         Ok(()) => true,
         Err(error) => {
             if let Some(message) = v8::String::new(scope, &error.to_string()) {

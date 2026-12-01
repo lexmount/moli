@@ -125,7 +125,7 @@ fn node_document_write_or_writeln_callback<'s>(
     }
     let runtime = unsafe { &mut *runtime_ptr };
     let implicit_replacement_session = !runtime.has_active_parser_write_insertion_point()
-        && !runtime.host_document().replace_on_close();
+        && !runtime.document_write_stream_is_open();
     if implicit_replacement_session
         && current_script_ignores_document_write_without_parser_insertion_point(runtime)
     {

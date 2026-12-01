@@ -9,6 +9,7 @@ use std::{
 
 use url::Url;
 
+mod cookies;
 mod devtools_mutations;
 mod document_write;
 mod dom_facade;
@@ -40,11 +41,11 @@ use mutation_commands::{ParserPostStepRuntimeWork, TreeAdoptionPlan};
 pub(super) use super::host::EventTargetHandle;
 use super::{
     context_bootstrap, custom_elements,
+    document_cookie::DocumentCookieFacade,
     host::{
-        HostDocumentState, HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult,
-        HostTimeoutScheduler, SelectorDebugCounters, SelectorDebugSnapshot, create_host_event,
-        dispatch_public_event, dispatch_public_event_with_original_target, event_target_value,
-        host_event_defaults,
+        HostEventTargetRegistry, HostScriptScheduler, HostTimeoutRunResult, HostTimeoutScheduler,
+        SelectorDebugCounters, SelectorDebugSnapshot, create_host_event, dispatch_public_event,
+        dispatch_public_event_with_original_target, event_target_value, host_event_defaults,
     },
     mutation_coordinator::{MutationCoordinator, RuntimeMutationOptions},
     native_bridge::{self, PageScriptHost},
@@ -748,7 +749,7 @@ pub(super) struct DocumentRuntime {
     parked_live_shadow_root_bindings: Option<Vec<ShadowRootBindingSnapshot>>,
     selector_engine: QueryEngine,
     selector_debug: SelectorDebugCounters,
-    document: HostDocumentState,
+    cookie_facade: DocumentCookieFacade,
     timing: timing::DocumentTiming,
     script_execution_control: crate::script_execution_control::RendererScriptExecutionControl,
     author_styles_disabled: bool,

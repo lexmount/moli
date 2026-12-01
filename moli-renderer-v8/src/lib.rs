@@ -51,6 +51,7 @@ mod detached_event_target;
 mod devtools;
 mod diagnostics;
 mod document_color_scheme;
+mod document_cookie;
 mod document_cookie_owner;
 mod document_language;
 mod document_last_modified;
@@ -231,15 +232,15 @@ pub(crate) use context_bootstrap::{
 pub use diagnostics::{
     DiagnosticEvent, DiagnosticSource, DiagnosticsSubscription, ErrorReportOutcome, ExceptionOrigin,
 };
+pub use document_cookie::{
+    DocumentCookieCacheLookupResult, DocumentCookieCacheSnapshot, DocumentCookieCacheStatus,
+    DocumentCookieCapabilitySnapshot, DocumentCookieFacadeTelemetrySnapshot,
+    DocumentCookieFirstOperation,
+};
 pub use document_cookie_owner::{
     DocumentCookieBackendConnectionState, DocumentCookieBrowserContextSnapshot,
     DocumentCookieGetFreshnessStatus, DocumentCookieOwnerSnapshot,
     DocumentCookieSetReadinessStatus, DocumentCookieWriteCapabilitySnapshot,
-};
-pub use host::{
-    DocumentCookieCacheLookupResult, DocumentCookieCacheSnapshot, DocumentCookieCacheStatus,
-    DocumentCookieCapabilitySnapshot, DocumentCookieFacadeTelemetrySnapshot,
-    DocumentCookieFirstOperation,
 };
 pub use local_executor::is_on_js_local_executor;
 pub use native_bridge::element::ClientRect as RendererClientRect;

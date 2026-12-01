@@ -377,7 +377,7 @@ fn history_same_origin_reference_url<'s>(
     if history_url_inherits_origin(scope, owner, current_href)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
-        return Ok(unsafe { &mut *host_ptr }.host_document().url().clone());
+        return Ok(unsafe { &mut *host_ptr }.document_url().clone());
     }
     url::Url::parse(current_href)
 }

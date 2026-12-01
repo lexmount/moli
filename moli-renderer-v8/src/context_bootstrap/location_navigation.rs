@@ -1179,7 +1179,7 @@ pub(crate) fn dispatch_top_level_form_navigation_event<'s>(
 
 fn top_level_document_is_before_load_complete(scope: &mut v8::PinScope<'_, '_>) -> bool {
     context_host_ptr_from_global_bridge(scope).is_some_and(|host_ptr| {
-        unsafe { &*host_ptr }.host_document().ready_state()
+        unsafe { &*host_ptr }.document_ready_state()
             != crate::dom::native::DocumentReadyState::Complete
     })
 }

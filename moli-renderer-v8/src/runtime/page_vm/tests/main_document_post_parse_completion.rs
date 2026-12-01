@@ -28,12 +28,7 @@ async fn run_selected_post_parse_work(
 fn csp_violation_task(
     page_vm: &PageVm,
 ) -> crate::page_task_queue::ContentSecurityPolicyViolationEventTask {
-    let document_url = page_vm
-        .vm()
-        .document_runtime
-        .host_document()
-        .url()
-        .to_string();
+    let document_url = page_vm.vm().document_runtime.document_url().to_string();
     crate::page_task_queue::ContentSecurityPolicyViolationEventTask::new(
         page_vm
             .vm()
@@ -251,7 +246,7 @@ async fn selected_post_parse_state_tasks_checkpoint_then_commit_exact_effects() 
         run_selected_post_parse_work(&mut page_vm, &loader).await?;
         assert_eq!(page_vm.report.runs.len(), run_count + 1);
         assert_eq!(
-            page_vm.vm().document_runtime.host_document().ready_state(),
+            page_vm.vm().document_runtime.document_ready_state(),
             crate::dom::native::DocumentReadyState::Loading,
             "run-record body must retain its ready-state transition"
         );

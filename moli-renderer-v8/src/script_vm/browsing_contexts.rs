@@ -211,8 +211,6 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .replace_main_document_resource_transport(&document_loader);
-        self.document_runtime
-            .set_cookie_store(document_loader.request_client().cookie_store());
         let _ = self.with_default_context_scope(|scope, _| {
             set_window_navigator_identity(scope, navigator_identity)
         });
@@ -388,6 +386,5 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .retire_all_document_resource_loaders();
-        self.document_runtime.clear_cookie_store();
     }
 }
