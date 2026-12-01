@@ -170,6 +170,7 @@ interfaces! {
     CSSFontFeatureValuesRule: CSSRule;
     CSSFontPaletteValuesRule: CSSRule;
     CSSGroupingRule: CSSRule;
+    CSSImageValue: CSSStyleValue;
     CSSImportRule: CSSRule;
     CSSKeyframeRule: CSSRule;
     CSSKeyframesRule: CSSRule;
@@ -177,9 +178,18 @@ interfaces! {
     CSSLayerBlockRule: CSSGroupingRule;
     CSSLayerStatementRule: CSSRule;
     CSSMarginRule: CSSRule;
+    CSSMathClamp: CSSMathValue;
+    CSSMathInvert: CSSMathValue;
+    CSSMathMax: CSSMathValue;
+    CSSMathMin: CSSMathValue;
+    CSSMathNegate: CSSMathValue;
+    CSSMathProduct: CSSMathValue;
+    CSSMathSum: CSSMathValue;
+    CSSMathValue: CSSNumericValue;
     CSSMediaRule: CSSConditionRule;
     CSSNamespaceRule: CSSRule;
     CSSNestedDeclarations: CSSRule;
+    CSSNumericArray;
     CSSNumericValue: CSSStyleValue;
     CSSPageDescriptors: CSSStyleDeclaration;
     CSSPageRule: CSSGroupingRule;
@@ -196,6 +206,18 @@ interfaces! {
     CSSSupportsRule: CSSConditionRule;
 
     CSSUnitValue: CSSNumericValue;
+    CSSTransformComponent;
+    CSSTransformValue: CSSStyleValue;
+    CSSTranslate: CSSTransformComponent;
+    CSSRotate: CSSTransformComponent;
+    CSSScale: CSSTransformComponent;
+    CSSSkew: CSSTransformComponent;
+    CSSSkewX: CSSTransformComponent;
+    CSSSkewY: CSSTransformComponent;
+    CSSPerspective: CSSTransformComponent;
+    CSSMatrixComponent: CSSTransformComponent;
+    CSSUnparsedValue: CSSStyleValue;
+    CSSVariableReferenceValue;
     Cache;
     CacheStorage;
     CanvasGradient;
@@ -671,6 +693,7 @@ interfaces! {
     StorageEvent: Event;
     StorageManager;
     StylePropertyMapReadOnly;
+    StylePropertyMap: StylePropertyMapReadOnly;
     StylePropertyMapReadOnlyIterator = "StylePropertyMapReadOnly Iterator";
     StyleSheet;
     StyleSheetList;

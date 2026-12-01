@@ -755,7 +755,7 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
     profile: exposed_interfaces::TemplateBuildProfile,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     if profile == exposed_interfaces::TemplateBuildProfile::Window {
-        let template = build_constructor_template(scope, spec)?;
+        let template = build_constructor_template_for_profile(scope, spec, profile)?;
         if spec.interface.name() == "XMLHttpRequest" {
             crate::network_host::install_window_xml_http_request_template_bindings(scope, template);
         }

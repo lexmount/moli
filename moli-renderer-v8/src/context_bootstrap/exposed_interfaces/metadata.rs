@@ -61,6 +61,25 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "EventSource",
     "TextEncoder",
     "TextDecoder",
+    "CSSStyleValue",
+    "CSSNumericValue",
+    "CSSUnitValue",
+    "CSSKeywordValue",
+    "CSSMathValue",
+    "CSSNumericArray",
+    "CSSMathSum",
+    "CSSMathProduct",
+    "CSSMathNegate",
+    "CSSMathInvert",
+    "CSSMathMin",
+    "CSSMathMax",
+    "CSSMathClamp",
+    // Parent of the worker-visible CSSSkewX and CSSSkewY. The parent itself
+    // remains an intrinsic and is not installed on the worker global.
+    "CSSTransformComponent",
+    "CSSSkewX",
+    "CSSSkewY",
+    "CSSUnparsedValue",
     "Crypto",
     "SubtleCrypto",
     "CryptoKey",
@@ -368,7 +387,10 @@ impl ExposedInterfaceMetadata {
         // Native WorkerNavigator factories need these prototypes independently
         // of whether their interface objects are exposed on the worker global.
         let worker_factory_intrinsic = profile != TemplateBuildProfile::Window
-            && matches!(self.name, "ServiceWorkerContainer" | "ServiceWorker");
+            && matches!(
+                self.name,
+                "ServiceWorkerContainer" | "ServiceWorker" | "CSSTransformComponent"
+            );
         (self.exposure.contains(profile.realm_kind()) || worker_factory_intrinsic)
             && profile.supports_name(self.name)
     }
@@ -475,7 +497,7 @@ pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation
 
 fn exposure_for_name(name: &str) -> ExposureSet {
     match name {
-        "ServiceWorkerContainer" => ExposureSet::WINDOW_ONLY,
+        "ServiceWorkerContainer" | "CSSTransformComponent" => ExposureSet::WINDOW_ONLY,
         "ServiceWorker" => ExposureSet::WINDOW_AND_SERVICE_WORKER,
         "FileSystemSyncAccessHandle" => ExposureSet::DEDICATED_WORKER_ONLY,
         "RTCEncodedAudioFrame"
