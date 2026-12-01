@@ -456,11 +456,7 @@ fn element_get_animations_callback<'s>(
     let target = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Element receiver validation");
     let mut animations = css_animations_for_element(scope, target);
-    if let Some(animation) = animations.first() {
-        request_css_animation_sample(scope, *animation);
-    }
-    animations
-        .retain(|animation| element_registry::effect_target(scope, *animation) == Some(target));
+    filter_css_animation_query(scope, target, &mut animations);
     let mut scripted = script_animations_for_element(scope, target, &animations);
     scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
     animations.extend(scripted);
@@ -493,12 +489,7 @@ fn tree_get_animations_callback<'s>(
                 continue;
             };
             let mut css = synchronize_css_animations(scope, target, &metadata);
-            if let Some(animation) = css.first() {
-                request_css_animation_sample(scope, *animation);
-            }
-            css.retain(|animation| {
-                element_registry::effect_target(scope, *animation) == Some(target)
-            });
+            filter_css_animation_query(scope, target, &mut css);
             scripted.extend(script_animations_for_element(scope, target, &css));
             animations.extend(css);
         }
@@ -509,6 +500,37 @@ fn tree_get_animations_callback<'s>(
     rv.set(v8::Array::new_with_elements(scope, &values).into());
 }
 
+fn filter_css_animation_query<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    animations: &mut Vec<v8::Local<'s, v8::Object>>,
+) {
+    if let Some(animation) = animations.first() {
+        request_css_animation_sample(scope, *animation);
+    }
+    animations.retain(|animation| {
+        element_registry::effect_target(scope, *animation) == Some(target)
+            && animation_is_relevant(scope, *animation)
+    });
+}
+
+fn animation_is_relevant<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> bool {
+    if replacement::is_removed(scope, animation) {
+        return false;
+    }
+    let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) else {
+        return false;
+    };
+    let Some(time) = read_animation_current_time(scope, animation) else {
+        return false;
+    };
+    let rate = playback::effective_rate(scope, animation);
+    EffectTiming::read(scope, effect).is_current_or_in_effect(time, rate)
+}
+
 fn script_animations_for_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -516,9 +538,10 @@ fn script_animations_for_element<'s>(
 ) -> Vec<v8::Local<'s, v8::Object>> {
     let mut scripted = element_registry::for_element(scope, target);
     scripted.retain(|animation| {
-        !css_animations
-            .iter()
-            .any(|css_animation| css_animation.strict_equals((*animation).into()))
+        animation_is_relevant(scope, *animation)
+            && !css_animations
+                .iter()
+                .any(|css_animation| css_animation.strict_equals((*animation).into()))
     });
     scripted
 }
