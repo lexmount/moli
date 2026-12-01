@@ -502,7 +502,7 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
             let now = std::time::Instant::now();
             let sample = unsafe { &*runtime }
                 .common
-                .animations
+                .animation_clock
                 .enter_script_time(now);
             let global = scope.get_current_context().global(scope);
             let value = global

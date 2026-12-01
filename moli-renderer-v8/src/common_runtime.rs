@@ -36,6 +36,7 @@ use crate::{
 pub(crate) struct CommonRuntimeState {
     pub(crate) finalizers: RefCell<V8FinalizerRegistry>,
     pub(crate) text_codecs: Rc<TextCodecStore>,
+    pub(crate) animation_clock: crate::animation_clock::AnimationClock,
     pub(crate) animations: crate::animation_bindings::AnimationBindings,
     pub(crate) callbacks: CallbackRegistry,
 }

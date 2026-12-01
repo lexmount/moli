@@ -3,7 +3,7 @@
 //! The caller supplies a monotonic time for every operation. This crate does not
 //! read the clock, schedule timers, own DOM nodes, parse CSS, or invoke JavaScript.
 //! `AnimationEngine` manages stable identities and active instances. `sample`
-//! is read-only. `command` controls playback and `advance` commits all active
+//! is read-only. Commands run on the playback owner and `advance` commits all active
 //! states and returns their updates. The host applies its parsed easing and
 //! typed interpolation and dispatches JavaScript. It can query `next_deadline`
 //! after delivery to account for any playback changes made by callbacks.
@@ -48,8 +48,8 @@ pub use keyframes::{
 };
 pub use playback::{
     AdvanceMode, AnimationCommand, AnimationEvent, AnimationId, AnimationSample, AnimationState,
-    CommandOutcome, FinishedPromiseUpdate, InvalidPlaybackState, PhaseEvent, PlaybackNotification,
-    PlaybackNotificationKind, ReadyPromiseUpdate, TimelineState,
+    CommandOutcome, FinishedPromiseUpdate, InvalidPlaybackState, PhaseEvent, PlayState,
+    PlaybackNotification, PlaybackNotificationKind, ReadyPromiseUpdate, TimelineState,
 };
 pub use timing::{
     AnimationPhase, CssTime, EffectDuration, EffectProgress, EffectTiming, FillMode, SamplingMode,

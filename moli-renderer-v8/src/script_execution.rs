@@ -39,7 +39,7 @@ pub(crate) fn construct<'s>(
 
 pub(crate) fn freeze_animation_time(
     scope: &mut v8::PinScope<'_, '_>,
-) -> Option<crate::animation_bindings::AnimationScriptTimeGuard> {
+) -> Option<crate::animation_clock::AnimationScriptTimeGuard> {
     let (binding, crate::common_runtime::RuntimeExecutionContext::Window(_)) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)?
     else {
@@ -48,7 +48,7 @@ pub(crate) fn freeze_animation_time(
     Some(
         binding
             .runtime()?
-            .animations
+            .animation_clock
             .enter_script_time(std::time::Instant::now()),
     )
 }

@@ -801,8 +801,8 @@ fn animation_play_state_value<'s>(
                 .playback
                 .play_state(native::animation_time(scope))
         })
-        .unwrap_or("idle");
-    v8str(scope, state).into()
+        .unwrap_or(moli_animation::PlayState::Idle);
+    v8str(scope, state.as_str()).into()
 }
 
 fn animation_ready_value<'s>(
