@@ -789,12 +789,24 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::MediaStream::DESCRIPTOR,
+        kind: ConstructorKind::MediaStream,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::MediaStreamTrack::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
     },
     ConstructorSpec {
         interface: web_api_interfaces::CanvasCaptureMediaStreamTrack::DESCRIPTOR,
         kind: ConstructorKind::Illegal,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::MediaStreamTrackEvent::DESCRIPTOR,
+        kind: ConstructorKind::MediaStreamTrackEvent,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::ImageCapture::DESCRIPTOR,
+        kind: ConstructorKind::ImageCapture,
     },
     ConstructorSpec {
         interface: web_api_interfaces::MediaDevices::DESCRIPTOR,

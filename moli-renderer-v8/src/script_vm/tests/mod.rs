@@ -2263,6 +2263,7 @@ mod convolver_interfaces;
 mod credential_interface_exposure_interfaces;
 mod credential_interfaces;
 mod credential_signals;
+mod media_streams;
 
 mod audio_param_native_receivers;
 

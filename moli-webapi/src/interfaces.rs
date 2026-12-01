@@ -60,6 +60,7 @@ interfaces! {
     MediaStream: EventTarget;
     MediaStreamTrack: EventTarget;
     CanvasCaptureMediaStreamTrack: MediaStreamTrack;
+    ImageCapture;
     MediaSession;
     TimeRanges;
     VideoPlaybackQuality;

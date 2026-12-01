@@ -141,6 +141,13 @@ struct AnimationTemplateAccessorsDeclaration {
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::HTMLCanvasElement, enumerable)]
 struct HtmlCanvasElementTemplateMethodsDeclaration {
+    #[webapi(
+        method,
+        length = 0,
+        callback = super::super::media_streams::capture_stream
+    )]
+    capture_stream: (),
+
     #[webapi(method = "getContext", length = 1, callback = element::canvas_get_context_callback)]
     get_context: (),
 
@@ -411,6 +418,7 @@ pub(super) fn install_constructor_template_bindings<'s>(
     }
     install_media_cue_template_bindings(scope, template, spec.interface.name());
     install_media_source_template_bindings(scope, template, spec.interface.name());
+    super::super::media_streams::install(scope, template, spec.interface.name());
     #[cfg(all(
         feature = "media-ext",
         any(target_os = "linux", target_os = "macos"),

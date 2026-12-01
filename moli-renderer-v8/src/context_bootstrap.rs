@@ -12,6 +12,8 @@ pub(crate) use runtime_state::{
 mod broadcast_channel;
 mod canvas;
 pub(crate) use canvas::CanvasPixels;
+#[cfg(test)]
+pub(crate) use canvas::taint_canvas_for_capture_test;
 mod chrome_runtime;
 mod constructors;
 mod crypto;
@@ -81,6 +83,9 @@ mod media_cues;
 pub(crate) use media_cues::new_media_error_value;
 mod media_file_template;
 mod media_queries;
+mod media_streams;
+#[cfg(test)]
+pub(crate) use media_streams::inert_track_for_test;
 #[cfg(all(
     feature = "media-ext",
     any(target_os = "linux", target_os = "macos"),

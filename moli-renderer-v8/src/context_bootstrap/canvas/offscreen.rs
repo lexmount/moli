@@ -229,7 +229,7 @@ pub(crate) fn offscreen_canvas_transfer_to_image_bitmap_callback<'s>(
         _ => None,
     };
     if let Some(bitmap) = bitmap
-        && with_canvas_like_pixels_mut(scope, canvas, |bytes, _width, _height| bytes.fill(0))
+        && with_canvas_like_pixels_mut(scope, canvas, true, |bytes, _width, _height| bytes.fill(0))
     {
         set_canvas_like_origin_clean(scope, canvas, true);
         rv.set(bitmap.into());
