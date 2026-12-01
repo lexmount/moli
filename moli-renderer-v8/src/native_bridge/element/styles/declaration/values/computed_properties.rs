@@ -65,7 +65,12 @@ pub(super) fn computed_style_property_value_after_style_update(
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
     if let Some(value) = prepared_style.and_then(|style| {
-        runtime.animated_property_from_current_observation(handle, style, property, script_samples)
+        runtime.animated_property_from_current_observation(
+            handle,
+            AnimationStyleTarget::Element(style),
+            property,
+            script_samples,
+        )
     }) {
         let value = normalize_stylo_computed_style_value_with_resolution(
             runtime, handle, property, &value, resolution,

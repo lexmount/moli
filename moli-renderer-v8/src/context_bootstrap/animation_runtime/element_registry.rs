@@ -11,6 +11,8 @@ const ELEMENT_PENDING_ANIMATIONS_SLOT: &str = "__moliElementPendingAnimations";
 pub(super) struct KeyframeEffectTargetDeclaration {
     #[webapi(accessor_property, getter = target_getter, setter = target_setter)]
     target: (),
+    #[webapi(accessor_property = "pseudoElement", getter = pseudo_element_getter, setter = pseudo_element_setter)]
+    pseudo_element: (),
 }
 
 fn target_getter<'s>(
@@ -57,7 +59,54 @@ fn target_setter<'s>(
     if get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) == target {
         return;
     }
+    let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
+    retarget_effect(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT, value);
+}
 
+fn pseudo_element_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    rv.set(keyframe_effect_pseudo_element(scope, effect));
+}
+
+fn pseudo_element_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("generated KeyframeEffect receiver validation");
+    let value = args.get(0);
+    let context = webidl::Context::member("KeyframeEffect", "pseudoElement");
+    let selector = if value.is_null_or_undefined() {
+        None
+    } else {
+        match webidl::convert::<webidl::DomString>(scope, value, context) {
+            Ok(value) => Some(value.0),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    };
+    let Ok(value) = parse_animation_pseudo_element(scope, selector.as_deref(), context) else {
+        return;
+    };
+    if !keyframe_effect_pseudo_element(scope, effect).strict_equals(value) {
+        retarget_effect(scope, effect, KEYFRAME_EFFECT_PSEUDO_ELEMENT_SLOT, value);
+    }
+}
+
+fn retarget_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    slot: &str,
+    value: v8::Local<'s, v8::Value>,
+) {
     let animation = effect_timing::associated_animation(scope, effect);
     let current = animation.filter(|animation| {
         matches!(
@@ -85,8 +134,7 @@ fn target_setter<'s>(
     {
         clear_animation_effect_style(scope, scripted);
     }
-    let value = target.map_or_else(|| v8::null(scope).into(), Into::into);
-    set_private_value(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT, value);
+    set_private_value(scope, effect, slot, value);
     if let Some(pending) = pending {
         set_pending_membership(scope, pending, true);
     }

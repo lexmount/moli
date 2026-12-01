@@ -49,15 +49,20 @@ pub(super) fn apply_script_animations<'dom>(
     context: &mut StyleContext<'_, StyloElement<'dom>>,
     element: StyloElement<'dom>,
     base: &ComputedValues,
+    originating_style: Option<&ComputedValues>,
     url: &UrlExtraData,
     samples: &[ScriptAnimationSample],
     values: &mut AnimationValueMap,
 ) {
     let stylist = context.shared.stylist;
-    let parent = element
-        .traversal_parent()
-        .and_then(|parent| parent.borrow_data()?.styles.get_primary().cloned());
-    let parent = parent.as_deref();
+    let parent = if originating_style.is_some() {
+        None
+    } else {
+        element
+            .traversal_parent()
+            .and_then(|parent| parent.borrow_data()?.styles.get_primary().cloned())
+    };
+    let parent = originating_style.or(parent.as_deref());
     let initial = stylist.device().default_computed_values();
     let mut conditions = Default::default();
     let mut computation = computed::Context::new_for_animation(
