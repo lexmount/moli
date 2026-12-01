@@ -51,11 +51,16 @@ pub(super) fn exposed_interface_lazy_getter<'s>(
         Ok(interface_object) => {
             if matches!(
                 kind,
-                Some(ConstructorKind::TrustedTypePolicy | ConstructorKind::TrustedTypePolicyFactory)
+                Some(
+                    ConstructorKind::TrustedTypePolicy | ConstructorKind::TrustedTypePolicyFactory
+                )
             ) && let Err(error) =
                 crate::context_bootstrap::trusted_types::ensure_trusted_types_state(scope)
             {
-                throw_error(scope, &format!("Failed to materialize Trusted Types: {error}"));
+                throw_error(
+                    scope,
+                    &format!("Failed to materialize Trusted Types: {error}"),
+                );
                 return;
             }
             rv.set(interface_object);
