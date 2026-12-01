@@ -229,7 +229,7 @@ impl DocumentRuntime {
             }
             if self.active_element_handle() == Some(handle) {
                 crate::native_bridge::element::update_focus(scope, host_ptr, None);
-            } else if self.document.active_element() == Some(handle) {
+            } else if self.dom_host.active_element_raw() == Some(handle) {
                 crate::native_bridge::element::reset_focus_from_previous_handle(
                     scope, host_ptr, handle,
                 );

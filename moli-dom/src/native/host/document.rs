@@ -737,8 +737,13 @@ impl DomHost {
             })
     }
 
+    /// The last focused handle can remain available until a pending blur is dispatched.
+    pub fn active_element_raw(&self) -> Option<DomHandle> {
+        self.active_element.get()
+    }
+
     pub fn active_element_handle(&self) -> Option<DomHandle> {
-        self.active_element.get().filter(|handle| {
+        self.active_element_raw().filter(|handle| {
             self.node(*handle)
                 .is_some_and(|node| node.is_element() && node.is_connected())
         })
