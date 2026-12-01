@@ -500,7 +500,7 @@ impl InlineLinePlacement {
             .unwrap_or_default()
     }
 
-    pub(crate) fn glyph_offset(&self, run_index: usize, style_index: usize) -> f32 {
+    fn glyph_offset(&self, run_index: usize, style_index: usize) -> f32 {
         self.glyph_offsets
             .iter()
             .find(|offset| offset.run_index == run_index && offset.style_index == style_index)
@@ -708,25 +708,6 @@ pub(crate) struct InlineFragments {
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
     pub(crate) vertical: Option<VerticalInlineCoordinates>,
-    /// Atom advances before justification, indexed by output byte offset.
-    /// Parley adds justification to spaces as it produces positioned glyphs.
-    pub(crate) unjustified_space_advances: Vec<(usize, f32)>,
-}
-
-pub(crate) fn inline_space_advances(layout: &Layout<TextBrush>) -> Vec<(usize, f32)> {
-    let mut advances = layout
-        .lines()
-        .flat_map(|line| line.runs().flat_map(|run| run.clusters()))
-        .filter(|cluster| cluster.is_space_or_nbsp() && !cluster.is_ligature_continuation())
-        .map(|cluster| {
-            (
-                cluster.text_range().start,
-                cluster.glyphs().map(|glyph| glyph.advance).sum(),
-            )
-        })
-        .collect::<Vec<_>>();
-    advances.sort_unstable_by_key(|&(start, _)| start);
-    advances
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

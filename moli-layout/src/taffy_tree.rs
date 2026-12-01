@@ -21,8 +21,8 @@ use crate::{
         InlineContentWidthsMemo, InlineEdgeContribution, InlineFormattingContext, InlineFragments,
         InlineLinePlacement, InlineMeasurementInputs, InlineNumericInputs, InlineObjectRole,
         break_inline_lines, build_inline_fragments, build_inline_line_placements,
-        inline_space_advances, measure_inline_lines, position_inline_edges,
-        relative_atomic_inset_offset, reset_inline_layout_for_probe,
+        measure_inline_lines, position_inline_edges, relative_atomic_inset_offset,
+        reset_inline_layout_for_probe,
     },
     positioned::{
         FlexCrossAxisStaticContext, HorizontalStaticEdge, PhysicalStaticPosition,
@@ -2449,7 +2449,7 @@ where
         // This path projects upright text and unadorned inline spans. Keep IFCs
         // with actual inline objects or float exclusion slots on the existing
         // measurement and positioning path.
-        let vertical = matches!(
+        let text_writing_mode = if matches!(
             writing_mode,
             taffy::WritingMode::VerticalRl | taffy::WritingMode::VerticalLr
         ) && !self.boxes[id].kind.is_internal_table_box()
@@ -2472,7 +2472,11 @@ where
                             && style.border()
                                 == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
                     })
-                });
+                }) {
+            writing_mode
+        } else {
+            taffy::WritingMode::HorizontalTb
+        };
         let numeric_inputs = (self.inline_numeric_reuse.is_some()
             && self
                 .table_cell_percentage_height
@@ -2599,7 +2603,7 @@ where
                     &mut content_widths,
                     is_floated,
                     block_context,
-                    vertical,
+                    text_writing_mode,
                 );
                 let size = result.size;
                 measurement = Some(result);
@@ -2637,10 +2641,13 @@ where
                     .max(0.0),
                 height: content_box_height,
             };
-            let vertical_coordinates = vertical.then(|| {
-                crate::inline::VerticalInlineCoordinates::new(writing_mode, content_box_size.width)
+            let vertical_coordinates = (!text_writing_mode.is_horizontal()).then(|| {
+                crate::inline::VerticalInlineCoordinates::new(
+                    text_writing_mode,
+                    content_box_size.width,
+                )
             });
-            let available_block_size = if vertical {
+            let available_block_size = if vertical_coordinates.is_some() {
                 content_box_size.width
             } else {
                 content_box_height
@@ -2650,11 +2657,11 @@ where
                 available_block_size - measurement.alignment_block_size,
             );
             measurement.translate_block_axis(block_offset);
-            let block_start_inset = match writing_mode {
-                taffy::WritingMode::VerticalRl if vertical => {
+            let block_start_inset = match text_writing_mode {
+                taffy::WritingMode::VerticalRl => {
                     padding.right + border.right + scrollbar_insets.right
                 }
-                taffy::WritingMode::VerticalLr if vertical => {
+                taffy::WritingMode::VerticalLr => {
                     padding.left + border.left + scrollbar_insets.left
                 }
                 _ => padding.top + border.top + scrollbar_insets.top,
@@ -2698,7 +2705,7 @@ where
                 if let Some(clamp) = inline_context.line_clamp.as_mut() {
                     clamp.show_marker = measurement.show_clamp_marker;
                 }
-                let mut fragments = build_inline_fragments(
+                let fragments = build_inline_fragments(
                     &inline_context,
                     text_layout,
                     line_placements,
@@ -2715,7 +2722,6 @@ where
                     content_box_size,
                     self.boxes[id].style.direction(),
                 );
-                fragments.unjustified_space_advances = measurement.unjustified_space_advances;
                 inline_context.fragments = fragments;
                 inline_context.line_placements = measurement
                     .line_placements
@@ -2765,10 +2771,11 @@ where
         content_widths_memo: &mut InlineContentWidthsMemo,
         is_floated: bool,
         block_context: Option<&mut BlockContext<'_>>,
-        vertical: bool,
+        text_writing_mode: taffy::WritingMode,
     ) -> InlineMeasurement {
         // Parley receives logical inline and block dimensions as width and
         // height. Its normal line breaks then describe columns in vertical flow.
+        let vertical = !text_writing_mode.is_horizontal();
         let (known_dimensions, available_space, inline_axis) = if vertical {
             (
                 known_dimensions.transpose(),
@@ -3167,14 +3174,6 @@ where
             show_clamp_marker = break_inline_lines(context, layout, max_advance);
         }
         position_inline_edges(self, context, layout);
-        let unjustified_space_advances = if vertical
-            && alignment == parley::Alignment::Justify
-            && inputs.run_mode == RunMode::PerformLayout
-        {
-            inline_space_advances(layout)
-        } else {
-            Vec::new()
-        };
         layout.align(
             alignment,
             AlignmentOptions {
@@ -3183,11 +3182,6 @@ where
             },
         );
 
-        let line_writing_mode = if vertical {
-            parent_writing_mode
-        } else {
-            taffy::WritingMode::HorizontalTb
-        };
         let (line_metrics, line_placements) = if inputs.run_mode == RunMode::PerformLayout {
             let (placements, metrics) = build_inline_line_placements(
                 context,
@@ -3195,7 +3189,7 @@ where
                 &atomic_baseline_ascents,
                 &structural_edge_contributions,
                 &float_line_clearances,
-                line_writing_mode,
+                text_writing_mode,
             );
             (metrics, Some(placements))
         } else {
@@ -3206,7 +3200,7 @@ where
                     &atomic_baseline_ascents,
                     &structural_edge_contributions,
                     &float_line_clearances,
-                    line_writing_mode,
+                    text_writing_mode,
                 ),
                 None,
             )
@@ -3230,7 +3224,6 @@ where
             alignment_block_size,
             scrollable_block_size: full_height.max(alignment_block_size),
             show_clamp_marker,
-            unjustified_space_advances,
             first_baseline: line_metrics.first_baseline,
             last_baseline: line_metrics.last_baseline,
             has_non_phantom_line: line_metrics.has_non_phantom_line,
@@ -3607,7 +3600,6 @@ struct InlineMeasurement {
     alignment_block_size: f32,
     scrollable_block_size: f32,
     show_clamp_marker: bool,
-    unjustified_space_advances: Vec<(usize, f32)>,
     first_baseline: Option<f32>,
     last_baseline: Option<f32>,
     has_non_phantom_line: bool,

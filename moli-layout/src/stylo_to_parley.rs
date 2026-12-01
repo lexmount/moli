@@ -63,10 +63,6 @@ pub(crate) struct TextShadowBrush {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TextBrush {
     pub(crate) color: PaintColor,
-    /// CSS spacing supplied to Parley, in layout units. Upright painting
-    /// needs it to recover the shaped advance from a positioned atom.
-    pub(crate) letter_spacing: f32,
-    pub(crate) word_spacing: f32,
     /// Whether shaped glyphs from this run are observable paint content.
     ///
     /// Unicode bidi controls and synthetic line-break opportunities still
@@ -85,8 +81,6 @@ impl Default for TextBrush {
     fn default() -> Self {
         Self {
             color: PaintColor::default(),
-            letter_spacing: 0.0,
-            word_spacing: 0.0,
             paint: true,
             synthetic_bold: false,
             decoration: TextDecorationBrush::default(),
@@ -227,8 +221,6 @@ pub(crate) fn text_style(computed: &ComputedValues) -> TextStyle<'static, 'stati
         },
         brush: TextBrush {
             color: fill_color,
-            letter_spacing,
-            word_spacing,
             paint: true,
             synthetic_bold: font.font_synthesis_weight == FontSynthesis::Auto
                 && font.font_weight.value() >= SYNTHETIC_BOLD_THRESHOLD,
