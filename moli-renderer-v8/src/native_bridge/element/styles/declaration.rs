@@ -10,6 +10,7 @@ pub(crate) use identity::StyleMode;
 pub(super) use identity::style_runtime_and_handle_from_object;
 pub(super) use observation::StyleComputationContext;
 pub(crate) use observation::{ComputedStyleRead, StyleObservation};
+pub(crate) use parse::commit_animation_style_declarations;
 use parse::style_entries;
 pub(super) use parse::{set_inline_style_css_text, set_inline_style_property};
 pub(super) use properties::{
@@ -18,7 +19,7 @@ pub(super) use properties::{
 };
 pub(in crate::native_bridge::element) use style_world::style_base_url;
 pub(crate) use values::{
-    active_css_animation_transform_value, active_css_animations, raw_inline_style_property_value,
+    active_css_animations, raw_inline_style_property_value,
     style_property_value,
 };
 pub(super) use values::{
