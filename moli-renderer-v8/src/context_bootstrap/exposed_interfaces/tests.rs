@@ -461,7 +461,7 @@ fn ecmascript_intrinsic_capture_rejects_prototype_without_constructor() {
 }
 
 #[test]
-fn repeated_eager_capture_preserves_intrinsics_and_lazy_public_proxies() {
+fn repeated_eager_capture_preserves_intrinsics_and_lazy_native_constructors() {
     fn eager_constructor<'s>(
         _scope: &mut v8::PinScope<'s, '_>,
         _args: v8::FunctionCallbackArguments<'s>,
@@ -496,7 +496,12 @@ fn repeated_eager_capture_preserves_intrinsics_and_lazy_public_proxies() {
         .expect("HTML interface");
     let public = super::materialize::materialize_interface(scope, id)
         .expect("HTML interface materialization");
-    assert!(public.is_proxy());
+    let intrinsic =
+        super::materialize::ensure_intrinsic_interface_constructor(scope, "HTMLDivElement")
+            .expect("HTML interface intrinsic constructor");
+    assert!(public.is_function());
+    assert!(!public.is_proxy());
+    assert!(public.strict_equals(intrinsic.into()));
     assert_eq!(
         global.set(scope, v8str(scope, "Window").into(), v8::null(scope).into()),
         Some(true)

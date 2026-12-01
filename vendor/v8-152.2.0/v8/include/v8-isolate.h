@@ -1720,6 +1720,21 @@ class V8_EXPORT Isolate {
       ModifyCodeGenerationFromStringsCallback2 callback);
 
   /**
+   * Install the pre-allocation check for FunctionTemplates marked with
+   * FunctionTemplate::RequireConstructCheck().
+   */
+  void SetFunctionTemplateConstructCheckCallback(
+      FunctionTemplateConstructCheckCallback callback);
+
+  /**
+   * Use the callback to determine dynamic Function argument trust after
+   * conversion. With this callback installed, a call without arguments is
+   * never marked as code-like.
+   */
+  void SetDynamicFunctionArgumentTrustCallback(
+      DynamicFunctionArgumentTrustCallback callback);
+
+  /**
    * Set the callback to invoke to check if wasm code generation should
    * be allowed.
    */
