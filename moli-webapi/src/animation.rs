@@ -907,6 +907,27 @@ impl AnimationPromise {
         }
     }
 
+    pub fn enqueue_resolution<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: v8::Local<'s, v8::Object>,
+    ) {
+        let Some(context) = animation.get_creation_context(scope) else {
+            return;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let Some(resolver) = self.resolver(scope, animation) else {
+            return;
+        };
+        let data = v8::Array::new_with_elements(scope, &[resolver.into(), animation.into()]);
+        if let Some(callback) = v8::Function::builder(resolve_animation_promise_microtask)
+            .data(data.into())
+            .build(scope)
+        {
+            scope.enqueue_microtask(callback);
+        }
+    }
+
     pub fn is_pending<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -937,6 +958,22 @@ impl AnimationPromise {
                 }
             }
         }
+    }
+}
+
+fn resolve_animation_promise_microtask<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'s>,
+) {
+    let Ok(data) = v8::Local::<v8::Array>::try_from(args.data()) else {
+        return;
+    };
+    if let (Some(resolver), Some(animation)) = (data.get_index(scope, 0), data.get_index(scope, 1))
+    {
+        // The native payload captures the resolver for this particular task.
+        let resolver = unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(resolver) };
+        let _ = resolver.resolve(scope, animation);
     }
 }
 

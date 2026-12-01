@@ -150,7 +150,6 @@ fn queue_task<'s>(
         AnimationPromise::Ready.replace(scope, animation);
     }
     set_pending_task(scope, animation, Some(task));
-    schedule_frame(scope, animation);
 }
 
 pub(super) fn complete_task<'s>(
@@ -178,45 +177,47 @@ pub(super) fn cancel_task<'s>(
     true
 }
 
-pub(super) fn play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
-    play_with_rate(scope, animation, None);
+pub(super) fn play<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    auto_rewind: bool,
+) -> Result<(), &'static str> {
+    play_with_rate(scope, animation, None, auto_rewind)
 }
 
-pub(super) fn reverse<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
+pub(super) fn reverse<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Result<(), &'static str> {
     if timeline_time(scope, animation).is_none() {
-        moli_v8_util::throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            "The animation timeline is inactive.",
-        );
-        return;
+        return Err("The animation timeline is inactive.");
     }
     let rate = effective_rate(scope, animation);
     let reversed_rate = if rate == 0.0 { rate } else { -rate };
-    play_with_rate(scope, animation, Some(reversed_rate));
+    play_with_rate(scope, animation, Some(reversed_rate), true)
 }
 
 fn play_with_rate<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
     new_rate: Option<f64>,
-) {
+    auto_rewind: bool,
+) -> Result<(), &'static str> {
     let rate = new_rate.unwrap_or_else(|| effective_rate(scope, animation));
     let current = read_animation_current_time(scope, animation);
-    let end = animation_end_time(scope, animation);
-    let seek = match current {
-        time if rate < 0.0 && time.is_none_or(|time| time <= 0.0 || time > end) => Some(end),
-        time if rate > 0.0 && time.is_none_or(|time| time < 0.0 || time >= end) => Some(0.0),
-        None => Some(0.0),
-        _ => None,
+    let seek = if auto_rewind {
+        let end = animation_end_time(scope, animation);
+        match current {
+            time if rate < 0.0 && time.is_none_or(|time| time <= 0.0 || time > end) => Some(end),
+            time if rate > 0.0 && time.is_none_or(|time| time < 0.0 || time >= end) => Some(0.0),
+            None => Some(0.0),
+            _ => None,
+        }
+    } else {
+        (current.is_none() && animation_start_time(scope, animation).is_none()).then_some(0.0)
     };
     if seek.is_some_and(|time| !time.is_finite()) {
-        moli_v8_util::throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            "An animation cannot start at an infinite time.",
-        );
-        return;
+        return Err("An animation cannot start at an infinite time.");
     }
     if seek.is_none()
         && new_rate.is_none()
@@ -225,7 +226,7 @@ fn play_with_rate<'s>(
         && pending_rate(scope, animation).is_none()
         && animation_start_time(scope, animation).is_some()
     {
-        return;
+        return Ok(());
     }
     if let Some(rate) = new_rate {
         set_private_value(
@@ -245,11 +246,15 @@ fn play_with_rate<'s>(
     }
     queue_task(scope, animation, PendingTask::Play);
     refresh_play_state(scope, animation);
+    Ok(())
 }
 
-pub(super) fn pause<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
+pub(super) fn pause<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Result<(), &'static str> {
     if animation_play_state(scope, animation) == "paused" {
-        return;
+        return Ok(());
     }
     if read_animation_current_time(scope, animation).is_none() {
         let time = if effective_rate(scope, animation) < 0.0 {
@@ -258,12 +263,7 @@ pub(super) fn pause<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'
             0.0
         };
         if !time.is_finite() {
-            moli_v8_util::throw_dom_exception(
-                scope,
-                "InvalidStateError",
-                "An animation cannot pause at an infinite time.",
-            );
-            return;
+            return Err("An animation cannot pause at an infinite time.");
         }
         set_animation_clock(scope, animation, None, Some(time));
     }
@@ -272,6 +272,7 @@ pub(super) fn pause<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'
         element_registry::register(scope, animation);
     }
     queue_task(scope, animation, PendingTask::Pause);
+    Ok(())
 }
 
 pub(super) fn update_rate<'s>(
@@ -294,6 +295,7 @@ pub(super) fn update_rate<'s>(
             queue_task(scope, animation, PendingTask::Play);
         }
         refresh_play_state(scope, animation);
+        schedule_if_needed(scope, animation);
         return;
     }
     set_animation_playback_rate(scope, animation, rate);
@@ -353,9 +355,13 @@ fn refresh_play_state<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local
         "idle"
     } else if pending == Some(PendingTask::Pause) || (start.is_none() && pending.is_none()) {
         "paused"
-    } else if current.is_some_and(|time| {
-        (rate < 0.0 && time <= 0.0) || (rate > 0.0 && time >= animation_end_time(scope, animation))
-    }) {
+    } else if !(pending == Some(PendingTask::Play)
+        && get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some())
+        && current.is_some_and(|time| {
+            (rate < 0.0 && time <= 0.0)
+                || (rate > 0.0 && time >= animation_end_time(scope, animation))
+        })
+    {
         "finished"
     } else {
         "running"
@@ -374,6 +380,38 @@ fn refresh_play_state<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local
     }
 }
 
+fn sample_pending_clock<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    task: PendingTask,
+    now: f64,
+) -> f64 {
+    let time = read_animation_current_time(scope, animation).unwrap_or(0.0);
+    apply_pending_rate(scope, animation);
+    match task {
+        PendingTask::Play => start_animation_clock(scope, animation, now, time),
+        PendingTask::Pause => set_animation_clock(scope, animation, None, Some(time)),
+    }
+    take_css_animation_seek_time(scope, animation);
+    time
+}
+
+pub(super) fn sample_css_pending_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    now: f64,
+) {
+    if let Some(task) = pending_task(scope, animation)
+        && effect_target_can_render(scope, animation)
+    {
+        sample_pending_clock(scope, animation, task, now);
+        set_pending_task(scope, animation, None);
+        // Publish the CSS rendering sample before resolving a promise that can
+        // synchronously read an author-defined then property on the animation.
+        AnimationPromise::Ready.enqueue_resolution(scope, animation);
+    }
+}
+
 pub(crate) fn sample_script_animation_frame<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -386,14 +424,8 @@ pub(crate) fn sample_script_animation_frame<'s>(
         if !effect_target_can_render(scope, animation) {
             return false;
         }
-        let time = read_animation_current_time(scope, animation).unwrap_or(0.0);
         let was_held = animation_time_slot(scope, animation, ANIMATION_HOLD_TIME_SLOT).is_some();
-        apply_pending_rate(scope, animation);
-        match task {
-            PendingTask::Play => start_animation_clock(scope, animation, now, time),
-            PendingTask::Pause => set_animation_clock(scope, animation, None, Some(time)),
-        }
-        take_css_animation_seek_time(scope, animation);
+        let time = sample_pending_clock(scope, animation, task, now);
         // Preserve an exact seek beyond the end when the start time resolves.
         let finish_token = if task == PendingTask::Play
             && was_held

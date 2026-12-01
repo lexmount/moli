@@ -41,7 +41,6 @@ pub(super) fn synchronize<'s>(
     } else {
         timeline::element_timeline(scope, target)
     };
-    let now = timeline.and_then(|timeline| timeline::current_time(scope, timeline));
     let timeline = timeline.map_or_else(|| v8::null(scope).into(), Into::into);
     let mut indices_by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, animation) in previous.iter().enumerate() {
@@ -60,9 +59,9 @@ pub(super) fn synchronize<'s>(
         let existing = indices_by_name.get_mut(&metadata.name).and_then(Vec::pop);
         if let Some(index) = existing {
             retained[index] = true;
-            update_css_animation_timing(scope, previous[index], metadata, now);
+            update_css_animation_timing(scope, previous[index], metadata);
             animations.push(previous[index]);
-        } else if let Some(animation) = new_css_animation(scope, target, metadata, timeline, now) {
+        } else if let Some(animation) = new_css_animation(scope, target, metadata, timeline) {
             animations.push(animation);
         }
     }
