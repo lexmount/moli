@@ -1739,11 +1739,23 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0)) else {
         return;
     };
+    let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
+        let Some(pixels) = super::super::video_frame::rendered_pixels(scope, source) else {
+            return;
+        };
+        Some(pixels)
+    } else {
+        None
+    };
     let image = html_image_for_draw(scope, args.this(), source);
     let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, density, origin_clean) =
-        if let Some((image, density, origin_clean)) = &image {
+        if let Some((pixels, width, height)) = frame_pixels {
+            canvas_pixels = None;
+            owned_pixels = pixels;
+            (owned_pixels.as_slice(), width, height, 1.0, true)
+        } else if let Some((image, density, origin_clean)) = &image {
             canvas_pixels = None;
             (
                 image.rgba.as_slice(),
@@ -1752,7 +1764,10 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *density,
                 *origin_clean,
             )
-        } else if let Some((pixels, width, height)) = html_image_pixels_copy(scope, source) {
+        } else if let Some((pixels, width, height)) =
+            moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
+                .or_else(|| html_image_pixels_copy(scope, source))
+        {
             canvas_pixels = None;
             owned_pixels = pixels;
             (owned_pixels.as_slice(), width, height, 1.0, true)

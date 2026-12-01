@@ -129,15 +129,23 @@ impl AllowSharedBufferSource<'_> {
     }
 
     pub fn to_vec(&self, scope: &mut v8::PinScope<'_, '_>) -> Vec<u8> {
-        let len = self.byte_length();
+        self.copy_prefix(scope, self.byte_length())
+            .expect("a fixed-length BufferSource can copy its own length")
+    }
+
+    /// Read the first bytes of the native view without copying its unused tail.
+    pub fn copy_prefix(&self, scope: &mut v8::PinScope<'_, '_>, len: usize) -> Option<Vec<u8>> {
+        if len > self.byte_length() {
+            return None;
+        }
         if len == 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
         let backing = self
             .backing_store(scope)
             .expect("BufferSource has native backing");
         let offset = self.byte_offset();
-        if backing.is_shared() {
+        let bytes = if backing.is_shared() {
             // SAFETY: fixed shared storage is retained by `backing`, each byte
             // is aligned for AtomicU8, and the view bounds were checked by V8.
             let bytes = unsafe {
@@ -160,7 +168,8 @@ impl AllowSharedBufferSource<'_> {
                 .iter()
                 .map(|byte| byte.get())
                 .collect()
-        }
+        };
+        Some(bytes)
     }
 
     /// Copy into the native view's byte range, preserving surrounding bytes.

@@ -37,6 +37,14 @@ const CONSTRUCTOR_SPECS_BEFORE_STREAMS: &[ConstructorSpec] = &[
         kind: ConstructorKind::RtcEncodedAudioFrame,
     },
     ConstructorSpec {
+        interface: web_api_interfaces::VideoColorSpace::DESCRIPTOR,
+        kind: ConstructorKind::VideoColorSpace,
+    },
+    ConstructorSpec {
+        interface: web_api_interfaces::VideoFrame::DESCRIPTOR,
+        kind: ConstructorKind::VideoFrame,
+    },
+    ConstructorSpec {
         interface: web_api_interfaces::RTCEncodedVideoFrame::DESCRIPTOR,
         kind: ConstructorKind::RtcEncodedVideoFrame,
     },
