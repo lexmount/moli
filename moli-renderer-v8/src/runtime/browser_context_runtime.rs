@@ -216,6 +216,7 @@ struct RendererBrowserContextRuntimeInner {
     shared_worker_pause_on_start_for_devtools: Arc<AtomicBool>,
     javascript_dialog_handler_enabled: AtomicBool,
     auxiliary_navigation_owner: OnceLock<AuxiliaryNavigationOwner>,
+    default_viewport_surface: Mutex<Option<moli_page_types::ViewportSurface>>,
     renderer_output_transport_tx: RendererOutputTransportSenderSlot,
 }
 
@@ -631,6 +632,7 @@ impl RendererBrowserContextRuntime {
                 shared_worker_pause_on_start_for_devtools: Arc::new(AtomicBool::new(false)),
                 javascript_dialog_handler_enabled: AtomicBool::new(false),
                 auxiliary_navigation_owner: OnceLock::new(),
+                default_viewport_surface: Mutex::new(None),
                 renderer_output_transport_tx,
             }),
         }
@@ -705,6 +707,15 @@ impl RendererBrowserContextRuntime {
 
     pub(crate) fn auxiliary_navigation_owner(&self) -> Option<AuxiliaryNavigationOwner> {
         self.inner.auxiliary_navigation_owner.get().copied()
+    }
+
+    /// Publishes the context's defaults for Windows exposed before target adoption.
+    pub fn set_default_viewport_surface(&self, surface: moli_page_types::ViewportSurface) {
+        *self.inner.default_viewport_surface.lock() = Some(surface);
+    }
+
+    pub(crate) fn default_viewport_surface(&self) -> Option<moli_page_types::ViewportSurface> {
+        *self.inner.default_viewport_surface.lock()
     }
 
     pub(crate) fn renderer_output_transport_sender(

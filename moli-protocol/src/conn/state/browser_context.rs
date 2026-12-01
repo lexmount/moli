@@ -826,6 +826,12 @@ impl BrowserContext {
             .handle()
     }
 
+    pub(crate) fn set_default_emulated_device_metrics(&mut self, metrics: EmulatedDeviceMetrics) {
+        self.renderer_runtime()
+            .set_default_viewport_surface(metrics.viewport_surface());
+        self.default_emulated_device_metrics = Some(metrics);
+    }
+
     pub(crate) fn renderer_runtime_owner_access(&self) -> RendererBrowserContextRuntimeOwnerAccess {
         self.renderer_runtime_owner
             .as_ref()
