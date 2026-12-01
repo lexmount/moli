@@ -4,10 +4,21 @@
 //! Window/worker owners.
 
 mod callbacks;
+mod catch;
+mod collect;
+mod consume;
 mod event_target;
+mod finally;
+mod first;
+mod flat_map;
 mod from;
+mod inspect;
 mod observer;
+mod promise;
 mod state;
+mod switch_map;
+mod transform;
+mod until;
 
 pub(crate) use event_target::event_target_when;
 
@@ -22,8 +33,44 @@ use state::*;
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Observable, enumerable)]
 struct ObservablePrototype {
+    #[webapi(method, length = 1, callback = catch::catch)]
+    catch: (),
+    #[webapi(method, length = 1, callback = transform::drop)]
+    drop: (),
+    #[webapi(method, length = 1, returns_promise, callback = consume::every)]
+    every: (),
+    #[webapi(method, length = 1, callback = transform::filter)]
+    filter: (),
+    #[webapi(method, length = 1, callback = finally::finally)]
+    finally: (),
+    #[webapi(method, length = 1, returns_promise, callback = consume::find)]
+    find: (),
+    #[webapi(method, length = 0, returns_promise, callback = first::first)]
+    first: (),
+    #[webapi(method = "flatMap", length = 1, callback = flat_map::flat_map)]
+    flat_map: (),
+    #[webapi(method = "forEach", length = 1, returns_promise, callback = consume::for_each)]
+    for_each: (),
+    #[webapi(method, length = 0, callback = inspect::inspect)]
+    inspect: (),
+    #[webapi(method, length = 0, returns_promise, callback = collect::last)]
+    last: (),
+    #[webapi(method, length = 1, callback = transform::map)]
+    map: (),
+    #[webapi(method, length = 1, returns_promise, callback = consume::reduce)]
+    reduce: (),
+    #[webapi(method, length = 1, returns_promise, callback = consume::some)]
+    some: (),
     #[webapi(method, length = 0, callback = subscribe)]
     subscribe: (),
+    #[webapi(method = "switchMap", length = 1, callback = switch_map::switch_map)]
+    switch_map: (),
+    #[webapi(method, length = 1, callback = transform::take)]
+    take: (),
+    #[webapi(method = "takeUntil", length = 1, callback = until::take_until)]
+    take_until: (),
+    #[webapi(method = "toArray", length = 0, returns_promise, callback = collect::to_array)]
+    to_array: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -232,6 +279,12 @@ fn subscribe_internal<'s>(
     let mut observers = list(scope, subscriber, OBSERVERS);
     observers.push(observer);
     set_list(scope, subscriber, OBSERVERS, &observers);
+    let native = observer::is_native(scope, observer);
+    if native {
+        // Native observers keep their producer reachable through pending
+        // Promises or downstream subscriptions, without a Rust root.
+        set_private_value(scope, observer, observer::SUBSCRIBER, subscriber.into());
+    }
     if let Some(signal) = signal {
         if signal.is_aborted(scope) {
             if fresh {
@@ -257,7 +310,15 @@ fn subscribe_internal<'s>(
                 .expect("Observable abort algorithm should allocate");
             set_private_value(scope, observer, INPUT_SIGNAL, signal.value().into());
             set_private_value(scope, observer, ABORT_ALGORITHM, algorithm.into());
-            crate::abort_signal_route::register_rethrowing_algorithm(scope, signal, algorithm);
+            if native {
+                // Native observers trace their private cancellation callback.
+                // The internal signal must not root an abandoned subscription.
+                crate::abort_signal_route::register_weak_rethrowing_algorithm(
+                    scope, signal, algorithm,
+                );
+            } else {
+                crate::abort_signal_route::register_rethrowing_algorithm(scope, signal, algorithm);
+            }
         }
     }
     if fresh {
@@ -274,6 +335,21 @@ fn subscribe_internal<'s>(
             None => {}
         }
     }
+}
+
+fn subscribe_upstream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+    downstream: v8::Local<'s, v8::Object>,
+    observer: v8::Local<'s, v8::Object>,
+) {
+    if active(scope, downstream) {
+        // A live downstream retains its upstream through V8-traced edges.
+        set_private_value(scope, downstream, UPSTREAM_OBSERVER, observer.into());
+    }
+    // An aborted signal still initializes a script producer with an inactive Subscriber.
+    let signal = subscriber_signal(scope, downstream).expect("Subscriber AbortSignal owner");
+    subscribe_internal(scope, source, observer, Some(signal));
 }
 
 fn cancel_observer<'s>(
@@ -317,6 +393,17 @@ fn close<'s>(
     );
     for observer in list(scope, subscriber, OBSERVERS) {
         release_abort_algorithm(scope, observer);
+    }
+    // Reading the upstream observer roots it in the current V8 handle scope
+    // through abort steps, which may run author code. Remove the closed
+    // downstream's persistent edge even if those abort steps subsequently throw.
+    if object_slot(scope, subscriber, UPSTREAM_OBSERVER).is_some() {
+        set_private_value(
+            scope,
+            subscriber,
+            UPSTREAM_OBSERVER,
+            v8::undefined(scope).into(),
+        );
     }
     let signal = subscriber_signal(scope, subscriber);
     let reason = reason

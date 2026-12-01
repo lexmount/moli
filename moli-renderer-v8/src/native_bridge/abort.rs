@@ -20,6 +20,7 @@ pub(crate) use signal::{
 };
 pub(crate) use statics::{
     abort_signal_any_callback, abort_signal_static_abort_callback, abort_signal_timeout_callback,
+    new_dependent_abort_signal,
 };
 
 const ABORT_SIGNAL_ID_SLOT: &str = "__lmAbortSignalId";
@@ -676,4 +677,23 @@ pub(crate) fn create_signal<'s>(
         .abort
         .init_signal(scope, signal, aborted, reason);
     Some(signal)
+}
+
+#[cfg(test)]
+pub(crate) fn signal_registry_counts_for_test(host: &mut super::PageScriptHost) -> (usize, usize) {
+    let store = &mut host.native_bridge_mut().abort;
+    store.collect_subscription_signals();
+    (
+        store.signals.len(),
+        store
+            .signals
+            .values()
+            .filter(|state| {
+                state
+                    .signal
+                    .as_ref()
+                    .is_some_and(crate::util::RealmObjectHandle::is_strong)
+            })
+            .count(),
+    )
 }

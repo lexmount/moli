@@ -174,6 +174,20 @@ pub(crate) fn new_subscription_abort_signal<'s>(
     track_subscription_signal(scope, signal)
 }
 
+/// Use the owner's existing AbortSignal.any dependency graph for subscriptions.
+pub(crate) fn new_dependent_subscription_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    sources: &[ResolvedAbortSignal<'s>],
+) -> Option<ResolvedAbortSignal<'s>> {
+    let sources: Vec<_> = sources.iter().map(|source| source.value()).collect();
+    let signal = if context_host_ptr_from_global_bridge(scope).is_some() {
+        crate::native_bridge::abort::new_dependent_abort_signal(scope, &sources)?
+    } else {
+        worker_abort::new_worker_dependent_abort_signal(scope, &sources)?
+    };
+    track_subscription_signal(scope, signal)
+}
+
 fn track_subscription_signal<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<'s, v8::Object>,

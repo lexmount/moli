@@ -2,6 +2,73 @@ use super::*;
 
 #[cfg(feature = "devtools")]
 #[tokio::test]
+async fn worker_observable_subscription_abort_callbacks_do_not_root_discarded_graphs() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "postMessage({});",
+            include_str!("../../../../tests/fixtures/observable-abort-callback-gc.js")
+        ),
+        "https://observable-abort-callback-gc.test/worker.js".into(),
+    );
+    assert_eq!(recv_post_json(&mut handle).await, r#""ready""#);
+    assert!(handle.attach_runtime_inspector_session(None));
+    observable_worker_collect_garbage(&handle).await;
+    assert_eq!(
+        observable_worker_evaluate(&handle,
+            "Object.fromEntries(Object.entries(observableAbortCallbackGc.abandoned).map(([name, refs]) => [name, refs.every(ref => ref.deref() === undefined)]))").await,
+        serde_json::json!({"when": true, "nested": true, "first": true})
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test]
+async fn worker_observable_subscription_abort_callbacks_survive_gc_and_release_finished_work() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "postMessage({});",
+            include_str!("../../../../tests/fixtures/observable-abort-callback-gc.js")
+        ),
+        "https://observable-live-abort-callback-gc.test/worker.js".into(),
+    );
+    assert_eq!(recv_post_json(&mut handle).await, r#""ready""#);
+    assert!(handle.attach_runtime_inspector_session(None));
+    observable_worker_collect_garbage(&handle).await;
+    let result = observable_worker_evaluate(
+        &handle,
+        r#"(() => {
+      const live = observableAbortCallbackGc.live;
+      live.target.target.dispatchEvent(new Event('tick'));
+      const target = live.signal.target.deref();
+      target.dispatchEvent(new Event('tick'));
+      live.signal.producer.complete();
+      target.dispatchEvent(new Event('tick'));
+      live.caller.controller.abort('caller');
+      const releasedSource = [live.weakSource.outer.deref() === undefined,
+        live.weakSource.signal.deref() === undefined];
+      live.weakSource.inner.deref().next(7);
+      return [live.target.events, live.signal.events, live.signal.teardowns,
+        live.signal.abortEvents, live.signal.signal.aborted,
+        live.complete.token.deref() === undefined, live.remove.token.deref() === undefined,
+        live.caller.teardowns, ...releasedSource];
+    })()"#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        serde_json::json!([1, 1, 1, 1, true, true, true, 1, true, true])
+    );
+    observable_worker_collect_garbage(&handle).await;
+    assert_eq!(
+        observable_worker_evaluate(&handle,
+            "[...['target', 'inner', 'token'].map(key => observableAbortCallbackGc.live.signal[key].deref() === undefined), observableAbortCallbackGc.live.caller.inner.deref() === undefined, observableAbortCallbackGc.live.caller.reason === 'caller', observableAbortCallbackGc.live.weakSource.inner.deref() === undefined, observableAbortCallbackGc.live.weakSource.value === 7]").await,
+        serde_json::json!([true, true, true, true, true, true, true])
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test]
 async fn worker_observable_internal_signal_cycles_are_collectible() {
     ensure_v8();
     let mut handle = spawn_worker(
@@ -147,4 +214,202 @@ async fn worker_observable_from_iterables_promises_cancellation_and_exception_ti
     let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
     assert!(result["checks"].as_u64().unwrap() >= 80, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_first_promises_cancellation_reentrancy_and_native_observers() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-first.js")
+        ),
+        "https://observable-first.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 72, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_collect_values_abort_order_and_native_promise_observers() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-collect.js")
+        ),
+        "https://observable-collect.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 110, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_callback_consumers_conversion_reentrancy_cancellation_and_exception_identity()
+ {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-callback-consumers.js")
+        ),
+        "https://observable-consumers.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 132, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_predicate_consumers_short_circuit_conversion_reentrancy_and_cancellation()
+ {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-predicate-consumers.js")
+        ),
+        "https://observable-predicates.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 302, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_transforms_preserve_lazy_sharing_cancellation_and_callback_semantics() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-transforms.js")
+        ),
+        "https://observable-transforms.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 201, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_count_operators_preserve_conversion_sharing_reentrancy_and_cancellation()
+{
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-count-operators.js")
+        ),
+        "https://observable-count-operators.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 194, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_take_until_preserves_conversion_notifier_order_sharing_and_cancellation()
+{
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-take-until.js")
+        ),
+        "https://observable-take-until.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 154, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_inspect_preserves_conversion_callbacks_cancellation_and_error_order() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-inspect.js")
+        ),
+        "https://observable-inspect.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert_eq!(result["checks"], 169, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_finally_preserves_teardown_order_sharing_and_reentrant_cancellation() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-finally.js")
+        ),
+        "https://observable-finally.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 120, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_flat_map_preserves_serial_order_conversion_reentrancy_and_cancellation()
+{
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-flat-map.js")
+        ),
+        "https://observable-flat-map.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 120, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_switch_map_preserves_switch_order_conversion_reentrancy_and_cancellation()
+ {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-switch-map.js")
+        ),
+        "https://observable-switch-map.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 170, "{result}");
+}
+
+#[tokio::test]
+async fn worker_observable_catch_preserves_recovery_order_conversion_reentrancy_and_cancellation() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        format!(
+            "({}).then(value => {{ postMessage(value); close(); }});",
+            include_str!("../../../../tests/fixtures/observable-catch.js")
+        ),
+        "https://observable-catch.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+    let result: serde_json::Value = serde_json::from_str(&expect_post_json(message)).unwrap();
+    assert_eq!(result["failures"], serde_json::json!([]), "{result}");
+    assert!(result["checks"].as_u64().unwrap() >= 130, "{result}");
 }
