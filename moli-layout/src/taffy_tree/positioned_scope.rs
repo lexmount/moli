@@ -1,7 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::{fmt::Debug, hash::Hash, time::Instant};
 
-use taffy::{AlignItemsKeyword, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, Point};
+use taffy::{
+    AlignItemsKeyword, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, OofItemStyle, Point,
+};
 
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory, LayoutNamespace,
@@ -54,7 +56,7 @@ pub(crate) fn reusable_positioned_box<N>(layout_box: &LayoutBox<N>) -> bool {
         && !layout_box.style.has_auto_inset_axis()
         && layout_box.style.uses_horizontal_writing_mode()
         && !layout_box.style.has_deferred_intrinsic_sizing()
-        && has_independent_size(&layout_box.style.taffy)
+        && has_independent_size(&layout_box.style.numeric())
         && matches!(
             layout_box.kind,
             LayoutBoxKind::PrincipalBlock
@@ -68,17 +70,20 @@ pub(crate) fn reusable_positioned_box<N>(layout_box: &LayoutBox<N>) -> bool {
         })
 }
 
-fn has_independent_size(style: &taffy::Style<style::Atom>) -> bool {
+fn has_independent_size(style: &impl OofItemStyle) -> bool {
     // Final layout inputs contain a width even when the parent's absolute
     // layout resolved it through a fit-content probe. Admit only sizes the
     // containing block could resolve before measuring this box's children.
+    let size = style.size();
+    let min_size = style.min_size();
+    let max_size = style.max_size();
     if [
-        style.size.width,
-        style.size.height,
-        style.min_size.width.into(),
-        style.min_size.height.into(),
-        style.max_size.width.into(),
-        style.max_size.height.into(),
+        size.width,
+        size.height,
+        min_size.width.into(),
+        min_size.height.into(),
+        max_size.width.into(),
+        max_size.height.into(),
     ]
     .into_iter()
     .any(taffy::Dimension::is_sizing_keyword)
@@ -86,7 +91,7 @@ fn has_independent_size(style: &taffy::Style<style::Atom>) -> bool {
         return false;
     }
 
-    let stretch = [style.align_self, style.justify_self]
+    let stretch = [style.align_self(), style.justify_self()]
         .into_iter()
         .flatten()
         .all(|align| {
@@ -96,10 +101,9 @@ fn has_independent_size(style: &taffy::Style<style::Atom>) -> bool {
             )
         });
 
-    (!style.size.width.is_auto()
-        || (stretch && !style.inset.left.is_auto() && !style.inset.right.is_auto()))
-        && (!style.size.height.is_auto()
-            || (stretch && !style.inset.top.is_auto() && !style.inset.bottom.is_auto()))
+    let inset = style.inset();
+    (!size.width.is_auto() || (stretch && !inset.left.is_auto() && !inset.right.is_auto()))
+        && (!size.height.is_auto() || (stretch && !inset.top.is_auto() && !inset.bottom.is_auto()))
 }
 
 pub(crate) fn supported_scope_member<N>(layout_box: &LayoutBox<N>) -> bool {
@@ -412,7 +416,7 @@ mod tests {
     #[test]
     fn positioned_sizes_require_fixed_or_stretched_axes() {
         let inset = LengthPercentageAuto::length(0.0);
-        let stretch = Style {
+        let stretch = Style::<style::Atom> {
             inset: Rect {
                 left: inset,
                 right: inset,

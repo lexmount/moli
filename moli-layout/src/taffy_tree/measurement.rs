@@ -32,7 +32,7 @@ impl<N: Copy + Debug + Eq + Hash> TraversePartialTree for FullMeasurementTree<'_
 
 impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, N> {
     type CoreContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type CustomIdent = Atom;
@@ -92,11 +92,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
 
 impl<N: Copy + Debug + Eq + Hash> LayoutBlockContainer for FullMeasurementTree<'_, N> {
     type BlockContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type BlockItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -146,11 +146,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutBlockContainer for FullMeasurementTree<'
 
 impl<N: Copy + Debug + Eq + Hash> LayoutFlexboxContainer for FullMeasurementTree<'_, N> {
     type FlexboxContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type FlexboxItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 
@@ -165,11 +165,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutFlexboxContainer for FullMeasurementTree
 
 impl<N: Copy + Debug + Eq + Hash> LayoutGridContainer for FullMeasurementTree<'_, N> {
     type GridContainerStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
     type GridItemStyle<'a>
-        = &'a Style<Atom>
+        = LayoutStyleView<'a>
     where
         Self: 'a;
 

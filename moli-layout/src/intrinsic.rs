@@ -6,12 +6,13 @@
 //! final inner formatting-context layout.
 
 use std::{fmt::Debug, hash::Hash};
+use taffy::CoreStyle;
 
 use style::{Atom, values::computed::ContainIntrinsicSize};
 use taffy::{
     AvailableSpace, Layout, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
     LeafLayoutContext, MaybeResolve, NodeId, RequestedAxis, ResolvedAspectRatio, RunMode, Size,
-    SizingMode, SizingPurpose, Style, TraversePartialTree, WritingMode, compute_grid_layout,
+    SizingMode, SizingPurpose, TraversePartialTree, WritingMode, compute_grid_layout,
     compute_leaf_layout_with_context,
 };
 
@@ -55,7 +56,7 @@ where
         let measure_leaf = || {
             compute_leaf_layout_with_context(
                 inputs,
-                style.taffy.as_ref(),
+                &style.numeric(),
                 context,
                 resolve_stylo_calc_value,
                 |_, _| fallback.map(|size| size.unwrap_or(0.0)),
@@ -89,8 +90,8 @@ where
         let specified = if inputs.sizing_mode == SizingMode::InherentSize {
             layout_box
                 .style
-                .taffy
-                .size
+                .numeric()
+                .size()
                 .maybe_resolve(inputs.parent_size, resolve_stylo_calc_value)
         } else {
             Size::NONE
@@ -206,7 +207,7 @@ where
         needs_baseline: bool,
     ) -> LayoutOutput {
         let layout_box = &self.boxes[child];
-        let preferred_width = layout_box.style.taffy.size.width;
+        let preferred_width = layout_box.style.numeric().size().width;
         let is_replaced = layout_box.is_replaced();
         let uses_fit_content = !is_replaced
             && (preferred_width.is_auto() || preferred_width.is_fit_content())
@@ -293,7 +294,7 @@ impl<N: Copy + Debug + Eq + Hash> TraversePartialTree for EmptyGrid<'_, N> {
 
 impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for EmptyGrid<'_, N> {
     type CoreContainerStyle<'a>
-        = &'a Style<Atom>
+        = crate::style::LayoutStyleView<'a>
     where
         Self: 'a;
     type CustomIdent = Atom;
@@ -329,11 +330,11 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for EmptyGrid<'_, N> {
 
 impl<N: Copy + Debug + Eq + Hash> LayoutGridContainer for EmptyGrid<'_, N> {
     type GridContainerStyle<'a>
-        = &'a Style<Atom>
+        = crate::style::LayoutStyleView<'a>
     where
         Self: 'a;
     type GridItemStyle<'a>
-        = &'a Style<Atom>
+        = crate::style::LayoutStyleView<'a>
     where
         Self: 'a;
 
