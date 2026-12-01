@@ -609,7 +609,7 @@ impl PreparedImageCapture {
         use moli_page_types::VisionDeficiency;
         let profile_enabled = total_started.is_some();
         let raster_started = profile_enabled.then(Instant::now);
-        let mut raster = match input {
+        let (mut raster, composited_on_black) = match input {
             ImageCaptureInput::Viewport(snapshot) => {
                 #[cfg(feature = "devtools")]
                 state.clear_scene();
@@ -634,7 +634,7 @@ impl PreparedImageCapture {
                 if let Some(crop) = snapshot.raster_crop {
                     crop_capture(&mut raster, crop)?;
                 }
-                raster
+                (raster, false)
             }
             #[cfg(feature = "devtools")]
             ImageCaptureInput::Document {
@@ -643,13 +643,18 @@ impl PreparedImageCapture {
                 coverage,
                 viewport,
                 ..
-            } => state.render_document_viewport(
-                recording,
-                viewport_overlay,
-                coverage,
-                viewport,
-                profile_enabled,
-            )?,
+            } => {
+                let composite_on_black = matches!(format, RendererScreenshotFormat::Jpeg);
+                let raster = state.render_document_viewport(
+                    recording,
+                    viewport_overlay,
+                    coverage,
+                    viewport,
+                    composite_on_black,
+                    profile_enabled,
+                )?;
+                (raster, composite_on_black)
+            }
         };
         let raster_us = raster_started
             .map(|started| started.elapsed().as_micros())
@@ -666,13 +671,15 @@ impl PreparedImageCapture {
             RendererScreenshotFormat::Jpeg => {
                 // Chrome captures JPEG against black. The encoder discards alpha,
                 // so composite our straight-alpha raster before handing it over.
-                for pixel in raster.rgba.as_chunks_mut::<4>().0 {
-                    let alpha = u16::from(pixel[3]);
-                    if alpha != 255 {
-                        for channel in &mut pixel[..3] {
-                            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+                if !composited_on_black {
+                    for [red, green, blue, alpha] in raster.rgba.as_chunks_mut::<4>().0 {
+                        if *alpha != 255 {
+                            for channel in [red, green, blue] {
+                                *channel =
+                                    ((u16::from(*channel) * u16::from(*alpha) + 127) / 255) as u8;
+                            }
+                            *alpha = 255;
                         }
-                        pixel[3] = 255;
                     }
                 }
                 let encoded = moli_image::encode_jpeg(&raster, quality)?;

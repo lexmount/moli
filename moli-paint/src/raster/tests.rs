@@ -1753,3 +1753,74 @@ fn retained_tiles_fit_the_shared_budget_by_evicting_offscreen_pixels() {
             .is_none()
     );
 }
+
+#[test]
+fn premultiplied_black_composite_matches_the_existing_round_trip() {
+    for alpha in u8::MIN..=u8::MAX {
+        for channel in u8::MIN..=u8::MAX {
+            let mut pixel = [channel, channel, channel, alpha];
+            let mut reference = pixel;
+            super::unpremultiply::<false>(&mut reference);
+            for component in &mut reference[..3] {
+                *component = ((u16::from(*component) * u16::from(alpha) + 127) / 255) as u8;
+            }
+            reference[3] = 255;
+            super::composite_premultiplied_on_black(&mut pixel);
+            assert_eq!(pixel, reference);
+        }
+    }
+}
+
+#[test]
+fn retained_black_matte_matches_straight_alpha_with_and_without_an_overlay() {
+    let mut document = PaintSnapshot::new(PaintViewport::new(64, 64, 1.0), PaintColor::TRANSPARENT);
+    document.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(0.0, 0.0, 25.0, 30.0),
+        PaintColor::new(0.8, 0.1, 0.5, 0.5),
+    ));
+    let mut overlay = PaintSnapshot::new(PaintViewport::new(32, 24, 1.0), PaintColor::TRANSPARENT);
+    overlay.push_fragment(PaintFragment::solid_rect(
+        PaintRect::new(3.5, 4.5, 12.0, 16.0),
+        PaintColor::new(0.3, 0.9, 0.4, 0.25),
+    ));
+    let mut scene = RetainedPaintScene::new(Arc::new(document)).unwrap();
+    for (x, y) in [(0, 0), (3, 5)] {
+        let viewport = RasterRegion {
+            x,
+            y,
+            width: 32,
+            height: 24,
+        };
+        for overlay in [None, Some(&overlay)] {
+            let mut expected = vec![0; 32 * 24 * 4];
+            scene
+                .paint_with_overlay(viewport, &mut expected, overlay, MAX_TRANSIENT_RASTER_BYTES)
+                .unwrap()
+                .expect("valid retained viewport");
+            assert!(
+                expected
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] < 255)
+            );
+            for [red, green, blue, alpha] in expected.as_chunks_mut::<4>().0 {
+                for component in [red, green, blue] {
+                    *component = ((u16::from(*component) * u16::from(*alpha) + 127) / 255) as u8;
+                }
+                *alpha = 255;
+            }
+            let mut actual = vec![0; expected.len()];
+            scene
+                .paint_with_overlay_on_black(
+                    viewport,
+                    &mut actual,
+                    overlay,
+                    MAX_TRANSIENT_RASTER_BYTES,
+                )
+                .unwrap()
+                .expect("valid retained viewport");
+            assert_eq!(actual, expected);
+        }
+    }
+}
