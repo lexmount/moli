@@ -12,8 +12,9 @@ mod mutation_record;
 mod schedule;
 
 pub(crate) use dom_access::{
-    deliver_realtime_intersection_observer, next_realtime_intersection_deadline,
-    realtime_intersection_observer_ids, sample_realtime_intersections,
+    deliver_realtime_intersection_observer, has_active_realtime_intersection_observers,
+    next_realtime_intersection_deadline, realtime_intersection_observer_ids,
+    sample_realtime_intersections,
 };
 
 pub(crate) use mutation_record::install_template_bindings as install_mutation_record_template_bindings;
@@ -27,12 +28,12 @@ pub(crate) use dom_access::{
     activate_realtime_resize_observer, begin_realtime_resize_observer_sampling,
     deactivate_realtime_resize_observer, did_publish_realtime_resize_observer_layout,
     discard_realtime_resize_observer_document_boxes, discard_realtime_resize_observer_tree_boxes,
-    ensure_realtime_resize_observer_controller, has_pending_realtime_resize_observers,
-    prune_realtime_resize_observers, realtime_resize_observer_box_was_removed,
-    rebind_realtime_resize_observer_document, register_realtime_resize_observer,
-    request_realtime_resize_observer_checks, request_realtime_resize_observer_document,
-    retire_realtime_resize_observer_controller, retire_realtime_resize_observer_document,
-    take_realtime_resize_observers,
+    ensure_realtime_resize_observer_controller, has_active_realtime_resize_observers,
+    has_pending_realtime_resize_observers, prune_realtime_resize_observers,
+    realtime_resize_observer_box_was_removed, rebind_realtime_resize_observer_document,
+    register_realtime_resize_observer, request_realtime_resize_observer_checks,
+    request_realtime_resize_observer_document, retire_realtime_resize_observer_controller,
+    retire_realtime_resize_observer_document, take_realtime_resize_observers,
 };
 
 use crate::web_api_interfaces;
