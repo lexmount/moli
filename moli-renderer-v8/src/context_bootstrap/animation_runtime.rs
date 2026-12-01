@@ -16,8 +16,6 @@ use crate::{
 pub(super) use native::animation_target_in_realm;
 pub(crate) use native::{dispatch_animation_playback, publish_animation_playback};
 
-const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
-const ANIMATION_FINISHED_SLOT: &str = "__moliAnimationFinished";
 const ANIMATION_FINISHED_RESOLVER_SLOT: &str = "__moliAnimationFinishedResolver";
 const ANIMATION_READY_RESOLVER_SLOT: &str = "__moliAnimationReadyResolver";
 const ANIMATION_READY_GENERATION_SLOT: &str = "__moliAnimationReadyGeneration";
@@ -85,8 +83,6 @@ struct AnimationObjectDeclaration<'s> {
     finished_exposed: bool,
     #[webapi(slot = ANIMATION_FINISHED_SETTLED_SLOT, constructor_default)]
     finished_settled: bool,
-    #[webapi(slot = ANIMATION_FINISHED_SLOT)]
-    finished: v8::Local<'s, v8::Promise>,
 }
 
 fn animation_id_getter_callback<'s>(
@@ -323,12 +319,8 @@ fn initialize_animation_object<'s>(
     timeline: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let finished = v8::PromiseResolver::new(scope).expect("Animation finished resolver");
-    let declaration = AnimationObjectDeclaration::new(
-        v8::null(scope).into(),
-        timeline,
-        finished.into(),
-        finished.get_promise(scope),
-    );
+    let declaration =
+        AnimationObjectDeclaration::new(v8::null(scope).into(), timeline, finished.into());
     let animation = if let Some(receiver) = receiver {
         declaration
             .initialize(scope, receiver)
@@ -822,7 +814,8 @@ fn animation_ready_value<'s>(
     if let Some(instance) = native::instance_for_css_read(scope, animation) {
         native::sync_ready_promise(scope, animation, &instance);
     }
-    get_private_value(scope, animation, ANIMATION_READY_SLOT)
+    native::resolver(scope, animation, ANIMATION_READY_RESOLVER_SLOT)
+        .map(|resolver| resolver.get_promise(scope).into())
         .unwrap_or_else(|| v8::undefined(scope).into())
 }
 
@@ -839,7 +832,8 @@ fn animation_finished_value<'s>(
         ANIMATION_FINISHED_EXPOSED_SLOT,
         v8::Boolean::new(scope, true).into(),
     );
-    get_private_value(scope, animation, ANIMATION_FINISHED_SLOT)
+    native::resolver(scope, animation, ANIMATION_FINISHED_RESOLVER_SLOT)
+        .map(|resolver| resolver.get_promise(scope).into())
         .unwrap_or_else(|| v8::undefined(scope).into())
 }
 
