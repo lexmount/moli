@@ -13,7 +13,7 @@ use crate::{
 };
 use layout::{Layout, PixelFormat, PlaneLayout, Rect, orientation};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
-use std::borrow::Cow;
+use std::{borrow::Cow, ops::Range};
 
 const INFO: &str = "__moliVideoFrameInfo";
 const DATA: &str = "__moliVideoFrameData";
@@ -176,6 +176,12 @@ pub(crate) struct VideoFrameInfo {
     duration: Option<u64>,
     color_space: VideoColorSpaceInit,
     layout: Vec<PlaneLayout>,
+}
+
+impl VideoFrameInfo {
+    fn needs_orientation(&self) -> bool {
+        self.rotation != 0 || self.flip
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -898,21 +904,64 @@ pub(crate) fn build_video_frame_from_clone_payload<'s>(
     declaration(scope, &payload.info, data).bind(scope).ok()
 }
 
+pub(in crate::context_bootstrap) enum VideoFrameDrawPixels {
+    Packed {
+        backing: v8::SharedRef<v8::BackingStore>,
+        range: Range<usize>,
+    },
+    Rendered(Vec<u8>),
+}
+
+impl VideoFrameDrawPixels {
+    pub(in crate::context_bootstrap) fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Packed { backing, range } => &frame_bytes(backing)[range.clone()],
+            Self::Rendered(pixels) => pixels,
+        }
+    }
+}
+
+pub(in crate::context_bootstrap) fn draw_pixels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<(VideoFrameDrawPixels, u32, u32)> {
+    let backing = require_open(scope, object)?.get_backing_store();
+    let info = read_info(scope, object);
+    if let Some(range) = pixels::packed_rgba_range(&info, backing.byte_length()) {
+        // Keep the immutable backing alive through argument conversion and blitting.
+        return Some((
+            VideoFrameDrawPixels::Packed { backing, range },
+            info.display_width,
+            info.display_height,
+        ));
+    }
+    let (bytes, width, height) = render_pixels(scope, &info, frame_bytes(&backing))?;
+    Some((VideoFrameDrawPixels::Rendered(bytes), width, height))
+}
+
 pub(in crate::context_bootstrap) fn rendered_pixels<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(Vec<u8>, u32, u32)> {
     let backing = require_open(scope, object)?.get_backing_store();
     let info = read_info(scope, object);
+    render_pixels(scope, &info, frame_bytes(&backing))
+}
+
+fn render_pixels(
+    scope: &mut v8::PinScope<'_, '_>,
+    info: &VideoFrameInfo,
+    data: &[u8],
+) -> Option<(Vec<u8>, u32, u32)> {
     let pixels = pixels::convert(
         scope,
-        &info,
-        frame_bytes(&backing),
+        info,
+        data,
         info.visible,
         PixelFormat::Rgba,
         pixels::RgbColorSpace::Srgb,
     )?;
-    pixels::render(scope, &info, pixels)
+    pixels::render(scope, info, pixels)
 }
 
 fn snapshot_image<'s>(

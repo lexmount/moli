@@ -1740,7 +1740,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
         return;
     };
     let frame_pixels = if web_api_interfaces::VideoFrame::is_instance(scope, source) {
-        let Some(pixels) = super::super::video_frame::rendered_pixels(scope, source) else {
+        let Some(pixels) = super::super::video_frame::draw_pixels(scope, source) else {
             return;
         };
         Some(pixels)
@@ -1751,10 +1751,9 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, density, origin_clean) =
-        if let Some((pixels, width, height)) = frame_pixels {
+        if let Some((pixels, width, height)) = &frame_pixels {
             canvas_pixels = None;
-            owned_pixels = pixels;
-            (owned_pixels.as_slice(), width, height, 1.0, true)
+            (pixels.as_slice(), *width, *height, 1.0, true)
         } else if let Some((image, density, origin_clean)) = &image {
             canvas_pixels = None;
             (
