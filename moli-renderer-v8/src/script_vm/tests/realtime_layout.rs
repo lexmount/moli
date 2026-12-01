@@ -724,6 +724,62 @@ fn realtime_relative_subject_rematches_without_restyling_unrelated_descendants()
 }
 
 #[test]
+fn removing_a_rendered_subtree_preserves_unrelated_construction() {
+    let markup = format!(
+        "<!doctype html><style>body{{margin:0}}.item{{width:100px;height:20px}}</style><body>{}",
+        "<div class=item>Alpha Beta Gamma</div>".repeat(400)
+    );
+    let mut vm = realtime_vm(&markup);
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    vm.eval(
+        "globalThis.first = document.querySelector('.item');
+         globalThis.local = document.createElement('div');
+         local.id = 'local';
+         globalThis.placeholder = document.createElement('div');
+         placeholder.id = 'placeholder';
+         placeholder.style.position = 'absolute';
+         placeholder.innerHTML = '<svg width=24 height=12><rect width=24 height=12 /></svg>';
+         local.append(placeholder);
+         first.before(local);
+         placeholder.getBoundingClientRect().width",
+    )
+    .expect("publish the placeholder before removing it");
+    let local = vm.document_runtime.get_element_by_id("local").unwrap();
+    let placeholder = vm
+        .document_runtime
+        .get_element_by_id("placeholder")
+        .unwrap();
+
+    assert_eq!(
+        vm.eval("placeholder.remove(); String(first.offsetWidth)")
+            .unwrap(),
+        "100"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.pruned_source_count >= 800, "{metrics:?}");
+    assert_eq!(vm.eval("placeholder.getClientRects().length").unwrap(), "0");
+
+    let host = host.borrow();
+    let fresh = host
+        .build_layout_pass_for_document(
+            document,
+            moli_layout::LayoutPassRequest::new(viewport, moli_layout::LayoutFlushReason::Test),
+        )
+        .unwrap()
+        .unwrap();
+    for node in [local, placeholder] {
+        let retained = host
+            .with_latest_layout_tree_for_document(document, |tree| {
+                tree.client_rects_for_source(node)
+            })
+            .unwrap();
+        assert_eq!(retained, fresh.client_rects_for_source(node));
+    }
+}
+
+#[test]
 fn realtime_retains_stable_grid_and_table_box_branches() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{overflow:hidden}",
