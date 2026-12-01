@@ -315,19 +315,30 @@ impl DocumentLayoutState {
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
+        #[cfg(feature = "devtools")] frame_geometry: impl FnOnce(
+            &FrozenLayoutTree<DomHandle>,
+        ) -> PublishedFrameGeometry,
     ) -> bool {
-        let (Some(previous), Some(retained)) = (
-            self.latest_layout.get(document),
-            self.retained_layout.as_mut(),
-        ) else {
+        let Some(retained) = self.retained_layout.as_mut() else {
             return false;
         };
-        let Some(tree) = retained.project_screen_styles(previous, styles, scroll_offset) else {
-            return false;
-        };
-        self.latest_layout.replace_projection(tree);
-        self.mark_visual_state_dirty();
-        true
+        let updated = self.latest_layout.update_style_projection(
+            document,
+            |tree| {
+                retained.project_screen_styles(
+                    tree,
+                    styles,
+                    scroll_offset,
+                    crate::style_engine::visual_style_preserves_fragments,
+                )
+            },
+            #[cfg(feature = "devtools")]
+            frame_geometry,
+        );
+        if updated {
+            self.mark_visual_state_dirty();
+        }
+        updated
     }
 
     pub(super) fn has_reusable_layout(&self) -> bool {

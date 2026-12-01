@@ -750,12 +750,19 @@ impl PageScriptHost {
                 document,
                 |source| crate::layout_renderer::native_scroll_offset(self.dom_host(), source),
                 #[cfg(feature = "devtools")]
-                |tree| {
-                    let frames = self.child_browsing_context_handles_in_document_order();
-                    self.collect_frame_layout_publication(document, tree, &frames, false)
-                        .geometry
-                },
+                |tree| self.frame_geometry_for_published_tree(document, tree),
             )
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn frame_geometry_for_published_tree(
+        &self,
+        document: DomHandle,
+        tree: &FrozenLayoutTree<DomHandle>,
+    ) -> PublishedFrameGeometry {
+        let frames = self.child_browsing_context_handles_in_document_order();
+        self.collect_frame_layout_publication(document, tree, &frames, false)
+            .geometry
     }
 
     #[cfg(feature = "devtools")]

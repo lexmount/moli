@@ -141,9 +141,9 @@ mod tests {
             .mutate_background()
             .set_background_color(Color::BLACK);
         let old = ResolvedLayoutStyle::from_stylo(computed);
-        let next = ResolvedLayoutStyle::from_stylo_for_repaint(ServoArc::new(painted), &old);
+        let mut next = ResolvedLayoutStyle::from_stylo_for_repaint(ServoArc::new(painted), &old);
 
-        assert!(old.can_repaint_with(&next));
+        assert!(old.prepare_repaint_style(&mut next));
         assert!(!Rc::ptr_eq(&old.taffy.0, &next.taffy.0));
     }
 

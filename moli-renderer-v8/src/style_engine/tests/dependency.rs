@@ -102,7 +102,11 @@ fn viewport_change_updates_the_persistent_style_world_in_place() {
         engine.retained_style_system_update_count_for_document_for_test(document);
 
     let world = engine.world_for_document(document);
-    engine.publish_screen_styles(document, world.document_state.screen_style_coverage());
+    engine.publish_screen_styles(
+        &host,
+        document,
+        world.document_state.screen_style_coverage(),
+    );
     engine.ensure_retained_style_system_for_document(&host, document, viewport_key, &inputs);
 
     assert_eq!(

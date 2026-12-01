@@ -380,6 +380,11 @@ fn realtime_capture_keeps_clean_tokens_across_frames_and_paints_current_style() 
         };
         let image = moli_image::decode_png(&canvas_frame.image.bytes).unwrap();
         assert_eq!(&image.rgba[128..132], &[255, 0, 0, 255]);
+        assert_eq!(
+            page.vm().layout_pass_observability_for_test().1,
+            after_rendering,
+            "updating the canvas pixels must reuse the measured geometry"
+        );
     });
 }
 
@@ -526,6 +531,70 @@ fn realtime_screencast_reuses_numeric_layout_with_an_active_session() {
         let after = moli_image::decode_png(&second.image.bytes).unwrap();
         assert_eq!(&after.rgba[500..504], &[255, 0, 0, 255]);
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
+    });
+}
+
+#[test]
+fn realtime_screencast_keeps_pixels_and_hit_order_in_sync_when_opacity_creates_a_context() {
+    run_page_vm_large_stack_async_test("realtime-screencast-opacity-order", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-screencast-opacity-order").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut()
+            .eval(
+                r#"
+                document.head.innerHTML = `<style>
+                    body{margin:0}
+                    #stage{position:relative;width:80px;height:80px;overflow:hidden}
+                    #front,#peer{position:absolute;left:8px;top:8px;width:30px;height:30px}
+                    #front{background:blue;z-index:2}
+                    #peer{background:red;z-index:1}
+                </style>`;
+                document.body.innerHTML = '<div id=stage><div id=group><div id=front></div></div>' +
+                    '<div id=peer></div></div>';
+                "#,
+            )
+            .unwrap();
+        let session = RendererScreencastPaintSession::default();
+        let mut known = None;
+        let mut publications = None;
+        for (opacity, target, color) in [
+            (1.0, "front", [0, 0, 255, 255]),
+            (0.0, "peer", [255, 0, 0, 255]),
+            (1.0, "front", [0, 0, 255, 255]),
+        ] {
+            if known.is_some() {
+                page.vm_mut()
+                    .eval(&format!("group.style.opacity='{opacity}'"))
+                    .unwrap();
+            }
+            let Reply::Captured(frame) = page
+                .capture_screencast_frame(crate::runtime::RendererCaptureScreencastFrameRequest {
+                    paint_session: Some(session.clone()),
+                    ..viewport_screencast_request(known)
+                })
+                .unwrap()
+            else {
+                panic!("the changed stacking context must publish a frame");
+            };
+            known = Some(frame.visual_state);
+            let image = moli_image::decode_png(&frame.image.bytes).unwrap();
+            let pixel = (16 * image.width as usize + 16) * 4;
+            assert_eq!(&image.rgba[pixel..pixel + 4], &color);
+            assert_eq!(
+                page.vm_mut()
+                    .eval("document.elementFromPoint(16,16).id")
+                    .unwrap(),
+                target
+            );
+            assert!(page.vm().has_screencast_paint_for_test());
+            let builds = page.vm().layout_pass_observability_for_test().1;
+            assert_eq!(builds, *publications.get_or_insert(builds));
+        }
     });
 }
 
@@ -987,6 +1056,16 @@ fn realtime_screencast_reuses_published_scroll_and_matches_fresh_pixels() {
             child.documentElement.style.margin = '0';
             child.body.style.cssText = 'margin:0;height:350px;background:linear-gradient(orange,purple)';
             child.body.textContent = 'Child';
+            const canvas = child.createElement('canvas');
+            canvas.width = 8; canvas.height = 8;
+            canvas.style.cssText = 'position:absolute;left:0;top:0';
+            child.body.append(canvas);
+            window.paintChildCanvas = color => {
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = color;
+                ctx.fillRect(0,0,8,8);
+            };
+            paintChildCanvas('red');
         "#).unwrap();
 
         let session = RendererScreencastPaintSession::default();
@@ -1074,5 +1153,138 @@ fn realtime_screencast_reuses_published_scroll_and_matches_fresh_pixels() {
             moli_image::decode_png(&fresh.bytes).unwrap().rgba,
             after_style
         );
+
+        let canvas_session = RendererScreencastPaintSession::default();
+        let (_, known) = capture(&mut page, &canvas_session, None);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        page.vm_mut().eval("paintChildCanvas('blue')").unwrap();
+        let (updated, _) = capture(&mut page, &canvas_session, Some(known));
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+        drop(canvas_session);
+        let RendererCaptureScreenshotReply::Captured(fresh) = page
+            .capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())
+            .unwrap()
+        else {
+            panic!("fresh screenshot after changing the frame canvas");
+        };
+        assert_eq!(updated, moli_image::decode_png(&fresh.bytes).unwrap().rgba);
+        assert_ne!(updated, after_style);
+    });
+}
+
+#[test]
+fn realtime_screencast_projects_visual_style_changes_without_layout() {
+    run_page_vm_large_stack_async_test("realtime-screencast-visual-style", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-screencast-visual-style").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.set_scrollbars_hidden(true).unwrap();
+        page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 96,
+            inner_height: 72,
+            outer_width: 96,
+            outer_height: 72,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))
+        .unwrap();
+        page.vm_mut().eval(r#"
+            document.body.style.cssText = 'margin:0;height:300px;background:white';
+            document.head.innerHTML = '<style>#other[style*="--make-wide"] {width:42px !important}</style>';
+            document.body.innerHTML = `
+                <div id="moving" style="position:absolute;left:8px;top:18px;width:24px;height:20px;background:red;transform:translateX(0px);opacity:.45">
+                    <div id="child" style="position:fixed;left:4px;top:4px;width:5px;height:5px;background:blue"></div>
+                </div>
+                <div id="other" style="position:absolute;left:60px;top:18px;width:20px;height:20px;background:green;transform:translateY(0px)"></div>
+                <div id="stack" style="position:absolute;left:10px;top:55px;opacity:.5">
+                    <div id="raised" style="position:absolute;left:0;top:0;width:15px;height:15px;z-index:2;background:blue"></div>
+                </div>
+                <div id="cover" style="position:absolute;left:10px;top:55px;width:15px;height:15px;z-index:1;background:green"></div>
+                <div id="trackGrid" style="position:absolute;top:130px;display:grid;width:80px;grid-template-columns:20px 1fr"><div></div></div>
+            `;
+        "#).unwrap();
+        let session = RendererScreencastPaintSession::default();
+        let capture = |page: &mut PageVm| {
+            let Reply::Captured(frame) = page
+                .capture_screencast_frame(crate::runtime::RendererCaptureScreencastFrameRequest {
+                    paint_session: Some(session.clone()),
+                    ..viewport_screencast_request(None)
+                })
+                .unwrap()
+            else {
+                panic!("expected a screen frame");
+            };
+            moli_image::decode_png(&frame.image.bytes).unwrap().rgba
+        };
+        let before = capture(&mut page);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        let steps = [
+            (
+                "moving.style.transform='translateX(16px)'; moving.style.opacity='.75'; scrollTo(0,9);",
+                "24,9,28,moving,cover",
+            ),
+            (
+                "other.style.transform='translateY(6px)';",
+                "24,9,28,moving,cover",
+            ),
+            ("other.style.transform='none';", "24,9,28,moving,cover"),
+            ("other.style.scale='1.25';", "24,9,28,moving,cover"),
+            ("other.style.scale='none';", "24,9,28,moving,cover"),
+            ("moving.style.opacity='0';", "24,9,28,moving,cover"),
+            ("moving.style.opacity='.75';", "24,9,28,moving,cover"),
+            ("stack.style.opacity='1';", "24,9,28,moving,raised"),
+            ("stack.style.opacity='.5';", "24,9,28,moving,cover"),
+        ];
+        let geometry = r#"[moving.getBoundingClientRect().x, moving.getBoundingClientRect().y,
+            child.getBoundingClientRect().x, document.elementFromPoint(25,12).id,
+            document.elementFromPoint(14,48).id].join(',')"#;
+        let grid_columns = "getComputedStyle(trackGrid).gridTemplateColumns";
+        assert_eq!(page.vm_mut().eval(grid_columns).unwrap(), "20px 60px");
+        let mut previous = before;
+        for (change, expected) in steps {
+            let actual = page.vm_mut().eval(&format!("{change}{geometry}")).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(page.vm_mut().eval(grid_columns).unwrap(), "20px 60px");
+            let pixels = capture(&mut page);
+            assert_ne!(pixels, previous);
+            assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+            previous = pixels;
+        }
+        let RendererCaptureScreenshotReply::Captured(fresh) = page
+            .capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())
+            .unwrap()
+        else {
+            panic!("fresh screenshot");
+        };
+        assert_eq!(moli_image::decode_png(&fresh.bytes).unwrap().rgba, previous);
+
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(
+            page.vm_mut()
+                .eval("moving.style.width='42px'; String(moving.offsetWidth)")
+                .unwrap(),
+            "42"
+        );
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(
+            page.vm_mut()
+                .eval("moving.style.transform='none'; [moving.getBoundingClientRect().x, child.getBoundingClientRect().x].join(',')")
+                .unwrap(),
+            "8,4"
+        );
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        assert_eq!(
+            page.vm_mut()
+                .eval("other.style.setProperty('--make-wide','1'); other.style.transform='translateX(1px)'; String(other.offsetWidth)")
+                .unwrap(),
+            "42"
+        );
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
     });
 }

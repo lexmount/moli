@@ -151,12 +151,18 @@ pub(super) struct ShadowSlotNameIndex {
     pub(super) slots_by_name: HashMap<String, Vec<DomHandle>>,
 }
 
-/// Native inputs changed since the last successful screen layout.
+/// Sources to refresh before the next use of the measured world.
 #[derive(Debug, Clone)]
 pub(super) struct TrackedLayoutChanges {
     pub(super) document: DomHandle,
-    pub(super) targets: indexmap::IndexMap<DomHandle, bool>,
-    pub(super) has_native_changes: bool,
+    pub(super) targets: indexmap::IndexMap<DomHandle, TrackedLayoutTarget>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct TrackedLayoutTarget {
+    pub(super) native: bool,
+    pub(super) inline_style: bool,
+    pub(super) scroll: bool,
 }
 
 #[derive(Debug, Clone)]
