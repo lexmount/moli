@@ -460,8 +460,8 @@ impl ExposedInterfaceMetadata {
     }
 
     pub(super) fn is_supported_by(self, profile: TemplateBuildProfile) -> bool {
-        let worker_report_intrinsic = profile != TemplateBuildProfile::Window
-            && self.name == "CSPViolationReportBody";
+        let worker_report_intrinsic =
+            profile != TemplateBuildProfile::Window && self.name == "CSPViolationReportBody";
         (self.exposure.contains(profile.realm_kind()) || worker_report_intrinsic)
             && profile.supports_name(self.name)
     }

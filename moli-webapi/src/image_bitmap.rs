@@ -79,9 +79,19 @@ pub fn build_image_bitmap_from_rgba<'s>(
     let bitmap = build_image_bitmap_object(scope, width, height)?;
     set_private_value(scope, bitmap, IMAGE_BITMAP_PIXELS_SLOT, pixels.into());
     let color_space = moli_v8_util::v8str(scope, "srgb");
-    set_private_value(scope, bitmap, IMAGE_BITMAP_COLOR_SPACE_SLOT, color_space.into());
+    set_private_value(
+        scope,
+        bitmap,
+        IMAGE_BITMAP_COLOR_SPACE_SLOT,
+        color_space.into(),
+    );
     let pixel_format = moli_v8_util::v8str(scope, "rgba-unorm8");
-    set_private_value(scope, bitmap, IMAGE_BITMAP_PIXEL_FORMAT_SLOT, pixel_format.into());
+    set_private_value(
+        scope,
+        bitmap,
+        IMAGE_BITMAP_PIXEL_FORMAT_SLOT,
+        pixel_format.into(),
+    );
     Some(bitmap)
 }
 

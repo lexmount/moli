@@ -3,9 +3,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::LazyLock, time::Ins
 use base64::Engine as _;
 
 use super::*;
-use crate::context_bootstrap::canvas::{
-    CanvasPixels, canvas_like_dimensions, canvas_origin_clean,
-};
+use crate::context_bootstrap::canvas::{CanvasPixels, canvas_like_dimensions, canvas_origin_clean};
 use crate::native_bridge::node_relevant_context;
 
 const CANVAS: &str = "__moliMediaCaptureCanvas";
