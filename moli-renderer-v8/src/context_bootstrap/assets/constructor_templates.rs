@@ -148,6 +148,25 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
         ConstructorKind::MIDIConnectionEvent => {
             build_value_event_template(scope, ValueEventKind::MidiConnection)
         }
+        ConstructorKind::MediaStream => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::MediaStream,
+                super::super::media_streams::constructor
+            ))
+            .length(0)
+            .build(scope)
+        }
+        ConstructorKind::MediaStreamTrackEvent => {
+            build_value_event_template(scope, ValueEventKind::MediaStreamTrack)
+        }
+        ConstructorKind::ImageCapture => {
+            v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
+                web_api_interfaces::ImageCapture,
+                super::super::media_streams::image_capture_constructor
+            ))
+            .length(1)
+            .build(scope)
+        }
         ConstructorKind::BlobEvent => build_value_event_template(scope, ValueEventKind::Blob),
         ConstructorKind::GamepadEvent => build_value_event_template(scope, ValueEventKind::Gamepad),
         ConstructorKind::PictureInPictureEvent => {

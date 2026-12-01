@@ -24,6 +24,7 @@ const LEGACY_WINDOW_INTERFACE_ALIASES: &[(&str, &str)] = &[
     ("WebKitCSSMatrix", "DOMMatrix"),
     ("WebKitMutationObserver", "MutationObserver"),
     ("webkitRTCPeerConnection", "RTCPeerConnection"),
+    ("webkitMediaStream", "MediaStream"),
     ("webkitURL", "URL"),
 ];
 

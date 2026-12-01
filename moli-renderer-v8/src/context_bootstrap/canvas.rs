@@ -83,6 +83,9 @@ struct HtmlCanvasElementPrototypeAccessorsDeclaration {
 
 mod backing_store;
 pub(crate) use backing_store::CanvasPixels;
+#[cfg(test)]
+pub(crate) use backing_store::taint_canvas_for_capture_test;
+pub(super) use backing_store::{canvas_like_dimensions, canvas_like_origin_clean};
 mod color;
 mod constructors;
 mod context2d;

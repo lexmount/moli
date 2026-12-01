@@ -3,7 +3,7 @@ use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 
 use super::backing_store::{
     canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
-    canvas_owner_from_context, set_canvas_like_origin_clean, with_canvas_like_pixels_mut,
+    canvas_owner_from_context, with_canvas_like_pixels_mut,
 };
 use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_color};
 use super::helpers::canvas_unrestricted_double_arg;
@@ -832,7 +832,7 @@ fn canvas_context_clear_rect_callback<'s>(
     let Some(canvas) = canvas_owner_from_context(scope, context) else {
         return;
     };
-    let _ = with_canvas_like_pixels_mut(scope, canvas, |pixels, width, height| {
+    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         paint_rect(pixels, width, height, rect, [0, 0, 0, 0]);
     });
 }
@@ -1573,7 +1573,7 @@ fn rasterize_canvas_fragment<'s>(
     canvas: v8::Local<'s, v8::Object>,
     mut fragment: PaintFragment,
 ) {
-    let _ = with_canvas_like_pixels_mut(scope, canvas, |pixels, width, height| {
+    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         let (bounds, transform) = match &mut fragment {
             PaintFragment::Fill {
                 shape, transform, ..
@@ -1698,7 +1698,7 @@ fn draw_canvas_context_text<'s>(
         .unwrap_or_else(|| DEFAULT_FONT.to_owned());
     let baseline = canvas_text_baseline(scope, context);
     let color = canvas_srgb_components(canvas_color(scope, context, style)).map(clamp_unit_f32);
-    let _ = with_canvas_like_pixels_mut(scope, canvas, |pixels, width, height| {
+    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         draw_text_with_baseline(pixels, width, height, text, x, y, &font, baseline, color);
     });
 }
@@ -1752,7 +1752,10 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
                 *density,
                 *origin_clean,
             )
-        } else if let Some((pixels, width, height)) = html_image_pixels_copy(scope, source) {
+        } else if let Some((pixels, width, height)) =
+            moli_webapi::image_bitmap::image_bitmap_pixels_copy(scope, source)
+                .or_else(|| html_image_pixels_copy(scope, source))
+        {
             canvas_pixels = None;
             owned_pixels = pixels;
             (owned_pixels.as_slice(), width, height, 1.0, true)
@@ -1798,7 +1801,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         ScaleFilter::Nearest
     };
-    let drawn = with_canvas_like_pixels_mut(scope, canvas, |pixels, width, height| {
+    let _ = with_canvas_like_pixels_mut(scope, canvas, origin_clean, |pixels, width, height| {
         // No V8 code runs while the source and destination slices are live.
         let canvas_source = canvas_pixels
             .as_ref()
@@ -1815,9 +1818,6 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
             filter,
         );
     });
-    if drawn && !origin_clean {
-        set_canvas_like_origin_clean(scope, canvas, false);
-    }
 }
 
 fn html_image_for_draw<'s>(
@@ -2095,7 +2095,7 @@ pub(crate) fn canvas_context_put_image_data_callback<'s>(
         moli_canvas::ImageDataRect::new(0, 0, source_width as i32, source_height as i32)
     });
 
-    let _ = with_canvas_like_pixels_mut(scope, canvas, |pixels, width, height| {
+    let _ = with_canvas_like_pixels_mut(scope, canvas, true, |pixels, width, height| {
         blit_image_data(
             pixels,
             width,

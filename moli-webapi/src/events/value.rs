@@ -29,6 +29,7 @@ const PAYMENT_METHOD_DETAILS_SLOT: &str = "__moliPaymentMethodChangeEventMethodD
 
 const MIDI_DATA_SLOT: &str = "__moliMIDIMessageEventData";
 const MIDI_PORT_SLOT: &str = "__moliMIDIConnectionEventPort";
+const MEDIA_TRACK_SLOT: &str = "__moliMediaStreamTrackEventTrack";
 
 #[derive(Clone, Copy)]
 pub enum ValueEventKind {
@@ -45,6 +46,7 @@ pub enum ValueEventKind {
     MidiMessage = 10,
     MidiConnection = 11,
     AnimationPlayback = 12,
+    MediaStreamTrack = 13,
 }
 
 impl ValueEventKind {
@@ -63,15 +65,33 @@ impl ValueEventKind {
             Self::PaymentMethodChange => "PaymentMethodChangeEvent",
             Self::MidiMessage => "MIDIMessageEvent",
             Self::MidiConnection => "MIDIConnectionEvent",
+            Self::MediaStreamTrack => "MediaStreamTrackEvent",
         }
     }
 
     fn length(self) -> i32 {
         match self {
-            Self::Blob | Self::PictureInPicture => 2,
+            Self::Blob | Self::PictureInPicture | Self::MediaStreamTrack => 2,
             _ => 1,
         }
     }
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::MediaStreamTrackEvent, enumerable)]
+struct MediaStreamTrackEventPrototype {
+    #[webapi(accessor_property, getter = payload_getter, data = v8str(scope, MEDIA_TRACK_SLOT))]
+    track: (),
+}
+
+#[derive(webidl::WebIdlDictionary)]
+#[webidl(prefix = "MediaStreamTrackEventInit", snapshot)]
+struct MediaStreamTrackEventInit<'s> {
+    #[webidl(inherit)]
+    base: EventInit,
+    #[webidl(required, interface = web_api_interfaces::MediaStreamTrack)]
+    #[webidl(snapshot_slot = MEDIA_TRACK_SLOT)]
+    track: v8::Local<'s, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -483,6 +503,9 @@ pub fn install_value_event_template_bindings<'s>(
         "MIDIConnectionEvent" => {
             MidiConnectionEventPrototypeDeclaration::initialize_prototype_template(scope, prototype)
         }
+        "MediaStreamTrackEvent" => {
+            MediaStreamTrackEventPrototype::initialize_prototype_template(scope, prototype)
+        }
         _ => {}
     }
 }
@@ -529,6 +552,7 @@ fn value_event_constructor<'s>(
         Some(10) => ValueEventKind::MidiMessage,
         Some(11) => ValueEventKind::MidiConnection,
         Some(12) => ValueEventKind::AnimationPlayback,
+        Some(13) => ValueEventKind::MediaStreamTrack,
         _ => return,
     };
     if !args.is_construct_call() {
@@ -686,6 +710,19 @@ fn value_event_constructor<'s>(
                     .unwrap_or_else(|| v8::null(scope).into());
                 set_event_private_value(scope, state, MIDI_PORT_SLOT, port);
                 (parsed.bubbles, parsed.cancelable, parsed.composed)
+            }
+            ValueEventKind::MediaStreamTrack => {
+                let parsed = webidl::parse_dictionary_object::<MediaStreamTrackEventInit>(
+                    scope, dictionary,
+                )?;
+                parsed
+                    .initialize_snapshot(scope, state)
+                    .expect("MediaStreamTrackEvent snapshot");
+                (
+                    parsed.base.bubbles,
+                    parsed.base.cancelable,
+                    parsed.base.composed,
+                )
             }
         };
         initialize_event_object_with_type(scope, state, event_type, bubbles, cancelable);

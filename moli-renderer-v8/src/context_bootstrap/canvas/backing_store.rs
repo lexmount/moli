@@ -58,7 +58,7 @@ pub(super) fn canvas_like_has_context<'s>(
         .is_some_and(|value| value.boolean_value(scope))
 }
 
-pub(super) fn canvas_like_origin_clean<'s>(
+pub(in crate::context_bootstrap) fn canvas_like_origin_clean<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> bool {
@@ -73,6 +73,14 @@ pub(super) fn set_canvas_like_origin_clean<'s>(
 ) {
     let value = v8::Boolean::new(scope, clean);
     set_private_value(scope, canvas, CANVAS_ORIGIN_CLEAN_SLOT, value.into());
+}
+
+#[cfg(test)]
+pub(crate) fn taint_canvas_for_capture_test<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    canvas: v8::Local<'s, v8::Object>,
+) {
+    set_canvas_like_origin_clean(scope, canvas, false);
 }
 
 pub(crate) fn reset_canvas_like_backing_store<'s>(
@@ -97,6 +105,7 @@ pub(crate) fn reset_canvas_like_backing_store<'s>(
     };
     set_private_value(scope, canvas, CANVAS_BACKING_STORE_SLOT, bytes.into());
     if let Some(storage) = CanvasPixels::from_view(scope, bytes, width, height) {
+        crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
         replace_html_canvas_pixels(scope, canvas, storage);
     }
 }
@@ -180,6 +189,7 @@ pub(super) fn canvas_owner_from_context<'s>(
 pub(super) fn with_canvas_like_pixels_mut<'s, F>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
+    origin_clean: bool,
     mutate: F,
 ) -> bool
 where
@@ -192,6 +202,11 @@ where
     // The pixel operation runs on the owner thread without calling JavaScript.
     let pixels = unsafe { std::slice::from_raw_parts_mut(storage.data().as_ptr(), storage.len()) };
     mutate(pixels, storage.width, storage.height);
+    if !origin_clean {
+        set_canvas_like_origin_clean(scope, canvas, false);
+    }
+    // Capture may only sample after the taint state of this write is known.
+    crate::context_bootstrap::media_streams::note_canvas_write(scope, canvas, &storage);
     replace_html_canvas_pixels(scope, canvas, storage);
     true
 }
@@ -347,7 +362,7 @@ fn remove_html_canvas_pixels<'s>(
     let _ = unsafe { &mut *runtime_ptr }.remove_canvas_pixels(handle);
 }
 
-pub(super) fn canvas_like_dimensions<'s>(
+pub(in crate::context_bootstrap) fn canvas_like_dimensions<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(u32, u32)> {
