@@ -16,7 +16,6 @@ pub(super) struct TreeRemovalPlan {
     pub(super) root: DomHandle,
     pub(super) lifecycle_connected_roots_before_remove: Vec<DomHandle>,
     pub(super) focus_reset_handle_before_remove: Option<DomHandle>,
-    pub(super) focus_within_handles_before_remove: Vec<DomHandle>,
     pub(super) live_range_removal_index: Option<u32>,
     pub(super) live_range_previous_sibling: Option<DomHandle>,
     pub(super) node_iterator_plan: Option<NodeIteratorRemovalPlan>,
@@ -39,8 +38,6 @@ impl DocumentRuntime {
             .collect::<Vec<_>>();
         let focus_reset_handle_before_remove = self
             .focus_reset_handle_before_tree_change(roots, &lifecycle_connected_roots_before_remove);
-        let focus_within_handles_before_remove =
-            self.focus_within_path_before_tree_change(parent, roots);
         let live_range_removal_index = if unsafe { &mut *host_ptr }.live_ranges_is_empty() {
             None
         } else {
@@ -64,7 +61,6 @@ impl DocumentRuntime {
             root,
             lifecycle_connected_roots_before_remove,
             focus_reset_handle_before_remove,
-            focus_within_handles_before_remove,
             live_range_removal_index,
             live_range_previous_sibling,
             node_iterator_plan,
@@ -143,12 +139,13 @@ impl DocumentRuntime {
             let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
             prepublished_removals
                 .extend(self.break_on_dom_debugger_before_tree_removal(host_ptr, parent, child));
-            let effects = self.remove_child_effects_in_structural_scope(parent, child);
+            let mut effects = self.remove_child_effects_in_structural_scope(parent, child);
             self.apply_tree_removal_node_iterator_plan_if_changed(
                 host_ptr,
                 &removal_plan,
                 &effects,
             );
+            unsafe { &mut *host_ptr }.note_focus_state_changes(&effects.take_focus_state_changes());
             combined_effects.merge(effects);
             removal_plans.push(removal_plan);
         }

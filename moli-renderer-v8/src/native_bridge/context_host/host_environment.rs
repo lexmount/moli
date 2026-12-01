@@ -2076,58 +2076,27 @@ impl PageScriptHost {
         changed
     }
 
-    pub(crate) fn update_focus_within_after_tree_change(&mut self, previous_path: &[DomHandle]) {
-        if previous_path.is_empty() {
-            return;
-        }
-        let dom = self.dom_host();
-        let root = dom.focus_within_root();
-        if dom
-            .focus_within_ancestors(root)
-            .eq(previous_path.iter().copied())
-        {
-            return;
-        }
-        // Parser removals can still owe blur events for a disconnected element.
-        let active = dom.active_element_raw();
-        dom.set_element_focus(active, root);
-        self.invalidate_focus_style_change(active, active, previous_path.to_vec());
+    pub(crate) fn set_element_focus(&mut self, handle: DomHandle) {
+        let changes = self.dom_host().focus_element(handle);
+        self.note_focus_state_changes(&changes);
     }
 
-    pub(crate) fn set_element_focus(
-        &mut self,
-        previous: Option<DomHandle>,
-        next: Option<DomHandle>,
-        focus_within_root: Option<DomHandle>,
-        previous_focus_within: Option<Vec<DomHandle>>,
-    ) {
-        let previous_root = self.dom_host().focus_within_root();
-        self.dom_host().set_element_focus(next, focus_within_root);
-        if previous == next && previous_root == focus_within_root {
-            return;
-        }
-        let previous_focus_within = previous_focus_within.unwrap_or_else(|| {
-            self.dom_host()
-                .focus_within_ancestors(previous_root)
-                .collect()
-        });
-        self.invalidate_focus_style_change(previous, next, previous_focus_within);
+    pub(crate) fn clear_element_focus(&mut self, next: Option<DomHandle>) {
+        let changes = self.dom_host().blur_element(next);
+        self.note_focus_state_changes(&changes);
     }
 
-    fn invalidate_focus_style_change(
+    pub(crate) fn note_focus_state_changes(
         &mut self,
-        previous: Option<DomHandle>,
-        next: Option<DomHandle>,
-        previous_focus_within: Vec<DomHandle>,
+        changes: &[crate::dom::native::DomFocusStateChange],
     ) {
+        if changes.is_empty() {
+            return;
+        }
         self.note_realtime_layout_input_change();
         let dom_host = self.dom_host() as *const _;
-        self.style_engine.invalidate_focus_change(
-            unsafe { &*dom_host },
-            previous,
-            next,
-            previous_focus_within,
-        );
+        self.style_engine
+            .invalidate_focus_state_changes(unsafe { &*dom_host }, changes);
     }
 
     pub(crate) fn note_target_style_activity(

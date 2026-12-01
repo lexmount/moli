@@ -114,6 +114,8 @@ impl DomHost {
             .unwrap_or_default();
         let previous_sibling = self.node(child).and_then(Node::prev_sibling);
         let next_sibling = self.node(child).and_then(Node::next_sibling);
+        let focus_before_remove =
+            self.focus_before_tree_change(parent, std::slice::from_ref(&child));
         let candidate_changes = if is_atomic_move {
             self.dom
                 .remove_child_preserving_state_with_stylesheet_candidate_changes(parent, child)
@@ -171,6 +173,7 @@ impl DomHost {
                 &mut effects,
                 &removal_context.shadow_slots,
             );
+            self.finish_focus_tree_change(focus_before_remove, is_atomic_move, &mut effects);
             return effects;
         }
         DomMutationEffects::default()
@@ -384,6 +387,7 @@ impl DomHost {
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
+        let focus_before_insert = self.focus_before_tree_change(parent, &inserted_roots);
         let candidate_changes = if is_atomic_move {
             self.dom
                 .insert_before_preserving_state_with_stylesheet_candidate_changes(
@@ -581,6 +585,7 @@ impl DomHost {
                 &mut effects,
                 &inserted_roots,
             );
+            self.finish_focus_tree_change(focus_before_insert, is_atomic_move, &mut effects);
             return effects;
         }
         DomMutationEffects::default()

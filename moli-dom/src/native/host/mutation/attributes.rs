@@ -366,6 +366,8 @@ impl DomHost {
                 )
             })
             .unwrap_or_default();
+        let focus_before =
+            self.focus_before_attribute_change(handle, namespace.as_deref(), &local_name);
         let changed = self.dom.set_attribute(handle, name, value);
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
@@ -437,6 +439,7 @@ impl DomHost {
                     &prior_assigned_nodes,
                 );
             }
+            self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         if prior_value.as_deref() == Some(value) {
@@ -508,6 +511,7 @@ impl DomHost {
         let prior_value = self
             .get_attribute_ns(handle, namespace, local_name)
             .map(Arc::from);
+        let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let changed = self
             .dom
             .set_attribute_ns(handle, namespace, prefix, local_name, value);
@@ -536,6 +540,7 @@ impl DomHost {
                 Some(value),
                 records_enabled,
             );
+            self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         if prior_value.as_deref() == Some(value) {
@@ -648,6 +653,7 @@ impl DomHost {
                 )
             })
             .unwrap_or_default();
+        let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
@@ -692,6 +698,7 @@ impl DomHost {
                     &prior_assigned_nodes,
                 );
             }
+            self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
@@ -720,6 +727,7 @@ impl DomHost {
         if prior_value.is_some() && namespace.is_none() && local_name.eq_ignore_ascii_case("form") {
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
         }
+        let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
@@ -745,6 +753,7 @@ impl DomHost {
                 None,
                 records_enabled,
             );
+            self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value);
         }
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)

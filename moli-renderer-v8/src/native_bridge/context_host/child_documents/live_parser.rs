@@ -545,9 +545,15 @@ impl ParserDomMutationConsumer for ChildFrameLiveParserOwner<'_, '_, '_> {
         template_id: DomHandle,
         attrs: Vec<Attribute>,
     ) -> bool {
-        self.host
+        let effects = self
+            .host
             .dom_host_mut()
-            .attach_declarative_shadow_for_parser(host_id, template_id, &attrs)
+            .attach_declarative_shadow_for_parser_effects(host_id, template_id, &attrs);
+        let attached = effects.did_change();
+        if !effects.style().focus_state_changes().is_empty() {
+            self.consume_parser_mutation_effects(effects);
+        }
+        attached
     }
 
     fn associate_parser_form_owner(&mut self, target: DomHandle, form: DomHandle) -> bool {

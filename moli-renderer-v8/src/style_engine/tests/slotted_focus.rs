@@ -1339,9 +1339,8 @@ fn focus_invalidation_keeps_unrelated_sibling_cache_entries() {
         1
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    host.set_active_element_handle(Some(source));
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
 
     assert!(engine.computed_style_cache_contains_handle_for_document_for_test(document, target));
 }
@@ -1391,9 +1390,8 @@ fn focus_within_invalidation_preserves_unrelated_sibling_cache_entries() {
         2
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    host.set_active_element_handle(Some(source));
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(
@@ -1452,9 +1450,8 @@ fn focus_sibling_invalidation_preserves_previous_sibling_cache() {
         2
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    host.set_active_element_handle(Some(source));
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(
@@ -1511,9 +1508,8 @@ fn focus_invalidation_ignores_unmatched_has_selector_dependency() {
         2
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    host.set_active_element_handle(Some(source));
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(
@@ -1563,9 +1559,8 @@ fn focus_invalidation_uses_has_focus_relative_dependency() {
         1
     );
 
-    host.set_active_element_handle(Some(source));
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(

@@ -64,7 +64,7 @@ impl DomAttributeMutationOutcome {
 }
 
 impl DomMutationEffects {
-    pub(super) fn changed() -> Self {
+    pub(in crate::native::host) fn changed() -> Self {
         Self {
             changed: true,
             ..Self::default()

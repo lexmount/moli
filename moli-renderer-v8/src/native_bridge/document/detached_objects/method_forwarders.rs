@@ -542,7 +542,11 @@ fn sync_detached_native_focus_for_style<'s>(
     }
     let runtime = unsafe { &mut *runtime_ptr };
     runtime.mark_focus_changed();
-    runtime.set_element_focus(previous_handle, next_handle, next_handle, None);
+    if let Some(next) = next_handle {
+        runtime.set_element_focus(next);
+    } else {
+        runtime.clear_element_focus(None);
+    }
 }
 
 pub(in crate::native_bridge) fn detached_focus_method_callback<'s>(

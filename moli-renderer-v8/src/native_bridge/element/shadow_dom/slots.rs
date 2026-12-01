@@ -2,7 +2,6 @@ use moli_webapi::dom_options::AssignedNodesOptions;
 
 use crate::document_runtime::DomHandle;
 use crate::dom::native::Node;
-use crate::style_engine::StyleMutationEffect;
 use crate::util::serialize_v8_array;
 use crate::util::throw_type_error;
 use crate::webidl;
@@ -213,27 +212,7 @@ pub(in crate::native_bridge) fn slot_assign_callback<'s>(
         }
         handles.push(handle);
     }
-    let slot_assignment_changes = unsafe { &mut *runtime_ptr }
-        .mutate_slot_assignment(runtime_ptr, |dom| {
-            dom.assign_nodes_to_slot(slot_handle, handles)
-        });
-    let runtime = unsafe { &mut *runtime_ptr };
-    let changed_slots = slot_assignment_changes
-        .iter()
-        .map(|change| change.slot())
-        .collect::<Vec<_>>();
-    if !changed_slots.is_empty() {
-        let style_effects = slot_assignment_changes
-            .iter()
-            .map(|change| StyleMutationEffect::SlotAssignment {
-                slot: change.slot(),
-                previous_assigned_nodes: Some(change.previous_assigned_nodes().to_vec()),
-                assigned_nodes: Some(change.assigned_nodes().to_vec()),
-            })
-            .collect::<Vec<_>>();
-        runtime.note_style_mutation_effects(&style_effects);
-    }
-    runtime.queue_slotchange_events(scope, &changed_slots);
+    unsafe { &mut *runtime_ptr }.assign_nodes_to_slot(scope, runtime_ptr, slot_handle, handles);
     rv.set_undefined();
 }
 

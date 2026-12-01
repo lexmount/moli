@@ -46,9 +46,8 @@ fn retained_stylo_invalidator_narrows_focus_sibling_cache_invalidation() {
         3
     );
 
-    let media = crate::protocol_types::EmulatedMediaOverrides::default();
-    host.set_active_element_handle(Some(source));
-    engine.invalidate_for_focus_change(&host, None, Some(source), &media);
+    let changes = host.focus_element(source);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert_eq!(
@@ -1108,8 +1107,8 @@ fn retained_stylo_invalidator_uses_snapshots_for_mixed_attribute_focus_batches()
         ],
         &media,
     );
-    host.set_active_element_handle(None);
-    engine.invalidate_for_focus_change(&host, Some(focus_scoped_marker), None, &media);
+    let changes = host.blur_element(None);
+    engine.invalidate_focus_state_changes(&host, &changes);
     engine.drain_pending_style_invalidations_for_document_for_test(&host, document);
 
     assert!(
