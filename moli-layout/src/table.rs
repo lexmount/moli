@@ -361,7 +361,7 @@ where
     let collapsed = root_style.table_border_is_collapsed();
     let spacing = table_spacing(root_style, collapsed);
     let writing_mode = root_style.writing_mode();
-    let mut style = root_style.taffy.clone();
+    let mut style = root_style.taffy.as_ref().clone();
     style.display = Display::Grid;
     style.item_is_table = true;
     style.grid_auto_flow = GridAutoFlow::RowDense;
@@ -404,7 +404,7 @@ where
         .iter()
         .map(|cell| {
             let authored = &world.boxes[cell.id].style;
-            let mut style = authored.taffy.clone();
+            let mut style = authored.taffy.as_ref().clone();
             style.margin = Rect::ZERO.map(style_helpers::length);
             if style.align_content.keyword() == taffy::AlignContentKeyword::Normal {
                 style.align_content = match authored.vertical_align().kind {
@@ -1308,11 +1308,11 @@ where
         let cell = self.context.structure.cells[cell_index].id;
         self.world.cache_clear(cell.to_taffy());
         let authored_style = std::mem::replace(
-            &mut self.world.boxes[cell].style.taffy,
+            &mut *self.world.boxes[cell].style.taffy,
             self.context.cell_layouts[cell_index].style.clone(),
         );
         let result = operation(self.world, cell);
-        self.world.boxes[cell].style.taffy = authored_style;
+        *self.world.boxes[cell].style.taffy = authored_style;
         self.world.cache_clear(cell.to_taffy());
         result
     }

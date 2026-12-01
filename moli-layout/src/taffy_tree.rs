@@ -2403,7 +2403,7 @@ where
         let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
         compute_leaf_layout_with_context(
             inputs,
-            &style,
+            style.as_ref(),
             context,
             resolve_stylo_calc_value,
             |known_dimensions, available_space| {
@@ -2530,7 +2530,7 @@ where
         let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
         let mut output = compute_leaf_layout_with_context(
             leaf_inputs,
-            &style,
+            style.as_ref(),
             context,
             resolve_stylo_calc_value,
             |known_dimensions, available_space| {

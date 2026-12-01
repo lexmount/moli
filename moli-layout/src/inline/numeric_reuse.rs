@@ -15,7 +15,10 @@ use taffy::{
     Style, WritingMode,
 };
 
-use crate::{LayoutBoxId, LayoutDisplay, style::InlineDirection};
+use crate::{
+    LayoutBoxId, LayoutDisplay,
+    style::{InlineDirection, NumericLayoutStyle},
+};
 
 fn cache_slot(index: usize) -> NonZeroU32 {
     NonZeroU32::new(
@@ -132,7 +135,7 @@ struct InlineNumericEntry {
     // Compare the actual numeric projection at the call boundary, including
     // temporary adapter overrides. Retained construction inputs keep the
     // computed owner alive for any calc pointers held by this projection.
-    style: Style<Atom>,
+    style: NumericLayoutStyle,
     output: LayoutOutput,
     restored: bool,
 }
@@ -233,7 +236,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: Style<Atom>,
+        style: NumericLayoutStyle,
         output: LayoutOutput,
     ) {
         self.measurements
@@ -249,7 +252,7 @@ impl InlineNumericReuse {
     ) -> Option<LayoutOutput> {
         let slot = (self.owner_slots.get(owner)?.get() - 1) as usize;
         let entry = &self.entries[slot];
-        if entry.inputs != inputs.comparison_key(style) || entry.style != *style {
+        if entry.inputs != inputs.comparison_key(style) || entry.style.as_ref() != style {
             return None;
         }
         if entry.restored {
@@ -273,7 +276,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineNumericInputs,
-        style: Style<Atom>,
+        style: NumericLayoutStyle,
         output: LayoutOutput,
     ) {
         self.remove(owner);

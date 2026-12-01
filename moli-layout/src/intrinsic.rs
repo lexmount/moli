@@ -55,7 +55,7 @@ where
         let measure_leaf = || {
             compute_leaf_layout_with_context(
                 inputs,
-                &style.taffy,
+                style.taffy.as_ref(),
                 context,
                 resolve_stylo_calc_value,
                 |_, _| fallback.map(|size| size.unwrap_or(0.0)),
