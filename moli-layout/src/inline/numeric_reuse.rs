@@ -16,7 +16,7 @@ use taffy::{
 
 use crate::{
     LayoutBoxId, LayoutDisplay,
-    style::{InlineDirection, NumericStyle},
+    style::{InlineDirection, NumericStyle, NumericStyleSnapshot},
 };
 
 fn cache_slot(index: usize) -> NonZeroU32 {
@@ -143,7 +143,7 @@ struct InlineNumericEntry {
     inputs: InlineNumericInputs,
     // Keep the CSS input alive and compare the box adjustments present at
     // the call boundary, including temporary numeric overrides.
-    style: NumericStyle,
+    style: NumericStyleSnapshot,
     output: LayoutOutput,
     restored: bool,
 }
@@ -244,7 +244,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: NumericStyle,
+        style: NumericStyleSnapshot,
         output: LayoutOutput,
     ) {
         self.measurements
@@ -260,7 +260,8 @@ impl InlineNumericReuse {
     ) -> Option<LayoutOutput> {
         let slot = (self.owner_slots.get(owner)?.get() - 1) as usize;
         let entry = &self.entries[slot];
-        if entry.inputs != inputs.comparison_key(&style.view()) || !entry.style.same_snapshot(style)
+        if entry.inputs != inputs.comparison_key(&style.view())
+            || !style.matches_snapshot(&entry.style)
         {
             return None;
         }
@@ -285,7 +286,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineNumericInputs,
-        style: NumericStyle,
+        style: NumericStyleSnapshot,
         output: LayoutOutput,
     ) {
         self.remove(owner);

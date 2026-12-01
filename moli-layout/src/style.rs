@@ -454,7 +454,7 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
-pub(crate) use numeric::{LayoutStyleView, NumericStyle};
+pub(crate) use numeric::{LayoutStyleView, NumericStyle, NumericStyleSnapshot};
 
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
@@ -1744,9 +1744,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_root_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x = taffy::Overflow::Hidden;
-        self.numeric.adjustments.overflow.y = taffy::Overflow::Hidden;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Hidden,
+            y: taffy::Overflow::Hidden,
+        });
     }
 
     /// Removes the numeric effect of overflow transferred from the defining
@@ -1754,9 +1755,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_defining_body_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x = taffy::Overflow::Visible;
-        self.numeric.adjustments.overflow.y = taffy::Overflow::Visible;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Visible,
+            y: taffy::Overflow::Visible,
+        });
     }
 
     pub(crate) fn prepare_scrollbar_layout(&mut self, is_root: bool, scrollbars_hidden: bool) {
@@ -1767,23 +1769,23 @@ impl ResolvedLayoutStyle {
         // Moli resolves CSS scrollbar policy to physical edge insets through
         // `LayoutPartialTree::get_scrollbar_insets`. Keep Taffy's legacy
         // scalar disabled so no algorithm reserves the same gutter twice.
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x =
-            self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root);
-        self.numeric.adjustments.overflow.y =
-            self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root);
+        let mut overflow = taffy::Point {
+            x: self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root),
+            y: self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root),
+        };
         if !is_root
             && self.scrollbar_gutter != LayoutScrollbarGutter::Auto
             && self.scrollbar_width != LayoutScrollbarWidth::None
         {
             if self.uses_horizontal_writing_mode() && self.overflow_y.creates_scroll_container() {
-                self.numeric.adjustments.overflow.y = taffy::Overflow::Scroll;
+                overflow.y = taffy::Overflow::Scroll;
             } else if !self.uses_horizontal_writing_mode()
                 && self.overflow_x.creates_scroll_container()
             {
-                self.numeric.adjustments.overflow.x = taffy::Overflow::Scroll;
+                overflow.x = taffy::Overflow::Scroll;
             }
         }
+        self.numeric.set_numeric_overflow(overflow);
     }
 
     fn initial_taffy_overflow(&self, axis: LayoutScrollbarAxis, is_root: bool) -> taffy::Overflow {

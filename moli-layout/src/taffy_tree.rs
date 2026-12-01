@@ -2663,17 +2663,25 @@ where
         inline_context.content_widths = content_widths;
 
         if let Some(reuse) = self.inline_numeric_reuse.as_mut() {
+            let snapshot = || {
+                let source = &mut self.boxes[id].style.numeric;
+                if source.same_snapshot(&numeric) {
+                    source.share_snapshot()
+                } else {
+                    numeric.into_snapshot()
+                }
+            };
             if let Some(measurement_inputs) = measurement_inputs
                 && measurement_was_produced
             {
                 // A known-size shortcut does no text work. Storing it would
                 // allocate and charge a cache to avoid a few scalar operations.
-                reuse.store_measurement(id, measurement_inputs, numeric, output.clone());
+                reuse.store_measurement(id, measurement_inputs, snapshot(), output.clone());
             } else if final_layout_requested
                 && measurement_was_produced
                 && let Some(numeric_inputs) = final_numeric_inputs
             {
-                reuse.store(id, numeric_inputs, numeric, output.clone());
+                reuse.store(id, numeric_inputs, snapshot(), output.clone());
             }
         }
         self.boxes[id].inline_layout = Some(inline_context);

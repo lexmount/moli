@@ -62,13 +62,13 @@ pub(super) struct BoxAdjustments {
 /// Box-local inputs that may differ from the CSS values. The computed style
 /// also owns any calc() expressions borrowed by the numeric algorithms.
 #[derive(Clone)]
-pub(crate) struct NumericStyle {
+pub(crate) struct NumericStyleData {
     source: StyleSource,
     overrides: Option<Rc<BoxOverrides>>,
     pub(super) adjustments: BoxAdjustments,
 }
 
-impl std::fmt::Debug for NumericStyle {
+impl std::fmt::Debug for NumericStyleData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NumericStyle")
             .field("display", &self.adjustments.display)
@@ -77,7 +77,7 @@ impl std::fmt::Debug for NumericStyle {
     }
 }
 
-impl NumericStyle {
+impl NumericStyleData {
     pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
         let display = convert::display(computed.clone_display());
         let position = convert::position(computed.clone_position());
@@ -227,6 +227,104 @@ impl NumericStyle {
                 (StyleSource::Initial(_), StyleSource::Initial(_)) => true,
                 _ => false,
             }
+    }
+}
+
+/// Keep styles inline until a measured box has a second owner.
+#[derive(Clone, Debug)]
+pub(crate) enum NumericStyle {
+    Inline(NumericStyleData),
+    Shared(Rc<NumericStyleData>),
+}
+
+pub(crate) type NumericStyleSnapshot = Rc<NumericStyleData>;
+
+impl std::ops::Deref for NumericStyle {
+    type Target = NumericStyleData;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Inline(style) => style,
+            Self::Shared(style) => style,
+        }
+    }
+}
+
+impl std::ops::DerefMut for NumericStyle {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Inline(style) => style,
+            Self::Shared(style) => Rc::make_mut(style),
+        }
+    }
+}
+
+impl NumericStyle {
+    pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
+        Self::Inline(NumericStyleData::from_computed(computed))
+    }
+
+    pub(super) fn initial(
+        inherited: Option<ServoArc<ComputedValues>>,
+        display: Display,
+        is_table: bool,
+    ) -> Self {
+        Self::Inline(NumericStyleData::initial(inherited, display, is_table))
+    }
+
+    pub(crate) fn explicit(style: Style<Atom>) -> Self {
+        Self::Inline(NumericStyleData::explicit(style))
+    }
+
+    pub(crate) fn into_snapshot(self) -> NumericStyleSnapshot {
+        match self {
+            Self::Inline(style) => Rc::new(style),
+            Self::Shared(style) => style,
+        }
+    }
+
+    pub(crate) fn share_snapshot(&mut self) -> NumericStyleSnapshot {
+        if let Self::Shared(snapshot) = self {
+            return snapshot.clone();
+        }
+        let snapshot = Rc::new((**self).clone());
+        *self = Self::Shared(snapshot.clone());
+        snapshot
+    }
+
+    pub(crate) fn matches_snapshot(&self, snapshot: &NumericStyleSnapshot) -> bool {
+        matches!(self, Self::Shared(current) if Rc::ptr_eq(current, snapshot))
+            || self.same_snapshot(snapshot)
+    }
+
+    pub(crate) fn set_size(&mut self, value: Size<Dimension>) {
+        std::ops::DerefMut::deref_mut(self).set_size(value);
+    }
+
+    pub(crate) fn set_min_size(&mut self, value: Size<LengthPercentageAuto>) {
+        std::ops::DerefMut::deref_mut(self).set_min_size(value);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_max_size(&mut self, value: Size<LengthPercentageAuto>) {
+        std::ops::DerefMut::deref_mut(self).set_max_size(value);
+    }
+
+    pub(crate) fn set_padding(&mut self, value: Rect<LengthPercentage>) {
+        std::ops::DerefMut::deref_mut(self).set_padding(value);
+    }
+
+    pub(crate) fn set_border(&mut self, value: Rect<LengthPercentage>) {
+        std::ops::DerefMut::deref_mut(self).set_border(value);
+    }
+
+    pub(super) fn set_numeric_overflow(&mut self, overflow: Point<Overflow>) {
+        if self.adjustments.scrollbar_width.to_bits() != 0 || self.adjustments.overflow != overflow
+        {
+            let adjustments = &mut self.adjustments;
+            adjustments.scrollbar_width = 0.0;
+            adjustments.overflow = overflow;
+        }
     }
 }
 
@@ -800,5 +898,19 @@ mod tests {
         assert!(text.stylo_computed_values().is_some());
         assert_eq!(text.numeric().padding(), INITIAL_STYLE.padding);
         assert_eq!(text.numeric().size(), INITIAL_STYLE.size);
+    }
+
+    #[test]
+    fn retained_numeric_snapshot_preserves_box_overrides() {
+        let computed = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let mut style = NumericStyle::from_computed(computed);
+        let padding = Rect::ZERO.map(|_| LengthPercentage::length(7.0));
+        style.set_padding(padding);
+        let snapshot = style.share_snapshot();
+
+        assert!(style.matches_snapshot(&snapshot));
+        style.set_padding(Rect::ZERO.map(|_| LengthPercentage::length(11.0)));
+        assert!(!style.matches_snapshot(&snapshot));
+        assert_eq!(snapshot.view().padding(), padding);
     }
 }
