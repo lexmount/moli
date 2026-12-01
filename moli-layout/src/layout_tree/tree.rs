@@ -84,7 +84,7 @@ pub struct FrozenLayoutBox<N> {
     /// or box-sizing/writing-mode when an ordinary read reuses an older layout
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
-    pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
+    pub resolved_grid_tracks: Option<Box<super::model::LayoutResolvedGridTracks>>,
     /// Paint ordinal of this box's scrollbar/corner surface, if any.
     pub(crate) control_paint_order: Option<u32>,
 }
@@ -470,7 +470,9 @@ where
                                 },
                             )
                         });
-                numeric_bytes.saturating_add(line_name_bytes)
+                std::mem::size_of::<super::model::LayoutResolvedGridTracks>()
+                    .saturating_add(numeric_bytes)
+                    .saturating_add(line_name_bytes)
             });
             bytes
                 .saturating_add(fragment_bytes)
