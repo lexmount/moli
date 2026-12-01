@@ -26,9 +26,9 @@ use style::{
 use style_traits::ToCss;
 
 use super::{
-    CssAnimationPhase, CssAnimationSample, DomHandle, DomHost, MoliStyleEngine,
-    ScriptAnimationSample, StyloComputedStyleSnapshot, script_animation::apply_script_animations,
-    with_resolution_context,
+    CssAnimationPhase, CssAnimationPosition, CssAnimationSample, DomHandle, DomHost,
+    MoliStyleEngine, ScriptAnimationSample, StyloComputedStyleSnapshot,
+    script_animation::apply_script_animations, with_resolution_context,
 };
 
 impl MoliStyleEngine {
@@ -103,6 +103,15 @@ impl MoliStyleEngine {
                     let shared = context.shared;
                     context.thread_local.current_dom_depth = element.as_node().depth();
                     let mut sampled = AnimationValueMap::default();
+                    let mut script_samples = script_samples;
+                    let url = (!script_samples.is_empty()).then(|| {
+                        host.owner_document_handle(handle)
+                            .and_then(|document| host.document_base_url_for_handle(document))
+                            .map(UrlExtraData::from)
+                            .unwrap_or_else(|| {
+                                UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"))
+                            })
+                    });
                     if has_css_animations {
                         let mut resolver = StyleResolverForElement::new(
                             element,
@@ -114,16 +123,40 @@ impl MoliStyleEngine {
                         if animations.animations.is_empty() && script_samples.is_empty() {
                             return None;
                         }
-                        apply_sample_times(&mut animations, css_samples);
-                        sampled = animations.get_value_map_for_active_animations(0.0).unwrap_or_default();
+                        if let Some(url) = &url
+                            && script_samples.first().is_some_and(|sample| sample.css_position.is_some())
+                        {
+                            // A replaced effect stays in its CSS animation's composite order.
+                            // Sample each consecutive group of stylesheet effects as a batch.
+                            let mut indices = (0..animations.animations.len()).collect::<Vec<_>>();
+                            apply_sample_times(&mut animations, css_samples, Some(&mut indices));
+                            let mut batch = ElementAnimationSet::default();
+                            for (animation, index) in animations.animations.into_iter().zip(indices) {
+                                let position = CssAnimationPosition { owner: handle, index };
+                                let before = script_samples.partition_point(|sample| {
+                                    sample.css_position.is_some_and(|script| script.compare(position, host).is_lt())
+                                });
+                                if before != 0 {
+                                    sampled.extend(
+                                        batch.get_value_map_for_active_animations(0.0).unwrap_or_default(),
+                                    );
+                                    batch.animations.clear();
+                                    apply_script_animations(
+                                        context, element, base, url, &script_samples[..before], &mut sampled,
+                                    );
+                                    script_samples = &script_samples[before..];
+                                }
+                                batch.animations.push(animation);
+                            }
+                            sampled.extend(
+                                batch.get_value_map_for_active_animations(0.0).unwrap_or_default(),
+                            );
+                        } else {
+                            apply_sample_times(&mut animations, css_samples, None);
+                            sampled = animations.get_value_map_for_active_animations(0.0).unwrap_or_default();
+                        }
                     }
-                    if !script_samples.is_empty() {
-                        let url = host.owner_document_handle(handle)
-                            .and_then(|document| host.document_base_url_for_handle(document))
-                            .map(UrlExtraData::from)
-                            .unwrap_or_else(|| {
-                                UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"))
-                            });
+                    if let Some(url) = url && !script_samples.is_empty() {
                         apply_script_animations(context, element, base, &url, script_samples, &mut sampled);
                     }
                     if !sampled.keys().any(|id| {
@@ -211,12 +244,16 @@ fn style_animations<'dom>(
     animations
 }
 
-fn apply_sample_times(animations: &mut ElementAnimationSet, samples: &[CssAnimationSample]) {
+fn apply_sample_times(
+    animations: &mut ElementAnimationSet,
+    samples: &[CssAnimationSample],
+    mut indices: Option<&mut [usize]>,
+) {
     let mut by_name = HashMap::<&str, Vec<&CssAnimationSample>>::new();
     for sample in samples {
         by_name.entry(&sample.name).or_default().push(sample);
     }
-    for animation in animations.animations.iter_mut().rev() {
+    for (index, animation) in animations.animations.iter_mut().enumerate().rev() {
         // CSS preserves the last matching animation first when names repeat.
         let Some(sample) = by_name
             .get_mut::<str>(animation.name.as_ref())
@@ -225,6 +262,9 @@ fn apply_sample_times(animations: &mut ElementAnimationSet, samples: &[CssAnimat
             apply_sample_time(animation, 0.0);
             continue;
         };
+        if let Some(indices) = indices.as_deref_mut() {
+            indices[index] = sample.index;
+        }
         if let Some(progress) = sample.effect_progress {
             animation.state = match progress {
                 Some(progress) => {
