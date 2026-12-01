@@ -331,55 +331,57 @@ fn delegated_focus_target(runtime: &PageScriptHost, handle: DomHandle) -> Option
     first_delegates_focus_target(runtime, root)
 }
 
-fn first_autofocus_candidate(runtime: &PageScriptHost) -> Option<DomHandle> {
-    let mut stack = runtime
-        .dom_host()
-        .child_handles(runtime.document_handle())
-        .collect::<Vec<_>>();
-    stack.reverse();
-    while let Some(handle) = stack.pop() {
-        let Some(element) = runtime.dom_host().node(handle).and_then(Node::as_element) else {
-            let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
-            children.reverse();
-            stack.extend(children);
-            continue;
-        };
-        if element.has_attribute("autofocus") && is_focusable(runtime, handle) {
-            return Some(handle);
-        }
-        let mut children = runtime.dom_host().child_handles(handle).collect::<Vec<_>>();
-        children.reverse();
-        stack.extend(children);
-    }
-    None
-}
-
-/// Whether the current Document has post-parse autofocus work worth
-/// admitting to the rendering-update task source.
-///
-/// The selected rendering task checks whether the Document still has author
-/// focus. Script can blur that element between admission and execution.
-pub(crate) fn post_parse_autofocus_is_pending(runtime: &PageScriptHost) -> bool {
-    first_autofocus_candidate(runtime).is_some()
+fn autofocus_target(
+    runtime: &PageScriptHost,
+    candidates: impl IntoIterator<Item = DomHandle>,
+) -> Option<DomHandle> {
+    let candidate = candidates
+        .into_iter()
+        .find(|&handle| is_focusable(runtime, handle))?;
+    Some(delegated_focus_target(runtime, candidate).unwrap_or(candidate))
 }
 
 pub(crate) fn process_post_parse_autofocus(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
 ) -> bool {
-    let runtime = unsafe { &*runtime_ptr };
-    if runtime.active_element_handle().is_some() {
+    let runtime = unsafe { &mut *runtime_ptr };
+    let dom = runtime.dom_host();
+    if dom.autofocus_processed(document) {
         return false;
     }
-    let Some(candidate) = first_autofocus_candidate(runtime) else {
+    if runtime.active_element_handle().is_some() || dom.document_target_element(document).is_some()
+    {
+        if dom.autofocus_candidates(document).next().is_some() {
+            runtime.dom_host_mut().mark_autofocus_processed(document);
+        }
+        return false;
+    }
+    let Some(target) = autofocus_target(runtime, dom.autofocus_candidates(document)) else {
         return false;
     };
-    if let Some(target) = delegated_focus_target(runtime, candidate) {
-        update_focus(scope, runtime_ptr, Some(target));
-    } else {
-        update_focus(scope, runtime_ptr, Some(candidate));
-    }
+    // Commit the flag before focus listeners can enter the flush again.
+    runtime.dom_host_mut().mark_autofocus_processed(document);
+    update_focus(scope, runtime_ptr, Some(target));
     true
+}
+
+pub(crate) fn focus_autofocus_delegate(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+) {
+    let runtime = unsafe { &*runtime_ptr };
+    if runtime.active_element_handle().is_none()
+        && let Some(target) = autofocus_target(
+            runtime,
+            runtime
+                .dom_host()
+                .autofocus_candidates_in_document_order(runtime.document_handle()),
+        )
+    {
+        update_focus(scope, runtime_ptr, Some(target));
+    }
 }
 
 pub(crate) fn clear_focused_element_if_unavailable(

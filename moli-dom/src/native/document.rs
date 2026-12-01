@@ -1,5 +1,6 @@
 use html5ever::tree_builder::QuirksMode as HtmlQuirksMode;
 use selectors::matching::QuirksMode;
+use thin_vec::ThinVec;
 use url::Url;
 
 use super::{DomStringValue, NativeDom, NativeNodeId};
@@ -89,6 +90,8 @@ struct DocumentArenaState {
     css_target: Option<NativeNodeId>,
     // Modal entries in top-layer insertion order, independent of DOM order.
     modal_dialogs: Vec<NativeNodeId>,
+    autofocus_candidates: ThinVec<NativeNodeId>,
+    autofocus_processed: bool,
 }
 
 impl Document {
@@ -167,6 +170,36 @@ impl Document {
 
     pub fn url(&self) -> &Url {
         &self.metadata.url
+    }
+
+    pub(super) fn autofocus_candidates(&self) -> &[NativeNodeId] {
+        &self.arena_state.autofocus_candidates
+    }
+
+    pub(super) fn register_autofocus_candidate(&mut self, handle: NativeNodeId) {
+        let candidates = &mut self.arena_state.autofocus_candidates;
+        if !candidates.contains(&handle) {
+            candidates.push(handle);
+        }
+    }
+
+    pub(super) fn unregister_autofocus_candidate(&mut self, handle: NativeNodeId) {
+        self.arena_state
+            .autofocus_candidates
+            .retain(|&candidate| candidate != handle);
+    }
+
+    pub(super) fn autofocus_processed(&self) -> bool {
+        self.arena_state.autofocus_processed
+    }
+
+    pub(super) fn mark_autofocus_processed(&mut self) {
+        self.arena_state.autofocus_processed = true;
+    }
+
+    pub(super) fn reset_autofocus(&mut self) {
+        self.arena_state.autofocus_candidates.clear();
+        self.arena_state.autofocus_processed = false;
     }
 
     pub fn content_type(&self) -> &str {

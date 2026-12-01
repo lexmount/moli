@@ -69,6 +69,7 @@ impl NativeDom {
         let Some(normalized_name) = self.normalized_attribute_name(node_id, name) else {
             return false;
         };
+        let autofocus = normalized_name == "autofocus";
         let base_document =
             self.base_element_attribute_owner_document(node_id, None, &normalized_name);
         let referrer_attribute = self.is_meta_referrer_attribute(node_id, None, &normalized_name);
@@ -83,6 +84,9 @@ impl NativeDom {
         }
         if referrer_attribute {
             self.process_meta_referrer(node_id);
+        }
+        if changed && autofocus {
+            self.sync_autofocus_attribute(node_id);
         }
         changed
     }
@@ -117,6 +121,9 @@ impl NativeDom {
         if self.is_meta_referrer_attribute(node_id, Some(namespace), local_name) {
             self.process_meta_referrer(node_id);
         }
+        if changed && namespace.is_empty() && local_name == "autofocus" {
+            self.sync_autofocus_attribute(node_id);
+        }
         changed
     }
 
@@ -132,6 +139,9 @@ impl NativeDom {
             .node_mut(node_id)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| element.remove_attribute(&normalized_name));
+        if changed && normalized_name == "autofocus" {
+            self.sync_autofocus_attribute(node_id);
+        }
         if changed && let Some(document) = base_document {
             self.process_base_element(document, false);
         }
@@ -153,6 +163,9 @@ impl NativeDom {
             .node_mut(node_id)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| element.remove_attribute_ns(namespace, local_name));
+        if changed && namespace.is_empty() && local_name == "autofocus" {
+            self.sync_autofocus_attribute(node_id);
+        }
         if changed && let Some(document) = base_document {
             self.process_base_element(document, false);
         }
