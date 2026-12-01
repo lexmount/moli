@@ -170,7 +170,7 @@ fn transferring_a_keyframe_effect_preserves_its_native_instance() {
                 .get(scope, crate::util::v8str(scope, name).into())
                 .unwrap();
             let object = v8::Local::<v8::Object>::try_from(value).unwrap();
-            crate::animation_bindings::instance(scope, object).unwrap()
+            crate::animation_bindings::lookup_instance(scope, object).unwrap()
         };
         let source = lookup(scope, "source");
         let destination = lookup(scope, "destination");
@@ -391,7 +391,7 @@ async fn detached_script_effects_keep_their_timeline_and_do_not_retain_wrapper_c
                 .get(scope, crate::util::v8str(scope, "animation").into())
                 .unwrap();
             let object = v8::Local::<v8::Object>::try_from(object).unwrap();
-            let instance = crate::animation_bindings::instance(scope, object).unwrap();
+            let instance = crate::animation_bindings::lookup_instance(scope, object).unwrap();
             let effect = object
                 .get(scope, crate::util::v8str(scope, "effect").into())
                 .unwrap();
@@ -502,14 +502,14 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
             let now = std::time::Instant::now();
             let sample = unsafe { &*runtime }
                 .common
-                .animation_clock
+                .animations
                 .enter_script_time(now);
             let global = scope.get_current_context().global(scope);
             let value = global
                 .get(scope, crate::util::v8str(scope, "animation").into())
                 .unwrap();
             let value = v8::Local::<v8::Object>::try_from(value).unwrap();
-            let animation = crate::animation_bindings::instance(scope, value).unwrap();
+            let animation = crate::animation_bindings::lookup_instance(scope, value).unwrap();
             // Seek the running clock at the time of the following layout read.
             // Neither operation changes the DOM or calls the JS setter.
             let _ = animation
