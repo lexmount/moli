@@ -876,6 +876,72 @@ async fn websocket_bidi_resubscribe_reopens_cancelled_pending_listener() {
 }
 
 #[tokio::test]
+async fn websocket_bidi_scoped_subscription_replays_after_cancelling_pending_global_replay() {
+    let mut page = SubscriptionTestPage::new().await;
+    assert_eq!(
+        send_bidi_command_with_channel(
+            &mut page.socket,
+            4,
+            "session.subscribe",
+            json!({"contexts": [page.context], "events": ["log.entryAdded"]}),
+            "logs"
+        )
+        .await["type"],
+        "success",
+    );
+    let realms = send_bidi_command(
+        &mut page.socket,
+        5,
+        "script.getRealms",
+        json!({"context": page.context}),
+    )
+    .await;
+    let realm = realms["result"]["realms"][0]["realm"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    page.start_blocked_realm_subscription().await;
+
+    queue_subscription_test_commands(
+        &mut page.socket,
+        [
+            json!({"id": 23, "method": "session.subscribe", "goog:channel": "audit",
+            "params": {"contexts": [page.context], "events": ["script.realmCreated"]}}),
+            json!({"id": 24, "method": "session.unsubscribe", "goog:channel": "audit",
+            "params": {"events": ["script.realmCreated"]}}),
+        ],
+    )
+    .await;
+    let mut messages = receive_subscription_test_responses(&mut page.socket, &[24]).await;
+    assert!(messages.iter().all(|message| message["id"] != 21));
+    page.release.notify_one();
+    let remaining = [20, 21, 23]
+        .into_iter()
+        .filter(|id| messages.iter().all(|message| message["id"] != *id))
+        .collect::<Vec<_>>();
+    messages.extend(receive_subscription_test_responses(&mut page.socket, &remaining).await);
+
+    let replay = |message: &serde_json::Value| {
+        message["method"] == "script.realmCreated"
+            && message["goog:channel"] == "audit"
+            && message["params"]["realm"] == realm
+    };
+    let scoped_reply = messages
+        .iter()
+        .position(|message| message["id"] == 23)
+        .unwrap();
+    assert_eq!(
+        messages.iter().filter(|message| replay(message)).count(),
+        1,
+        "{messages:#?}"
+    );
+    assert!(
+        messages[..scoped_reply].iter().any(replay),
+        "the surviving subscription replies after its initial realm: {messages:#?}"
+    );
+}
+
+#[tokio::test]
 async fn websocket_bidi_session_subscribe_replays_existing_script_realm_created_by_user_context() {
     // Derived from Chromium/WPT
     // webdriver/tests/bidi/session/subscribe/user_contexts.py userContext filtering semantics.

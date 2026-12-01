@@ -912,13 +912,7 @@ async fn handle_bidi_socket_message(
     };
     let mut context_created_replay = Vec::new();
     let mut admission_event_sources = BidiDevToolsEventSources::default();
-    let (
-        outcome,
-        command_method,
-        command_params,
-        previous_realm_created_contexts,
-        subscribe_hook_plan,
-    ) = match payload {
+    let (outcome, command_method, command_params, subscribe_hook_plan) = match payload {
         Ok(message) => {
             let command_method = message
                 .get("method")
@@ -936,16 +930,9 @@ async fn handle_bidi_socket_message(
                         automation_command: None,
                         input_command: None,
                     };
-                    (outcome, command_method, command_params, None, None)
+                    (outcome, command_method, command_params, None)
                 }
                 Ok(command_channel) => {
-                    let previous_realm_created_contexts =
-                        (command_method.as_deref() == Some("session.subscribe")).then(|| {
-                            bidi.replay_contexts_for_bidi_event_on_channel(
-                                "script.realmCreated",
-                                command_channel.as_deref(),
-                            )
-                        });
                     let mut subscribe_hook_plan = None;
                     let outcome = if command_method.as_deref() == Some("session.subscribe")
                         && let Some(validation) = validate_bidi_session_subscribe_targets(
@@ -1003,13 +990,7 @@ async fn handle_bidi_socket_message(
                         let mut registry = session_registry.lock();
                         bidi.handle_message_with_session_registry(message, &mut registry)
                     };
-                    (
-                        outcome,
-                        command_method,
-                        command_params,
-                        previous_realm_created_contexts,
-                        subscribe_hook_plan,
-                    )
+                    (outcome, command_method, command_params, subscribe_hook_plan)
                 }
             }
         }
@@ -1026,7 +1007,6 @@ async fn handle_bidi_socket_message(
                 automation_command: None,
                 input_command: None,
             },
-            None,
             None,
             None,
             None,
@@ -1185,8 +1165,6 @@ async fn handle_bidi_socket_message(
             bidi,
             subscribe_hook_plan.as_ref(),
             command_output.response.clone(),
-            previous_realm_created_contexts.flatten(),
-            command_channel.as_deref(),
         );
     }
     if !append_bidi_event_source_hook_plan_events(
@@ -2083,28 +2061,6 @@ async fn enable_bidi_network_protocol_sources(
             }),
         )
         .await
-}
-
-fn replay_contexts_for_new_subscription(
-    current_contexts: Option<Vec<String>>,
-    previous_contexts: Option<Vec<String>>,
-) -> Option<Vec<String>> {
-    let current_contexts = current_contexts?;
-    match (current_contexts.is_empty(), previous_contexts) {
-        (_, Some(previous)) if previous.is_empty() => None,
-        (true, _) => Some(Vec::new()),
-        (false, Some(previous)) => {
-            let previous = previous
-                .into_iter()
-                .collect::<std::collections::BTreeSet<_>>();
-            let contexts = current_contexts
-                .into_iter()
-                .filter(|context| !previous.contains(context))
-                .collect::<Vec<_>>();
-            (!contexts.is_empty()).then_some(contexts)
-        }
-        (false, None) => Some(current_contexts),
-    }
 }
 
 async fn start_bidi_automation_command(

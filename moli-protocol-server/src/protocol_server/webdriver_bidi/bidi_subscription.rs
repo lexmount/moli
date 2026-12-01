@@ -13,9 +13,7 @@ use moli_protocol_webdriver_bidi::{
 };
 use serde_json::Value;
 
-use super::{
-    CdpScheduler, apply_bidi_non_runtime_source_hooks, replay_contexts_for_new_subscription,
-};
+use super::{CdpScheduler, apply_bidi_non_runtime_source_hooks};
 
 type RuntimeInstallation = Shared<LocalBoxFuture<'static, ()>>;
 
@@ -49,8 +47,6 @@ impl BidiSubscriptionWork {
         bidi: &mut BidiConnectionState,
         plan: Option<&BidiEventSourceHookPlan>,
         response: Value,
-        previous_realm_contexts: Option<Vec<String>>,
-        channel: Option<&str>,
     ) -> bool {
         let subscription_id = response["result"]["subscription"]
             .as_str()
@@ -107,10 +103,7 @@ impl BidiSubscriptionWork {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let replay_scope = replay_contexts_for_new_subscription(
-            bidi.replay_contexts_for_bidi_event_on_channel("script.realmCreated", channel),
-            previous_realm_contexts,
-        );
+        let replay_scope = bidi.realm_replay_contexts_for_bidi_subscription(&subscription_id);
         if listeners.is_empty() && network.is_none() && replay_scope.is_none() {
             return false;
         }

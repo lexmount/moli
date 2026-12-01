@@ -1463,14 +1463,33 @@ impl BidiConnectionState {
         }
     }
 
-    pub fn replay_contexts_for_bidi_event_on_channel(
-        &self,
-        method: &str,
-        channel: Option<&str>,
-    ) -> Option<Vec<String>> {
-        self.contexts_for_bidi_event_matching(method, |subscription| {
-            subscription.channel.as_deref() == channel
-        })
+    pub fn realm_replay_contexts_for_bidi_subscription(&self, id: &str) -> Option<Vec<String>> {
+        let subscription = self
+            .subscriptions
+            .iter()
+            .find(|subscription| subscription.id == id)?;
+        let mut scope =
+            self.contexts_for_bidi_event_matching("script.realmCreated", |sub| sub.id == id)?;
+        // A pending replay can still be cancelled by its subscriber. Only
+        // initialized subscriptions can satisfy another subscription's scope.
+        if let Some(initialized) =
+            self.contexts_for_bidi_event_matching("script.realmCreated", |sub| {
+                sub.id != id
+                    && sub.channel == subscription.channel
+                    && !self.realm_replays.contains_key(&sub.id)
+            })
+        {
+            if initialized.is_empty() {
+                return None;
+            }
+            if !scope.is_empty() {
+                scope.retain(|context| initialized.binary_search(context).is_err());
+                if scope.is_empty() {
+                    return None;
+                }
+            }
+        }
+        Some(scope)
     }
 
     fn contexts_for_bidi_event(&self, method: &str) -> Option<Vec<String>> {
