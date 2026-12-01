@@ -7,8 +7,8 @@ use crate::{
     interfaces as web_api_interfaces,
 };
 use moli_v8_util::{
-    get_private_value, new_intrinsic_interface_instance, set_private_value, throw_type_error,
-    v8_string_from_utf16_units, v8str,
+    get_private_object, get_private_value, new_intrinsic_interface_instance, set_private_value,
+    throw_type_error, v8_string_from_utf16_units, v8str,
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl::{self as webidl, WebIdlEnumSnapshot};
@@ -49,8 +49,10 @@ pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
 
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
+pub const KEYFRAME_EFFECT_ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
 const KEYFRAME_EFFECT_COMPOSITE_SLOT: &str = "__moliKeyframeEffectComposite";
 const KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT: &str = "__moliKeyframeEffectIterationComposite";
+const KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT: &str = "__moliKeyframeEffectCssComposition";
 
 #[derive(Clone, Copy)]
 pub struct KeyframeEffectChangeHook(
@@ -451,6 +453,7 @@ fn construct_keyframe_effect<'s>(
         let Some(source) = moli_webapi_declare::web_api_object_target(scope, source) else {
             return;
         };
+        update_style_for_keyframe_effect(scope, source);
         let declaration = KeyframeEffectObjectDeclaration::new(
             animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
             animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT),
@@ -562,6 +565,42 @@ fn read_composite_mode<'s>(
         .unwrap_or_else(|| v8str(scope, "replace"))
 }
 
+pub fn synchronize_css_effect_composition<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    composition: AnimationComposition,
+) {
+    let value = v8str(
+        scope,
+        match composition {
+            AnimationComposition::Replace => "replace",
+            AnimationComposition::Add => "add",
+            AnimationComposition::Accumulate => "accumulate",
+        },
+    )
+    .into();
+    // An assignment to effect.composite survives unrelated style changes.
+    if get_private_value(scope, effect, KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT)
+        .is_some_and(|original| original.strict_equals(value))
+    {
+        return;
+    }
+    set_private_value(scope, effect, KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT, value);
+    set_private_value(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT, value);
+}
+
+pub fn css_effect_composition_override<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) -> Option<AnimationComposition> {
+    let css_composition = get_private_value(scope, effect, KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT)?;
+    let composition = get_private_value(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT)?;
+    if composition.strict_equals(css_composition) {
+        return None;
+    }
+    style_composition(&composition.to_rust_string_lossy(scope))
+}
+
 pub struct KeyframeEffectStyle {
     pub keyframes: Vec<StyleKeyframe>,
     pub accumulate_iterations: bool,
@@ -604,6 +643,7 @@ fn keyframe_effect_composite_getter<'s>(
 ) {
     let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated KeyframeEffect receiver validation");
+    update_style_for_keyframe_effect(scope, effect);
     rv.set(read_composite_mode(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT).into());
 }
 
@@ -653,13 +693,32 @@ fn set_composite_mode<'s, Mode: webidl::WebIdlEnum + WebIdlEnumSnapshot>(
         .expect("generated KeyframeEffect receiver validation");
     let context = webidl::Context::member("KeyframeEffect", member);
     match webidl::convert::<webidl::EnumValue<Mode>>(scope, args.get(0), context) {
-        Ok(mode) => set_private_value(
-            scope,
-            effect,
-            slot,
-            v8str(scope, mode.0.snapshot_token()).into(),
-        ),
+        Ok(mode) => {
+            let affects_css_composition = slot == KEYFRAME_EFFECT_COMPOSITE_SLOT
+                && get_private_value(scope, effect, KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT).is_some();
+            if affects_css_composition {
+                update_style_for_keyframe_effect(scope, effect);
+            }
+            let value = v8str(scope, mode.0.snapshot_token()).into();
+            set_private_value(scope, effect, slot, value);
+            if affects_css_composition
+                && let Some(hook) = scope.get_slot::<KeyframeEffectChangeHook>().copied()
+            {
+                (hook.0)(scope, effect);
+            }
+        }
         Err(error) => webidl::throw_error(scope, &error),
+    }
+}
+
+fn update_style_for_keyframe_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) {
+    if let Some(hook) = scope.get_slot::<AnimationStyleUpdateHook>().copied()
+        && let Some(animation) = get_private_object(scope, effect, KEYFRAME_EFFECT_ANIMATION_SLOT)
+    {
+        (hook.0)(scope, animation);
     }
 }
 

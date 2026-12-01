@@ -10,8 +10,8 @@ pub(super) use moli_webapi::animation::{
 use moli_webapi::animation::{
     ANIMATION_PENDING_TASK_SLOT, AnimationPromise, AnimationStyleUpdateHook,
     KeyframeAnimationOptions, animation_creation_order, animation_timeline_getter,
-    convert_animation_timeline, effect_timing::EffectTiming, keyframe_effect_style,
-    set_animation_timeline_value,
+    convert_animation_timeline, css_effect_composition_override, effect_timing::EffectTiming,
+    keyframe_effect_style, set_animation_timeline_value, synchronize_css_effect_composition,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -1161,6 +1161,9 @@ fn css_animation_style_sample<'s>(
     } else {
         Some(None)
     };
+    let effect_composition = effect
+        .filter(|_| uses_stylesheet_keyframes)
+        .and_then(|effect| css_effect_composition_override(scope, effect));
     let current_time = current_time.map(|time| time / 1000.0);
     let phase = current_time.map_or(CssAnimationPhase::Idle, |time| {
         timing.phase(time, backwards)
@@ -1172,6 +1175,7 @@ fn css_animation_style_sample<'s>(
         current_time,
         phase,
         effect_progress,
+        effect_composition,
     })
 }
 
@@ -1213,6 +1217,7 @@ fn update_css_animation_timing<'s>(
         && let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
     {
         css_effect_timing(metadata).synchronize_css(scope, effect);
+        synchronize_css_effect_composition(scope, effect, metadata.composition);
     }
     if old == Some(timing) {
         return;

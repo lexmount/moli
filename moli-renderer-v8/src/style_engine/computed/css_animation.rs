@@ -7,8 +7,12 @@ use style::{
     dom::{TElement, TNode},
     properties::{
         ComputedValues, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
-        StyleBuilder, animated_properties::AnimationValueMap,
-        longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode,
+        StyleBuilder,
+        animated_properties::AnimationValueMap,
+        longhands::{
+            animation_composition::computed_value::List as AnimationCompositionList,
+            animation_fill_mode::computed_value::single_value::T as AnimationFillMode,
+        },
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
     servo_arc::Arc as ServoArc,
@@ -119,7 +123,7 @@ impl MoliStyleEngine {
                             RuleInclusion::All,
                             PseudoElementResolution::IfApplicable,
                         );
-                        let mut animations = style_animations(element, shared, base, &mut resolver);
+                        let mut animations = style_animations(element, shared, base, css_samples, &mut resolver);
                         if animations.animations.is_empty() && script_samples.is_empty() {
                             return None;
                         }
@@ -205,8 +209,11 @@ fn style_animations<'dom>(
     element: StyloElement<'dom>,
     context: &SharedStyleContext,
     base: &ServoArc<ComputedValues>,
+    samples: &[CssAnimationSample],
     resolver: &mut StyleResolverForElement<StyloElement<'dom>>,
 ) -> ElementAnimationSet {
+    let overrides = style_with_composition_overrides(base, samples);
+    let base = overrides.as_ref().unwrap_or(base);
     let ui = base.get_ui();
     let mut names = HashSet::new();
     let has_duplicate_names = ui
@@ -242,6 +249,31 @@ fn style_animations<'dom>(
         animations.animations.append(&mut effect.animations);
     }
     animations
+}
+
+fn style_with_composition_overrides(
+    base: &ServoArc<ComputedValues>,
+    samples: &[CssAnimationSample],
+) -> Option<ServoArc<ComputedValues>> {
+    let ui = base.get_ui();
+    let count = ui.animation_name_count();
+    let mut overrides = samples
+        .iter()
+        .filter_map(|sample| Some((sample.index, sample.effect_composition?)))
+        .filter(|(index, _)| *index < count);
+    let (first_index, first_composition) = overrides.next()?;
+    let mut compositions = (0..count)
+        .map(|index| ui.animation_composition_mod(index))
+        .collect::<smallvec::SmallVec<_>>();
+    compositions[first_index] = first_composition;
+    for (index, composition) in overrides {
+        compositions[index] = composition;
+    }
+    let mut style = base.clone();
+    ServoArc::make_mut(&mut style)
+        .mutate_ui()
+        .set_animation_composition(AnimationCompositionList(compositions));
+    Some(style)
 }
 
 fn apply_sample_times(

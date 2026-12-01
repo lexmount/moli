@@ -64,12 +64,6 @@ pub(super) fn computed_style_property_value_after_style_update(
     if property == "direction" {
         return computed_direction_with_resolution(runtime, handle, resolution);
     }
-    if matches!(property, "left" | "right" | "top" | "bottom")
-        && let Some(midpoint) =
-            active_css_animation_midpoint_px_with_resolution(runtime, handle, property, resolution)
-    {
-        return format!("{midpoint}px");
-    }
     if let Some(value) = prepared_style.and_then(|style| {
         runtime.animated_property_from_current_observation(handle, style, property, script_samples)
     }) {
@@ -80,6 +74,12 @@ pub(super) fn computed_style_property_value_after_style_update(
         return resolve_moli_computed_style_value(
             runtime, handle, property, &value, context, resolution,
         );
+    }
+    if matches!(property, "left" | "right" | "top" | "bottom")
+        && let Some(midpoint) =
+            active_css_animation_midpoint_px_with_resolution(runtime, handle, property, resolution)
+    {
+        return format!("{midpoint}px");
     }
     if property == "transform"
         && let Some(transform) =
