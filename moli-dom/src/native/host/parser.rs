@@ -214,7 +214,6 @@ impl DomHost {
         let mut named_index_changed = false;
         let mut base_state_changed = false;
         let mut referrer_attribute_changed = false;
-        let mut autofocus_changed = false;
         for attribute in attrs {
             let already_exists = element.attributes().iter().any(|existing| {
                 existing.namespace() == attribute.namespace()
@@ -237,9 +236,6 @@ impl DomHost {
                 referrer_attribute_changed |= attribute_changed
                     && attribute.namespace().is_empty()
                     && matches!(attribute.local_name(), "name" | "content");
-                autofocus_changed |= attribute_changed
-                    && attribute.namespace().is_empty()
-                    && attribute.local_name() == "autofocus";
                 changed |= attribute_changed;
             }
         }
@@ -257,9 +253,6 @@ impl DomHost {
             }
             if referrer_attribute_changed {
                 self.dom.process_meta_referrer(node_id);
-            }
-            if autofocus_changed {
-                self.dom.sync_autofocus_attribute(node_id);
             }
             self.record_mutation(MutationScope::QueryState, [node_id]);
         }

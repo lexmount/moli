@@ -61,9 +61,9 @@ impl PageScriptHost {
         if !self.main_document_task_owner_is_current(owner) {
             return PostParseAutofocusAdmission::StaleOwner;
         }
-        let document = self.document_handle();
-        let dom = self.dom_host();
-        if dom.autofocus_processed(document) || dom.autofocus_candidates(document).next().is_none()
+        if !self
+            .dom_host()
+            .has_pending_autofocus(self.document_handle())
         {
             return PostParseAutofocusAdmission::NotNeeded;
         }

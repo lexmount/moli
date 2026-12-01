@@ -609,7 +609,7 @@ impl DomHost {
             .min_by(|left, right| self.compare_handles_in_document_order(*left, *right))
     }
 
-    pub(in crate::native) fn compare_handles_in_document_order(
+    pub(super) fn compare_handles_in_document_order(
         &self,
         left: DomHandle,
         right: DomHandle,
