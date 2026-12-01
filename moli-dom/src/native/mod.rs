@@ -1,5 +1,4 @@
 mod attributes;
-mod autofocus;
 mod string_value;
 pub use string_value::DomStringValue;
 mod document;

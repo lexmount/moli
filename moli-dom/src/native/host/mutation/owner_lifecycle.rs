@@ -542,7 +542,9 @@ impl NativeDom {
                 // Remove its entry from the old Document before changing ownership.
                 self.set_dialog_modal(handle, false);
             }
-            self.set_node_tree_scope(handle, owner_document, connected, in_document_tree);
+            self.node_mut(handle)
+                .expect("node must exist")
+                .set_tree_scope(owner_document, connected, in_document_tree);
             // Deliver metadata after installing its actual Document ancestry,
             // including windowless documents whose connected flag is false.
             if matches!(
