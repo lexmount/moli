@@ -1139,6 +1139,7 @@ async fn handle_bidi_socket_message(
         command_params.as_ref(),
         &command_output.response,
     );
+    subscriptions.retire_runtime_installations(&command_hook_plan);
     let defer_current_response = pending_navigation_candidate.is_some()
         && bidi_response_is_missing_automation_command_result(&command_output.response)
         && sources_include_auth_required_pause(&command_output.event_sources);

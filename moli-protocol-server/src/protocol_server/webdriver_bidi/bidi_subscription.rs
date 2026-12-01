@@ -32,6 +32,17 @@ pub(in crate::protocol_server) struct BidiSubscriptionReady {
 }
 
 impl BidiSubscriptionWork {
+    pub(super) fn retire_runtime_installations(&mut self, plan: &BidiEventSourceHookPlan) {
+        // A later subscription must use the next installation. Earlier
+        // subscribers still own their copies of this receipt.
+        if plan.runtime_events_disabled() {
+            self.runtime_installations.remove(&None);
+        }
+        for context in plan.runtime_disabled_contexts().unwrap_or_default() {
+            self.runtime_installations.remove(&Some(context.clone()));
+        }
+    }
+
     pub(super) fn start(
         &mut self,
         scheduler: &mut CdpScheduler,
