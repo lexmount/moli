@@ -513,10 +513,17 @@ fn build_moli_v8_ext(sources: &[PathBuf]) {
   if compiler.is_like_msvc() && !compiler.is_like_clang_cl() {
     build.flag("/Zc:__cplusplus");
   }
+  let mut inspector_client = build.clone();
   for source in sources {
-    build.file(source);
+    if source.ends_with("inspector_client_ext.cc") {
+      inspector_client.file(source);
+    } else {
+      build.file(source);
+    }
   }
   build.compile("rusty_v8_moli_ext");
+  // Do not emit the unused base vtable and its local STL ABI in this shim.
+  inspector_client.opt_level(2).compile("rusty_v8_moli_inspector_client");
 }
 
 fn configure_ohos_moli_v8_ext(build: &mut cc::Build) {

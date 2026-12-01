@@ -1014,6 +1014,8 @@ globalThis.sharedWorkerBootReady = new Promise(resolve => {
 async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() {
     let mut ctx = TestContext::new();
     with_loaded_document_async(&mut ctx, "<!doctype html><body></body>").await;
+    let now_millis = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs_f64() * 1_000.0;
+    let boot_started_at = now_millis();
     let session_id = start_attached_shared_worker_session(
         &mut ctx,
         91_000,
@@ -1024,12 +1026,16 @@ async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() 
           console.log(label + ':inside');
           console.groupEnd();
           console.dir(label + ':dir');
-          console.info(label + ':end');
+          return new Promise(resolve => {
+            setTimeout(() => {
+              console.info(label + ':end');
+              resolve(true);
+            }, 25);
+          });
         }
         globalThis.bootReady = new Promise(resolve => {
           onconnect = event => {
-            logGroup('boot');
-            resolve(true);
+            resolve(logGroup('boot'));
             event.ports[0].postMessage('ready');
           };
         });
@@ -1043,9 +1049,12 @@ async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() 
     .await;
     let boot = take_response_by_id(&mut ctx, 91_010);
     assert_eq!(boot["result"]["result"]["value"], true, "{boot}");
+    let boot_finished_at = now_millis();
     ctx.sent.clear();
 
-    let check = |messages: &[serde_json::Value], label: &str| {
+    let check = |messages: &[serde_json::Value],
+                 label: &str,
+                 time_range: std::ops::RangeInclusive<f64>| {
         let events = messages
             .iter()
             .filter(|event| {
@@ -1069,13 +1078,29 @@ async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() 
         ] {
             assert_eq!(events[index]["params"]["args"][0]["value"], text);
         }
+        let timestamps: Vec<_> = events
+            .iter()
+            .map(|event| {
+                event["params"]["timestamp"]
+                    .as_f64()
+                    .expect("console event should include a numeric timestamp")
+            })
+            .collect();
+        assert!(
+            timestamps.iter().all(|time| time_range.contains(time)),
+            "{label} timestamps {timestamps:?} should be within {time_range:?}"
+        );
+        assert!(
+            timestamps[4] - timestamps[1] >= 10.0,
+            "{label} timestamps should advance across the Worker timer: {timestamps:?}"
+        );
     };
     ctx.process_and_wait_for_response_async(json!({
         "id": 91_011, "method": "Runtime.enable", "sessionId": session_id
     }))
     .await;
     assert!(take_response_by_id(&mut ctx, 91_011)["error"].is_null());
-    check(&ctx.take_all(), "boot");
+    check(&ctx.take_all(), "boot", boot_started_at..=boot_finished_at);
 
     ctx.process_and_wait_for_response_async(json!({
         "id": 91_012, "method": "Console.enable", "sessionId": session_id
@@ -1084,6 +1109,7 @@ async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() 
     assert!(take_response_by_id(&mut ctx, 91_012)["error"].is_null());
     ctx.sent.clear();
 
+    let live_started_at = now_millis();
     ctx.process_and_wait_for_response_async(json!({
         "id": 91_013, "method": "Runtime.evaluate", "sessionId": session_id,
         "params": {"expression": "setTimeout(() => logGroup('live'), 0); true"}
@@ -1104,7 +1130,7 @@ async fn worker_runtime_console_replays_and_emits_mixed_methods_once_in_order() 
     )
     .await;
     let live = ctx.take_all();
-    check(&live, "live");
+    check(&live, "live", live_started_at..=now_millis());
     assert_eq!(
         live.iter()
             .filter(|event| {
