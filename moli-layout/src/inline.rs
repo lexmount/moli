@@ -94,14 +94,29 @@ pub(crate) struct InlineSourceMapEntry {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct InlineTextUnit {
+pub(crate) struct InlineTextSpan {
     pub(crate) output_range: Range<usize>,
     pub(crate) style_box: LayoutBoxId,
     pub(crate) ancestors: Vec<LayoutBoxId>,
-    pub(crate) control: bool,
-    /// A normalized CSS space that can still collapse at a line boundary.
-    pub(crate) collapsible_whitespace: bool,
-    pub(crate) break_spaces_opportunity: bool,
+    kind: InlineTextSpanKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InlineTextSpanKind {
+    Text,
+    ForcedBreak,
+    CollapsibleSpace,
+    BidiControl,
+    BreakSpacesOpportunity,
+}
+
+impl InlineTextSpan {
+    fn is_control(&self) -> bool {
+        matches!(
+            self.kind,
+            InlineTextSpanKind::BidiControl | InlineTextSpanKind::BreakSpacesOpportunity
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -201,7 +216,7 @@ pub(crate) struct InlineFormattingContext {
     /// capacity on every IFC increases the peak footprint of the fresh layout
     /// world more than it saves allocator traffic.
     pub(crate) content_widths: InlineContentWidthsMemo,
-    pub(crate) text_units: Vec<InlineTextUnit>,
+    pub(crate) text_spans: Vec<InlineTextSpan>,
     pub(crate) source_map: Vec<InlineSourceMapEntry>,
     pub(crate) selection: Option<InlineSelection>,
     pub(crate) objects: Vec<InlineObject>,
@@ -329,9 +344,9 @@ pub(crate) fn position_inline_edges<N: Copy + Debug + Eq + Hash>(
         let mut ancestors = vec![Vec::new(); line.len()];
         for run in line.runs() {
             ancestors[run.index()] =
-                overlapping_output_ranges(&context.text_units, &run.text_range())
+                overlapping_output_ranges(&context.text_spans, &run.text_range())
                     .iter()
-                    .filter(|unit| !unit.control)
+                    .filter(|unit| !unit.is_control())
                     .flat_map(|unit| unit.ancestors.iter().copied())
                     .collect();
         }
@@ -521,7 +536,7 @@ impl InlineFormattingContext {
     /// maps; none may silently name an unrelated fresh construction slot.
     pub(crate) fn references_only(&self, mut contains: impl FnMut(LayoutBoxId) -> bool) -> bool {
         contains(self.root_style)
-            && self.text_units.iter().all(|unit| {
+            && self.text_spans.iter().all(|unit| {
                 contains(unit.style_box) && unit.ancestors.iter().copied().all(&mut contains)
             })
             && self.source_map.iter().all(|source| contains(source.box_id))
@@ -807,7 +822,7 @@ pub(crate) fn build_inline_fragments(
     // Binary overlap lookup relies on both endpoints being monotonic. Validate
     // each immutable normalization product once, rather than rescanning the
     // complete maps for every visual glyph cluster in debug and test builds.
-    debug_assert!(output_ranges_are_monotonic(&context.text_units));
+    debug_assert!(output_ranges_are_monotonic(&context.text_spans));
     debug_assert!(output_ranges_are_monotonic(&context.source_map));
     let mut fragments = InlineFragments::default();
     let mut box_fragments = HashMap::<(LayoutBoxId, usize), FragmentAccumulator>::new();
@@ -897,7 +912,7 @@ pub(crate) fn build_inline_fragments(
                     None => line.paint_bounds = InlinePaintBounds::Unbounded,
                 }
             }
-            for unit in overlapping_output_ranges(&context.text_units, &range) {
+            for unit in overlapping_output_ranges(&context.text_spans, &range) {
                 for ancestor in &unit.ancestors {
                     box_fragments
                         .entry((*ancestor, line_index))
@@ -1156,9 +1171,9 @@ pub(crate) fn break_inline_lines(
     // initial break actually overflowed through trailing whitespace.
     let tolerance = width.abs().max(1.0) * f32::EPSILON * 8.0;
     let adjust_lines = if context
-        .text_units
+        .text_spans
         .iter()
-        .any(|unit| unit.break_spaces_opportunity)
+        .any(|unit| unit.kind == InlineTextSpanKind::BreakSpacesOpportunity)
     {
         layout
             .lines()
@@ -1167,9 +1182,9 @@ pub(crate) fn break_inline_lines(
                 let line_range = line.text_range();
                 metrics.hanging_advance > 0.0
                     && metrics.advance > width + tolerance
-                    && overlapping_output_ranges(&context.text_units, &line_range)
+                    && overlapping_output_ranges(&context.text_spans, &line_range)
                         .iter()
-                        .any(|unit| unit.break_spaces_opportunity)
+                        .any(|unit| unit.kind == InlineTextSpanKind::BreakSpacesOpportunity)
             })
             .collect::<Vec<_>>()
     } else {
@@ -1307,8 +1322,11 @@ fn glyph_run_is_collapsible_whitespace(
         .filter(|cluster| std::ptr::eq(cluster.style(), glyph_run.style()))
         .all(|cluster| {
             found = true;
-            let units = overlapping_output_ranges(&context.text_units, &cluster.text_range());
-            !units.is_empty() && units.iter().all(|unit| unit.collapsible_whitespace)
+            let units = overlapping_output_ranges(&context.text_spans, &cluster.text_range());
+            !units.is_empty()
+                && units
+                    .iter()
+                    .all(|unit| unit.kind == InlineTextSpanKind::CollapsibleSpace)
         });
     found && only_spaces
 }
@@ -2038,10 +2056,10 @@ fn build_line_inline_box_states(
 ) -> Vec<LineInlineBoxState> {
     let mut present = std::collections::BTreeSet::new();
     let mut strut_boxes = std::collections::BTreeSet::new();
-    for unit in overlapping_output_ranges(&context.text_units, &line_range) {
+    for unit in overlapping_output_ranges(&context.text_spans, &line_range) {
         for ancestor in &unit.ancestors {
             mark_structural_path(context, *ancestor, &mut present);
-            if !unit.control {
+            if !unit.is_control() {
                 mark_structural_path(context, *ancestor, &mut strut_boxes);
             }
         }
@@ -2063,13 +2081,13 @@ fn build_line_inline_box_states(
                     .filter(|edge| edge.index <= line_range.start)
                     .is_some_and(|edge| {
                         context
-                            .text_units
+                            .text_spans
                             .partition_point(|unit| unit.output_range.end <= edge.index)
                             .checked_sub(1)
-                            .and_then(|index| context.text_units.get(index))
+                            .and_then(|index| context.text_spans.get(index))
                             .is_some_and(|unit| {
                                 unit.output_range.end == edge.index
-                                    && unit.collapsible_whitespace
+                                    && unit.kind == InlineTextSpanKind::CollapsibleSpace
                                     && unit.ancestors.contains(&object.box_id)
                             })
                     })
@@ -2340,7 +2358,7 @@ trait HasInlineOutputRange {
     fn output_range(&self) -> &Range<usize>;
 }
 
-impl HasInlineOutputRange for InlineTextUnit {
+impl HasInlineOutputRange for InlineTextSpan {
     fn output_range(&self) -> &Range<usize> {
         &self.output_range
     }
@@ -2409,7 +2427,7 @@ where
     let mut preparation_elapsed = std::time::Duration::ZERO;
     let mut collected_context_count = 0usize;
     let mut prepared_context_count = 0usize;
-    let mut text_unit_count = 0usize;
+    let mut text_span_count = 0usize;
     let mut reused_context_count = 0usize;
     let reuse_roles = world
         .numeric_tree
@@ -2476,9 +2494,9 @@ where
         if let Some(started) = collection_started {
             collection_elapsed += started.elapsed();
             collected_context_count += 1;
-            text_unit_count += input.units.len();
+            text_span_count += input.spans.len();
         }
-        if input.units.is_empty()
+        if input.spans.is_empty()
             && input.objects.is_empty()
             && world.boxes[owner].text_selection.is_none()
         {
@@ -2509,7 +2527,7 @@ where
             collected_context_count,
             prepared_context_count,
             reused_context_count,
-            text_unit_count,
+            text_span_count,
         );
     }
     reused_context_count
@@ -2517,7 +2535,7 @@ where
 
 struct InlineBuildInput {
     text: String,
-    units: Vec<InlineTextUnit>,
+    spans: Vec<InlineTextSpan>,
     objects: Vec<(usize, InlineObject, InlineBoxKind)>,
     items: Vec<InlineLogicalItem>,
     source_map: Vec<InlineSourceMapEntry>,
@@ -2581,8 +2599,8 @@ impl InlineBuildInput {
         for item in &self.items {
             match *item {
                 InlineLogicalItem::Text(index) => {
-                    let unit = &self.units[index];
-                    forced_break = (!unit.control && &self.text[unit.output_range.clone()] == "\n")
+                    let unit = &self.spans[index];
+                    forced_break = (unit.kind == InlineTextSpanKind::ForcedBreak)
                         .then_some(unit.output_range.start);
                 }
                 InlineLogicalItem::Object(index) => {
@@ -2623,19 +2641,19 @@ impl InlineBuildInput {
         let mut style_parents = Vec::new();
         let mut style_samples = Vec::new();
         let mut resolved_runs = Vec::<(Range<usize>, usize)>::new();
-        // Source mapping, whitespace and selection still use individual units.
+        // Source mapping and selection still use individual character offsets.
         // Style conversion only needs a contiguous run with the same style,
         // direct structural parent and paint state. Avoid repeating it for
         // every character; unicode-range font selection remains per character.
-        for units in self.units.chunk_by(|left, right| {
+        for spans in self.spans.chunk_by(|left, right| {
             left.style_box == right.style_box
                 && left.ancestors.last() == right.ancestors.last()
-                && left.control == right.control
+                && left.is_control() == right.is_control()
                 && left.output_range.end == right.output_range.start
         }) {
-            let unit = &units[0];
+            let unit = &spans[0];
             let output_range = unit.output_range.start
-                ..units
+                ..spans
                     .last()
                     .expect("style chunks are nonempty")
                     .output_range
@@ -2644,10 +2662,10 @@ impl InlineBuildInput {
             // `vertical-align` belongs to the structural inline box, not to
             // each descendant glyph. Keep glyphs baseline-aligned within their
             // direct box state; closing that state moves the complete subtree.
-            base_style.brush.paint = !unit.control;
+            base_style.brush.paint = !unit.is_control();
             let structural_parent = unit.ancestors.last().copied().unwrap_or(self.root_style);
             if !parley.requires_character_font_resolution(&base_style) {
-                let sample = (!unit.control)
+                let sample = (!unit.is_control())
                     .then(|| self.text[output_range.clone()].chars().next())
                     .flatten();
                 parley.resolve_font_families(&mut base_style, None);
@@ -2673,7 +2691,7 @@ impl InlineBuildInput {
                     &mut style_samples,
                     style,
                     structural_parent,
-                    (!unit.control).then_some(character),
+                    (!unit.is_control()).then_some(character),
                 );
                 append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
             }
@@ -2769,7 +2787,7 @@ impl InlineBuildInput {
             laid_out: None,
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
-            text_units: self.units,
+            text_spans: self.spans,
             source_map: self.source_map,
             selection,
             objects,
@@ -3018,7 +3036,7 @@ fn collect_box<N>(
 
 struct PendingWhitespace {
     output_index: usize,
-    unit_index: usize,
+    span_index: usize,
     source_index: usize,
     object_index: usize,
     item_index: usize,
@@ -3053,7 +3071,7 @@ struct InlineBidiContext {
 struct InlineNormalizer {
     root_style: LayoutBoxId,
     text: String,
-    units: Vec<InlineTextUnit>,
+    spans: Vec<InlineTextSpan>,
     source_map: Vec<InlineSourceMapEntry>,
     objects: Vec<(usize, InlineObject, InlineBoxKind)>,
     items: Vec<InlineLogicalItem>,
@@ -3069,7 +3087,7 @@ impl InlineNormalizer {
         Self {
             root_style,
             text: String::new(),
-            units: Vec::new(),
+            spans: Vec::new(),
             source_map: Vec::new(),
             objects: Vec::new(),
             items: Vec::new(),
@@ -3193,12 +3211,22 @@ impl InlineNormalizer {
                 break_after,
             } => {
                 self.flush_pending();
-                self.append_unit(style_box, character, ancestors, sources, false);
+                self.append_span(
+                    style_box,
+                    character,
+                    ancestors,
+                    sources,
+                    InlineTextSpanKind::Text,
+                );
                 if break_after {
                     // Parley needs a non-source break opportunity after a preserved space.
-                    let unit_index = self.units.len();
-                    self.append_unit(style_box, '\u{200B}', ancestors, Vec::new(), true);
-                    self.units[unit_index].break_spaces_opportunity = true;
+                    self.append_span(
+                        style_box,
+                        '\u{200B}',
+                        ancestors,
+                        Vec::new(),
+                        InlineTextSpanKind::BreakSpacesOpportunity,
+                    );
                 }
                 self.line_has_content = true;
             }
@@ -3214,7 +3242,7 @@ impl InlineNormalizer {
     ) {
         let pending = self.pending.get_or_insert_with(|| PendingWhitespace {
             output_index: self.text.len(),
-            unit_index: self.units.len(),
+            span_index: self.spans.len(),
             source_index: self.source_map.len(),
             object_index: self.objects.len(),
             item_index: self.items.len(),
@@ -3241,7 +3269,7 @@ impl InlineNormalizer {
         // point where the collapsible sequence began instead of appending it
         // after the deferred boundaries.
         self.text.insert(pending.output_index, ' ');
-        for unit in &mut self.units[pending.unit_index..] {
+        for unit in &mut self.spans[pending.span_index..] {
             unit.output_range.start += 1;
             unit.output_range.end += 1;
         }
@@ -3255,7 +3283,7 @@ impl InlineNormalizer {
         }
         self.items.insert(
             pending.item_index,
-            InlineLogicalItem::Text(pending.unit_index),
+            InlineLogicalItem::Text(pending.span_index),
         );
         let output_range = pending.output_index..pending.output_index + 1;
         for entry in &mut self.source_map[pending.source_index..] {
@@ -3271,15 +3299,13 @@ impl InlineNormalizer {
                     .map(|source| source.with_output_range(output_range.clone())),
             ),
         );
-        self.units.insert(
-            pending.unit_index,
-            InlineTextUnit {
+        self.spans.insert(
+            pending.span_index,
+            InlineTextSpan {
                 output_range,
                 style_box: pending.style_box,
                 ancestors: pending.ancestors,
-                control: false,
-                collapsible_whitespace: true,
-                break_spaces_opportunity: false,
+                kind: InlineTextSpanKind::CollapsibleSpace,
             },
         );
     }
@@ -3300,12 +3326,30 @@ impl InlineNormalizer {
         // Associate synthetic controls with the break, without DOM sources.
         for index in (0..self.bidi_contexts.len()).rev() {
             let exit = self.bidi_contexts[index].exit;
-            self.append_unit(box_id, exit, ancestors, Vec::new(), true);
+            self.append_span(
+                box_id,
+                exit,
+                ancestors,
+                Vec::new(),
+                InlineTextSpanKind::BidiControl,
+            );
         }
-        self.append_unit(box_id, '\n', ancestors, sources, false);
+        self.append_span(
+            box_id,
+            '\n',
+            ancestors,
+            sources,
+            InlineTextSpanKind::ForcedBreak,
+        );
         for index in 0..self.bidi_contexts.len() {
             let enter = self.bidi_contexts[index].enter;
-            self.append_unit(box_id, enter, ancestors, Vec::new(), true);
+            self.append_span(
+                box_id,
+                enter,
+                ancestors,
+                Vec::new(),
+                InlineTextSpanKind::BidiControl,
+            );
         }
         self.line_has_content = false;
         self.text_transform.reset();
@@ -3324,7 +3368,13 @@ impl InlineNormalizer {
         // inline box boundary. Keep the opaque item order aligned with
         // Blink's InlineItemsBuilder: enter bidi context, then open the tag.
         for (enter, exit) in bidi_controls(bidi, direction) {
-            self.append_unit(box_id, enter, ancestors, Vec::new(), true);
+            self.append_span(
+                box_id,
+                enter,
+                ancestors,
+                Vec::new(),
+                InlineTextSpanKind::BidiControl,
+            );
             self.bidi_contexts.push(InlineBidiContext {
                 owner: box_id,
                 enter,
@@ -3363,7 +3413,13 @@ impl InlineNormalizer {
                 .bidi_contexts
                 .pop()
                 .expect("checked active bidi context");
-            self.append_unit(box_id, context.exit, ancestors, Vec::new(), true);
+            self.append_span(
+                box_id,
+                context.exit,
+                ancestors,
+                Vec::new(),
+                InlineTextSpanKind::BidiControl,
+            );
         }
     }
 
@@ -3398,30 +3454,41 @@ impl InlineNormalizer {
         ));
     }
 
-    fn append_unit(
+    fn append_span(
         &mut self,
         style_box: LayoutBoxId,
         character: char,
         ancestors: &[LayoutBoxId],
         sources: Vec<SourceOrigin>,
-        control: bool,
+        kind: InlineTextSpanKind,
     ) {
         let start = self.text.len();
         self.text.push(character);
-        self.items.push(InlineLogicalItem::Text(self.units.len()));
         let output_range = start..self.text.len();
         self.source_map.extend(
             sources
                 .into_iter()
                 .map(|source| source.with_output_range(output_range.clone())),
         );
-        self.units.push(InlineTextUnit {
+        // Character-level source entries are independent of these spans.
+        // Keep boundaries for objects, bidi controls and whitespace because
+        // line positioning and pending-space insertion observe their order.
+        if kind == InlineTextSpanKind::Text
+            && matches!(self.items.last(), Some(InlineLogicalItem::Text(_)))
+            && let Some(previous) = self.spans.last_mut()
+            && previous.kind == kind
+            && previous.style_box == style_box
+            && previous.ancestors == ancestors
+        {
+            previous.output_range.end = output_range.end;
+            return;
+        }
+        self.items.push(InlineLogicalItem::Text(self.spans.len()));
+        self.spans.push(InlineTextSpan {
             output_range,
             style_box,
             ancestors: ancestors.to_vec(),
-            control,
-            collapsible_whitespace: false,
-            break_spaces_opportunity: false,
+            kind,
         });
     }
 
@@ -3431,7 +3498,7 @@ impl InlineNormalizer {
         self.pending = None;
         InlineBuildInput {
             text: self.text,
-            units: self.units,
+            spans: self.spans,
             objects: self.objects,
             items: self.items,
             source_map: self.source_map,
@@ -3513,7 +3580,7 @@ mod tests {
             assert_eq!(input.text, expected, "{role:?}");
             assert_eq!(
                 input
-                    .units
+                    .spans
                     .iter()
                     .filter(|unit| unit.style_box == tail
                         && &input.text[unit.output_range.clone()] == " ")
@@ -3819,12 +3886,18 @@ mod tests {
                 assert_eq!(source.source_byte_range, index..index + 1);
                 assert_eq!(source.source_utf16_range, index..index + 1);
             }
-            assert!(input.units.iter().filter(|unit| unit.control).all(|unit| {
+            assert!(
                 input
-                    .source_map
+                    .spans
                     .iter()
-                    .all(|entry| entry.output_range != unit.output_range)
-            }));
+                    .filter(|unit| unit.is_control())
+                    .all(|unit| {
+                        input
+                            .source_map
+                            .iter()
+                            .all(|entry| entry.output_range != unit.output_range)
+                    })
+            );
             assert!(output_ranges_are_monotonic(&input.source_map));
         }
     }
@@ -4017,7 +4090,7 @@ mod tests {
             laid_out: None,
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
-            text_units: Vec::new(),
+            text_spans: Vec::new(),
             source_map: Vec::new(),
             selection: None,
             objects: Vec::new(),
@@ -4135,7 +4208,7 @@ mod tests {
                     laid_out: None,
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
-                    text_units: Vec::new(),
+                    text_spans: Vec::new(),
                     source_map,
                     selection: None,
                     objects: Vec::new(),
@@ -4268,12 +4341,15 @@ mod tests {
         );
 
         assert_eq!(input.text, "A \u{200B} \u{200B}B");
-        assert_eq!(input.units.iter().filter(|unit| unit.control).count(), 2);
+        assert_eq!(
+            input.spans.iter().filter(|unit| unit.is_control()).count(),
+            2
+        );
         assert_eq!(
             input
-                .units
+                .spans
                 .iter()
-                .filter(|unit| unit.break_spaces_opportunity)
+                .filter(|unit| unit.kind == InlineTextSpanKind::BreakSpacesOpportunity)
                 .count(),
             2
         );
@@ -4357,10 +4433,10 @@ mod tests {
                 (7, second_inline, InlineObjectRole::EndEdge),
             ]
         );
-        assert_eq!(input.units[1].output_range, 1..2);
-        assert!(input.units[1].ancestors.is_empty());
-        assert_eq!(input.units[4].output_range, 6..7);
-        assert_eq!(input.units[4].ancestors, vec![second_inline]);
+        assert_eq!(input.spans[1].output_range, 1..2);
+        assert!(input.spans[1].ancestors.is_empty());
+        assert_eq!(input.spans[4].output_range, 6..7);
+        assert_eq!(input.spans[4].ancestors, vec![second_inline]);
         assert_eq!(
             input
                 .source_map
