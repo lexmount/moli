@@ -214,15 +214,20 @@ impl PageScriptHost {
             None
         } else {
             let previous = std::mem::replace(&mut runtime.focused_window, next);
-            if let (Some(from), Some(to)) = (
-                runtime.window_document_handle_for_dispatch_scope(previous.dispatch_scope()),
-                runtime.window_document_handle_for_dispatch_scope(next.dispatch_scope()),
-            ) && runtime.top_level_document_for_document(from)
-                == runtime.top_level_document_for_document(to)
+            if let Some(to) =
+                runtime.window_document_handle_for_dispatch_scope(next.dispatch_scope())
             {
-                runtime.clear_departed_focus_documents(from, to);
+                if let Some(from) =
+                    runtime.window_document_handle_for_dispatch_scope(previous.dispatch_scope())
+                    && runtime.top_level_document_for_document(from)
+                        == runtime.top_level_document_for_document(to)
+                {
+                    runtime.clear_departed_focus_documents(from, to);
+                }
+                runtime.select_focused_document_viewport(to);
+            } else {
+                runtime.note_window_focus_changes();
             }
-            runtime.note_window_focus_changes();
             // A blur listener can redirect focus before the selected Window
             // has had its own focus event.
             std::mem::replace(&mut runtime.focused_window_notified, false).then_some(previous)
@@ -274,9 +279,14 @@ impl PageScriptHost {
         endpoint: PendingWindowMessageEndpoint,
         event_type: &str,
     ) {
-        let Some(event) =
-            Self::construct_window_focus_event(scope, runtime_ptr, endpoint, event_type, None, false)
-        else {
+        let Some(event) = Self::construct_window_focus_event(
+            scope,
+            runtime_ptr,
+            endpoint,
+            event_type,
+            None,
+            false,
+        ) else {
             return;
         };
         let runtime = unsafe { &mut *runtime_ptr };

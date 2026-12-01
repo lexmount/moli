@@ -482,9 +482,11 @@ fn hide_dependent_popovers(
 
 fn update_popover_visibility(runtime: &mut PageScriptHost, handle: DomHandle, open: bool) -> bool {
     let old_style_state = runtime.retained_current_element_state(handle);
-    if !update_top_layer_membership(runtime, handle, |dom| dom.set_popover_open(handle, open)) {
+    let effects = runtime.dom_host_mut().set_popover_open(handle, open);
+    if !effects.did_change() {
         return false;
     }
+    runtime.note_focus_state_changes(effects.style().focus_state_changes());
     runtime.note_element_state_style_activity_with_old_state(
         handle,
         StyloElementState::POPOVER_OPEN,
