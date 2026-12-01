@@ -234,6 +234,19 @@ impl MoliStyleEngine {
             .computed_cache_generation
     }
 
+    pub(crate) fn animation_style_generations_for_document(
+        &self,
+        document: DomHandle,
+    ) -> (u64, u64) {
+        let generation = self
+            .document_worlds
+            .generation_snapshot_for_document(document);
+        (
+            generation.computed_cache_generation,
+            generation.source_set_generation,
+        )
+    }
+
     pub(crate) fn has_screen_style_invalidation(&self, document: DomHandle) -> bool {
         self.document_worlds
             .active_world(document)

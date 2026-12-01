@@ -104,6 +104,37 @@ fn css_animation_set_keyframes_respects_pending_cancellation() {
 }
 
 #[test]
+fn css_animation_disassociation_preserves_last_observed_keyframes() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let snapshot = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '@keyframes fade { to { opacity: 0.8; } }';
+  const item = document.body.appendChild(document.createElement('div'));
+  item.style.cssText = 'opacity: 0.2; animation: fade 100s linear paused';
+  const animation = item.getAnimations()[0];
+  const effect = animation.effect;
+
+  animation.currentTime = 50000;
+  const initialOpacity = getComputedStyle(item).opacity;
+  style.sheet.cssRules[0].cssRules[0].style.opacity = '0.6';
+  const observedOpacity = getComputedStyle(item).opacity;
+  style.sheet.deleteRule(0);
+
+  const frames = effect.getKeyframes().map(frame => frame.opacity);
+  const state = animation.playState;
+  animation.currentTime = 50000;
+  return [initialOpacity, observedOpacity, state, ...frames, getComputedStyle(item).opacity].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(snapshot, "0.5|0.4|idle|0.2|0.6|0.4");
+}
+
+#[test]
 fn css_animation_interfaces_resolve_shadow_keyframes_without_document_name_leaks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     assert_eq!(vm.eval(r#"
