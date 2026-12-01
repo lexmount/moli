@@ -325,7 +325,7 @@ where
     pub fn used_grid_tracks_for_source(&self, source: N) -> Option<LayoutResolvedGridTracks> {
         let output = self.source_output(source)?;
         let layout_box = self.boxes.get(output.principal_box?.index())?;
-        let mut grid = layout_box.resolved_grid_tracks.clone()?;
+        let mut grid = layout_box.resolved_grid_tracks.as_deref()?.clone();
         let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
         for tracks in [&mut grid.rows, &mut grid.columns] {
             for size in &mut tracks.used_track_sizes {

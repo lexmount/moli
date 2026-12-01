@@ -1580,7 +1580,7 @@ where
                     let resolved_grid_tracks = world
                         .resolved_grid_tracks
                         .get(&self.world.boxes.id_at(geometry.id.index()))
-                        .cloned();
+                        .map(|grid| Box::new(grid.clone()));
                     FrozenLayoutBox {
                         display,
                         list_marker_position: layout_box.style.list_marker_position(),
