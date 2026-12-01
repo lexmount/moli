@@ -1,5 +1,6 @@
 use super::super::reference::native_owner_document;
 use super::*;
+use crate::context_bootstrap::world_wrappers;
 use crate::util::set_null_prototype;
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
@@ -59,5 +60,26 @@ pub(crate) fn new_attr_object<'s>(
     .bind(scope)
     .ok()?;
     set_null_prototype(scope, state);
-    AttrObjectDeclaration { state }.bind(scope).ok()
+    bind_attr_wrapper(scope, state)
+}
+
+fn bind_attr_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let wrapper = AttrObjectDeclaration { state }.bind(scope).ok()?;
+    world_wrappers::cache_view(scope, state, wrapper);
+    Some(wrapper)
+}
+
+pub(in crate::native_bridge) fn attr_wrapper_in_world<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Context>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(wrapper) = world_wrappers::get(scope, state, context) {
+        return Some(wrapper);
+    }
+    let scope = &mut v8::ContextScope::new(scope, context);
+    bind_attr_wrapper(scope, state)
 }

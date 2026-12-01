@@ -47,16 +47,16 @@ fn next_backend_node_id() -> u32 {
         .expect("renderer backend node id namespace exhausted")
 }
 
-/// Attr has no DOM arena handle. Cache its backend identity on the native
-/// object and keep only a weak reference in the Document's backend registry.
+/// Attr has no DOM arena handle. Store the backend identity on the shared
+/// Attr state so it survives changes of wrapper world without rooting it.
 pub(crate) fn backend_node_id_for_object<'s>(
     registry: &SharedRendererBackendNodeRegistry,
     scope: &mut v8::PinScope<'s, '_>,
     document: DocumentId,
-    object: v8::Local<'s, v8::Object>,
+    state: v8::Local<'s, v8::Object>,
 ) -> Option<u32> {
     let key = moli_v8_util::private_key(scope, "__moliInspectorObjectNodeId")?;
-    if let Some(id) = object
+    if let Some(id) = state
         .get_private(scope, key)
         .and_then(|value| value.uint32_value(scope))
         && registry
@@ -69,11 +69,11 @@ pub(crate) fn backend_node_id_for_object<'s>(
     }
     let id = next_backend_node_id();
     let value = v8::Integer::new_from_unsigned(scope, id);
-    (object.set_private(scope, key, value.into()) == Some(true)).then_some(())?;
+    (state.set_private(scope, key, value.into()) == Some(true)).then_some(())?;
     let owner = Rc::downgrade(registry);
     let reference = v8::Weak::with_finalizer(
         scope,
-        object,
+        state,
         Box::new(move |_| {
             if let Some(owner) = owner.upgrade() {
                 owner.borrow_mut().objects.remove(&id);

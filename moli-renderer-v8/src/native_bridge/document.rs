@@ -106,6 +106,8 @@ pub(crate) fn node_document_design_mode_setter_function<'s>(
     }
 }
 
+#[cfg(feature = "devtools")]
+pub(in crate::native_bridge) use attributes::attr_wrapper_in_world;
 pub(in crate::native_bridge) use attributes::{AttrReference, is_attr_node_value};
 pub(super) use attributes::{
     build_named_node_map_wrapper_template, clear_live_attr_cache_entry,

@@ -148,7 +148,7 @@ pub(in crate::context_bootstrap) fn point_order<'s>(
 ) -> Option<std::cmp::Ordering> {
     let a = NativeNodeReference::from_object(scope, a_container)?;
     let b = NativeNodeReference::from_object(scope, b_container)?;
-    if a.is_same(scope, &b) {
+    if a.is_same(&b) {
         return Some(a_offset.cmp(&b_offset));
     }
     let a = a.tree_node()?;

@@ -228,41 +228,51 @@ pub(crate) fn export_native_bidi_nodes(
         .pointer("/value/backendNodeId")
         .and_then(value_as_backend_id);
     let mut pending = vec![&mut *deep];
+    let mut node_references = std::collections::HashMap::new();
+    let mut duplicates = Vec::new();
     while let Some(remote) = pending.pop() {
         match remote.get("type").and_then(Value::as_str) {
             Some("node") => {
                 let Some(remote) = remote.as_object_mut() else {
                     continue;
                 };
+                let reference = remote
+                    .get("weakLocalObjectReference")
+                    .and_then(Value::as_u64);
                 let Some(payload) = remote.get_mut("value").and_then(Value::as_object_mut) else {
+                    if let Some(reference) = reference {
+                        duplicates.push((reference, remote));
+                    }
                     continue;
                 };
-                let Some(backend_id) = payload
+                if let Some(backend_id) = payload
                     .remove("backendNodeId")
                     .as_ref()
                     .and_then(value_as_backend_id)
-                else {
-                    continue;
-                };
-                let frame = payload.remove("ownerFrameId");
-                let kind = match (
-                    payload.get("nodeType").and_then(Value::as_u64),
-                    payload.contains_key("mode"),
-                ) {
-                    (Some(1), _) => WebDriverNodeKind::Element,
-                    (Some(11), true) => WebDriverNodeKind::ShadowRoot,
-                    _ => WebDriverNodeKind::Other,
-                };
-                let shared_id =
-                    webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
-                conn.register_native_bidi_node_reference(
-                    owner,
-                    shared_id.clone(),
-                    backend_id,
-                    frame.as_ref().and_then(Value::as_str),
-                    kind,
-                );
-                remote.insert("sharedId".to_owned(), Value::String(shared_id));
+                {
+                    let frame = payload.remove("ownerFrameId");
+                    let kind = match (
+                        payload.get("nodeType").and_then(Value::as_u64),
+                        payload.contains_key("mode"),
+                    ) {
+                        (Some(1), _) => WebDriverNodeKind::Element,
+                        (Some(11), true) => WebDriverNodeKind::ShadowRoot,
+                        _ => WebDriverNodeKind::Other,
+                    };
+                    let shared_id =
+                        webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
+                    conn.register_native_bidi_node_reference(
+                        owner,
+                        shared_id.clone(),
+                        backend_id,
+                        frame.as_ref().and_then(Value::as_str),
+                        kind,
+                    );
+                    remote.insert("sharedId".to_owned(), Value::String(shared_id));
+                    if let Some(reference) = reference {
+                        node_references.insert(reference, backend_id);
+                    }
+                }
                 if let Some(Value::Object(payload)) = remote.get_mut("value") {
                     for (key, child) in payload {
                         match key.as_str() {
@@ -293,15 +303,21 @@ pub(crate) fn export_native_bidi_nodes(
             _ => {}
         }
     }
-    if let Some(backend_id) = root_backend_node_id
-        && deep.get("type").and_then(Value::as_str) == Some("node")
+    // The worklist can visit a duplicate before the full description.
+    for (reference, remote) in duplicates {
+        if let Some(&backend_id) = node_references.get(&reference) {
+            let shared_id =
+                webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
+            remote.insert("sharedId".to_owned(), Value::String(shared_id));
+        }
+    }
+    if deep.get("type").and_then(Value::as_str) == Some("node")
+        && let Some(payload) = deep.get("value")
     {
-        value.backend_node_id = Some(backend_id);
-        value.shared_id = Some(webdriver_bidi_node_shared_id_for_backend_node_id(
-            backend_id,
-        ));
+        value.backend_node_id = root_backend_node_id;
+        value.shared_id = deep.get("sharedId").and_then(Value::as_str).map(Into::into);
         value.remote_subtype = Some("node".to_owned());
-        value.node_value = deep.get("value").cloned();
+        value.node_value = Some(payload.clone());
     }
 }
 

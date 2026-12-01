@@ -32,6 +32,29 @@ impl From<WindowExecutionContextIdentity> for DocumentExecutionContext {
 }
 
 impl PageScriptHost {
+    pub(crate) fn current_creator_document_of_inert_document(
+        &self,
+        document: DomHandle,
+    ) -> Option<DomHandle> {
+        let source = self
+            .inert_document_execution_contexts
+            .as_ref()?
+            .documents
+            .get(&document)
+            .copied()
+            .flatten()?;
+        self.window_execution_context_owner_is_current(source.owner, source.dispatch_scope)
+            .then_some(())?;
+        match source.dispatch_scope {
+            OwnerDispatchScope::Top => Some(self.dom_host().document_handle()),
+            OwnerDispatchScope::Child(handle) => Some(
+                self.frame_owner_current_child_snapshot(handle)?
+                    .document_handle,
+            ),
+            OwnerDispatchScope::LightweightPopup(_) => None,
+        }
+    }
+
     pub(crate) fn document_execution_context_for_node(
         &self,
         node: DomHandle,
