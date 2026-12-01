@@ -1,3 +1,7 @@
+mod css_events;
+
+use css_events::CssPhaseObserver;
+
 use crate::{
     AnimationPhase, CssTime, EffectProgress, EffectTiming, SamplingMode,
     timing::{compare_time, phase_at, signed_seconds},
@@ -12,18 +16,27 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct AnimationId(pub u64);
 
-static NEXT_ANIMATION_ID: AtomicU64 = AtomicU64::new(1);
-
-// CSS event history is distinct from the effect's three sampling phases.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum CssPhase {
-    #[default]
+/// Public playback classification, derived from the clock and pending task.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayState {
     Idle,
-    Pending,
-    Before,
-    Active,
-    After,
+    Running,
+    Paused,
+    Finished,
 }
+
+impl PlayState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Finished => "finished",
+        }
+    }
+}
+
+static NEXT_ANIMATION_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Play and pause tasks share a ready promise, but commit different clock
 /// changes. Switching between them preserves the pending promise's identity.
@@ -155,7 +168,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     }
     pub fn finish_notification_is_pending(&self, now: Instant) -> bool {
         // A pending play task can hold the animation at its finished boundary.
-        !self.finish_notification_committed() && self.play_state(now) == "finished"
+        !self.finish_notification_committed() && self.play_state(now) == PlayState::Finished
     }
     pub fn commit_finish_notification(&mut self, now: Instant) -> bool {
         if !self.finish_notification_is_pending(now) {
@@ -452,7 +465,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
     pub fn set_css_paused(&mut self, paused: bool, now: Instant) {
         if paused {
             self.pause(now);
-        } else if self.play_state(now) == "paused" {
+        } else if self.play_state(now) == PlayState::Paused {
             self.play_internal(now, PlayMode::CssUnpause);
         }
         self.update_finished_state(now, FinishedStateUpdate::Continuous);
@@ -511,7 +524,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         if self.is_idle() {
             return events;
         }
-        let finished = self.play_state(now) == "finished";
+        let finished = self.play_state(now) == PlayState::Finished;
         if finished && self.finish_state == FinishState::Unfinished {
             self.finish_state = FinishState::Pending;
             events.push(AnimationEvent::Playback(
@@ -594,24 +607,24 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         )
     }
 
-    pub fn play_state(&self, now: Instant) -> &'static str {
+    pub fn play_state(&self, now: Instant) -> PlayState {
         if self.is_idle() {
-            "idle"
+            PlayState::Idle
         } else if self.pending == PendingOperation::Pause
             || (self.pending != PendingOperation::Play && self.is_paused())
         {
-            "paused"
+            PlayState::Paused
         } else if self
             .current_seconds(now)
             .is_some_and(|local| self.boundary(local, self.effective_rate()).is_some())
         {
-            "finished"
+            PlayState::Finished
         } else {
-            "running"
+            PlayState::Running
         }
     }
     pub fn pause(&mut self, now: Instant) -> bool {
-        if self.pending == PendingOperation::Pause || self.play_state(now) == "paused" {
+        if self.pending == PendingOperation::Pause || self.play_state(now) == PlayState::Paused {
             return true;
         }
         let current = self.current_seconds(now);
@@ -739,7 +752,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
             && !self.is_idle()
             && self.current_seconds(now).is_some()
             && match self.current_phase(now) {
-                AnimationPhase::Active => self.play_state(now) != "finished",
+                AnimationPhase::Active => self.play_state(now) != PlayState::Finished,
                 AnimationPhase::Before => self.rate > 0.0,
                 AnimationPhase::After => self.rate < 0.0,
             }
@@ -771,7 +784,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
                 || (!self.is_idle()
                     && !self.is_paused()
                     && self.rate != 0.0
-                    && self.play_state(now) == "running"))
+                    && self.play_state(now) == PlayState::Running))
     }
     pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
         if !self.timeline.is_active() {
@@ -791,7 +804,7 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         }
         // An overdue wake is necessary until the phase/finish notification has
         // been committed. Afterwards neither playback direction may re-arm it.
-        if self.play_state(now) == "finished"
+        if self.play_state(now) == PlayState::Finished
             && self.finish_state != FinishState::Unfinished
             && self.phase == self.current_phase(now)
         {
@@ -838,92 +851,6 @@ impl<E: AsRef<EffectTiming>> AnimationState<E> {
         // At the exact boundary the sample still belongs to the later
         // iteration. For reverse playback, wake just after crossing it.
         Some(if reverse { boundary - 1e-9 } else { boundary })
-    }
-}
-
-#[derive(Debug, Default)]
-struct CssPhaseObserver {
-    phase: CssPhase,
-    elapsed: f64,
-    iteration_events: bool,
-    iteration: Option<f64>,
-}
-
-impl CssPhaseObserver {
-    fn advance<E: AsRef<EffectTiming>>(
-        &mut self,
-        playback: &AnimationState<E>,
-        now: Instant,
-        phase: Option<AnimationPhase>,
-        events: &mut Vec<AnimationEvent>,
-    ) {
-        use CssPhase::{Active, After, Before, Idle, Pending};
-        let next = if playback.is_pending() && matches!(self.phase, Idle | Pending) {
-            Pending
-        } else {
-            match phase {
-                Some(AnimationPhase::Before) => Before,
-                Some(AnimationPhase::Active) => Active,
-                Some(AnimationPhase::After) => After,
-                None => Idle,
-            }
-        };
-        let (start, end) = playback.effect_timing().map_or((0.0, 0.0), |timing| {
-            let (before, after) = timing.phase_boundaries();
-            (
-                timing.active_elapsed(before).as_secs_f64(),
-                timing.active_elapsed(after).as_secs_f64(),
-            )
-        });
-        let iteration = if self.iteration_events && next == Active && !playback.is_pending() {
-            playback.effect_timing().map(|timing| {
-                timing
-                    .iteration_position(AnimationPhase::Active, playback.active_elapsed(now))
-                    .0
-            })
-        } else {
-            None
-        };
-        if let (Some(previous), Some(current)) = (self.iteration, iteration)
-            && previous != current
-            && let Some(timing) = playback.effect_timing()
-        {
-            let boundary = if previous > current {
-                current + 1.0
-            } else {
-                current
-            };
-            if let Some(elapsed) = timing.iteration_elapsed(boundary) {
-                events.push(AnimationEvent::Iteration {
-                    elapsed: elapsed.as_secs_f64(),
-                });
-            }
-        }
-        self.iteration = iteration;
-        if self.phase == Idle && next != Idle {
-            events.push(AnimationEvent::Run { elapsed: start });
-        }
-        let mut emit = |kind, elapsed| events.push(AnimationEvent::Phase { kind, elapsed });
-        match (self.phase, next) {
-            (Idle | Pending | Before, Active) => emit(PhaseEvent::Start, start),
-            (Idle | Pending | Before, After) => {
-                emit(PhaseEvent::Start, start);
-                emit(PhaseEvent::End, end);
-            }
-            (Active, Before) => emit(PhaseEvent::End, start),
-            (Active, After) => emit(PhaseEvent::End, end),
-            (After, Active) => emit(PhaseEvent::Start, end),
-            (After, Before) => {
-                emit(PhaseEvent::Start, end);
-                emit(PhaseEvent::End, start);
-            }
-            (Pending | Before | Active, Idle) => emit(PhaseEvent::Cancel, self.elapsed),
-            _ => {}
-        }
-        self.phase = next;
-        if !matches!(next, Pending | Idle) {
-            self.elapsed = playback.active_elapsed(now).as_secs_f64();
-        }
     }
 }
 
@@ -1052,7 +979,7 @@ pub enum AnimationEvent {
 pub struct AnimationSample {
     pub id: AnimationId,
     pub phase: AnimationPhase,
-    pub play_state: &'static str,
+    pub play_state: PlayState,
     pub local_time: Option<f64>,
     pub progress: Option<EffectProgress>,
     pub pending: bool,

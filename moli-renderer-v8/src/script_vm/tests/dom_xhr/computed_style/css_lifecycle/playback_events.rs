@@ -628,7 +628,7 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
         let parent = runtime.current_window_document_task_target(scope).unwrap();
         let _sample = runtime
             .common
-            .animations
+            .animation_clock
             .enter_script_time(Instant::now() + Duration::from_secs(61));
 
         // The original Document can still have a pending timeline task. Run

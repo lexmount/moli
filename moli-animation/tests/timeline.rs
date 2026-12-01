@@ -1,4 +1,4 @@
-use moli_animation::{AnimationCommand, AnimationState, EffectTiming};
+use moli_animation::{AnimationCommand, AnimationState, EffectTiming, PlayState};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -28,7 +28,7 @@ fn rate_setter_distinguishes_missing_and_inactive_monotonic_timelines() {
             }
         );
         assert_eq!(state.current_seconds(now), Some(0.0));
-        assert_eq!(state.play_state(now), "paused");
+        assert_eq!(state.play_state(now), PlayState::Paused);
     }
 }
 fn effect(now: Instant) -> AnimationState {
@@ -121,7 +121,7 @@ fn replacing_the_timeline_at_zero_rate_rebases_start_time_and_releases_the_hold(
     state.rebase_timeline(now, next);
     assert_eq!(state.start_millis(next), start);
     assert_eq!(state.current_seconds(now), Some(0.0));
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
 
     state.pause(now);
     state.commit_pending(now);
