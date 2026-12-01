@@ -109,13 +109,9 @@ moli_webapi_declare::declare_web_api_catalog! {
     MediaStreamAudioSourceNode: AudioNode;
     PannerNode: AudioNode;
     ScriptProcessorNode: AudioNode;
-    RTCRtpScriptTransformer: EventTarget;
-    RTCTransformEvent: Event;
-    KeyFrameRequestEvent: Event;
     Report;
     CSPViolationReportBody: ReportBody;
-    WebTransportSendGroup;
-    WebTransportDatagramsWritable: WritableStream;
+    PermissionsPolicyViolationReportBody: ReportBody;
     RTCCertificate;
     RTCDTMFSender: EventTarget;
     RTCDTMFToneChangeEvent: Event;
