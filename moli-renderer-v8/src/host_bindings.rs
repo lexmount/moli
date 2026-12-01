@@ -24,13 +24,6 @@ struct ClassicResultBindings {
     popup_id: (),
 }
 
-#[derive(Default, WebApiObject)]
-#[webapi(plain)]
-struct LocateNodesBindings {
-    #[webapi(method = "backendNodeId", callback = host_resolve_backend_node_id_for_object_callback)]
-    backend_node_id: (),
-}
-
 pub(crate) fn install_webdriver_script_factory(scope: &mut v8::PinScope<'_, '_>) -> Result<()> {
     // Capture mutable realm intrinsics before author code. The single private
     // factory allocates helpers only for commands that need them.
@@ -52,7 +45,6 @@ pub(crate) fn webdriver_script_bindings<'s>(
         RendererWebDriverScriptBindings::ClassicResult => {
             ClassicResultBindings::default().bind(scope)
         }
-        RendererWebDriverScriptBindings::LocateNodes => LocateNodesBindings::default().bind(scope),
         RendererWebDriverScriptBindings::BidiCall => Ok(v8::Object::new(scope)),
     }
     .map_err(|error| anyhow!("failed to bind native WebDriver script helpers: {error}"))?;
@@ -61,9 +53,6 @@ pub(crate) fn webdriver_script_bindings<'s>(
         object.set_prototype(scope, null.into()) == Some(true),
         "failed to initialize the private WebDriver bindings object"
     );
-    if bindings == RendererWebDriverScriptBindings::LocateNodes {
-        return Ok(object);
-    }
     let global = scope.get_current_context().global(scope);
     let factory = get_private_value(scope, global, WEBDRIVER_SCRIPT_FACTORY)
         .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())

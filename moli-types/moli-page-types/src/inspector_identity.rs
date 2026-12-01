@@ -22,7 +22,6 @@ pub enum RendererInspectorResponseDelivery {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RendererWebDriverScriptBindings {
     ClassicResult,
-    LocateNodes,
     BidiCall,
 }
 

@@ -900,6 +900,25 @@ async fn websocket_bidi_browsing_context_locate_nodes_accepts_start_nodes_and_ma
     assert_eq!(nodes[0]["value"]["localName"], json!("span"));
     assert_eq!(nodes[0]["value"]["attributes"]["data-hit"], json!("one-a"));
 
+    let duplicates = send_bidi_command(
+        &mut socket,
+        6,
+        "browsingContext.locateNodes",
+        json!({
+            "context": context_id,
+            "locator": { "type": "css", "value": "span" },
+            "startNodes": [first_section, first_section],
+            "maxNodeCount": 3
+        }),
+    )
+    .await;
+    let duplicates = duplicates["result"]["nodes"]
+        .as_array()
+        .expect("successful locator result with repeated nodes");
+    assert_eq!(duplicates.len(), 3);
+    assert_eq!(duplicates[0], duplicates[2]);
+    assert_ne!(duplicates[0]["sharedId"], duplicates[1]["sharedId"]);
+
     let _ = socket.close(None).await;
     protocol_server.abort();
 }
