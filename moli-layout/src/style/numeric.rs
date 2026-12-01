@@ -342,7 +342,60 @@ impl<'a> LayoutStyleView<'a> {
             .map_or(fallback!(self, item_is_table), |style| style.is_table)
     }
 
-    /// Build an explicit table grid or compare styles for paint-only updates.
+    pub(crate) fn same_numeric_values(&self, other: &Self) -> bool {
+        let left = self;
+        let right = other;
+        left.display() == right.display()
+            && left.position() == right.position()
+            && left.direction() == right.direction()
+            && left.box_sizing() == right.box_sizing()
+            && left.overflow() == right.overflow()
+            && left.scrollbar_width() == right.scrollbar_width()
+            && left.contain() == right.contain()
+            && left.is_table() == right.is_table()
+            && left.is_replaced() == right.is_replaced()
+            && left.compressible_replaced_flag() == right.compressible_replaced_flag()
+            && left.float() == right.float()
+            && left.clear() == right.clear()
+            && left.size() == right.size()
+            && left.min_size() == right.min_size()
+            && left.max_size() == right.max_size()
+            && left.inset() == right.inset()
+            && left.margin() == right.margin()
+            && left.padding() == right.padding()
+            && left.border() == right.border()
+            && left.aspect_ratio() == right.aspect_ratio()
+            && left.align_content() == right.align_content()
+            && left.align_items() == right.align_items()
+            && left.align_self() == right.align_self()
+            && left.justify_content() == right.justify_content()
+            && left.justify_items() == right.justify_items()
+            && left.justify_self() == right.justify_self()
+            && FlexboxContainerStyle::gap(left) == FlexboxContainerStyle::gap(right)
+            && FlexboxContainerStyle::flex_direction(left)
+                == FlexboxContainerStyle::flex_direction(right)
+            && FlexboxContainerStyle::flex_wrap(left) == FlexboxContainerStyle::flex_wrap(right)
+            && FlexboxContainerStyle::flex_line_count(left)
+                == FlexboxContainerStyle::flex_line_count(right)
+            && FlexboxItemStyle::flex_basis(left) == FlexboxItemStyle::flex_basis(right)
+            && FlexboxItemStyle::flex_grow(left) == FlexboxItemStyle::flex_grow(right)
+            && FlexboxItemStyle::flex_shrink(left) == FlexboxItemStyle::flex_shrink(right)
+            && BlockContainerStyle::text_align(left) == BlockContainerStyle::text_align(right)
+            && taffy::GridContainerStyle::grid_auto_flow(left)
+                == taffy::GridContainerStyle::grid_auto_flow(right)
+            && GridItemStyle::grid_row(left) == GridItemStyle::grid_row(right)
+            && GridItemStyle::grid_column(left) == GridItemStyle::grid_column(right)
+            && grid::same_grid_values(left, right)
+    }
+
+    fn compressible_replaced_flag(&self) -> bool {
+        self.adjustments
+            .map_or(fallback!(self, item_is_compressible_replaced), |style| {
+                style.is_compressible_replaced
+            })
+    }
+
+    /// Build the explicit virtual grid used for table layout.
     pub(crate) fn to_owned_projection(&self) -> Style<Atom> {
         let mut style = self.css().map_or_else(
             || self.fallback.cloned().unwrap_or_default(),
@@ -800,5 +853,31 @@ mod tests {
         assert!(text.stylo_computed_values().is_some());
         assert_eq!(text.numeric().padding(), INITIAL_STYLE.padding);
         assert_eq!(text.numeric().size(), INITIAL_STYLE.size);
+    }
+
+    #[test]
+    fn borrowed_numeric_equality_preserves_named_track_boundaries() {
+        use taffy::{GridTemplateComponent, GridTemplateRepetition, RepetitionCount};
+        let first = Style {
+            grid_template_columns: vec![GridTemplateComponent::Repeat(GridTemplateRepetition {
+                count: RepetitionCount::Count(2),
+                tracks: vec![taffy::style_helpers::auto()],
+                line_names: vec![vec![Atom::from("left")], vec![Atom::from("right")]],
+            })],
+            ..Style::default()
+        };
+        let mut second = first.clone();
+        assert!(
+            LayoutStyleView::explicit(&first)
+                .same_numeric_values(&LayoutStyleView::explicit(&second))
+        );
+        let GridTemplateComponent::Repeat(repeat) = &mut second.grid_template_columns[0] else {
+            unreachable!();
+        };
+        repeat.line_names.swap(0, 1);
+        assert!(
+            !LayoutStyleView::explicit(&first)
+                .same_numeric_values(&LayoutStyleView::explicit(&second))
+        );
     }
 }
