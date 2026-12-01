@@ -34,6 +34,8 @@ use super::{
     policy::PageNetworkPolicy,
 };
 
+type BodyBytesObserver<'a> = &'a (dyn Fn(&[u8]) + Send + Sync);
+
 #[derive(Clone)]
 pub struct ResourceRequestClient {
     resource_runtime: BrowserResourceRuntime,
@@ -499,7 +501,7 @@ impl ResourceRequestClient {
     pub(crate) async fn fetch_cacheable_script_text_stream_observing(
         &self,
         mut request: Request,
-        stream: Option<&v8::script_compiler::ScriptStreamInput>,
+        observe: Option<BodyBytesObserver<'_>>,
     ) -> Result<Response> {
         request
             .browser_request_metadata
@@ -525,7 +527,7 @@ impl ResourceRequestClient {
                 .fetch_text_stream_with_cancel_after_policy_observing(
                     request,
                     FetchCancelHandle::new(),
-                    stream,
+                    observe,
                 )
                 .await;
             if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
@@ -610,7 +612,7 @@ impl ResourceRequestClient {
             .fetch_text_stream_with_cancel_after_policy_observing(
                 request,
                 FetchCancelHandle::new(),
-                stream,
+                observe,
             )
             .await
             .map_err(|error| format!("{error:#}"));
@@ -873,7 +875,7 @@ impl ResourceRequestClient {
         &self,
         request: Request,
         cancel_handle: FetchCancelHandle,
-        stream: Option<&v8::script_compiler::ScriptStreamInput>,
+        observe: Option<BodyBytesObserver<'_>>,
     ) -> Result<Response> {
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
@@ -894,14 +896,10 @@ impl ResourceRequestClient {
         let response = self
             .fetch_raw_stream_with_cancel_after_policy(request, cancel_handle)
             .await?;
-        if let Some(input) = stream {
-            let result = response
-                .into_lossy_materialized_text_response_observing(|chunk| input.push(chunk))
-                .await;
-            if result.is_ok() {
-                input.finish();
-            }
-            result
+        if let Some(observe) = observe {
+            response
+                .into_lossy_materialized_text_response_observing(observe)
+                .await
         } else {
             collect_streaming_raw_response_as_text(response).await
         }

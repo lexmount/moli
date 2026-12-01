@@ -23,6 +23,9 @@ const MAX_V8_BACKGROUND_WORKER_THREADS: usize = 8;
 
 mod cpu_tracing;
 mod environment;
+mod foreground_queue;
+
+use foreground_queue::{ForegroundQueue, QueuedForegroundTask};
 
 pub use environment::{
     ProcessEnvironmentError, ProcessEnvironmentInvalidation, ProcessEnvironmentNotifications,
@@ -73,6 +76,7 @@ impl fmt::Debug for V8ForegroundTaskWake {
 
 enum V8ForegroundTaskKind {
     Task(v8::Task),
+    Queued(QueuedForegroundTask),
     IdleTask(v8::IdleTask),
     Callback(Box<dyn FnOnce() + Send + 'static>),
 }
@@ -120,6 +124,7 @@ impl V8ForegroundTask {
         }
         match self.kind {
             V8ForegroundTaskKind::Task(task) => task.run(),
+            V8ForegroundTaskKind::Queued(task) => return task.run(),
             V8ForegroundTaskKind::IdleTask(task) => task.run(0.0),
             V8ForegroundTaskKind::Callback(callback) => callback(),
         }
@@ -141,6 +146,7 @@ struct IsolateRuntimeRegistration {
     wake: V8ForegroundTaskWake,
     generation: IsolateRegistrationGeneration,
     environment_notifications: ProcessEnvironmentNotifier,
+    foreground_queue: Option<Arc<ForegroundQueue>>,
 }
 
 #[derive(Clone)]
@@ -290,6 +296,19 @@ fn dispatch_isolate_owner_callback(
     });
 }
 
+/// Posts an owner wake after a background operation changes its state.
+#[derive(Clone)]
+pub struct V8IsolateWorkNotifier(RegisteredIsolateOwner);
+
+impl V8IsolateWorkNotifier {
+    pub fn notify(&self) {
+        if let Some(queue) = &self.0.registration.foreground_queue {
+            queue.notify_progress();
+        }
+        dispatch_isolate_owner_callback(self.0.clone(), || {});
+    }
+}
+
 /// Register an isolate and notify its owning loop after foreground tasks run.
 ///
 /// Captures the current Tokio runtime handle. Registration must happen from
@@ -299,6 +318,7 @@ fn register_isolate_with_wake(
     isolate_ptr: v8::UnsafeRawIsolatePtr,
     wake: V8ForegroundTaskWake,
     environment_notifications: ProcessEnvironmentNotifier,
+    foreground_queue: Option<Arc<ForegroundQueue>>,
 ) -> IsolateRegistrationGeneration {
     let isolate_key = unsafe_raw_isolate_addr(isolate_ptr);
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
@@ -313,6 +333,7 @@ fn register_isolate_with_wake(
             wake,
             generation: generation.clone(),
             environment_notifications,
+            foreground_queue,
         },
     );
     if let Some(previous) = &previous {
@@ -322,6 +343,12 @@ fn register_isolate_with_wake(
         previous.environment_notifications.close();
     }
     drop(guard);
+    if let Some(queue) = previous
+        .as_ref()
+        .and_then(|previous| previous.foreground_queue.as_ref())
+    {
+        queue.close();
+    }
     // Captured owner state may reenter the registry or environment controller
     // from its destructor, just as it can from an explicitly invoked callback.
     drop(previous);
@@ -339,6 +366,7 @@ fn lookup_registration(isolate_ptr: *mut std::ffi::c_void) -> Option<IsolateRunt
 pub struct V8PlatformIsolateRegistration {
     isolate_ptr: AtomicCell<v8::UnsafeRawIsolatePtr>,
     generation: IsolateRegistrationGeneration,
+    foreground_queue: Option<Arc<ForegroundQueue>>,
 }
 
 impl V8PlatformIsolateRegistration {
@@ -350,11 +378,40 @@ impl V8PlatformIsolateRegistration {
         wake: V8ForegroundTaskWake,
         environment_notifications: ProcessEnvironmentNotifier,
     ) -> Self {
+        Self::register_inner(isolate, wake, environment_notifications, None)
+    }
+
+    /// Registers an isolate whose owner may need to drain immediate native
+    /// work while shutting down background operations.
+    pub fn register_with_foreground_drain(
+        isolate: &mut v8::OwnedIsolate,
+        wake: V8ForegroundTaskWake,
+        environment_notifications: ProcessEnvironmentNotifier,
+    ) -> Self {
+        Self::register_inner(
+            isolate,
+            wake,
+            environment_notifications,
+            Some(ForegroundQueue::new()),
+        )
+    }
+
+    fn register_inner(
+        isolate: &mut v8::OwnedIsolate,
+        wake: V8ForegroundTaskWake,
+        environment_notifications: ProcessEnvironmentNotifier,
+        foreground_queue: Option<Arc<ForegroundQueue>>,
+    ) -> Self {
         // SAFETY: `OwnedIsolate::as_raw_isolate_ptr` returns the V8 isolate
         // pointer used by platform foreground-task callbacks. Ownership remains
         // with `OwnedIsolate`; this registration stores only the address value.
         let isolate_ptr = unsafe { isolate.as_raw_isolate_ptr() };
-        let generation = register_isolate_with_wake(isolate_ptr, wake, environment_notifications);
+        let generation = register_isolate_with_wake(
+            isolate_ptr,
+            wake,
+            environment_notifications,
+            foreground_queue.clone(),
+        );
         // Bootstrap may have primed caches before registration. Register first,
         // then reset once: changes before registration are read from ICU, and
         // changes racing this reset already have an owner notification queued.
@@ -362,7 +419,29 @@ impl V8PlatformIsolateRegistration {
         Self {
             isolate_ptr: AtomicCell::new(isolate_ptr),
             generation,
+            foreground_queue,
         }
+    }
+
+    pub fn work_notifier(&self) -> Option<V8IsolateWorkNotifier> {
+        let isolate_ptr = self.isolate_ptr.load();
+        registered_isolate_owner(unsafe_raw_isolate_addr(isolate_ptr), self.generation.id())
+            .map(V8IsolateWorkNotifier)
+    }
+
+    /// Runs outstanding immediate native tasks on the isolate owner until the
+    /// background work can be retired. Normal Page task tickets can still exist
+    /// when this takes the native task, and will become no-ops.
+    ///
+    /// # Safety
+    /// The registered isolate must be current on this thread and between V8
+    /// turns. Publishers must call the work notifier after changing the state
+    /// observed by `finished`.
+    pub unsafe fn drain_foreground_tasks_until(&self, finished: impl Fn() -> bool) {
+        self.foreground_queue
+            .as_ref()
+            .expect("foreground drain must be registered for this isolate")
+            .drain_until(finished);
     }
 
     pub fn unregister(&self) {
@@ -377,6 +456,9 @@ impl V8PlatformIsolateRegistration {
         // before removing the registry entry so already-posted foreground work
         // is dropped instead of entering a disposed isolate.
         self.generation.cancel();
+        if let Some(queue) = &self.foreground_queue {
+            queue.close();
+        }
         let isolate_ptr = self.isolate_ptr.swap(v8::UnsafeRawIsolatePtr::null());
         if !isolate_ptr.is_null() {
             let isolate_key = unsafe_raw_isolate_addr(isolate_ptr);
@@ -422,8 +504,18 @@ impl v8::PlatformImpl for MoliPlatformImpl {
                 handle,
                 wake,
                 generation,
+                foreground_queue,
                 ..
             } = registration;
+            let kind = match foreground_queue {
+                Some(queue) => {
+                    let Some(task) = queue.enqueue(task) else {
+                        return;
+                    };
+                    V8ForegroundTaskKind::Queued(task)
+                }
+                None => V8ForegroundTaskKind::Task(task),
+            };
             handle.spawn(async move {
                 if !generation.is_active() {
                     trace!(
@@ -432,7 +524,7 @@ impl v8::PlatformImpl for MoliPlatformImpl {
                     );
                     return;
                 }
-                wake.send(V8ForegroundTask::task(task, generation));
+                wake.send(V8ForegroundTask { kind, generation });
             });
         } else {
             // Isolate not registered (e.g. during V8 init, in unit tests, or
@@ -586,6 +678,7 @@ mod tests {
             v8::UnsafeRawIsolatePtr::null(),
             V8ForegroundTaskWake::new(|| {}),
             ProcessEnvironmentNotifications::default().notifier(|| {}),
+            None,
         );
     }
 
@@ -630,20 +723,24 @@ mod tests {
                     ProcessEnvironmentNotifications::default().notifier(move || {
                         std::hint::black_box(&environment);
                     }),
+                    None,
                 );
                 let owner = V8PlatformIsolateRegistration {
                     isolate_ptr: AtomicCell::new(isolate_ptr),
                     generation,
+                    foreground_queue: None,
                 };
                 if replace {
                     let generation = register_isolate_with_wake(
                         isolate_ptr,
                         V8ForegroundTaskWake::queued(|_| {}),
                         ProcessEnvironmentNotifications::default().notifier(|| {}),
+                        None,
                     );
                     let replacement = V8PlatformIsolateRegistration {
                         isolate_ptr: AtomicCell::new(isolate_ptr),
                         generation,
+                        foreground_queue: None,
                     };
                     drop(owner);
                     drop(replacement);
@@ -684,12 +781,14 @@ mod tests {
                 isolate_ptr,
                 V8ForegroundTaskWake::new(|| {}),
                 notifier.clone(),
+                None,
             );
             let registration = lookup_registration(raw)
                 .expect("registered isolate should expose its runtime registration");
             let owner = V8PlatformIsolateRegistration {
                 isolate_ptr: AtomicCell::new(isolate_ptr),
                 generation,
+                foreground_queue: None,
             };
 
             let delayed_wakes =
@@ -729,20 +828,24 @@ mod tests {
                 isolate_ptr,
                 V8ForegroundTaskWake::new(|| {}),
                 ProcessEnvironmentNotifications::default().notifier(|| {}),
+                None,
             );
             let first = V8PlatformIsolateRegistration {
                 isolate_ptr: AtomicCell::new(isolate_ptr),
                 generation: first_generation.clone(),
+                foreground_queue: None,
             };
 
             let second_generation = register_isolate_with_wake(
                 isolate_ptr,
                 V8ForegroundTaskWake::new(|| {}),
                 ProcessEnvironmentNotifications::default().notifier(|| {}),
+                None,
             );
             let second = V8PlatformIsolateRegistration {
                 isolate_ptr: AtomicCell::new(isolate_ptr),
                 generation: second_generation.clone(),
+                foreground_queue: None,
             };
 
             assert!(!first_generation.is_active());

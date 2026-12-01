@@ -58,16 +58,16 @@ struct SharedScriptSourceLoadState {
 struct ScriptSourceLoadObserver(Option<Arc<ClassicScriptStream>>);
 
 impl ScriptSourceLoadObserver {
-    fn input(&self) -> Option<&v8::script_compiler::ScriptStreamInput> {
-        self.0.as_deref().map(ClassicScriptStream::input)
+    fn stream(&self) -> Option<&ClassicScriptStream> {
+        self.0.as_deref()
     }
 
     fn validate(mut self, outcome: &PreparedScriptSourceLoadOutcome) {
-        if let Some(input) = self.input()
+        if let Some(stream) = self.stream()
             && let Ok(source) = &outcome.source_result
             && !source.is_empty()
             && Some(source.as_bytes()) == outcome.source_bytes.as_deref()
-            && input.is_complete(source.len())
+            && stream.is_complete(source.len())
         {
             self.0.take();
         }
@@ -132,7 +132,7 @@ impl SharedScriptSourceLoad {
                     document_character_set.as_deref(),
                     request_resource_type,
                     None,
-                    observer.input(),
+                    observer.stream(),
                 )
                 .await;
                 observer.validate(&outcome);
@@ -154,7 +154,7 @@ impl SharedScriptSourceLoad {
         let state = self.inner.state.lock();
         let outcome = state.result.as_ref()?;
         let loaded = outcome.source_result.as_ref().ok()?;
-        if loaded == source && stream.input().is_complete(source.len()) {
+        if loaded == source && stream.is_complete(source.len()) {
             Some(stream.clone())
         } else {
             None
@@ -388,7 +388,7 @@ async fn load_prepared_script_source_outcome_with_optional_load(
     document_character_set: Option<&str>,
     request_resource_type: Option<moli_fetch::RequestResourceType>,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
-    stream: Option<&v8::script_compiler::ScriptStreamInput>,
+    stream: Option<&ClassicScriptStream>,
 ) -> PreparedScriptSourceLoadOutcome {
     match &script.source {
         ScriptSource::Inline(source) | ScriptSource::Loaded(source) => {
@@ -419,10 +419,18 @@ async fn load_prepared_script_source_outcome_with_optional_load(
             let response = if let Some(load) = resource_load {
                 Box::pin(loader.fetch_cacheable_script_text_stream_with_load(request, load)).await
             } else {
-                Box::pin(loader.fetch_cacheable_script_text_stream_observing(request, stream)).await
+                let observe = stream.map(|stream| move |chunk: &[u8]| stream.push(chunk));
+                Box::pin(loader.fetch_cacheable_script_text_stream_observing(
+                    request,
+                    observe.as_ref().map(|observe| observe as _),
+                ))
+                .await
             };
             match response {
                 Ok(response) => {
+                    if let Some(stream) = stream {
+                        stream.finish();
+                    }
                     let response = crate::protocol_types::NavigationResponse::from(response);
                     external_script_source_load_outcome_from_response(
                         script,
@@ -483,7 +491,7 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
     service_worker_client_id: crate::service_worker_runtime::ServiceWorkerClientId,
     document_url: Url,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
-    stream: Option<&v8::script_compiler::ScriptStreamInput>,
+    stream: Option<&ClassicScriptStream>,
 ) -> PreparedScriptSourceLoadOutcome {
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
         script,
@@ -639,7 +647,7 @@ pub(crate) fn spawn_service_worker_aware_external_script_source_load(
                 service_worker_client_id,
                 document_url,
                 None,
-                observer.input(),
+                observer.stream(),
             )
             .await;
             observer.validate(&outcome);

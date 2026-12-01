@@ -242,6 +242,9 @@ jobs:
           key: windows-persistent-storage
           cache-on-failure: true
 
+      - name: Link and test the Windows V8 streaming bridge
+        run: cargo nextest run --locked -p moli-v8-test-util --test script_streaming_bindings
+
       - name: Build Windows persistence tests
         id: storage-build
         run: >-

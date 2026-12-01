@@ -95,11 +95,21 @@ class SourceStream final : public ExternalSourceStream {
   std::shared_ptr<ScriptInput> input_;
 };
 
-// On Itanium targets Chromium's custom libc++ passes its trivial-ABI
-// unique_ptr by value in a register. V8's constructor owns the pointer
-// passed here. Source builds using the host library use the normal C++ call.
-#if defined(MOLI_V8_CUSTOM_LIBCXX) && !defined(_MSC_VER) && \
-    !defined(_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI)
+// The prebuilt archive uses Chromium's std::__Cr::unique_ptr. Match the
+// constructor symbol and parameter ABI when compiling with host C++ headers.
+#if defined(MOLI_V8_CUSTOM_LIBCXX) && \
+    (defined(_MSC_VER) || !defined(_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI))
+#if defined(_MSC_VER)
+// Both Windows archives pass this nontrivial parameter indirectly. The
+// constructor moves out of the pointer-sized argument and clears it.
+extern "C" StreamedSource* ConstructStreamedSource(
+    StreamedSource*, ExternalSourceStream**, StreamedSource::Encoding)
+    __asm__("??0StreamedSource@ScriptCompiler@v8@@QEAA@"
+            "V?$unique_ptr@VExternalSourceStream@ScriptCompiler@v8@@"
+            "U?$default_delete@VExternalSourceStream@ScriptCompiler@v8@@"
+            "@__Cr@std@@@__Cr@std@@W4Encoding@012@@Z");
+#else
+// Chromium's Itanium ABI passes a trivial-ABI unique_ptr in a register.
 #if defined(__APPLE__)
 #define MOLI_V8_SYMBOL_PREFIX "_"
 #else
@@ -108,13 +118,15 @@ class SourceStream final : public ExternalSourceStream {
 extern "C" void ConstructStreamedSource(
     StreamedSource*, ExternalSourceStream*, StreamedSource::Encoding)
     __asm__(MOLI_V8_SYMBOL_PREFIX
-            "_ZN2v814ScriptCompiler14StreamedSourceC1ENSt4__Cr10unique_ptrINS0_20ExternalSourceStreamENS2_14default_deleteIS4_EEEENS1_8EncodingE");
+            "_ZN2v814ScriptCompiler14StreamedSourceC1ENSt4__Cr10unique_ptrINS0_"
+            "20ExternalSourceStreamENS2_14default_deleteIS4_EEEENS1_8EncodingE");
+#endif
 #endif
 
 std::unique_ptr<StreamedSource> NewStreamedSource(
     std::unique_ptr<ExternalSourceStream> stream) {
-#if defined(MOLI_V8_CUSTOM_LIBCXX) && !defined(_MSC_VER) && \
-    !defined(_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI)
+#if defined(MOLI_V8_CUSTOM_LIBCXX) && \
+    (defined(_MSC_VER) || !defined(_LIBCPP_ABI_ENABLE_UNIQUE_PTR_TRIVIAL_ABI))
   struct ArchiveLayout {
     void* impl;
     v8::ScriptCompiler::CompilationDetails details;
@@ -123,7 +135,12 @@ std::unique_ptr<StreamedSource> NewStreamedSource(
   static_assert(alignof(StreamedSource) == alignof(ArchiveLayout));
   auto* result =
       static_cast<StreamedSource*>(::operator new(sizeof(StreamedSource)));
-  ConstructStreamedSource(result, stream.release(), StreamedSource::UTF8);
+  auto* source = stream.release();
+#if defined(_MSC_VER)
+  ConstructStreamedSource(result, &source, StreamedSource::UTF8);
+#else
+  ConstructStreamedSource(result, source, StreamedSource::UTF8);
+#endif
   return std::unique_ptr<StreamedSource>(result);
 #else
   return std::make_unique<StreamedSource>(std::move(stream), StreamedSource::UTF8);

@@ -300,3 +300,127 @@ async fn unregistering_document_isolate_preserves_cpu_trace_samples() {
 async fn dropping_document_isolate_preserves_cpu_trace_samples() {
     assert_cpu_profile_survives_isolate_retirement(drop).await;
 }
+
+#[tokio::test]
+async fn fallback_reaps_abandoned_stream_result_on_next_owner_wake() {
+    use std::sync::Arc;
+
+    use crate::script_streaming::ClassicScriptStream;
+
+    crate::ensure_v8_for_test();
+    let mut source = page_source(1);
+    let bootstrap =
+        RendererIsolateHandle::new_standalone_without_owner_reservation_for_test(source.sender())
+            .unwrap();
+    let isolate = bootstrap.clone_renderer_document_isolate_handle_for_owner_retention();
+    drop(bootstrap);
+    let stream = ClassicScriptStream::try_new().unwrap();
+    let mut candidates = vec![Arc::downgrade(&stream)];
+    isolate.admit_classic_script_streams(&mut candidates);
+    assert!(candidates.is_empty());
+    assert_eq!(isolate.inner.borrow().script_streams.len(), 1);
+    // Keep the worker waiting for bytes so the existing execution fallback is
+    // deterministic. Cancelling the input lets the worker publish its result.
+    assert!(isolate.take_ready_classic_script_stream(&stream).is_none());
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !isolate.inner.borrow().script_streams.is_empty() {
+            if let Some((_, task)) = source.pop_front() {
+                isolate.run_v8_foreground_task(task.into_task());
+            } else {
+                tokio::task::yield_now().await;
+            }
+        }
+    })
+    .await
+    .expect("the completed artifact must be released without another preload");
+}
+
+#[tokio::test]
+async fn isolate_retirement_services_stream_worker_gc_after_page_source_is_closed() {
+    use std::{
+        ffi::c_void,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+    };
+
+    use super::{RendererIsolateHolder, V8ForegroundTaskWake, with_entered_owned_isolate};
+    use crate::script_streaming::{ClassicScriptStream, ClassicScriptStreamTask};
+
+    // V8 routes a pressure notification sent off the owner thread through
+    // the same immediate foreground task runner as a background allocation
+    // request. Hold publication until the owner actually services that GC.
+    unsafe extern "C" {
+        fn v8__Isolate__MemoryPressureNotification(isolate: *mut c_void, level: u8);
+    }
+    unsafe extern "C" fn on_gc(
+        _: v8::UnsafeRawIsolatePtr,
+        _: v8::GCType,
+        _: v8::GCCallbackFlags,
+        data: *mut c_void,
+    ) {
+        let sender = unsafe { &*data.cast::<mpsc::Sender<()>>() };
+        let _ = sender.send(());
+    }
+
+    crate::ensure_v8_for_test();
+    let (gc_signal, collected) = mpsc::channel::<()>();
+    let mut source = page_source(1);
+    let heap_limit = 32 * 1024 * 1024;
+    let (mut holder, bindings) = RendererIsolateHolder::new_holder(
+        V8ForegroundTaskWake::page(source.sender()).unwrap(),
+        None,
+        v8::CreateParams::default().heap_limits(0, heap_limit),
+    )
+    .unwrap();
+    let isolate_address = with_entered_owned_isolate(&mut holder.isolate, |isolate| {
+        isolate.add_gc_epilogue_callback(
+            on_gc,
+            std::ptr::from_ref(&gc_signal).cast_mut().cast(),
+            v8::GCType::kGCTypeAll,
+        );
+        let ptr: *mut c_void = unsafe { std::mem::transmute(isolate.as_raw_isolate_ptr()) };
+        ptr.expose_provenance()
+    });
+    let stream = ClassicScriptStream::try_new().unwrap();
+    let owner = holder._platform_registration.work_notifier().unwrap();
+    let (posted, pressure_requested) = tokio::sync::oneshot::channel();
+    let was_collected = Arc::new(AtomicBool::new(false));
+    let worker_observed_gc = was_collected.clone();
+    let task = with_entered_owned_isolate(&mut holder.isolate, |isolate| {
+        ClassicScriptStreamTask::try_start_with(isolate, &stream, owner, move |script| {
+            unsafe {
+                script.run();
+                v8__Isolate__MemoryPressureNotification(
+                    std::ptr::with_exposed_provenance_mut(isolate_address),
+                    v8::MemoryPressureLevel::Critical as u8,
+                );
+            }
+            let _ = posted.send(());
+            worker_observed_gc.store(
+                collected.recv_timeout(Duration::from_secs(5)).is_ok(),
+                Ordering::Release,
+            );
+        })
+    })
+    .unwrap();
+    holder.script_streams.push(task);
+    stream.push(b"const answer = 40 + 2;");
+    stream.finish();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        pressure_requested.await.unwrap();
+        while !source.has_ready_task() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!holder.script_streams[0].is_finished());
+    source.clear();
+    drop(bindings);
+    drop(holder);
+    assert!(was_collected.load(Ordering::Acquire));
+}

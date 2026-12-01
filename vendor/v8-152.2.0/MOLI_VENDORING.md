@@ -44,8 +44,11 @@ Moli extensions:
   profiler used by Moli diagnostics.
 - `src/script_stream_ext.cc` and `src/script_compiler_streaming.rs` expose the
   classic-script streaming parser. The bridge matches the prebuilt Chromium
-  libc++ calling convention for the `StreamedSource` constructor's owned
-  pointer. Recheck the constructor symbol and ABI on V8 upgrades.
+  libc++ calling convention for the `StreamedSource` constructor. The
+  Chromium archive takes the owned pointer in a register on Itanium targets
+  and through an indirect argument on Windows. Recheck the symbol and ABI
+  on V8 upgrades. The `script_streaming_bindings` test exercises the linked
+  constructor, streaming task and final compile.
 
 Version-specific corrections:
 - `src/function.rs` declares `v8::Function::GetName()` as returning `Value`,

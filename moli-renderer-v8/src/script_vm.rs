@@ -1207,8 +1207,7 @@ impl ScriptVm {
         &mut self,
         task: moli_v8_platform::V8ForegroundTask,
     ) -> bool {
-        self.renderer_document_isolate
-            .with_renderer_document_isolate_mut(|_| task.run())
+        self.renderer_document_isolate.run_v8_foreground_task(task)
     }
 
     #[cfg(test)]

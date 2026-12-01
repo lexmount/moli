@@ -738,8 +738,11 @@ impl RendererIsolateHandle {
         renderer_document_isolate_teardown: RendererDocumentIsolateTeardown,
         devtools_target_shutdown_registry: Option<&RendererDevToolsTargetShutdownRegistry>,
     ) -> Result<RendererDocumentIsolateBootstrap> {
-        let (renderer_document_isolate, bridge_bindings) =
-            RendererIsolateHolder::new_holder(foreground_wake, devtools_target_shutdown_registry)?;
+        let (renderer_document_isolate, bridge_bindings) = RendererIsolateHolder::new_holder(
+            foreground_wake,
+            devtools_target_shutdown_registry,
+            v8::CreateParams::default(),
+        )?;
         let deferred_context_host_releases = renderer_document_isolate
             .deferred_context_host_releases
             .clone();
@@ -833,17 +836,23 @@ impl RendererIsolateHandle {
         let RendererIsolateHolder {
             isolate,
             script_streams,
+            _platform_registration,
             ..
         } = &mut *holder;
+        let Some(owner) = _platform_registration.work_notifier() else {
+            streams.clear();
+            return;
+        };
         with_entered_owned_isolate(isolate, |isolate| {
-            script_streams.retain(|task| !task.abandoned_and_finished());
             // The scanner queues candidates in document order so the first
             // parser blockers get available compiler slots ahead of later ones.
             streams.retain(|stream| {
                 let Some(stream) = stream.upgrade() else {
                     return false;
                 };
-                if let Some(task) = ClassicScriptStreamTask::try_start(isolate, &stream) {
+                if let Some(task) =
+                    ClassicScriptStreamTask::try_start(isolate, &stream, owner.clone())
+                {
                     script_streams.push(task);
                     false
                 } else {
@@ -858,14 +867,39 @@ impl RendererIsolateHandle {
         stream: &Arc<ClassicScriptStream>,
     ) -> Option<v8::script_compiler::StreamingScript> {
         let mut holder = self.inner.borrow_mut();
-        // Fall back to synchronous compilation at the existing execution
-        // boundary if V8 is still parsing the streamed source.
         let ready = holder
             .script_streams
             .iter()
-            .position(|task| task.matches(stream) && task.is_finished());
+            .enumerate()
+            .find_map(|(index, task)| {
+                if task.matches(stream) {
+                    task.take_result().map(|result| (index, result))
+                } else {
+                    None
+                }
+            });
+        // Fall back to synchronous compilation if V8 is still parsing. Its
+        // result will be reclaimed when the worker next wakes the owner.
         stream.cancel();
-        holder.script_streams.swap_remove(ready?).join()
+        let (index, result) = ready?;
+        holder.script_streams.swap_remove(index);
+        Some(result)
+    }
+
+    pub(super) fn run_v8_foreground_task(&self, task: moli_v8_platform::V8ForegroundTask) -> bool {
+        let mut holder = self.inner.borrow_mut();
+        let RendererIsolateHolder {
+            isolate,
+            script_streams,
+            ..
+        } = &mut *holder;
+        with_entered_owned_isolate(isolate, |isolate| {
+            let ran = task.run();
+            script_streams.retain(|task| !task.discard_if_abandoned());
+            self.deferred_context_host_releases
+                .drain_on_entered_isolate(isolate);
+            ran
+        })
     }
 
     pub(super) fn with_renderer_document_isolate_mut<T>(
@@ -1011,6 +1045,7 @@ impl RendererIsolateHolder {
     fn new_holder(
         foreground_wake: V8ForegroundTaskWake,
         devtools_target_shutdown_registry: Option<&RendererDevToolsTargetShutdownRegistry>,
+        create_params: v8::CreateParams,
     ) -> Result<(Self, NativeBridgeBindings)> {
         let foreground_router = foreground_wake.page_router();
         let timing_enabled = moli_trace::cdp_nav_timing_enabled();
@@ -1020,7 +1055,7 @@ impl RendererIsolateHolder {
         // Window agents must not block their event loop with Atomics.wait().
         // Blink configures its main-thread isolates the same way; dedicated
         // workers keep V8's default and may use the blocking operation.
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default().allow_atomics_wait(false));
+        let mut isolate = v8::Isolate::new(create_params.allow_atomics_wait(false));
         if timing_enabled {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
@@ -1070,7 +1105,7 @@ impl RendererIsolateHolder {
         let inspector_backend = RendererInspectorIsolateBackend::new(&mut isolate)
             .with_shutdown_registry(devtools_target_shutdown_registry.cloned());
         let inspector_elapsed = inspector_start.map(|start| start.elapsed());
-        let platform_registration = V8PlatformIsolateRegistration::register(
+        let platform_registration = V8PlatformIsolateRegistration::register_with_foreground_drain(
             &mut isolate,
             foreground_wake.into_platform_wake(),
             inspector_backend
@@ -1130,9 +1165,28 @@ impl RendererIsolateHolder {
     }
 
     fn unregister_platform(&mut self) {
-        // Unregister synchronously flushes any active CPU profiler, which must
-        // run with this isolate current even when retirement is between turns.
+        // Keep the isolate registered until streaming workers have published.
+        // An allocator on a background thread may be waiting for an immediate
+        // V8 collection task even after its stream input was cancelled.
+        for task in &self.script_streams {
+            task.cancel();
+        }
         with_entered_owned_isolate(&mut self.isolate, |_| {
+            if !self.script_streams.is_empty() {
+                unsafe {
+                    self._platform_registration
+                        .drain_foreground_tasks_until(|| {
+                            self.script_streams
+                                .iter()
+                                .all(ClassicScriptStreamTask::is_finished)
+                        });
+                }
+                for task in self.script_streams.drain(..) {
+                    drop(task.take_result());
+                }
+            }
+
+            // Unregister also synchronously flushes the CPU profiler.
             self._platform_registration.unregister();
             if let Some(router) = &self.foreground_router {
                 router.retire();
@@ -1143,17 +1197,6 @@ impl RendererIsolateHolder {
 
 impl Drop for RendererIsolateHolder {
     fn drop(&mut self) {
-        for task in &self.script_streams {
-            task.cancel();
-        }
-        let tasks = std::mem::take(&mut self.script_streams);
-        if !tasks.is_empty() {
-            with_entered_owned_isolate(&mut self.isolate, |_| {
-                for task in tasks {
-                    drop(task.join());
-                }
-            });
-        }
         self.unregister_platform();
         // Fields drop in declaration order after this method. Enter now so the
         // inspector and bootstrap globals are released in their owning
@@ -1281,22 +1324,24 @@ mod tests {
 
         crate::ensure_v8_for_test();
         let (wake, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (mut holder, bindings) =
-            RendererIsolateHolder::new_holder(V8ForegroundTaskWake::worker(wake), None).unwrap();
+        let (mut holder, bindings) = RendererIsolateHolder::new_holder(
+            V8ForegroundTaskWake::worker(wake),
+            None,
+            v8::CreateParams::default(),
+        )
+        .unwrap();
         let stream = ClassicScriptStream::try_new().unwrap();
+        let owner = holder._platform_registration.work_notifier().unwrap();
         let task = with_entered_owned_isolate(&mut holder.isolate, |isolate| {
-            ClassicScriptStreamTask::try_start(isolate, &stream)
+            ClassicScriptStreamTask::try_start(isolate, &stream, owner)
         })
         .unwrap();
         assert!(!task.is_finished(), "the response body is still open");
         holder.script_streams.push(task);
         drop(bindings);
         drop(holder);
-        stream.input().finish();
-        assert!(
-            !stream.input().is_complete(0),
-            "teardown cancelled the input"
-        );
+        stream.finish();
+        assert!(!stream.is_complete(0), "teardown cancelled the input");
     }
 
     struct ContextSlotDropCounter(Rc<Cell<usize>>);
