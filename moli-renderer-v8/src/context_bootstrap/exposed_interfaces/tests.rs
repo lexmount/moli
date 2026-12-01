@@ -154,7 +154,7 @@ fn object_lazy_data_property_deletion_before_read_skips_the_getter() {
 }
 
 #[test]
-fn insecure_window_filter_rejects_a_failed_interface_deletion() {
+fn secure_window_installation_rejects_a_non_configurable_existing_property() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
     let scope = pin!(v8::HandleScope::new(&mut isolate));
@@ -183,12 +183,12 @@ fn insecure_window_filter_rejects_a_failed_interface_deletion() {
         Some(true)
     );
 
-    let error = super::install::filter_window_exposed_interfaces(scope, global, false)
-        .expect_err("failed secure-context filtering must abort bootstrap");
+    let error = super::install::install_window_context_interfaces(scope, global, true)
+        .expect_err("failed secure-context installation must abort bootstrap");
 
     assert_eq!(
         error.to_string(),
-        "failed to remove unexposed window interface `StorageManager`"
+        "failed to install lazy realm interface `StorageManager`"
     );
     assert_eq!(global.has_own_property(scope, name.into()), Some(true));
 }
