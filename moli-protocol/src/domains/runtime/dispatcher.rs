@@ -96,7 +96,8 @@ mod node_values;
 mod page_completion;
 mod remote_values;
 pub(crate) use remote_values::{
-    export_devtools_script_result_handles, resolve_protocol_neutral_runtime_handles,
+    export_devtools_remote_value_handles, export_devtools_script_result_handles,
+    export_native_bidi_nodes, resolve_protocol_neutral_runtime_handles,
     validate_protocol_neutral_node_references,
 };
 mod runtime_command_flow;
@@ -1327,12 +1328,15 @@ pub(crate) fn devtools_deep_serialization_options_json(
         options["maxDepth"] = json!(max_depth);
     }
     let mut additional_parameters = serde_json::Map::new();
-    if let Some(max_dom_depth) = serialization_options.max_dom_depth {
-        additional_parameters.insert(
-            "maxNodeDepth".to_owned(),
-            json!(max_dom_depth.min(i32::MAX as u64)),
-        );
-    }
+    additional_parameters.insert(
+        "maxNodeDepth".to_owned(),
+        json!(
+            serialization_options
+                .max_dom_depth
+                .unwrap_or(i32::MAX as u64)
+                .min(i32::MAX as u64)
+        ),
+    );
     if let Some(include_shadow_tree) = serialization_options.include_shadow_tree.as_deref() {
         additional_parameters.insert("includeShadowTree".to_owned(), json!(include_shadow_tree));
     }
@@ -1346,19 +1350,6 @@ struct BidiLocalValueDescriptorContext<'a> {
     remote_object_ids: &'a mut Vec<String>,
     preload_channel_handoffs: Option<&'a mut Vec<BidiPreloadChannelHandoff>>,
     preload_channel_error: Option<anyhow::Error>,
-}
-
-#[derive(Clone, Debug)]
-struct DeepSerializedNodeCandidatePath {
-    json_pointer: String,
-    js_path: Vec<Value>,
-}
-
-struct DeepSerializedNodeCandidateFrame<'a> {
-    value: &'a Value,
-    json_pointer: String,
-    js_path: Vec<Value>,
-    remaining_tree_depth: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1610,16 +1601,6 @@ mod protocol_neutral_tests {
         value
     }
 
-    fn deeply_nested_deep_serialized_array(mut value: Value, depth: usize) -> Value {
-        for _ in 0..depth {
-            value = json!({
-                "type": "array",
-                "value": [value],
-            });
-        }
-        value
-    }
-
     fn run_deep_protocol_value_test(name: &'static str, test: impl FnOnce() + Send + 'static) {
         let result = std::thread::Builder::new()
             .name(name.to_owned())
@@ -1668,41 +1649,6 @@ mod protocol_neutral_tests {
                 &mut references,
             );
             assert!(references.is_empty());
-        });
-    }
-
-    #[test]
-    fn deep_serialized_candidate_paths_use_protocol_depth_cap() {
-        run_deep_protocol_value_test("deep-serialized-candidate-depth-cap", || {
-            let value = json!({
-                "type": "array",
-                "value": [
-                    {
-                        "type": "object",
-                        "value": [],
-                    },
-                ],
-            });
-            let paths = super::collect_deep_serialized_node_candidate_paths(&value);
-            assert_eq!(paths.len(), 1);
-            assert_eq!(paths[0].json_pointer, "/value/0");
-            assert_eq!(
-                paths[0].js_path,
-                vec![json!({
-                    "kind": "index",
-                    "index": 0,
-                })]
-            );
-
-            let deep_value = deeply_nested_deep_serialized_array(
-                json!({
-                    "type": "object",
-                    "value": [],
-                }),
-                MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH + 8,
-            );
-            let paths = super::collect_deep_serialized_node_candidate_paths(&deep_value);
-            assert!(paths.is_empty());
         });
     }
 

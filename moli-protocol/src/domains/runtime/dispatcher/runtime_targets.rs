@@ -437,25 +437,29 @@ pub(super) async fn remap_bidi_node_shared_id_for_target_using(
     _realm_id: Option<&DevToolsRealmId>,
     object_group: &str,
 ) -> Result<Option<DevToolsRemoteHandleId>, DevToolsError> {
-    let is_internal_bidi_node_id = is_webdriver_bidi_node_shared_id(shared_id);
-    let snapshot =
-        bidi_node_snapshot_for_shared_id_using(workflow, owner, shared_id, 0, false).await?;
-    let Some(snapshot) = snapshot else {
-        return if is_internal_bidi_node_id {
-            Err(DevToolsError::new(
+    let backend_node_id = if let Some(id) =
+        workflow.state(|state| state.runtime_exported_backend_node_id(owner, shared_id))??
+    {
+        id
+    } else {
+        let snapshot =
+            bidi_node_snapshot_for_shared_id_using(workflow, owner, shared_id, 0, false).await?;
+        let Some(snapshot) = snapshot else {
+            return if is_webdriver_bidi_node_shared_id(shared_id) {
+                Err(DevToolsError::new(
+                    DevToolsErrorKind::NoSuchNode,
+                    "Could not find node with given id",
+                ))
+            } else {
+                Ok(None)
+            };
+        };
+        snapshot.snapshot.backend_node_id.ok_or_else(|| {
+            DevToolsError::new(
                 DevToolsErrorKind::NoSuchNode,
                 "Could not find node with given id",
-            ))
-        } else {
-            Ok(None)
-        };
-    };
-
-    let Some(backend_node_id) = snapshot.snapshot.backend_node_id else {
-        return Err(DevToolsError::new(
-            DevToolsErrorKind::NoSuchNode,
-            "Could not find node with given id",
-        ));
+            )
+        })?
     };
     let lookup_owner = owner.clone();
     let group = object_group.to_owned();

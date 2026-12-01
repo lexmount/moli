@@ -893,7 +893,12 @@ impl PageVm {
         object_group: Option<&str>,
     ) -> Result<RendererRuntimeRemoteObjectResolution> {
         let Some(handle) = self.live_handle_for_backend_node_id(backend_node_id) else {
-            return Ok(RendererRuntimeRemoteObjectResolution::MissingNode);
+            return self.vm_mut().wrap_attr_for_inspector(
+                inspector_session_id,
+                backend_node_id,
+                execution_context_id,
+                object_group.unwrap_or(""),
+            );
         };
         let remote_object = self.resolve_runtime_object_for_live_handle(
             inspector_session_id,

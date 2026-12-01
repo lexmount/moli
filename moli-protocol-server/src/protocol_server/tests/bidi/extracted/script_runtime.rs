@@ -2710,6 +2710,142 @@ async fn websocket_bidi_script_serializes_dom_collections_with_node_entries() {
     protocol_server.abort();
 }
 #[tokio::test]
+async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
+    let (address, server) = spawn_test_protocol_server().await;
+    let (mut socket, context) = bidi_session_with_context(address).await;
+    let reply = send_bidi_command(&mut socket, 101, "script.evaluate", json!({
+        "target": {"context": context},
+        "awaitPromise": false,
+        "serializationOptions": {"maxObjectDepth": 3, "maxDomDepth": 1, "includeShadowTree": "all"},
+        "expression": r#"(() => {
+            const node = document.body.appendChild(document.createElement('section'));
+            node.id = 'native';
+            node.appendChild(document.createTextNode('light'));
+            node.attachShadow({mode: 'closed'}).appendChild(document.createTextNode('shadow'));
+            Object.defineProperty(node, 'nodeType', {get() { throw new Error('author nodeType'); }});
+            globalThis.probeNode = node;
+            globalThis.probeAttr = node.getAttributeNode('id');
+            const detached = document.createElement('aside');
+            detached.appendChild(document.createComment('detached'));
+            globalThis.probeDocument = new DOMParser().parseFromString('<root/>', 'text/xml');
+            return [node, new Map([[probeAttr, detached]]), new Proxy(node, {}), probeDocument];
+        })()"#,
+    })).await;
+    assert_eq!(reply["type"], "success", "{reply}");
+    let values = &reply["result"]["result"]["value"];
+    let node = &values[0];
+    assert_eq!(node["type"], "node", "{node}");
+    assert_eq!(node["value"]["nodeType"], 1);
+    assert_eq!(node["value"]["attributes"], json!({"id": "native"}));
+    assert_eq!(node["value"]["children"][0]["value"]["nodeValue"], "light");
+    let shadow = &node["value"]["shadowRoot"];
+    assert_eq!(shadow["value"]["mode"], "closed");
+    assert_eq!(
+        shadow["value"]["children"][0]["value"]["nodeValue"],
+        "shadow"
+    );
+    let attr = &values[1]["value"][0][0];
+    assert_eq!(attr["value"]["nodeType"], 2);
+    assert_eq!(attr["value"]["localName"], "id");
+    assert_eq!(attr["value"]["nodeValue"], "native");
+    assert_eq!(
+        values[1]["value"][0][1]["value"]["children"][0]["value"]["nodeValue"],
+        "detached"
+    );
+    assert_eq!(values[2], json!({"type": "proxy"}));
+    let parsed = &values[3];
+    assert_eq!(parsed["value"]["nodeType"], 9, "{parsed}");
+    assert_eq!(parsed["value"]["children"][0]["value"]["localName"], "root");
+    assert_eq!(
+        parsed["value"]["children"][0]["value"]["namespaceURI"],
+        json!(null),
+    );
+    for value in [node, shadow, attr, parsed] {
+        assert!(value["sharedId"].is_string(), "{value}");
+        assert!(value["value"].get("backendNodeId").is_none(), "{value}");
+    }
+    let reused = send_bidi_command(
+        &mut socket,
+        102,
+        "script.callFunction",
+        json!({
+            "target": {"context": context}, "awaitPromise": false,
+            "functionDeclaration": "(node, attr, parsed) => node === probeNode && attr === probeAttr && parsed === probeDocument",
+            "arguments": [{"sharedId": node["sharedId"]}, {"sharedId": attr["sharedId"]}, {"sharedId": parsed["sharedId"]}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        reused["result"]["result"],
+        json!({"type": "boolean", "value": true}),
+        "{reused}"
+    );
+    let fresh = send_bidi_command(
+        &mut socket,
+        103,
+        "script.evaluate",
+        json!({
+            "target": {"context": context}, "awaitPromise": false, "expression": "probeAttr",
+        }),
+    )
+    .await;
+    assert_eq!(
+        fresh["result"]["result"]["sharedId"], attr["sharedId"],
+        "{fresh}"
+    );
+
+    let file_input = send_bidi_command(&mut socket, 106, "script.evaluate", json!({
+        "target": {"context": context}, "awaitPromise": false,
+        "expression": "document.body.insertAdjacentHTML('beforeend','<input type=file>'); document.querySelector('input')",
+    })).await;
+    let cleared = send_bidi_command(
+        &mut socket,
+        107,
+        "input.setFiles",
+        json!({
+            "context": context, "element": {"sharedId": file_input["result"]["result"]["sharedId"]},
+            "files": [],
+        }),
+    )
+    .await;
+    assert_eq!(cleared["type"], "success", "{cleared}");
+
+    let subscription = send_bidi_command(
+        &mut socket,
+        104,
+        "session.subscribe",
+        json!({
+            "events": ["script.message"], "contexts": [context],
+        }),
+    )
+    .await;
+    assert_eq!(subscription["type"], "success");
+    socket.send(WsMessage::Text(json!({
+        "id": 105,
+        "method": "script.callFunction",
+        "params": {
+            "target": {"context": context}, "awaitPromise": false,
+            "functionDeclaration": "channel => channel([probeNode, probeAttr])",
+            "arguments": [{"type": "channel", "value": {"channel": "native-nodes", "serializationOptions": {"maxObjectDepth": 2, "maxDomDepth": 0}}}],
+        },
+    }).to_string().into())).await.unwrap();
+    let messages = recv_until_id(&mut socket, 105).await;
+    let messages =
+        collect_bidi_messages_until_method_count(&mut socket, messages, "script.message", 1).await;
+    let channel = bidi_events_by_method(&messages, "script.message")[0];
+    let channel_values = &channel["params"]["data"]["value"];
+    assert_eq!(channel_values[0]["sharedId"], node["sharedId"], "{channel}");
+    assert_eq!(channel_values[1]["sharedId"], attr["sharedId"], "{channel}");
+    assert_eq!(
+        channel_values[1]["value"]["nodeValue"], "native",
+        "{channel}"
+    );
+
+    let _ = socket.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_bidi_get_realms_invalid_parameters_match_wpt_error_shape() {
     // Ported from Chromium/WPT
     // webdriver/tests/bidi/script/get_realms/invalid.py.

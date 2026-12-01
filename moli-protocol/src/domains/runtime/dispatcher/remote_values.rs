@@ -184,6 +184,16 @@ pub(crate) fn export_devtools_script_result_handles(
     let Some(value) = devtools_script_result_remote_value_mut(result) else {
         return;
     };
+    export_devtools_remote_value_handles(conn, owner, value, realm, group);
+}
+
+pub(crate) fn export_devtools_remote_value_handles(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    value: &mut DevToolsRemoteValue,
+    realm: Option<&DevToolsRealmId>,
+    group: Option<&str>,
+) {
     let Some(realm) = realm.or(value.realm.as_ref()) else {
         return;
     };
@@ -201,6 +211,103 @@ pub(crate) fn export_devtools_script_result_handles(
             .export_bidi_handle(owner, native.as_str().to_owned(), realm.as_str(), group)
             .map(Into::into);
     }
+}
+
+/// Convert only Inspector-produced node descriptors, including those inside
+/// generic JS results. Register their renderer identities with the command's
+/// protocol owner before publishing the result or channel event.
+pub(crate) fn export_native_bidi_nodes(
+    conn: &mut CdpConnection,
+    owner: &CommandOwnerScope,
+    value: &mut DevToolsRemoteValue,
+) {
+    let Some(deep) = value.deep_serialized_value.as_mut() else {
+        return;
+    };
+    let root_backend_node_id = deep
+        .pointer("/value/backendNodeId")
+        .and_then(value_as_backend_id);
+    let mut pending = vec![&mut *deep];
+    while let Some(remote) = pending.pop() {
+        match remote.get("type").and_then(Value::as_str) {
+            Some("node") => {
+                let Some(remote) = remote.as_object_mut() else {
+                    continue;
+                };
+                let Some(payload) = remote.get_mut("value").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                let Some(backend_id) = payload
+                    .remove("backendNodeId")
+                    .as_ref()
+                    .and_then(value_as_backend_id)
+                else {
+                    continue;
+                };
+                let frame = payload.remove("ownerFrameId");
+                let kind = match (
+                    payload.get("nodeType").and_then(Value::as_u64),
+                    payload.contains_key("mode"),
+                ) {
+                    (Some(1), _) => WebDriverNodeKind::Element,
+                    (Some(11), true) => WebDriverNodeKind::ShadowRoot,
+                    _ => WebDriverNodeKind::Other,
+                };
+                let shared_id =
+                    webdriver_bidi_node_shared_id_for_backend_node_id(backend_id).into_string();
+                conn.register_native_bidi_node_reference(
+                    owner,
+                    shared_id.clone(),
+                    backend_id,
+                    frame.as_ref().and_then(Value::as_str),
+                    kind,
+                );
+                remote.insert("sharedId".to_owned(), Value::String(shared_id));
+                if let Some(Value::Object(payload)) = remote.get_mut("value") {
+                    for (key, child) in payload {
+                        match key.as_str() {
+                            "shadowRoot" => pending.push(child),
+                            "children" => {
+                                pending.extend(child.as_array_mut().into_iter().flatten())
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some("array" | "set" | "map" | "object" | "nodelist" | "htmlcollection") => {
+                let paired = matches!(
+                    remote.get("type").and_then(Value::as_str),
+                    Some("map" | "object")
+                );
+                if let Some(items) = remote.get_mut("value").and_then(Value::as_array_mut) {
+                    for item in items {
+                        if paired {
+                            pending.extend(item.as_array_mut().into_iter().flatten());
+                        } else {
+                            pending.push(item);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(backend_id) = root_backend_node_id
+        && deep.get("type").and_then(Value::as_str) == Some("node")
+    {
+        value.backend_node_id = Some(backend_id);
+        value.shared_id = Some(webdriver_bidi_node_shared_id_for_backend_node_id(
+            backend_id,
+        ));
+        value.remote_subtype = Some("node".to_owned());
+        value.node_value = deep.get("value").cloned();
+    }
+}
+
+fn value_as_backend_id(value: &Value) -> Option<u32> {
+    let id = u32::try_from(value.as_u64()?).ok()?;
+    moli_page_types::is_renderer_backend_node_id(id).then_some(id)
 }
 
 pub(super) fn materialize_devtools_script_window_remote_value(

@@ -12,19 +12,6 @@ pub(super) fn is_attribute_node_remote_metadata(
             || matches!(description, Some("Attr") | Some("[object Attr]")))
 }
 
-pub(super) fn deep_serialized_internal_id(value: &Value) -> Option<String> {
-    value
-        .get("internalId")
-        .or_else(|| value.get("weakLocalObjectReference"))
-        .and_then(|reference| {
-            reference
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| reference.as_u64().map(|reference| reference.to_string()))
-                .or_else(|| reference.as_i64().map(|reference| reference.to_string()))
-        })
-}
-
 pub(super) fn deep_serialized_property<'a>(
     properties: &'a [Value],
     name: &str,
@@ -36,175 +23,6 @@ pub(super) fn deep_serialized_property<'a>(
         };
         (key.as_str() == Some(name)).then_some(value)
     })
-}
-
-pub(super) fn collect_deep_serialized_node_candidate_paths(
-    value: &Value,
-) -> Vec<DeepSerializedNodeCandidatePath> {
-    let mut paths = Vec::new();
-    let mut stack = vec![DeepSerializedNodeCandidateFrame {
-        value,
-        json_pointer: String::new(),
-        js_path: Vec::new(),
-        remaining_tree_depth: MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH,
-    }];
-    while let Some(frame) = stack.pop() {
-        collect_deep_serialized_node_candidate_path_frame(frame, &mut paths, &mut stack);
-    }
-    paths.sort_by_key(|path| path.js_path.len());
-    paths
-}
-
-pub(super) fn collect_deep_serialized_node_candidate_path_frame<'a>(
-    frame: DeepSerializedNodeCandidateFrame<'a>,
-    out: &mut Vec<DeepSerializedNodeCandidatePath>,
-    stack: &mut Vec<DeepSerializedNodeCandidateFrame<'a>>,
-) {
-    let DeepSerializedNodeCandidateFrame {
-        value,
-        json_pointer,
-        js_path,
-        remaining_tree_depth,
-    } = frame;
-    let Some(next_tree_depth) = remaining_tree_depth.checked_sub(1) else {
-        return;
-    };
-    if !js_path.is_empty() && is_deep_serialized_node_candidate(value) {
-        out.push(DeepSerializedNodeCandidatePath {
-            json_pointer: json_pointer.clone(),
-            js_path: js_path.clone(),
-        });
-    }
-
-    let Some(value_type) = value.get("type").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(children) = value.get("value").and_then(Value::as_array) else {
-        return;
-    };
-
-    let mut pending = Vec::new();
-    match value_type {
-        "object" => {
-            for (index, property) in children.iter().enumerate() {
-                let Some(pair) = property.as_array() else {
-                    continue;
-                };
-                let [key, child] = pair.as_slice() else {
-                    continue;
-                };
-                let Some(key) = key.as_str() else {
-                    continue;
-                };
-                let mut child_js_path = js_path.clone();
-                child_js_path.push(json!({
-                    "kind": "property",
-                    "key": key,
-                }));
-                let value_pointer = json_pointer_child(&json_pointer, "value");
-                let property_pointer = json_pointer_child(&value_pointer, index);
-                pending.push(DeepSerializedNodeCandidateFrame {
-                    value: child,
-                    json_pointer: json_pointer_child(&property_pointer, "1"),
-                    js_path: child_js_path,
-                    remaining_tree_depth: next_tree_depth,
-                });
-            }
-        }
-        "array" | "htmlcollection" | "nodelist" => {
-            for (index, child) in children.iter().enumerate() {
-                let mut child_js_path = js_path.clone();
-                child_js_path.push(json!({
-                    "kind": "index",
-                    "index": index,
-                }));
-                let value_pointer = json_pointer_child(&json_pointer, "value");
-                pending.push(DeepSerializedNodeCandidateFrame {
-                    value: child,
-                    json_pointer: json_pointer_child(&value_pointer, index),
-                    js_path: child_js_path,
-                    remaining_tree_depth: next_tree_depth,
-                });
-            }
-        }
-        "set" => {
-            for (index, child) in children.iter().enumerate() {
-                let mut child_js_path = js_path.clone();
-                child_js_path.push(json!({
-                    "kind": "iterable",
-                    "index": index,
-                }));
-                let value_pointer = json_pointer_child(&json_pointer, "value");
-                pending.push(DeepSerializedNodeCandidateFrame {
-                    value: child,
-                    json_pointer: json_pointer_child(&value_pointer, index),
-                    js_path: child_js_path,
-                    remaining_tree_depth: next_tree_depth,
-                });
-            }
-        }
-        "map" => {
-            for (index, entry) in children.iter().enumerate() {
-                let Some(pair) = entry.as_array() else {
-                    continue;
-                };
-                let [key, child] = pair.as_slice() else {
-                    continue;
-                };
-                let value_pointer = json_pointer_child(&json_pointer, "value");
-                let entry_pointer = json_pointer_child(&value_pointer, index);
-                let mut key_js_path = js_path.clone();
-                key_js_path.push(json!({
-                    "kind": "mapEntry",
-                    "index": index,
-                    "part": 0,
-                }));
-                pending.push(DeepSerializedNodeCandidateFrame {
-                    value: key,
-                    json_pointer: json_pointer_child(&entry_pointer, "0"),
-                    js_path: key_js_path,
-                    remaining_tree_depth: next_tree_depth,
-                });
-
-                let mut child_js_path = js_path.clone();
-                child_js_path.push(json!({
-                    "kind": "mapEntry",
-                    "index": index,
-                    "part": 1,
-                }));
-                pending.push(DeepSerializedNodeCandidateFrame {
-                    value: child,
-                    json_pointer: json_pointer_child(&entry_pointer, "1"),
-                    js_path: child_js_path,
-                    remaining_tree_depth: next_tree_depth,
-                });
-            }
-        }
-        _ => {}
-    }
-    for frame in pending.into_iter().rev() {
-        stack.push(frame);
-    }
-}
-
-pub(super) fn is_deep_serialized_node_candidate(value: &Value) -> bool {
-    value.get("type").and_then(Value::as_str) == Some("object")
-}
-
-pub(super) fn json_pointer_child(parent: &str, segment: impl ToString) -> String {
-    let segment = segment.to_string();
-    format!("{parent}/{}", escape_json_pointer_segment(&segment))
-}
-
-pub(super) fn escape_json_pointer_segment(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
-}
-
-pub(super) fn json_pointer_matches_or_descends_from(pointer: &str, ancestor: &str) -> bool {
-    pointer == ancestor
-        || pointer
-            .strip_prefix(ancestor)
-            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 pub(super) async fn materialize_devtools_script_node_remote_value_using(
@@ -314,69 +132,6 @@ pub(super) async fn materialize_devtools_script_node_remote_value_using(
         &object_snapshot.snapshot,
         &node_options,
     ));
-}
-
-pub(super) async fn materialize_devtools_script_deep_serialized_node_remote_values_using(
-    workflow: &mut RuntimeWorkflow,
-    result: &mut AutomationResult,
-    serialization_options: Option<&DevToolsSerializationOptions>,
-    target: &DevToolsRuntimeTarget,
-    realm_id: Option<&DevToolsRealmId>,
-) {
-    let Some(value) = devtools_script_result_remote_value_mut(result) else {
-        return;
-    };
-    let Some(root_object_id) = value
-        .shared_id
-        .as_ref()
-        .map(|shared_id| shared_id.as_str().to_owned())
-    else {
-        return;
-    };
-    let Some(deep_serialized_value) = value.deep_serialized_value.as_mut() else {
-        return;
-    };
-    let candidate_paths = collect_deep_serialized_node_candidate_paths(deep_serialized_value);
-    if candidate_paths.is_empty() {
-        return;
-    }
-
-    let node_options = bidi_node_serialization_options(serialization_options);
-    let mut materialized_paths: Vec<String> = Vec::new();
-    for candidate_path in candidate_paths {
-        if materialized_paths
-            .iter()
-            .any(|path| json_pointer_matches_or_descends_from(&candidate_path.json_pointer, path))
-        {
-            continue;
-        }
-
-        let internal_id = deep_serialized_value
-            .pointer(&candidate_path.json_pointer)
-            .and_then(deep_serialized_internal_id);
-        let Some(remote_value) =
-            materialize_devtools_script_deep_serialized_node_remote_value_using(
-                workflow,
-                target,
-                &root_object_id,
-                &candidate_path.js_path,
-                &node_options,
-                serialization_options,
-                realm_id,
-            )
-            .await
-        else {
-            continue;
-        };
-        let mut remote_value = remote_value;
-        if let (Some(internal_id), Some(map)) = (internal_id, remote_value.as_object_mut()) {
-            map.insert("internalId".to_owned(), json!(internal_id));
-        }
-        if let Some(slot) = deep_serialized_value.pointer_mut(&candidate_path.json_pointer) {
-            *slot = remote_value;
-            materialized_paths.push(candidate_path.json_pointer);
-        }
-    }
 }
 
 pub(super) async fn materialize_devtools_script_dom_collection_remote_value_using(
@@ -542,15 +297,11 @@ pub(super) async fn materialize_bidi_dom_collection_entries_using(
     let owner = CommandOwnerScope::for_route(target.route.clone());
     let mut entries = Vec::new();
     for index in 0..length {
-        let js_path = [json!({
-            "kind": "index",
-            "index": index,
-        })];
-        let remote_value = match devtools_deep_serialized_path_remote_value_using(
+        let remote_value = match devtools_collection_entry_remote_value_using(
             workflow,
             target,
             root_object_id,
-            &js_path,
+            index,
             Some(&devtools_serialization_options_for_node_probe(node_options)),
         )
         .await
@@ -566,9 +317,18 @@ pub(super) async fn materialize_bidi_dom_collection_entries_using(
                 None
             }
         };
-        let Some(remote_value) = remote_value else {
+        let Some(mut remote_value) = remote_value else {
             continue;
         };
+        if workflow
+            .state(|state| state.export_runtime_script_nodes(&owner, &mut remote_value))
+            .is_ok()
+            && remote_value.backend_node_id.is_some()
+            && let Some(native) = remote_value.deep_serialized_value.take()
+        {
+            entries.push(native);
+            continue;
+        }
         let Some(object_id) = remote_value
             .shared_id
             .as_ref()
@@ -626,145 +386,11 @@ pub(super) async fn materialize_bidi_dom_collection_entries_using(
     entries
 }
 
-pub(super) async fn materialize_devtools_script_deep_serialized_node_remote_value_using(
+pub(super) async fn devtools_collection_entry_remote_value_using(
     workflow: &mut RuntimeWorkflow,
     target: &DevToolsRuntimeTarget,
     root_object_id: &str,
-    js_path: &[Value],
-    node_options: &BidiNodeSerializationOptions,
-    serialization_options: Option<&DevToolsSerializationOptions>,
-    realm_id: Option<&DevToolsRealmId>,
-) -> Option<Value> {
-    let owner = CommandOwnerScope::for_route(target.route.clone());
-    let remote_value = match devtools_deep_serialized_path_remote_value_using(
-        workflow,
-        target,
-        root_object_id,
-        js_path,
-        serialization_options,
-    )
-    .await
-    {
-        Ok(remote_value) => remote_value?,
-        Err(error) => {
-            tracing::debug!(
-                %root_object_id,
-                ?js_path,
-                ?error,
-                "failed to resolve deep serialized BiDi node candidate"
-            );
-            return None;
-        }
-    };
-    let object_id = remote_value
-        .shared_id
-        .as_ref()
-        .map(|shared_id| shared_id.as_str().to_owned())?;
-    if let Some(remote) = bidi_node_remote_value_from_deep_serialized_remote_value(&remote_value) {
-        workflow.register_node_reference(
-            &owner,
-            &object_id,
-            realm_id,
-            bidi_node_remote_value_shared_id(&remote),
-        );
-        return Some(remote);
-    }
-
-    let object_snapshot = match workflow
-        .node_snapshot(&owner, &object_id, node_options.snapshot_depth, true)
-        .await
-    {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            tracing::debug!(
-                %object_id,
-                ?js_path,
-                ?error,
-                "failed to materialize deep serialized BiDi node candidate"
-            );
-            None
-        }
-    };
-
-    if let Some(object_snapshot) = object_snapshot {
-        let shared_id = bidi_node_shared_id_for_snapshot(&object_snapshot.snapshot)?;
-        register_bidi_node_bindings_for_snapshot_tree_using(
-            workflow,
-            &owner,
-            &object_snapshot.snapshot,
-            object_snapshot.frame_id.as_deref(),
-        )
-        .await;
-        workflow.register_node_reference(&owner, &object_id, realm_id, Some(shared_id.as_str()));
-        return Some(bidi_node_remote_value_from_snapshot(
-            &object_snapshot.snapshot,
-            shared_id,
-            node_options,
-        ));
-    }
-
-    let is_attribute_node = is_attribute_node_remote_metadata(
-        remote_value.remote_type.as_deref(),
-        remote_value.remote_subtype.as_deref(),
-        remote_value.description.as_deref(),
-        remote_value.class_name.as_deref(),
-    );
-    if !is_attribute_node {
-        let detached_value = match devtools_detached_node_value_using(
-            workflow,
-            target,
-            object_id.clone(),
-            node_options,
-        )
-        .await
-        {
-            Ok(Some(value)) => value,
-            Ok(None) => return None,
-            Err(error) => {
-                tracing::debug!(
-                    %object_id,
-                    ?js_path,
-                    ?error,
-                    "failed to materialize detached deep serialized BiDi node candidate"
-                );
-                return None;
-            }
-        };
-        let shared_id = workflow.export_node_reference(&owner, &object_id, realm_id)?;
-        return Some(json!({
-            "type": "node",
-            "sharedId": shared_id,
-            "value": detached_value,
-        }));
-    }
-
-    let attribute_value =
-        match devtools_attribute_node_value_using(workflow, target, object_id.clone()).await {
-            Ok(Some(value)) => value,
-            Ok(None) => return None,
-            Err(error) => {
-                tracing::debug!(
-                    %object_id,
-                    ?js_path,
-                    ?error,
-                    "failed to materialize deep serialized BiDi attribute node candidate"
-                );
-                return None;
-            }
-        };
-    let shared_id = workflow.export_node_reference(&owner, &object_id, realm_id)?;
-    Some(json!({
-        "type": "node",
-        "sharedId": shared_id,
-        "value": attribute_value,
-    }))
-}
-
-pub(super) async fn devtools_deep_serialized_path_remote_value_using(
-    workflow: &mut RuntimeWorkflow,
-    target: &DevToolsRuntimeTarget,
-    root_object_id: &str,
-    js_path: &[Value],
+    index: usize,
     serialization_options: Option<&DevToolsSerializationOptions>,
 ) -> Result<Option<DevToolsRemoteValue>, DevToolsError> {
     let command = AutomationCommand::CallFunction(DevToolsCallFunctionCommand {
@@ -778,38 +404,8 @@ pub(super) async fn devtools_deep_serialized_path_remote_value_using(
         world_name: None,
         object_id: Some(DevToolsRemoteHandleId::from(root_object_id.to_owned())),
         this_parameter: None,
-        function_declaration: r#"function(path) {
-            let value = this;
-            for (const step of path) {
-                if (value == null || step == null || typeof step !== "object") {
-                    return null;
-                }
-                if (step.kind === "property") {
-                    value = value[step.key];
-                } else if (step.kind === "index") {
-                    value = value[Number(step.index)];
-                } else if (step.kind === "iterable") {
-                    if (typeof value[Symbol.iterator] !== "function") {
-                        return null;
-                    }
-                    value = Array.from(value)[Number(step.index)];
-                } else if (step.kind === "mapEntry") {
-                    if (typeof value[Symbol.iterator] !== "function") {
-                        return null;
-                    }
-                    const entry = Array.from(value)[Number(step.index)];
-                    if (!entry) {
-                        return null;
-                    }
-                    value = entry[Number(step.part)];
-                } else {
-                    return null;
-                }
-            }
-            return value == null ? null : value;
-        }"#
-        .to_owned(),
-        arguments: vec![Value::Array(js_path.to_vec())],
+        function_declaration: "function(index) { return this[index]; }".to_owned(),
+        arguments: vec![json!(index)],
         await_promise: false,
         user_gesture: false,
         webdriver_bidi_file_prompt_handler: None,

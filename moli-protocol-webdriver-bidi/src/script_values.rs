@@ -147,28 +147,48 @@ fn bidi_remote_value_from_deep_serialized(mut value: Value) -> Value {
 }
 
 fn normalize_deep_serialized_value_for_bidi(value: &mut Value) {
-    match value {
-        Value::Object(map) => {
-            if let Some(reference) = map.remove("weakLocalObjectReference") {
-                let internal_id = reference
-                    .as_u64()
-                    .map(|reference| reference.to_string())
-                    .or_else(|| reference.as_i64().map(|reference| reference.to_string()))
-                    .or_else(|| reference.as_str().map(str::to_owned));
-                if let Some(internal_id) = internal_id {
-                    map.insert("internalId".to_owned(), json!(internal_id));
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(reference) = map.remove("weakLocalObjectReference") {
+        let internal_id = reference
+            .as_u64()
+            .map(|reference| reference.to_string())
+            .or_else(|| reference.as_i64().map(|reference| reference.to_string()))
+            .or_else(|| reference.as_str().map(str::to_owned));
+        if let Some(internal_id) = internal_id {
+            map.insert("internalId".to_owned(), json!(internal_id));
+        }
+    }
+    match map.get("type").and_then(Value::as_str) {
+        Some("node") => {
+            if let Some(payload) = map.get_mut("value") {
+                if let Some(shadow) = payload.get_mut("shadowRoot") {
+                    normalize_deep_serialized_value_for_bidi(shadow);
+                }
+                if let Some(children) = payload.get_mut("children").and_then(Value::as_array_mut) {
+                    children
+                        .iter_mut()
+                        .for_each(normalize_deep_serialized_value_for_bidi);
                 }
             }
-            for child in map.values_mut() {
-                normalize_deep_serialized_value_for_bidi(child);
+        }
+        Some("object" | "map") => {
+            if let Some(entries) = map.get_mut("value").and_then(Value::as_array_mut) {
+                for pair in entries.iter_mut().filter_map(Value::as_array_mut) {
+                    pair.iter_mut()
+                        .for_each(normalize_deep_serialized_value_for_bidi);
+                }
             }
         }
-        Value::Array(values) => {
-            for child in values {
-                normalize_deep_serialized_value_for_bidi(child);
+        Some("array" | "set" | "nodelist" | "htmlcollection") => {
+            if let Some(items) = map.get_mut("value").and_then(Value::as_array_mut) {
+                items
+                    .iter_mut()
+                    .for_each(normalize_deep_serialized_value_for_bidi);
             }
         }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        _ => {}
     }
 }
 

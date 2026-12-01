@@ -12,7 +12,7 @@ use crate::native_bridge::{
 use crate::parser::{HtmlParser, XmlParser};
 use crate::runtime::{
     RendererDomAttributeMutation, RendererDomAttributeMutationOutcome, RendererDomFocusOutcome,
-    RendererRuntimeRemoteObject,
+    RendererRuntimeRemoteObject, RendererRuntimeRemoteObjectResolution,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -555,6 +555,7 @@ impl ScriptVm {
         object_group: &str,
     ) -> Result<Option<RendererRuntimeRemoteObject>> {
         self.ensure_main_world()?;
+        let detached_document = self.document_id_for_live_node_handle(handle).is_none();
         let target = execution_context_id
             .map(InspectorWindowDispatchTarget::ExecutionContext)
             .unwrap_or(InspectorWindowDispatchTarget::DefaultTop);
@@ -573,10 +574,15 @@ impl ScriptVm {
                 let scope = &mut v8::ContextScope::new(scope, context);
                 let host_ptr = context_host.as_ptr();
                 let host = unsafe { &mut *host_ptr };
-                let Some(node) = host
-                    .native_bridge_mut()
-                    .wrap_handle(scope, host_ptr, handle)
-                else {
+                let node = if detached_document {
+                    crate::native_bridge::document::detached_native_object_for_handle(
+                        scope, host_ptr, handle,
+                    )
+                } else {
+                    host.native_bridge_mut()
+                        .wrap_handle(scope, host_ptr, handle)
+                };
+                let Some(node) = node else {
                     return Ok(None);
                 };
                 let remote = page_inspector.with_native_frontend_session(
@@ -587,6 +593,54 @@ impl ScriptVm {
                     },
                 );
                 Ok(remote.and_then(RendererRuntimeRemoteObject::from_protocol_value))
+            })
+    }
+
+    pub(crate) fn wrap_attr_for_inspector(
+        &mut self,
+        inspector_session_id: Option<&str>,
+        backend_node_id: u32,
+        execution_context_id: Option<i64>,
+        object_group: &str,
+    ) -> Result<RendererRuntimeRemoteObjectResolution> {
+        use RendererRuntimeRemoteObjectResolution::{Found, MissingContext, MissingNode};
+        self.ensure_main_world()?;
+        let target = execution_context_id
+            .map(InspectorWindowDispatchTarget::ExecutionContext)
+            .unwrap_or(InspectorWindowDispatchTarget::DefaultTop);
+        let Some(owner) = self.inspector_window_dispatch_scope_for_target(target) else {
+            return Ok(MissingContext);
+        };
+        let dom_agent = self.renderer_dom_agent_state();
+        let page_inspector = &self.page_inspector;
+        self.renderer_document_isolate
+            .with_entered_renderer_document_isolate_and_inspector_mut(|isolate, inspector| {
+                v8::scope!(let scope, isolate);
+                let context = unsafe { v8::Local::new(scope, &*owner.context_ptr) };
+                let scope = &mut v8::ContextScope::new(scope, context);
+                let Some((document, attr)) =
+                    dom_agent.backend_node_object_for_id(scope, backend_node_id)
+                else {
+                    return Ok(MissingNode);
+                };
+                let current = attr.get_creation_context(scope).and_then(|creation| {
+                    let scope = &mut v8::ContextScope::new(scope, creation);
+                    v8::tc_scope!(let scope, scope);
+                    crate::native_bridge::inspector_nodes::attr_document_id(scope, attr)
+                });
+                if current != Some(document) {
+                    return Ok(MissingNode);
+                }
+                let remote = page_inspector.with_native_frontend_session(
+                    inspector,
+                    inspector_session_id,
+                    |session| {
+                        wrap_remote_object(scope, session, context, attr.into(), object_group)
+                    },
+                );
+                Ok(remote
+                    .and_then(RendererRuntimeRemoteObject::from_protocol_value)
+                    .map_or(MissingNode, Found))
             })
     }
 
