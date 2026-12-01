@@ -152,6 +152,7 @@ impl RendererBackendNodeRegistry {
         self.nodes.get(&id)?.detached_document
     }
 
+    #[cfg(feature = "devtools")]
     pub(crate) fn object_for_id<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
