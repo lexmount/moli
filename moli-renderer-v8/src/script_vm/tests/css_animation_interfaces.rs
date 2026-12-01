@@ -80,6 +80,49 @@ fn css_animation_interfaces_keep_identity_and_match_duplicate_names_from_the_end
 }
 
 #[test]
+fn animation_queries_exclude_irrelevant_effects_without_losing_css_identity() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let observations = vm
+        .eval(
+            r#"
+(() => {
+  document.head.appendChild(document.createElement('style')).textContent = '@keyframes fade {}';
+  const target = document.body.appendChild(document.createElement('div'));
+  target.style.animation = 'fade 100s';
+  const css = target.getAnimations()[0];
+  const listedByBoth = animation => [
+    target.getAnimations().includes(animation), document.getAnimations().includes(animation)
+  ];
+
+  css.finish();
+  const finishedWithoutFill = listedByBoth(css);
+  css.effect.updateTiming({ fill: 'forwards' });
+  const finishedWithFill = listedByBoth(css);
+  css.cancel();
+  const canceled = listedByBoth(css);
+  css.play();
+  const replayed = listedByBoth(css);
+
+  const script = target.animate(null, { duration: 100000, delay: 100000 });
+  const beforeDelay = listedByBoth(script);
+  script.playbackRate = 0;
+  const zeroRate = listedByBoth(script);
+  script.effect.updateTiming({ fill: 'backwards' });
+  const backwardsFill = listedByBoth(script);
+  return JSON.stringify([
+    finishedWithoutFill, finishedWithFill, canceled, replayed, beforeDelay, zeroRate, backwardsFill
+  ]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        observations,
+        "[[false,false],[true,true],[false,false],[true,true],[true,true],[false,false],[true,true]]"
+    );
+}
+
+#[test]
 fn css_animation_set_keyframes_respects_pending_cancellation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let opacity = vm
