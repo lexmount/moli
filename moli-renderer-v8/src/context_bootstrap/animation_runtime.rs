@@ -142,6 +142,20 @@ struct ElementAnimationPrototypeDeclaration {
     get_animations: (),
 }
 
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "GetAnimationsOptions")]
+struct GetAnimationsOptions {
+    #[webidl(default = false)]
+    subtree: bool,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Element.getAnimations")]
+struct ElementGetAnimationsArgs {
+    #[webidl(dictionary, default = GetAnimationsOptions::default())]
+    options: GetAnimationsOptions,
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Document, enumerable)]
 struct DocumentAnimationPrototypeDeclaration {
@@ -455,13 +469,19 @@ fn element_get_animations_callback<'s>(
 ) {
     let target = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Element receiver validation");
-    let mut animations = css_animations_for_element(scope, target);
-    filter_css_animation_query(scope, target, &mut animations);
-    let mut scripted = script_animations_for_element(scope, target, &animations);
-    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
-    animations.extend(scripted);
-    let values = animations.into_iter().map(Into::into).collect::<Vec<_>>();
-    rv.set(v8::Array::new_with_elements(scope, &values).into());
+    let Some(parsed) = webidl::parse_args::<ElementGetAnimationsArgs>(scope, &args) else {
+        return;
+    };
+    let subtree = if parsed.options.subtree {
+        animations_in_tree(scope, target)
+    } else {
+        None
+    };
+    let animations = subtree.unwrap_or_else(|| {
+        let css = css_animations_for_element(scope, target);
+        animations_for_target(scope, target, css)
+    });
+    rv.set(animation_query_result(scope, target, animations).into());
 }
 
 fn tree_get_animations_callback<'s>(
@@ -471,33 +491,81 @@ fn tree_get_animations_callback<'s>(
 ) {
     let root = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated animation root receiver validation");
-    let mut animations = Vec::new();
-    let mut scripted = Vec::new();
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, root) {
-        let targets = crate::native_bridge::element::animation_targets_in_tree(
-            unsafe { &*runtime_ptr },
-            handle,
-        );
-        for (handle, metadata) in targets {
-            let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
-            let target = if metadata.is_empty() {
-                bridge.cached_handle_wrapper(scope, handle)
-            } else {
-                bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
-            };
-            let Some(target) = target else {
-                continue;
-            };
-            let mut css = synchronize_css_animations(scope, target, &metadata);
-            filter_css_animation_query(scope, target, &mut css);
-            scripted.extend(script_animations_for_element(scope, target, &css));
-            animations.extend(css);
+    let animations = animations_in_tree(scope, root).unwrap_or_default();
+    rv.set(animation_query_result(scope, root, animations).into());
+}
+
+fn animations_in_tree<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    root: v8::Local<'s, v8::Object>,
+) -> Option<Vec<v8::Local<'s, v8::Object>>> {
+    let (runtime_ptr, root_handle) = node_runtime_and_handle_from_object(scope, root).ok()?;
+    let targets = crate::native_bridge::element::animation_targets_in_tree(
+        unsafe { &*runtime_ptr },
+        root_handle,
+    );
+    let mut observed = Vec::new();
+    for (handle, metadata) in targets {
+        let bridge = unsafe { &mut *runtime_ptr }.native_bridge_mut();
+        let target = if handle == root_handle {
+            Some(root)
+        } else if metadata.is_empty() {
+            bridge.cached_handle_wrapper(scope, handle)
+        } else {
+            bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
+        };
+        if let Some(target) = target {
+            let css = synchronize_css_animations(scope, target, &metadata);
+            observed.push((target, css));
         }
     }
-    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
-    animations.extend(scripted);
-    let values = animations.into_iter().map(Into::into).collect::<Vec<_>>();
-    rv.set(v8::Array::new_with_elements(scope, &values).into());
+
+    // Synchronize all owners first. A CSS animation can target another element.
+    Some(
+        observed
+            .into_iter()
+            .flat_map(|(target, css)| animations_for_target(scope, target, css))
+            .collect(),
+    )
+}
+
+fn animations_for_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    mut css: Vec<v8::Local<'s, v8::Object>>,
+) -> Vec<v8::Local<'s, v8::Object>> {
+    filter_css_animation_query(scope, target, &mut css);
+    css.extend(script_animations_for_element(scope, target, &css));
+    css
+}
+
+fn animation_query_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    root: v8::Local<'s, v8::Object>,
+    animations: Vec<v8::Local<'s, v8::Object>>,
+) -> v8::Local<'s, v8::Array> {
+    let host = node_runtime_and_handle_from_object(scope, root)
+        .ok()
+        .map(|(host, _)| host);
+    let mut ordered = animations
+        .into_iter()
+        .map(|animation| {
+            let position = host.and_then(|host| css_animation_position(scope, animation, host));
+            let order = animation_creation_order(scope, animation);
+            (position, order, animation)
+        })
+        .collect::<Vec<_>>();
+    ordered.sort_by(|(left, left_order, _), (right, right_order, _)| {
+        let css_order = host.map_or(std::cmp::Ordering::Equal, |host| {
+            compare_css_animation_positions(*left, *right, unsafe { &*host })
+        });
+        css_order.then_with(|| left_order.cmp(right_order))
+    });
+    let values = ordered
+        .into_iter()
+        .map(|(_, _, animation)| animation.into())
+        .collect::<Vec<_>>();
+    v8::Array::new_with_elements(scope, &values)
 }
 
 fn filter_css_animation_query<'s>(
