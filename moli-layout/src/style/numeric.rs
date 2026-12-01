@@ -50,6 +50,11 @@ impl NumericLayoutStyle {
             && previous.flex_shrink.to_bits() == style.flex_shrink.to_bits()
             && previous.aspect_ratio.map(f32::to_bits) == style.aspect_ratio.map(f32::to_bits)
     }
+
+    pub(super) fn is_shared(&self) -> bool {
+        // A private projection can release its old computed backing on repaint.
+        Rc::strong_count(&self.0) > 1
+    }
 }
 
 impl fmt::Debug for NumericLayoutStyle {
@@ -125,6 +130,22 @@ impl LayoutNumericStyleCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repaint_replaces_a_private_numeric_projection() {
+        use style::{properties::style_structs::Font, values::computed::Color};
+
+        let computed = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let mut painted = (*computed).clone();
+        painted
+            .mutate_background()
+            .set_background_color(Color::BLACK);
+        let old = ResolvedLayoutStyle::from_stylo(computed);
+        let next = ResolvedLayoutStyle::from_stylo_for_repaint(ServoArc::new(painted), &old);
+
+        assert!(old.can_repaint_with(&next));
+        assert!(!Rc::ptr_eq(&old.taffy.0, &next.taffy.0));
+    }
 
     #[test]
     fn an_equivalent_projection_can_be_shared_and_modified_independently() {

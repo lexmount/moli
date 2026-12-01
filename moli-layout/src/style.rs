@@ -853,7 +853,9 @@ impl ResolvedLayoutStyle {
         }
         let taffy = match storage {
             NumericStyleStorage::Intern(cache) => cache.intern(taffy, Some(computed.clone())),
-            NumericStyleStorage::Reuse(previous) if previous.matches_values(&taffy) => {
+            NumericStyleStorage::Reuse(previous)
+                if previous.is_shared() && previous.matches_values(&taffy) =>
+            {
                 previous.clone()
             }
             NumericStyleStorage::New | NumericStyleStorage::Reuse(_) => {
