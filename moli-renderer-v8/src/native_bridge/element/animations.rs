@@ -1,13 +1,13 @@
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::PageScriptHost;
-use style::{properties::ComputedValues, servo_arc::Arc};
+use crate::style_engine::CssTransitionStyles;
 
 use super::styles::StyleObservation;
 
 pub(crate) struct AnimationTarget {
     pub handle: DomHandle,
     pub animations: Vec<crate::style_engine::CssAnimationMetadata>,
-    pub transition_style: Option<Arc<ComputedValues>>,
+    pub transition_styles: Option<CssTransitionStyles>,
 }
 
 pub(crate) fn animation_targets_in_tree(
@@ -22,16 +22,16 @@ pub(crate) fn animation_targets_in_tree(
             continue;
         };
         if node.as_element().is_some() {
-            let (animations, transition_style) = if node.is_connected() {
+            let (animations, transition_styles) = if node.is_connected() {
                 let read = observation.read(handle);
-                (read.active_css_animations(), read.transition_style())
+                (read.active_css_animations(), read.transition_styles())
             } else {
                 (Vec::new(), None)
             };
             targets.push(AnimationTarget {
                 handle,
                 animations,
-                transition_style,
+                transition_styles,
             });
         }
         // getAnimations() follows descendants of this root in its own tree.
