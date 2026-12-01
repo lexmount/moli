@@ -48,7 +48,8 @@ pub(super) fn deep_serialize<'s>(
 
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
     v8::tc_scope!(let scope, scope);
-    if let Some(brand) = moli_webapi_declare::web_api_object_type(scope, object)
+    let brand = moli_webapi_declare::web_api_object_type(scope, object);
+    if let Some(brand) = brand
         && let Some((kind, value)) = crate::native_bridge::serialize_collection(
             scope,
             object,
@@ -73,7 +74,11 @@ pub(super) fn deep_serialize<'s>(
                 v8::Local::new(scope, context).get_slot::<InspectorRootFrameId>()
             })??;
             v8_string(scope, &id.0)
-        })?;
+        });
+    let Some(context_id) = context_id else {
+        brand?;
+        return crate::common_runtime::opaque_platform_object();
+    };
     let payload = v8::Object::with_prototype_and_properties(
         scope,
         v8::null(scope).into(),

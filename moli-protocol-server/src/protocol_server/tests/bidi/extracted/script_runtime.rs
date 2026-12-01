@@ -2710,6 +2710,65 @@ async fn websocket_bidi_script_serializes_dom_collections_with_node_entries() {
     protocol_server.abort();
 }
 #[tokio::test]
+async fn websocket_bidi_keeps_opaque_platform_objects_and_handles() {
+    let (address, server) = spawn_test_protocol_server().await;
+    let (mut socket, context) = bidi_session_with_context(address).await;
+    let result = send_bidi_command(&mut socket, 101, "script.evaluate", json!({
+        "target": {"context": context}, "awaitPromise": false,
+        "serializationOptions": {"maxObjectDepth": 2},
+        "expression": r#"(() => {
+            globalThis.probeEvent = new Event('probe');
+            Object.defineProperty(probeEvent, 'author', {enumerable: true, get() { throw Error('expando'); }});
+            return [probeEvent, new Proxy(probeEvent, {}), {field: 7}];
+        })()"#,
+    })).await;
+    assert_eq!(
+        result["result"]["result"],
+        json!({
+            "type": "array",
+            "value": [
+                {"type": "object"}, {"type": "proxy"},
+                {"type": "object", "value": [["field", {"type": "number", "value": 7}]]},
+            ],
+        }),
+        "{result}"
+    );
+    let root = send_bidi_command(
+        &mut socket,
+        102,
+        "script.evaluate",
+        json!({
+            "target": {"context": context}, "awaitPromise": false,
+            "expression": "probeEvent", "resultOwnership": "root",
+        }),
+    )
+    .await;
+    let root = &root["result"]["result"];
+    assert_eq!(root["type"], "object");
+    assert!(root.get("value").is_none());
+    let handle = root["handle"]
+        .as_str()
+        .expect("opaque object retains a handle");
+    let round_trip = send_bidi_command(
+        &mut socket,
+        103,
+        "script.callFunction",
+        json!({
+            "target": {"context": context}, "awaitPromise": false,
+            "functionDeclaration": "(event) => event === probeEvent",
+            "arguments": [{"handle": handle}],
+        }),
+    )
+    .await;
+    assert_eq!(
+        round_trip["result"]["result"],
+        json!({"type": "boolean", "value": true})
+    );
+    let _ = socket.close(None).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_bidi_serializes_native_nodes_once_and_reuses_shared_ids() {
     let (address, server) = spawn_test_protocol_server().await;
     let (mut socket, context) = bidi_session_with_context(address).await;
