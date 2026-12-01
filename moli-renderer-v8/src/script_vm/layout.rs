@@ -247,7 +247,7 @@ impl ScriptVm {
         {
             return host.common.animation_clock.enter_script_time(sample);
         }
-        if host.animation_transition_state().has_ticking_effects() {
+        if host.animation_service().has_ticking_effects() {
             host.invalidate_animation_layout();
         }
         host.common

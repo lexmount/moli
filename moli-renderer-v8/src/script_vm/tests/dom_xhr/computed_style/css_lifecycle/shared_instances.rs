@@ -485,9 +485,11 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
             .current_window_document_task_target(scope)
             .unwrap()
             .owner();
-        assert!(runtime.animation_transition_state().has_ticking_effects());
+        assert!(runtime.animation_service().has_ticking_effects());
         assert!(
-            crate::native_bridge::element::next_animation_transition_deadline(runtime, owner)
+            runtime
+                .animation_service()
+                .next_deadline(owner, std::time::Instant::now())
                 .is_none(),
             "an active infinite effect has no lifecycle boundary to poll"
         );
@@ -502,7 +504,7 @@ async fn assert_infinite_effect_demand_sampling(policy: moli_page_types::LayoutP
             let now = std::time::Instant::now();
             let sample = unsafe { &*runtime }
                 .common
-                .animations
+                .animation_clock
                 .enter_script_time(now);
             let global = scope.get_current_context().global(scope);
             let value = global

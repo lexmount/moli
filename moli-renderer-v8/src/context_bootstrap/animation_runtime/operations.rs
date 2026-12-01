@@ -51,7 +51,9 @@ pub(super) fn commit_animation_effect_styles<'s>(
         return;
     }
     let Some(values) =
-        crate::native_bridge::element::sample_animation_properties_through(host, handle, &instance)
+        crate::native_bridge::animation::sampling::sample_animation_properties_through(
+            host, handle, &instance,
+        )
     else {
         let error = new_dom_exception_value(
             scope,
@@ -242,8 +244,8 @@ pub(super) fn observe_animation_for_script<'s>(
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
         let runtime = unsafe { &*host };
-        crate::native_bridge::element::refresh_animation_timeline(runtime, &instance);
-        crate::native_bridge::element::synchronize_css_animation_style(runtime, &instance);
+        crate::native_bridge::animation::service::refresh_animation_timeline(runtime, &instance);
+        crate::native_bridge::animation::css::synchronize_css_animation_style(runtime, &instance);
         promises::synchronize_cancellations(scope, runtime);
     }
     Some(instance)
@@ -261,7 +263,10 @@ pub(super) fn refresh_timeline_for_script<'s>(
     if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
-        crate::native_bridge::element::refresh_animation_timeline(unsafe { &*host }, instance);
+        crate::native_bridge::animation::service::refresh_animation_timeline(
+            unsafe { &*host },
+            instance,
+        );
     }
 }
 
@@ -310,13 +315,16 @@ fn commit_animation_change<'s>(
     if let Some((_, crate::common_runtime::RuntimeExecutionContext::Window(host))) =
         crate::common_runtime::CommonRuntimeBinding::from_scope(scope)
     {
-        crate::native_bridge::element::refresh_animation_timeline(unsafe { &*host }, instance);
+        crate::native_bridge::animation::service::refresh_animation_timeline(
+            unsafe { &*host },
+            instance,
+        );
     }
     let target =
         wrappers::effect_target(scope, object).or_else(|| timeline::current_document(scope))?;
     let (runtime_ptr, handle) = node_runtime_and_handle_from_object(scope, target).ok()?;
     let runtime = unsafe { &*runtime_ptr };
-    crate::native_bridge::element::commit_animation_update(
+    crate::native_bridge::animation::service::commit_animation_update(
         runtime,
         instance,
         handle,
@@ -538,7 +546,7 @@ fn commit_effect_change<'s>(
             .borrow()
             .target()
             .unwrap_or_else(|| runtime.document_handle());
-        crate::native_bridge::element::commit_animation_update(
+        crate::native_bridge::animation::service::commit_animation_update(
             runtime,
             &owner,
             target,

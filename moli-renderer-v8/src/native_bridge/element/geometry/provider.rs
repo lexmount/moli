@@ -241,7 +241,7 @@ pub(crate) fn read_element_metrics(
     }
 }
 
-pub(in crate::native_bridge::element) fn resolve_interpolated_transform(
+pub(in crate::native_bridge) fn resolve_interpolated_transform(
     runtime: &PageScriptHost,
     handle: DomHandle,
     computed: &style::properties::ComputedValues,

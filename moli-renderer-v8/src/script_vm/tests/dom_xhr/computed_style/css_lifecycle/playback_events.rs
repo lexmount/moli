@@ -573,7 +573,7 @@ async fn committed_finish_survives_retirement_of_the_creator_frame() {
 
 #[tokio::test]
 async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
-    use crate::native_bridge::{OwnerDispatchScope, element::dispatch_animation_timeline_tick};
+    use crate::native_bridge::{OwnerDispatchScope, animation::service::dispatch_animation_update};
     use std::time::{Duration, Instant};
 
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
@@ -628,12 +628,18 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
         let parent = runtime.current_window_document_task_target(scope).unwrap();
         let _sample = runtime
             .common
-            .animations
+            .animation_clock
             .enter_script_time(Instant::now() + Duration::from_secs(61));
 
         // The original Document can still have a pending timeline task. Run
         // it first, once the animation would finish on this time sample.
-        dispatch_animation_timeline_tick(scope, host, runtime.document_handle(), parent.owner());
+        dispatch_animation_update(
+            scope,
+            host,
+            runtime.document_handle(),
+            parent.owner(),
+            false,
+        );
         let context = runtime
             .child_browsing_context_relevant_context(scope, frame)
             .unwrap();
@@ -644,7 +650,7 @@ async fn an_old_service_owner_cannot_consume_finish_after_an_animation_moves() {
             let document = runtime
                 .child_browsing_context_document_handle(frame)
                 .unwrap();
-            dispatch_animation_timeline_tick(scope, host, document, service.owner());
+            dispatch_animation_update(scope, host, document, service.owner(), false);
             dispatch.restore(scope, previous);
         }
         Ok(())

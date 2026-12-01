@@ -5,18 +5,22 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::time::Instant;
 
-use super::{WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::animation_model::{Animation, AnimationUpdates, EffectSample, QueuedAnimationEvent};
+use crate::animation_model::{
+    Animation, AnimationInstance, AnimationUpdates, EffectSample, QueuedAnimationEvent,
+};
 use crate::document_runtime::DomHandle;
+use crate::native_bridge::{WindowDocumentOwner, WindowDocumentTaskTarget};
+use crate::page_task_queue::RendererPageRenderingUpdateEventId;
 use crate::style_engine::StyloComputedStyleSnapshot;
+use moli_animation::{AdvanceMode, AnimationEngine, AnimationUpdate, PlaybackNotification};
 
 /// CSS lifecycle state is isolated by exact Document owner, including iframe
 /// replacement and document.open(), rather than by the current scan's tree.
 #[derive(Default)]
-pub(crate) struct AnimationTransitionState {
+pub(crate) struct AnimationService {
     // Ordinary style observations only borrow the Host immutably. They still
     // establish an element's first before-change style, before any lifecycle task.
-    documents: RefCell<HashMap<WindowDocumentOwner, DocumentAnimationTransitionState>>,
+    documents: RefCell<HashMap<WindowDocumentOwner, DocumentAnimationState>>,
     // Effect targets can detach or move between Documents independently of the
     // timeline owner. This index never keeps an effect alive by itself.
     effects: RefCell<
@@ -24,7 +28,7 @@ pub(crate) struct AnimationTransitionState {
     >,
 }
 
-impl AnimationTransitionState {
+impl AnimationService {
     pub(crate) fn pending_cancellations(
         &self,
     ) -> Vec<(Animation, moli_animation::PlaybackNotification)> {
@@ -39,23 +43,110 @@ impl AnimationTransitionState {
             .collect()
     }
 
-    pub(crate) fn document_mut(
-        &self,
-        owner: WindowDocumentOwner,
-    ) -> RefMut<'_, DocumentAnimationTransitionState> {
+    fn document_mut(&self, owner: WindowDocumentOwner) -> RefMut<'_, DocumentAnimationState> {
         RefMut::map(self.documents.borrow_mut(), |documents| {
             documents.entry(owner).or_default()
         })
     }
 
-    pub(crate) fn document(
-        &self,
-        owner: WindowDocumentOwner,
-    ) -> Option<Ref<'_, DocumentAnimationTransitionState>> {
+    fn document(&self, owner: WindowDocumentOwner) -> Option<Ref<'_, DocumentAnimationState>> {
         Ref::filter_map(self.documents.borrow(), |documents| documents.get(&owner)).ok()
     }
 
-    pub(crate) fn finish_collecting_events(
+    pub(super) fn css(&self, owner: WindowDocumentOwner) -> Option<Ref<'_, CssAnimationState>> {
+        self.document(owner)
+            .map(|document| Ref::map(document, |document| &document.css))
+    }
+
+    pub(super) fn css_mut(&self, owner: WindowDocumentOwner) -> RefMut<'_, CssAnimationState> {
+        RefMut::map(self.document_mut(owner), |document| &mut document.css)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_document(&self, owner: WindowDocumentOwner) -> bool {
+        self.document(owner).is_some()
+    }
+
+    pub(crate) fn has_style_baseline(&self, owner: WindowDocumentOwner, handle: DomHandle) -> bool {
+        self.css(owner)
+            .is_some_and(|css| css.before_styles.contains_key(&handle))
+    }
+
+    pub(crate) fn is_reconciling_style(&self, owner: WindowDocumentOwner) -> bool {
+        self.css(owner).is_some_and(|css| css.is_reconciling())
+    }
+
+    pub(crate) fn note_style_change(&self, owner: WindowDocumentOwner, now: Instant) {
+        self.css_mut(owner).note_style_change(now);
+    }
+
+    pub(super) fn activate(&self, owner: WindowDocumentOwner, animation: &Animation) {
+        self.document_mut(owner).engine.activate(animation);
+    }
+
+    pub(super) fn prune(&self, owner: WindowDocumentOwner) {
+        self.document_mut(owner).engine.prune();
+    }
+
+    pub(super) fn active_instances(&self, owner: WindowDocumentOwner) -> Vec<Animation> {
+        self.document(owner)
+            .map(|document| document.engine.active_instances().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn advance(
+        &self,
+        owner: WindowDocumentOwner,
+        now: Instant,
+    ) -> Vec<AnimationUpdate<AnimationInstance>> {
+        self.document_mut(owner).engine.advance(now)
+    }
+
+    pub(crate) fn next_deadline(
+        &self,
+        owner: WindowDocumentOwner,
+        now: Instant,
+    ) -> Option<Instant> {
+        self.document(owner)?.engine.next_deadline(now)
+    }
+
+    pub(super) fn has_pending_updates(&self, owner: WindowDocumentOwner) -> bool {
+        self.document(owner)
+            .is_some_and(|document| !document.pending_updates.is_empty())
+    }
+
+    pub(super) fn enqueue_notifications(
+        &self,
+        owner: WindowDocumentOwner,
+        notifications: impl IntoIterator<Item = (Animation, PlaybackNotification)>,
+    ) {
+        self.document_mut(owner)
+            .pending_updates
+            .notifications
+            .extend(notifications);
+    }
+
+    /// Return whether the current batch is already collecting events for this owner.
+    pub(super) fn enqueue_event(
+        &self,
+        owner: WindowDocumentOwner,
+        event: QueuedAnimationEvent,
+    ) -> bool {
+        let mut document = self.document_mut(owner);
+        document.pending_updates.events.push(event);
+        document.collecting_events
+    }
+
+    pub(super) fn begin_collecting_events(
+        &self,
+        owner: WindowDocumentOwner,
+    ) -> Vec<(Animation, PlaybackNotification)> {
+        let mut document = self.document_mut(owner);
+        document.collecting_events = true;
+        std::mem::take(&mut document.pending_updates.notifications)
+    }
+
+    pub(super) fn finish_collecting_events(
         &self,
         owner: WindowDocumentOwner,
     ) -> Vec<QueuedAnimationEvent> {
@@ -102,22 +193,29 @@ impl AnimationTransitionState {
         true
     }
 
-    pub(super) fn take_scheduled_scan(
+    pub(crate) fn take_wake(
         &self,
         owner: WindowDocumentOwner,
-    ) -> Option<ScheduledAnimationScan> {
-        self.documents
-            .borrow_mut()
-            .get_mut(&owner)?
-            .scheduled_scan
-            .take()
+    ) -> Option<RendererPageRenderingUpdateEventId> {
+        let mut documents = self.documents.borrow_mut();
+        let wake = documents.get_mut(&owner)?.scheduled_wake.take()?;
+        Some(wake.key)
     }
 
-    pub(crate) fn remove_document(&mut self, owner: WindowDocumentOwner) -> Vec<Animation> {
-        let retired = self.documents.get_mut().remove(&owner);
+    pub(crate) fn schedule_wake(
+        &self,
+        owner: WindowDocumentOwner,
+        key: RendererPageRenderingUpdateEventId,
+        task: tokio::task::JoinHandle<()>,
+    ) {
+        self.document_mut(owner).scheduled_wake = Some(ScheduledWake { key, task });
+    }
+
+    pub(super) fn remove_document(&self, owner: WindowDocumentOwner) -> Vec<Animation> {
+        let retired = self.documents.borrow_mut().remove(&owner);
         let indexed = self
             .effects
-            .get_mut()
+            .borrow()
             .values()
             .flat_map(|effects| effects.iter().filter_map(std::rc::Weak::upgrade))
             .collect::<Vec<_>>();
@@ -126,7 +224,7 @@ impl AnimationTransitionState {
             .into_iter()
             .flat_map(|document| {
                 let mut instances = document.engine.into_instances().collect::<Vec<_>>();
-                for element in document.elements.into_values() {
+                for element in document.css.elements.into_values() {
                     for animation in element
                         .animations
                         .into_iter()
@@ -164,7 +262,7 @@ impl AnimationTransitionState {
             }
             retained.push(animation.clone());
         }
-        self.effects.get_mut().retain(|_, effects| {
+        self.effects.borrow_mut().retain(|_, effects| {
             effects.retain(|a| {
                 a.upgrade()
                     .is_some_and(|a| !removed_css.contains(&a.borrow().playback.id()))
@@ -216,14 +314,14 @@ impl AnimationTransitionState {
                 .documents
                 .borrow()
                 .values()
-                .any(|document| !document.elements.is_empty())
+                .any(|document| !document.css.elements.is_empty())
     }
 
     pub(crate) fn has_ticking_effects(&self) -> bool {
         self.any_ticking_effect(|_, _| true)
     }
 
-    pub(super) fn has_advancing_effects(
+    pub(in crate::native_bridge) fn has_advancing_effects(
         &self,
         now: Instant,
         mut has_viewport_target: impl FnMut(DomHandle) -> bool,
@@ -269,7 +367,7 @@ impl AnimationTransitionState {
         handle: DomHandle,
         style: &crate::style_engine::StyloComputedStyleSnapshot,
     ) {
-        self.document_mut(owner)
+        self.css_mut(owner)
             .before_styles
             .entry(handle)
             .or_insert_with(|| style.clone());
@@ -277,7 +375,7 @@ impl AnimationTransitionState {
 
     pub(crate) fn finish_style_sample(&self, owner: WindowDocumentOwner) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
-            document.finish_style_sample();
+            document.css.finish_style_sample();
         }
     }
 
@@ -287,40 +385,46 @@ impl AnimationTransitionState {
         mut keep: impl FnMut(DomHandle) -> bool,
     ) {
         if let Some(document) = self.documents.borrow_mut().get_mut(&owner) {
-            document.before_styles.retain(|handle, _| keep(*handle));
+            document.css.before_styles.retain(|handle, _| keep(*handle));
             document
+                .css
                 .before_change_styles
                 .retain(|handle, _| keep(*handle));
         }
     }
 
-    pub(super) fn clear_observed_before_change_styles(&mut self) {
+    pub(in crate::native_bridge) fn clear_observed_before_change_styles(&mut self) {
         for document in self.documents.get_mut().values_mut() {
-            document.before_change_styles.clear();
+            document.css.before_change_styles.clear();
         }
     }
 }
 
-/// CSS declaration associations and unanimated baselines belong to a Document;
-/// its timeline services only registered active instances at time boundaries.
+/// Per-Document playback, publication, wake scheduling, and CSS reconciliation.
 #[derive(Default)]
-pub(crate) struct DocumentAnimationTransitionState {
-    pub(super) scheduled_scan: Option<ScheduledAnimationScan>,
-    style_change_time: StyleChangeTime,
-    pub(crate) reconciling_style: bool,
-    pub(crate) collecting_events: bool,
-    pub(crate) pending_updates: AnimationUpdates,
-    pub(crate) elements: HashMap<DomHandle, ElementAnimationTransitionState>,
-    pub(crate) engine: moli_animation::AnimationEngine<crate::animation_model::AnimationInstance>,
-    // Baselines also cover idle elements. Keep them separate so those elements
-    // do not pay for empty animation/transition vectors.
-    pub(crate) before_styles: HashMap<DomHandle, StyloComputedStyleSnapshot>,
-    // The next descendant read can follow a synchronous ancestor
-    // reconciliation, so keep these snapshots until the style change ends.
-    pub(crate) before_change_styles: HashMap<DomHandle, Rc<TransitionBeforeChangeStyle>>,
+struct DocumentAnimationState {
+    scheduled_wake: Option<ScheduledWake>,
+    collecting_events: bool,
+    pending_updates: AnimationUpdates,
+    engine: AnimationEngine<AnimationInstance>,
+    css: CssAnimationState,
 }
 
-pub(crate) struct TransitionBeforeChangeStyle {
+/// The unanimated baselines and old effect samples belong to CSS reconciliation.
+#[derive(Default)]
+pub(super) struct CssAnimationState {
+    style_change_time: StyleChangeTime,
+    reconciling_style: bool,
+    pub(super) elements: HashMap<DomHandle, ElementAnimationState>,
+    // Baselines also cover idle elements. Keep them separate so those elements
+    // do not pay for empty animation/transition vectors.
+    pub(super) before_styles: HashMap<DomHandle, StyloComputedStyleSnapshot>,
+    // The next descendant read can follow a synchronous ancestor
+    // reconciliation, so keep these snapshots until the style change ends.
+    pub(super) before_change_styles: HashMap<DomHandle, Rc<TransitionBeforeChangeStyle>>,
+}
+
+pub(super) struct TransitionBeforeChangeStyle {
     pub(crate) canonical: StyloComputedStyleSnapshot,
     pub(crate) samples: Vec<EffectSample>,
 }
@@ -337,7 +441,7 @@ enum StyleChangeTime {
 }
 
 #[derive(Default)]
-pub(crate) struct ElementAnimationTransitionState {
+pub(super) struct ElementAnimationState {
     /// Keep completed effects too: timing edits update the same animation,
     /// and an unrelated style scan must not admit it again.
     pub(crate) animations: Vec<Animation>,
@@ -352,7 +456,7 @@ pub(crate) struct ElementAnimationTransitionState {
     >,
 }
 
-impl ElementAnimationTransitionState {
+impl ElementAnimationState {
     pub(crate) fn effects(&self) -> impl Iterator<Item = &Animation> {
         self.animations
             .iter()
@@ -378,18 +482,18 @@ impl ElementAnimationTransitionState {
     }
 }
 
-pub(super) struct ScheduledAnimationScan {
-    pub(super) key: crate::page_task_queue::RendererPageRenderingUpdateEventId,
-    pub(super) task: tokio::task::JoinHandle<()>,
+struct ScheduledWake {
+    key: RendererPageRenderingUpdateEventId,
+    task: tokio::task::JoinHandle<()>,
 }
 
-impl Drop for ScheduledAnimationScan {
+impl Drop for ScheduledWake {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
-impl DocumentAnimationTransitionState {
+impl CssAnimationState {
     pub(crate) fn remember_before_change_style(
         &mut self,
         handle: DomHandle,
@@ -401,9 +505,6 @@ impl DocumentAnimationTransitionState {
             .or_insert_with(|| Rc::new(TransitionBeforeChangeStyle { canonical, samples }));
     }
 
-    pub(crate) fn activate(&mut self, animation: &Animation) {
-        self.engine.activate(animation);
-    }
     pub(crate) fn note_style_change(&mut self, now: Instant) {
         if !matches!(self.style_change_time, StyleChangeTime::Pending(_)) {
             self.before_change_styles.clear();
@@ -414,7 +515,8 @@ impl DocumentAnimationTransitionState {
         });
     }
 
-    pub(crate) fn begin_style_sample(&mut self, now: Instant) -> Instant {
+    pub(super) fn begin_reconciliation(&mut self, now: Instant) -> Instant {
+        self.reconciling_style = true;
         let changed_at = match self.style_change_time {
             StyleChangeTime::Pending(at) => at,
             _ => now,
@@ -423,8 +525,29 @@ impl DocumentAnimationTransitionState {
         changed_at
     }
 
-    pub(crate) fn finish_observed_style_sample(&mut self) {
-        self.finish_style_sample();
+    pub(super) fn is_reconciling(&self) -> bool {
+        self.reconciling_style
+    }
+
+    pub(super) fn finish_reconciliation(
+        &mut self,
+        handles: impl IntoIterator<Item = DomHandle>,
+        mode: AdvanceMode,
+    ) -> Vec<(DomHandle, Animation)> {
+        self.reconciling_style = false;
+        if mode == AdvanceMode::Tick {
+            self.before_change_styles.clear();
+        }
+        handles
+            .into_iter()
+            .flat_map(|handle| {
+                self.elements
+                    .get(&handle)
+                    .into_iter()
+                    .flat_map(ElementAnimationState::effects)
+                    .map(move |effect| (handle, effect.clone()))
+            })
+            .collect()
     }
 
     fn finish_style_sample(&mut self) {
@@ -433,17 +556,14 @@ impl DocumentAnimationTransitionState {
         }
     }
 
-    pub(crate) fn element_mut(
-        &mut self,
-        handle: DomHandle,
-    ) -> &mut ElementAnimationTransitionState {
+    pub(crate) fn element_mut(&mut self, handle: DomHandle) -> &mut ElementAnimationState {
         self.elements.entry(handle).or_default()
     }
 
     pub(crate) fn take_disconnected(
         &mut self,
         connected: &HashSet<DomHandle>,
-    ) -> Vec<(DomHandle, ElementAnimationTransitionState)> {
+    ) -> Vec<(DomHandle, ElementAnimationState)> {
         let removed = self
             .elements
             .extract_if(|handle, _| !connected.contains(handle))
@@ -478,7 +598,7 @@ mod tests {
     #[test]
     fn callback_pause_uses_its_batch_time_even_when_the_next_scan_is_late() {
         let now = Instant::now();
-        let mut document = DocumentAnimationTransitionState::default();
+        let mut document = CssAnimationState::default();
         let mut playback = moli_animation::AnimationState::css(
             now,
             moli_animation::EffectTiming {
@@ -487,12 +607,12 @@ mod tests {
             },
         );
         let sampled = now + Duration::from_millis(20);
-        document.begin_style_sample(sampled);
+        document.begin_reconciliation(sampled);
         document.note_style_change(now + Duration::from_millis(50));
         document.note_style_change(now + Duration::from_secs(1));
         document.finish_style_sample();
 
-        let changed_at = document.begin_style_sample(now + Duration::from_secs(10));
+        let changed_at = document.begin_reconciliation(now + Duration::from_secs(10));
         playback.set_css_paused(true, changed_at);
         assert!(playback.commit_pending(changed_at));
         assert_eq!(changed_at, sampled);
@@ -508,7 +628,7 @@ mod tests {
 
         let resumed = now + Duration::from_secs(11);
         document.note_style_change(resumed);
-        let changed_at = document.begin_style_sample(resumed + Duration::from_millis(10));
+        let changed_at = document.begin_reconciliation(resumed + Duration::from_millis(10));
         playback.set_css_paused(false, changed_at);
         assert!(playback.commit_pending(changed_at));
         assert_eq!(
