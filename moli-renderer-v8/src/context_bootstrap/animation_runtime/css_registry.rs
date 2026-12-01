@@ -130,6 +130,14 @@ pub(super) fn synchronize<'s>(
         set_private_value(scope, target, ELEMENT_CSS_KEYFRAME_STYLE_SLOT, stamp.into());
     }
 
+    // The last CSS effect may have been sampled before the style change.
+    // Refresh the cached samples while its owner is still available.
+    if animations.is_empty()
+        && let Some(animation) = previous.first()
+    {
+        request_css_animation_sample(scope, *animation);
+    }
+
     // Publish the new association before settling promises. Resolving a ready
     // promise can read an author-defined then property on the animation.
     let mut ready = Vec::new();

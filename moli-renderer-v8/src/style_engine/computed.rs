@@ -368,6 +368,10 @@ impl StyloComputedStyleSnapshot {
         (self.primary, self.before, self.after)
     }
 
+    pub(crate) fn has_display_none(&self) -> bool {
+        self.primary.clone_display().is_none()
+    }
+
     pub(crate) fn hides_contents(&self) -> bool {
         content_visibility_applies(self.primary.clone_display())
             && self.primary.clone_content_visibility() == ContentVisibility::Hidden

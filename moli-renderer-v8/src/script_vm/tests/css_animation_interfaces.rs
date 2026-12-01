@@ -104,6 +104,40 @@ fn css_animation_set_keyframes_respects_pending_cancellation() {
 }
 
 #[test]
+fn css_animation_cancels_and_restarts_under_a_display_none_ancestor() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let state = vm
+        .eval(
+            r#"
+(() => {
+  const stylesheet = document.head.appendChild(document.createElement('style'));
+  stylesheet.textContent = '@keyframes fade { from { opacity: 0.4; } to { opacity: 0.8; } }';
+  const parent = document.body.appendChild(document.createElement('div'));
+  const child = parent.appendChild(document.createElement('div'));
+  child.style.cssText = 'opacity: 0.2; animation: fade 100s linear paused';
+
+  const animation = child.getAnimations()[0];
+  const {effect} = animation;
+  animation.currentTime = 50000;
+  const before = Number(getComputedStyle(child).opacity);
+  parent.style.display = 'none';
+  const after = Number(getComputedStyle(child).opacity);
+  const playback = animation.playState;
+  const remaining = child.getAnimations().length;
+  const lastKeyframe = effect.getKeyframes().at(-1).opacity;
+  parent.style.display = 'contents';
+  const replacement = child.getAnimations()[0];
+
+  return [Math.abs(before - 0.6) < 1e-6, before !== after, playback, remaining,
+          lastKeyframe, replacement instanceof CSSAnimation && replacement !== animation].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(state, "true|true|idle|0|0.8|true");
+}
+
+#[test]
 fn css_animation_disassociation_preserves_last_observed_keyframes() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let snapshot = vm

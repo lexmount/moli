@@ -1,5 +1,4 @@
 use super::*;
-use crate::style_engine::ComputedDisplayKind;
 
 pub(crate) fn active_css_animations(
     runtime: &PageScriptHost,
@@ -19,15 +18,17 @@ impl ComputedStyleRead<'_> {
     pub(in crate::native_bridge::element) fn active_css_animations(
         &self,
     ) -> Vec<crate::style_engine::CssAnimationMetadata> {
-        if self
-            .rendered_style_facts()
-            .is_some_and(|facts| facts.display == ComputedDisplayKind::None)
-        {
-            return Vec::new();
-        }
         let Some(style) = self.computed_values() else {
             return Vec::new();
         };
+        if !style.get_ui().specifies_animations()
+            || style.clone_display().is_none()
+            || self
+                .observation_inputs
+                .has_display_none_ancestor(self.handle)
+        {
+            return Vec::new();
+        }
         self.runtime
             .css_animations_from_current_observation(self.handle, &style)
     }
