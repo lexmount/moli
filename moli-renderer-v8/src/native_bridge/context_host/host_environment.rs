@@ -2044,13 +2044,22 @@ impl PageScriptHost {
             .animation_parent_style(self.dom_host(), handle)
     }
 
-    pub(crate) fn project_animation_values_with_parent(
+    pub(crate) fn animation_device_for_root_style(
+        &self,
+        document: DomHandle,
+        root: &style::servo_arc::Arc<style::properties::ComputedValues>,
+    ) -> Option<style::device::Device> {
+        self.style_engine
+            .animation_device_for_root_style(document, root)
+    }
+
+    pub(crate) fn project_animation_values(
         &self,
         document: DomHandle,
         handle: DomHandle,
         base: &style::servo_arc::Arc<style::properties::ComputedValues>,
         values: &[crate::animation_model::EffectSample],
-        parent: Option<&style::servo_arc::Arc<style::properties::ComputedValues>>,
+        style_context: crate::style_engine::AnimationStyleContext<'_>,
     ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
         self.style_engine.project_animation_values(
             self.dom_host(),
@@ -2058,7 +2067,7 @@ impl PageScriptHost {
             handle,
             base,
             values,
-            parent,
+            style_context,
         )
     }
 

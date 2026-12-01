@@ -3,9 +3,9 @@ use std::{cell::RefCell, collections::HashMap, ops::ControlFlow, rc::Rc};
 use crate::{
     document_runtime::DomHandle,
     style_engine::{
-        FullStyleWorldSnapshot, PreparedStyleWorldUpdate, StyleObservationSnapshot,
-        StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan, StyloComputedStyleSnapshot,
-        StyloStyleEnvironment,
+        AnimationStyleContext, FullStyleWorldSnapshot, PreparedStyleWorldUpdate,
+        StyleObservationSnapshot, StyleResolutionPass, StyleViewport, StyleWorldUpdatePlan,
+        StyloComputedStyleSnapshot, StyloStyleEnvironment,
     },
 };
 
@@ -178,12 +178,15 @@ impl<'a> StyleObservationInputs<'a> {
             }
             let values =
                 crate::native_bridge::element::sample_animation_values(self.runtime, handle, now);
-            let sampled = self.runtime.project_animation_values_with_parent(
+            let sampled = self.runtime.project_animation_values(
                 self.context.resolved_read_document(self.runtime, handle),
                 handle,
                 &base,
                 &values,
-                sampled_parent.as_ref(),
+                AnimationStyleContext {
+                    parent: sampled_parent.as_ref(),
+                    ..Default::default()
+                },
             );
             self.sampled_styles
                 .borrow_mut()

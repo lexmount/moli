@@ -16,9 +16,9 @@ use crate::{
             read_bounding_client_rect,
         },
         style_engine::{
-            ComputedRenderedStyleFacts, FullStyleWorldSnapshot, StyleViewport,
-            StylesheetResourceSnapshot, StyloComputedStyleSnapshot, StyloStylesheetSource,
-            computed_property_is_queryable,
+            AnimationStyleContext, ComputedRenderedStyleFacts, FullStyleWorldSnapshot,
+            StyleViewport, StylesheetResourceSnapshot, StyloComputedStyleSnapshot,
+            StyloStylesheetSource, computed_property_is_queryable,
         },
     },
 };
@@ -242,23 +242,30 @@ impl<'a> ComputedStyleRead<'a> {
                 self.observation_inputs
                     .animation_style(handle, &base, self.sampled_at)
             });
-        Some(self.project_animation_samples_from(&base, samples, parent.as_ref()))
+        Some(self.project_animation_samples_from(
+            &base,
+            samples,
+            AnimationStyleContext {
+                parent: parent.as_ref(),
+                ..Default::default()
+            },
+        ))
     }
 
     pub(in crate::native_bridge::element) fn project_animation_samples_from(
         &self,
         base: &ServoArc<ComputedValues>,
         samples: &[crate::animation_model::EffectSample],
-        parent: Option<&ServoArc<ComputedValues>>,
+        style_context: AnimationStyleContext<'_>,
     ) -> StyloComputedStyleSnapshot {
         StyloComputedStyleSnapshot::from_primary(
-            self.runtime.project_animation_values_with_parent(
+            self.runtime.project_animation_values(
                 self.context
                     .resolved_read_document(self.runtime, self.handle),
                 self.handle,
                 base,
                 samples,
-                parent,
+                style_context,
             ),
         )
     }
@@ -367,13 +374,16 @@ impl<'a> ComputedStyleRead<'a> {
         {
             return pseudo;
         }
-        self.runtime.project_animation_values_with_parent(
+        self.runtime.project_animation_values(
             self.context
                 .resolved_read_document(self.runtime, self.handle),
             self.handle,
             &pseudo,
             &[],
-            Some(primary),
+            AnimationStyleContext {
+                parent: Some(primary),
+                ..Default::default()
+            },
         )
     }
 
