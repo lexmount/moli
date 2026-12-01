@@ -80,6 +80,8 @@ pub(in crate::context_bootstrap) enum ConstructorKind {
     EncodedAudioChunk,
     EncodedVideoChunk,
     Path2D,
+    VideoFrame,
+    VideoColorSpace,
     OffscreenCanvas,
     CanvasRenderingContext2D,
     OffscreenCanvasRenderingContext2D,

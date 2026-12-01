@@ -89,6 +89,8 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "TextMetrics",
     "OffscreenCanvas",
     "OffscreenCanvasRenderingContext2D",
+    "VideoColorSpace",
+    "VideoFrame",
     "VideoDecoder",
     "VideoEncoder",
     "WebGLRenderingContext",
@@ -195,8 +197,13 @@ const WINDOW_DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES: &[&str] = &[
     "XMLHttpRequest",
 ];
 const DEDICATED_AND_SHARED_WORKER_INTERFACE_NAMES: &[&str] = &["FileReaderSync"];
-const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] =
-    &["MediaSourceHandle", "SourceBuffer", "SourceBufferList"];
+const WINDOW_AND_DEDICATED_WORKER_INTERFACE_NAMES: &[&str] = &[
+    "MediaSourceHandle",
+    "SourceBuffer",
+    "SourceBufferList",
+    "VideoFrame",
+    "VideoColorSpace",
+];
 
 pub(in crate::context_bootstrap) const INDEXED_DB_INTERFACE_NAMES: &[&str] = &[
     "DOMStringList",

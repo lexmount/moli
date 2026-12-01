@@ -414,6 +414,14 @@ pub(super) fn install_constructor_template_bindings<'s>(
     if spec.interface.name() == "ImageData" {
         install_image_data_template_bindings(scope, template);
     }
+    if spec.interface.name() == "VideoFrame" {
+        super::super::video_frame::install_template(scope, template);
+    }
+    if spec.interface.name() == "VideoColorSpace" {
+        super::super::video_color_space::install_video_color_space_template_bindings(
+            scope, template,
+        );
+    }
     if spec.interface.name() == "MediaQueryList" {
         install_media_query_list_template_bindings(scope, template);
     }

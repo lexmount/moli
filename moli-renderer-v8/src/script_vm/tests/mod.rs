@@ -2303,6 +2303,7 @@ mod geometry_point_transform;
 mod headers_list;
 mod http_fixture;
 mod iframe_load_delivery;
+mod video_frame;
 
 mod svg_point_list_native_receivers;
 
@@ -2426,6 +2427,7 @@ mod video_codecs_shell;
 
 mod idb_database_native_receivers;
 
+mod video_color_space;
 mod wave_shaper_interfaces;
 mod web_lock_interface_exposure_interfaces;
 mod webgl_interfaces;

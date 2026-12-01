@@ -60,6 +60,7 @@ pub(crate) const HOST_OBJECT_TAG_GEOMETRY: u32 = 11;
 const HOST_OBJECT_TAG_TRANSFERRED_MESSAGE_PORT: u32 = 22;
 const HOST_OBJECT_TAG_RTC_ENCODED_AUDIO_FRAME: u32 = 16;
 const HOST_OBJECT_TAG_RTC_ENCODED_VIDEO_FRAME: u32 = 17;
+const HOST_OBJECT_TAG_VIDEO_FRAME: u32 = 15;
 
 const GEOMETRY_KIND_DOM_POINT_READONLY: u32 = 0;
 const GEOMETRY_KIND_DOM_POINT: u32 = 1;
@@ -588,6 +589,27 @@ impl v8::ValueSerializerImpl for WireSerializer {
                     return Some(true);
                 }
             }
+            Some("VideoFrame") => {
+                if self.policy == StructuredClonePolicy::Storage {
+                    throw_data_clone_exception(scope, "VideoFrame cannot be stored.");
+                    return None;
+                }
+                let Some(payload) =
+                    crate::context_bootstrap::video_frame::video_frame_clone_payload_from_object(
+                        scope, object,
+                    )
+                else {
+                    throw_data_clone_exception(scope, "A closed VideoFrame cannot be cloned.");
+                    return None;
+                };
+                serializer.write_uint32(HOST_OBJECT_TAG_VIDEO_FRAME);
+                write_raw_vec(
+                    serializer,
+                    &serde_json::to_vec(&payload.info).expect("native frame metadata"),
+                );
+                write_raw_vec(serializer, &payload.bytes);
+                return Some(true);
+            }
             Some("EncodedVideoChunk") => {
                 if self.policy == StructuredClonePolicy::Storage {
                     throw_data_clone_exception(scope, "EncodedVideoChunk cannot be stored.");
@@ -892,6 +914,25 @@ impl v8::ValueDeserializerImpl for WireDeserializer {
                     throw_data_clone_exception(scope, "Failed to deserialize EncodedAudioChunk.");
                     None
                 })
+            }
+            HOST_OBJECT_TAG_VIDEO_FRAME => {
+                let info = read_raw_vec(deserializer)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                let bytes = read_raw_vec(deserializer);
+                info.zip(bytes)
+                    .and_then(|(info, bytes)| {
+                        crate::context_bootstrap::video_frame::build_video_frame_from_clone_payload(
+                            scope,
+                            crate::context_bootstrap::video_frame::VideoFrameClonePayload {
+                                info,
+                                bytes,
+                            },
+                        )
+                    })
+                    .or_else(|| {
+                        throw_data_clone_exception(scope, "Failed to deserialize VideoFrame.");
+                        None
+                    })
             }
             HOST_OBJECT_TAG_ENCODED_VIDEO_CHUNK => read_encoded_video_chunk_payload(deserializer)
                 .and_then(|payload| build_encoded_video_chunk_from_clone_payload(scope, payload))
@@ -1591,6 +1632,7 @@ pub(crate) enum WireTransfer<'s> {
     ReadableStream(v8::Local<'s, v8::Object>),
     WritableStream(v8::Local<'s, v8::Object>),
     TransformStream(v8::Local<'s, v8::Object>),
+    VideoFrame(v8::Local<'s, v8::Object>),
 }
 
 #[derive(Default)]
@@ -1674,7 +1716,7 @@ impl<'s> PreparedStructuredClone<'s> {
                         return None;
                     }
                 }
-                WireTransfer::MessagePort(_) => {}
+                WireTransfer::MessagePort(_) | WireTransfer::VideoFrame(_) => {}
                 WireTransfer::ReadableStream(stream) => {
                     let prepared = prepare_readable_stream_transfer(scope, stream)?;
                     self.payload.readable_streams.push(ClonedReadableStream {
@@ -1790,6 +1832,7 @@ fn prepare_for_wire_with_policy<'s>(
     let mut readable_stream_transfers = Vec::new();
     let mut writable_stream_transfers = Vec::new();
     let mut transform_stream_transfers = Vec::new();
+    let mut video_frame_transfers = Vec::new();
     for transfer in transfers.entries {
         match *transfer {
             WireTransfer::ArrayBuffer(buffer) => array_buffer_transfers.push(buffer),
@@ -1797,6 +1840,13 @@ fn prepare_for_wire_with_policy<'s>(
             WireTransfer::ReadableStream(stream) => readable_stream_transfers.push(stream),
             WireTransfer::WritableStream(stream) => writable_stream_transfers.push(stream),
             WireTransfer::TransformStream(stream) => transform_stream_transfers.push(stream),
+            WireTransfer::VideoFrame(frame) => video_frame_transfers.push(frame),
+        }
+    }
+    for frame in &video_frame_transfers {
+        if crate::context_bootstrap::video_frame::is_closed(scope, *frame) {
+            throw_data_clone_exception(scope, "A transferred VideoFrame is closed.");
+            return None;
         }
     }
     let context = scope.get_current_context();
@@ -1845,6 +1895,17 @@ fn prepare_for_wire_with_policy<'s>(
     let Some(true) = serializer.write_value(context, value) else {
         return None;
     };
+    // Serialization may run getters that close even an unreferenced transfer.
+    // Validate every media frame before detaching ArrayBuffers or other senders.
+    for frame in &video_frame_transfers {
+        if crate::context_bootstrap::video_frame::is_closed(scope, *frame) {
+            throw_data_clone_exception(
+                scope,
+                "A transferred VideoFrame was closed during serialization.",
+            );
+            return None;
+        }
+    }
     let wasm_modules = wasm_modules.borrow().modules.clone();
     let blobs = blobs.borrow().blobs.clone();
     let file_system_handles = file_system_handles.borrow().handles.clone();
@@ -1870,6 +1931,10 @@ fn prepare_for_wire_with_policy<'s>(
     if prepared.apply_transfer_steps(scope, transfers).is_none() {
         prepared.discard(scope);
         return None;
+    }
+    // Finalize media-frame senders after the fallible buffer and stream steps.
+    for frame in video_frame_transfers {
+        crate::context_bootstrap::video_frame::close_object(scope, frame);
     }
     Some(prepared)
 }

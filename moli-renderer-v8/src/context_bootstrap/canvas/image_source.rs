@@ -1,0 +1,108 @@
+//! Shared CanvasImageSource identity and native pixel snapshots.
+use super::backing_store::{canvas_like_origin_clean, canvas_like_pixels_copy};
+use crate::{context_bootstrap::throw_dom_exception_value, web_api_interfaces};
+use moli_webapi::image_bitmap::image_bitmap_pixels_copy;
+
+pub(in crate::context_bootstrap) struct CanvasImageSource;
+
+impl CanvasImageSource {
+    pub(in crate::context_bootstrap) const NAME: &'static str = "CanvasImageSource";
+
+    pub(in crate::context_bootstrap) fn is_instance<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        source: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        [
+            web_api_interfaces::HTMLImageElement::DESCRIPTOR,
+            web_api_interfaces::SVGImageElement::DESCRIPTOR,
+            web_api_interfaces::HTMLVideoElement::DESCRIPTOR,
+            web_api_interfaces::HTMLCanvasElement::DESCRIPTOR,
+            web_api_interfaces::OffscreenCanvas::DESCRIPTOR,
+            web_api_interfaces::ImageBitmap::DESCRIPTOR,
+            web_api_interfaces::VideoFrame::DESCRIPTOR,
+        ]
+        .iter()
+        .any(|interface| interface.is_instance(scope, source))
+    }
+}
+
+pub(in crate::context_bootstrap) fn image_source_pixels<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) -> Option<(Vec<u8>, u32, u32)> {
+    let (pixels, width, height, origin_clean) = image_source_snapshot(scope, source)?;
+    if !origin_clean {
+        throw_dom_exception_value(
+            scope,
+            "The image source is not origin-clean.",
+            "SecurityError",
+        );
+        return None;
+    }
+    Some((pixels, width, height))
+}
+
+fn image_source_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    source: v8::Local<'s, v8::Object>,
+) -> Option<(Vec<u8>, u32, u32, bool)> {
+    if web_api_interfaces::VideoFrame::is_instance(scope, source) {
+        return super::super::video_frame::rendered_pixels(scope, source)
+            .map(|(bytes, width, height)| (bytes, width, height, true));
+    }
+    if web_api_interfaces::ImageBitmap::is_instance(scope, source) {
+        let pixels = image_bitmap_pixels_copy(scope, source);
+        if pixels.is_none() {
+            throw_dom_exception_value(scope, "The ImageBitmap is detached.", "InvalidStateError");
+        }
+        return pixels.map(|(bytes, width, height)| (bytes, width, height, true));
+    }
+    if web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
+        let (host, handle) =
+            crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
+                .ok()?;
+        let realm = scope.get_current_context();
+        let origin = canvas_window_origin(realm)?;
+        let caller = scope.get_incumbent_context().unwrap_or(realm);
+        if caller != realm
+            && !canvas_window_origin(caller).is_some_and(|caller| caller.same_origin(&origin))
+        {
+            return None;
+        }
+        unsafe { &*host }
+            .canvas_image_for_draw(handle, &origin)
+            .map(|(pixels, _, origin_clean)| {
+                (
+                    pixels.rgba.clone(),
+                    pixels.width,
+                    pixels.height,
+                    origin_clean,
+                )
+            })
+    } else if web_api_interfaces::HTMLCanvasElement::is_instance(scope, source)
+        || web_api_interfaces::OffscreenCanvas::is_instance(scope, source)
+    {
+        canvas_like_pixels_copy(scope, source).map(|(bytes, width, height)| {
+            (
+                bytes,
+                width,
+                height,
+                canvas_like_origin_clean(scope, source),
+            )
+        })
+    } else {
+        // Video elements and SVG image sources still need producers.
+        None
+    }
+}
+
+fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url::WebOrigin> {
+    let host = crate::util::context_host_ptr_from_context_slot(context)?;
+    let host = unsafe { &*host };
+    let identity = host.window_execution_context_identity_for_access_check(context)?;
+    if !host.window_execution_context_identity_is_current(identity) {
+        return None;
+    }
+    let origin = host.window_document_origin(identity.dispatch_scope())?;
+    Some(moli_url::WebOrigin::from_serialized(&origin))
+}
