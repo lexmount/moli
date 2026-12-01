@@ -100,6 +100,8 @@ mod session;
 pub(crate) use session::WorkerInspectorSessionLifetime;
 
 pub(crate) enum WorkerInspectorTask {
+    #[cfg(all(test, feature = "devtools"))]
+    CollectGarbageForTest(oneshot::Sender<()>),
     EnvironmentInvalidation(moli_v8_platform::ProcessEnvironmentInvalidation),
     #[cfg(feature = "devtools")]
     Devtools(WorkerInspectorProtocolTask),
@@ -423,6 +425,14 @@ impl WorkerInspectorTaskRunner {
                 lifetime,
                 inspector_session_id,
             }),
+        )
+    }
+
+    #[cfg(all(test, feature = "devtools"))]
+    pub(crate) fn collect_garbage_for_test(&self, response_tx: oneshot::Sender<()>) -> bool {
+        self.append(
+            WorkerInspectorTaskMode::DontInterrupt,
+            WorkerInspectorTask::CollectGarbageForTest(response_tx),
         )
     }
 

@@ -162,11 +162,36 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return;
     };
-    let host = unsafe { &mut *host_ptr };
-    let parsed = parse_listener_args::<AddEventListenerArgs>(scope, &args, "addEventListener");
-    let Some(call) = parsed else {
+    let Some(call) = parse_listener_args::<AddEventListenerArgs>(scope, &args, "addEventListener")
+    else {
         return;
     };
+    register_dom_event_target_listener(scope, identity.listener_owner, host_ptr, call);
+}
+
+/// Registers the already converted listener through the target's native owner.
+pub(crate) fn register_event_target_webidl_listener<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    call: AddEventListenerArgs<'s>,
+) {
+    let Some(identity) = resolve_event_target(scope, receiver) else {
+        return;
+    };
+    if let Some(target) = ResolvedSimpleEventTarget::from_identity(scope, identity) {
+        target.register_webidl_listener(scope, call);
+    } else if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+        register_dom_event_target_listener(scope, identity.listener_owner, host_ptr, call);
+    }
+}
+
+fn register_dom_event_target_listener<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    host_ptr: *mut PageScriptHost,
+    call: AddEventListenerArgs<'s>,
+) {
+    let host = unsafe { &mut *host_ptr };
     let Some(listener) = call.listener else {
         return;
     };
@@ -179,7 +204,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = child_window_handle(scope, identity.listener_owner);
+    let child_window_target = child_window_handle(scope, receiver);
     let target = if let Some(handle) = child_window_target {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // Detachment clears the Window's listeners and execution context,
@@ -188,7 +213,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host)
+        event_target_handle_from_receiver(scope, receiver, host_ptr, host)
     };
     let Some(target) = target else {
         throw_type_error(scope, "Illegal invocation");

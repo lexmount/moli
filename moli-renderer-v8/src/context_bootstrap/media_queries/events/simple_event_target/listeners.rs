@@ -191,6 +191,25 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
     else {
         return;
     };
+    register_webidl_listener(scope, target, registry, call);
+}
+
+impl<'s> ResolvedSimpleEventTarget<'s> {
+    pub(crate) fn register_webidl_listener(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        call: AddEventListenerArgs<'s>,
+    ) {
+        register_webidl_listener(scope, self.identity.listener_owner, self.registry, call);
+    }
+}
+
+fn register_webidl_listener<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    target: v8::Local<'s, v8::Object>,
+    registry: SimpleEventListenerRegistry<'s>,
+    call: AddEventListenerArgs<'s>,
+) {
     let Some(listener) = call.listener else {
         return;
     };
@@ -220,13 +239,14 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
     event_type: String,
     listener: webidl::WebIdlCallbackInterface,
     options: webidl::EventListenerOptions,
+    signal: Option<ResolvedAbortSignal<'s>>,
 ) {
     let Some(registry) = simple_object_event_listener_registry(scope, target) else {
         return;
     };
     let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
-        scope, target, event_type, listener, options, None, registry,
+        scope, target, event_type, listener, options, signal, registry,
     );
 }
 

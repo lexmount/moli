@@ -24,6 +24,7 @@ pub(super) struct WorkerAbortStore {
     next_signal_id: u32,
     next_controller_id: u32,
     signals: HashMap<u32, WorkerAbortSignalState>,
+    subscription_signals: crate::abort_signal_route::SubscriptionSignals,
     controllers: HashMap<u32, u32>,
 }
 
@@ -38,6 +39,41 @@ pub(super) struct WorkerAbortSignalState {
 }
 
 impl WorkerAbortStore {
+    fn collect_subscription_signals(&mut self) {
+        let collected = self.subscription_signals.take_collected();
+        if collected.is_empty() {
+            return;
+        }
+        // Sweep identities and both weak dependency sets in one batch. A long
+        // lived downstream must not accumulate completed switchMap inner IDs.
+        self.signals.retain(|id, state| {
+            if collected.contains(id) {
+                return false;
+            }
+            state.dependent_signals.retain(|id| !collected.contains(id));
+            if let Some(sources) = state.source_signals.as_mut() {
+                sources.retain(|id| !collected.contains(id));
+            }
+            true
+        });
+    }
+
+    pub(super) fn track_subscription_signal<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        signal: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        let Some(id) = Self::signal_id_from_object(scope, signal) else {
+            return false;
+        };
+        let weak = self.subscription_signals.track(scope, signal, id);
+        let Some(state) = self.signal_state_mut(id) else {
+            return false;
+        };
+        state.signal = Some(weak);
+        true
+    }
+
     fn alloc_signal_id(&mut self) -> u32 {
         self.next_signal_id = self
             .next_signal_id
@@ -81,6 +117,7 @@ impl WorkerAbortStore {
         aborted: bool,
         reason: Option<v8::Local<'_, v8::Value>>,
     ) -> u32 {
+        self.collect_subscription_signals();
         let signal_id = self.alloc_signal_id();
         let mut state = WorkerAbortSignalState {
             aborted,
@@ -147,6 +184,19 @@ impl WorkerAbortStore {
             .and_then(|signal| signal.to_local(scope))
     }
 
+    fn source_signal_objects<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        id: u32,
+    ) -> Vec<v8::Local<'s, v8::Object>> {
+        self.signal_state(id)
+            .and_then(|state| state.source_signals.as_deref())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|id| self.signal_object(scope, *id))
+            .collect()
+    }
+
     fn signal_reason<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -175,12 +225,20 @@ impl WorkerAbortStore {
         let Some(signal_id) = Self::signal_id_from_object(scope, signal) else {
             return false;
         };
+        let sources = self.source_signal_objects(scope, signal_id);
         let Some(state) = self.signal_state_mut(signal_id) else {
+            return false;
+        };
+        let Some(owner) = state
+            .signal
+            .as_ref()
+            .and_then(|signal| signal.to_local(scope))
+        else {
             return false;
         };
         state
             .abort_algorithms
-            .push(AbortAlgorithm::new(scope, algorithm));
+            .push(AbortAlgorithm::new(scope, owner, algorithm, &sources));
         true
     }
 
@@ -193,12 +251,24 @@ impl WorkerAbortStore {
         let Some(signal_id) = Self::signal_id_from_object(scope, signal) else {
             return false;
         };
+        let sources = self.source_signal_objects(scope, signal_id);
         let Some(state) = self.signal_state_mut(signal_id) else {
             return false;
         };
-        state
-            .abort_algorithms
-            .retain(|candidate| !candidate.prepare(scope).strict_equals(algorithm.into()));
+        if let Some(owner) = state
+            .signal
+            .as_ref()
+            .and_then(|signal| signal.to_local(scope))
+        {
+            crate::abort_signal_route::SubscriptionSignals::release_algorithm(
+                scope, owner, algorithm, &sources,
+            );
+        }
+        state.abort_algorithms.retain(|candidate| {
+            candidate
+                .prepare(scope)
+                .is_some_and(|candidate| !candidate.strict_equals(algorithm.into()))
+        });
         true
     }
 
@@ -245,6 +315,7 @@ fn abort_worker_signal<'s>(
     };
     let signals_to_abort = {
         let mut store = store.borrow_mut();
+        store.collect_subscription_signals();
         let Some(state) = store.signal_state_mut(signal_id) else {
             return;
         };
@@ -326,13 +397,24 @@ fn run_worker_abort_steps<'s>(
 ) -> bool {
     let abort_algorithms = {
         let mut store = store.borrow_mut();
+        let sources = store.source_signal_objects(scope, signal_id);
         let Some(state) = store.signal_state_mut(signal_id) else {
             return true;
         };
-        std::mem::take(&mut state.abort_algorithms)
+        let algorithms = std::mem::take(&mut state.abort_algorithms)
             .into_iter()
-            .map(|algorithm| algorithm.prepare(scope))
-            .collect()
+            .filter_map(|algorithm| algorithm.prepare(scope))
+            .collect();
+        if let Some(owner) = state
+            .signal
+            .as_ref()
+            .and_then(|signal| signal.to_local(scope))
+        {
+            crate::abort_signal_route::SubscriptionSignals::clear_algorithms(
+                scope, owner, &sources,
+            );
+        }
+        algorithms
     };
     reject_worker_fetches_for_signal(scope, signal_id, reason);
     let error = {
@@ -376,6 +458,13 @@ fn create_signal<'s>(
 
 fn worker_abort_store(scope: &mut v8::PinScope<'_, '_>) -> Option<Rc<RefCell<WorkerAbortStore>>> {
     get_worker_state(scope).map(|state| state.borrow().abort.clone())
+}
+
+pub(crate) fn new_worker_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let store = worker_abort_store(scope)?;
+    create_signal(scope, &mut store.borrow_mut(), false, None)
 }
 
 pub(crate) fn worker_abort_signal_aborted<'s>(
@@ -733,4 +822,14 @@ fn worker_abort_signal_timeout_fire_callback(
     let reason = worker_timeout_error_value(scope);
     abort_worker_signal(&store, scope, signal, reason);
     rv.set_undefined();
+}
+
+pub(crate) fn track_subscription_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(store) = worker_abort_store(scope) else {
+        return false;
+    };
+    store.borrow_mut().track_subscription_signal(scope, signal)
 }

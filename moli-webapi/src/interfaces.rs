@@ -267,6 +267,8 @@ interfaces! {
     EventCountsIterator = "EventCounts Iterator";
     EventSource: EventTarget;
     EventTarget;
+    Observable;
+    Subscriber;
     External;
     ExtendableEvent: Event;
     ExtendableMessageEvent: ExtendableEvent;

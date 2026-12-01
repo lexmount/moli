@@ -14,23 +14,42 @@ use crate::worker::abort as worker_abort;
 use moli_webapi::abort_signal::AbortSignalOwner;
 pub(crate) use moli_webapi::abort_signal::ResolvedAbortSignal;
 
-const RETHROW_ABORT_ALGORITHM: &str = "__moliRethrowAbortAlgorithm";
+mod subscription;
+pub(crate) use subscription::SubscriptionSignals;
 
-pub(crate) struct AbortAlgorithm(v8::Global<v8::Function>);
+const RETHROW_ABORT_ALGORITHM: &str = "__moliRethrowAbortAlgorithm";
+const WEAK_ABORT_ALGORITHM: &str = "__moliWeakAbortAlgorithm";
+
+pub(crate) enum AbortAlgorithm {
+    Strong(v8::Global<v8::Function>),
+    Weak(v8::Weak<v8::Function>),
+}
 
 impl AbortAlgorithm {
     pub(crate) fn new<'s>(
         scope: &mut v8::PinScope<'s, '_>,
+        signal: v8::Local<'s, v8::Object>,
         function: v8::Local<'s, v8::Function>,
+        sources: &[v8::Local<'s, v8::Object>],
     ) -> Self {
-        Self(v8::Global::new(scope, function))
+        if crate::util::get_private_value(scope, function.into(), WEAK_ABORT_ALGORITHM)
+            .is_some_and(|value| value.is_true())
+            || SubscriptionSignals::retain_algorithm(scope, signal, function, sources)
+        {
+            Self::Weak(v8::Weak::new(scope, function))
+        } else {
+            Self::Strong(v8::Global::new(scope, function))
+        }
     }
 
     pub(crate) fn prepare<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-    ) -> v8::Local<'s, v8::Function> {
-        v8::Local::new(scope, &self.0)
+    ) -> Option<v8::Local<'s, v8::Function>> {
+        match self {
+            Self::Strong(function) => Some(v8::Local::new(scope, function)),
+            Self::Weak(function) => function.to_local(scope),
+        }
     }
 }
 
@@ -141,6 +160,75 @@ pub(crate) fn resolve_abort_signal_owner<'s>(
         return Some(&WINDOW_SIGNALS);
     }
     worker_abort::worker_abort_signal_id(scope, signal).map(|_| &WORKER_SIGNALS)
+}
+
+/// Creates a private subscription signal in the current realm's native store.
+pub(crate) fn new_subscription_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<ResolvedAbortSignal<'s>> {
+    let signal = if let Some(host) = context_host_ptr_from_global_bridge(scope) {
+        crate::native_bridge::abort::create_signal(scope, unsafe { &mut *host }, false, None)?
+    } else {
+        worker_abort::new_worker_abort_signal(scope)?
+    };
+    track_subscription_signal(scope, signal)
+}
+
+fn track_subscription_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: v8::Local<'s, v8::Object>,
+) -> Option<ResolvedAbortSignal<'s>> {
+    let resolved = ResolvedAbortSignal::resolve(scope, signal)?;
+    let tracked = if let Some(host) = context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host }.track_subscription_abort_signal(scope, signal)
+    } else {
+        worker_abort::track_subscription_abort_signal(scope, signal)
+    };
+    tracked.then_some(resolved)
+}
+
+pub(crate) fn register_rethrowing_algorithm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: ResolvedAbortSignal<'s>,
+    algorithm: v8::Local<'s, v8::Function>,
+) -> bool {
+    crate::util::set_private_value(
+        scope,
+        algorithm.into(),
+        RETHROW_ABORT_ALGORITHM,
+        v8::Boolean::new(scope, true).into(),
+    );
+    signal.register_algorithm(scope, algorithm)
+}
+
+/// The producer traces this callback itself. Its private subscription
+/// signal must not add a Rust root that outlives a discarded subscription.
+pub(crate) fn register_weak_algorithm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: ResolvedAbortSignal<'s>,
+    algorithm: v8::Local<'s, v8::Function>,
+) -> bool {
+    crate::util::set_private_value(
+        scope,
+        algorithm.into(),
+        WEAK_ABORT_ALGORITHM,
+        v8::Boolean::new(scope, true).into(),
+    );
+    signal.register_algorithm(scope, algorithm)
+}
+
+pub(crate) fn register_weak_rethrowing_algorithm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: ResolvedAbortSignal<'s>,
+    algorithm: v8::Local<'s, v8::Function>,
+) -> bool {
+    crate::util::set_private_value(
+        scope,
+        algorithm.into(),
+        RETHROW_ABORT_ALGORITHM,
+        v8::Boolean::new(scope, true).into(),
+    );
+    register_weak_algorithm(scope, signal, algorithm)
 }
 
 /// Converts the final AddEventListenerOptions member after capture/once/passive.

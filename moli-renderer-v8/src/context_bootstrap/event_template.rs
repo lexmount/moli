@@ -432,6 +432,9 @@ struct EventTargetTemplateMethodsDeclaration {
         callback = window_host::event_target_dispatch_event_callback
     )]
     dispatch_event: (),
+
+    #[webapi(method, length = 1, callback = crate::observable::event_target_when)]
+    when: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
