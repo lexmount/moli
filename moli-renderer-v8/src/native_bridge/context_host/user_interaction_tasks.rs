@@ -14,6 +14,7 @@ use super::{PageScriptHost, WindowDocumentTaskTarget};
 pub(crate) enum PendingUserInteractionTaskPayload {
     EventTarget(DomHandle),
     DataTransferString(DataTransferStringCallbackTask),
+    FocusCheck,
 }
 
 pub(super) type UserInteractionTaskState = ExactWindowDocumentTaskLedger<
@@ -86,6 +87,27 @@ impl PageScriptHost {
             RendererPageUserInteractionTaskKind::DataTransferGetAsString,
             PendingUserInteractionTaskPayload::DataTransferString(callback),
         )
+    }
+
+    pub(crate) fn queue_focused_element_check(&mut self, active: DomHandle) {
+        let Some(target) = self
+            .owner_dispatch_scope_for_node(active)
+            .and_then(|scope| self.current_window_document_task_target_for_dispatch_scope(scope))
+        else {
+            return;
+        };
+        let kind = RendererPageUserInteractionTaskKind::FocusCheck;
+        if self
+            .user_interaction_tasks
+            .find_key(target, kind, |_| true)
+            .is_none()
+        {
+            self.publish_user_interaction_task(
+                target,
+                kind,
+                PendingUserInteractionTaskPayload::FocusCheck,
+            );
+        }
     }
 
     fn publish_user_interaction_task(
@@ -203,6 +225,20 @@ impl PageScriptHost {
                     PageUserInteractionBodyEffect::NotApplied
                 }
             },
+            (
+                RendererPageUserInteractionTaskKind::FocusCheck,
+                PendingUserInteractionTaskPayload::FocusCheck,
+            ) => {
+                if super::super::element::clear_focused_element_if_unavailable(
+                    scope,
+                    host_ptr,
+                    resolved.document_handle,
+                ) {
+                    PageUserInteractionBodyEffect::Applied
+                } else {
+                    PageUserInteractionBodyEffect::NotApplied
+                }
+            }
             _ => {
                 dispatch_scope.restore(scope, previous_scope);
                 anyhow::bail!("user-interaction task kind did not match its Host-local payload");

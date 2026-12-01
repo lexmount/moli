@@ -382,44 +382,27 @@ pub(crate) fn process_post_parse_autofocus(
     true
 }
 
-fn blur_if_focus_target_is_unavailable(
-    scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(runtime_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(active) = runtime.active_element_handle() else {
-        return;
-    };
-    if !focus_target_is_available(runtime, active) {
-        update_focus(scope, runtime_ptr, None);
-    }
-}
-
-pub(crate) fn schedule_focus_blur_if_needed(
+pub(crate) fn clear_focused_element_if_unavailable(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    active: DomHandle,
-) {
+    document: DomHandle,
+) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if focus_target_is_available(runtime, active) {
-        return;
+    let Some(active) = runtime.active_element_handle() else {
+        return false;
+    };
+    if runtime.dom_host().owner_document_handle(active) != Some(document)
+        || focus_target_is_available(runtime, active)
+    {
+        return false;
     }
-    if let Some(callback) = v8::Function::new(scope, blur_if_focus_target_is_unavailable) {
-        let global = scope.get_current_context().global(scope);
-        let Some(set_timeout) = global
-            .get(scope, v8str(scope, "setTimeout").into())
-            .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-        else {
-            crate::util::enqueue_host_microtask(scope, callback);
-            return;
-        };
-        let delay = v8::Integer::new(scope, 0);
-        let args = [callback.into(), delay.into()];
-        let _ = set_timeout.call(scope, global.into(), &args);
+    update_focus(scope, runtime_ptr, None);
+    true
+}
+
+pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active: DomHandle) {
+    if !focus_target_is_available(runtime, active) {
+        runtime.queue_focused_element_check(active);
     }
 }
 
@@ -693,8 +676,8 @@ fn dispatch_element_focus_events(
     if !still_focused() {
         return false;
     }
-    schedule_focus_blur_if_needed(scope, runtime_ptr, next_handle);
-    still_focused()
+    schedule_focus_blur_if_needed(unsafe { &mut *runtime_ptr }, next_handle);
+    true
 }
 
 fn dispatch_interest_event_if_needed(
