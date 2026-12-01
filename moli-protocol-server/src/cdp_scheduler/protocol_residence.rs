@@ -109,6 +109,12 @@ impl SchedulerQueues {
         self.browser_output.push_back(QueuedWork::CdpReply(reply));
     }
 
+    pub(super) fn has_pending_cdp_reply(&self) -> bool {
+        self.browser_output
+            .iter()
+            .any(|work| matches!(work, QueuedWork::CdpReply(_)))
+    }
+
     pub(super) fn renderer_fence_is_delivered(
         &self,
         state: &moli_protocol::ProtocolWorkflowState<'_>,

@@ -267,6 +267,24 @@ impl SchedulerInputReceivers {
         self.buffered_renderer_publications.pop_front()
     }
 
+    fn take_buffered_input(&mut self) -> Option<SchedulerInput> {
+        self.ready_background_inputs_before_runtime_response
+            .pop_front()
+            .or_else(|| {
+                self.take_buffered_renderer_publication()
+                    .map(SchedulerInput::RendererPublication)
+            })
+    }
+
+    fn try_recv_with_renderer_priority(&mut self) -> Option<SchedulerInput> {
+        self.take_buffered_input().or_else(|| {
+            self.renderer_publication_rx
+                .try_recv()
+                .ok()
+                .map(SchedulerInput::RendererPublication)
+        })
+    }
+
     async fn recv(
         &mut self,
         deferred_runtime_response_rx: &mut mpsc::UnboundedReceiver<RuntimeInspectorResponseReady>,
@@ -274,14 +292,8 @@ impl SchedulerInputReceivers {
         adapter_scheduler: &mut ProtocolAdapterScheduler,
         embedder_input_exclusive: bool,
     ) -> Option<SchedulerInput> {
-        if let Some(input) = self
-            .ready_background_inputs_before_runtime_response
-            .pop_front()
-        {
+        if let Some(input) = self.take_buffered_input() {
             return Some(input);
-        }
-        if let Some(publication) = self.take_buffered_renderer_publication() {
-            return Some(SchedulerInput::RendererPublication(publication));
         }
         if has_pending_runtime_deferred_reply {
             tokio::select! {
@@ -441,6 +453,35 @@ async fn run_cdp_scheduler_actor(
         {
             break;
         }
+        // A pending reply can need a publication still in the transport.
+        // Give queued Renderer input one turn before polling for new commands.
+        if !embedder_input_exclusive && scheduler.queues.has_pending_cdp_reply() {
+            let input = scheduler_input_rx.try_recv_with_renderer_priority();
+            if scheduler_input_rx.renderer_publication_rx.is_closed() {
+                break;
+            }
+            if let Some(input) = input {
+                trace_scheduler_input(&input, "scheduler_input_received");
+                if !handle_scheduler_input(
+                    &frontend_router,
+                    &mut scheduler,
+                    &mut scheduler_input_rx,
+                    &mut pending_runtime_deferred_replies,
+                    &deferred_runtime_response_tx,
+                    &mut adapter_scheduler,
+                    &pending_command_completion_tx,
+                    &mut in_flight_commands,
+                    &mut blocked_commands,
+                    &mut next_in_flight_command_token,
+                    input,
+                )
+                .await
+                {
+                    break;
+                }
+            }
+        }
+        let embedder_input_exclusive = embedder_input_is_exclusive(&in_flight_commands);
         adapter_scheduler.schedule_turn_if_needed(&scheduler, embedder_input_exclusive);
         let page_screencast_deadline = scheduler.next_page_screencast_deadline();
         tokio::select! {
@@ -2576,17 +2617,15 @@ mod tests {
             RendererOutputRecord, RendererOutputStreamControl, RendererOutputStreamIdentity,
             RendererProtocolObservation,
         };
-        use std::cell::Cell;
-
         const BACKLOG: u64 = 32;
         const REPLY_ID: u64 = 100;
         tokio::task::LocalSet::new()
             .run_until(async {
-                for command_backlog in [true, false] {
+                for (command_backlog, renderer_backlog) in [(true, false), (false, true), (true, true)] {
                     let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
                         PageId::new_for_testing(181),
                     );
-                    let cursor = |sequence| RendererOutputCursor::new_for_test(stream, sequence);
+                    let cursor = move |sequence| RendererOutputCursor::new_for_test(stream, sequence);
                     let publication = |sequence| {
                         RendererOutputPublication::new_for_test(
                             cursor(sequence),
@@ -2611,7 +2650,7 @@ mod tests {
                     scheduler.ingest_renderer_publication(
                         RendererOutputStreamControl::Opened { stream }.into(),
                     );
-                    if command_backlog {
+                    if !renderer_backlog {
                         scheduler.ingest_renderer_publication(publication(1));
                     }
                     let state = scheduler.state.handle();
@@ -2621,7 +2660,7 @@ mod tests {
                     let flushed = moli_protocol::test_support::command_response_flush_observer(
                         &flush_context,
                     );
-                    let callback = Rc::new(Cell::new(None));
+                    let (after_delivery, delivered) = oneshot::channel();
                     let router = CdpFrontendRouter::new();
                     let (sink, mut writer) =
                         crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(
@@ -2652,15 +2691,11 @@ mod tests {
                         cursor(1),
                     )))
                     .with_output_release_permit(permit)
-                    .with_after_delivery({
-                        let callback = callback.clone();
-                        let tail = cursor(BACKLOG);
-                        move || {
-                            let tail_projected = state
-                                .with_state(|state| state.renderer_output_cursor_is_projected(tail))
-                                .unwrap();
-                            assert!(callback.replace(Some(tail_projected)).is_none());
-                        }
+                    .with_after_delivery(move || {
+                        let tail_projected = state
+                            .with_state(|state| state.renderer_output_cursor_is_projected(cursor(BACKLOG)))
+                            .unwrap();
+                        after_delivery.send(tail_projected).expect("fixture waits for the callback");
                     });
                     scheduler
                         .queues
@@ -2684,7 +2719,8 @@ mod tests {
                                 })
                                 .unwrap_or_else(|_| panic!("fixture command queue has capacity"));
                         }
-                    } else {
+                    }
+                    if renderer_backlog {
                         for sequence in 1..=BACKLOG {
                             renderer_tx
                                 .send(publication(sequence))
@@ -2714,26 +2750,30 @@ mod tests {
                         },
                         None,
                     );
-                    let result = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                        while callback.get().is_none() {
-                            tokio::task::yield_now().await;
-                        }
-                    })
-                    .await;
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(5), delivered).await;
                     control_tx
                         .send(CdpFrontendControlRequest::Shutdown)
                         .unwrap_or_else(|_| panic!("fixture actor is alive"));
                     actor.await.unwrap();
-                    result.expect("the queued reply and its callback are delivered");
+                    let tail_projected = result
+                        .expect("the queued reply and its callback are delivered")
+                        .expect("the reply invokes its callback");
                     assert!(*flushed.borrow(), "the reply releases its flush permit");
-                    assert_eq!(
-                        writer.take_message()["id"],
-                        REPLY_ID,
-                        "the reply precedes the client backlog"
-                    );
-                    assert_eq!(
-                        callback.get(),
-                        Some(false),
+                    let preceding_replies = std::iter::from_fn(|| {
+                        (!writer.is_empty()).then(|| writer.take_message())
+                    })
+                    .position(|message| message["id"] == REPLY_ID)
+                    .expect("the fenced reply reached the writer");
+                    if command_backlog && renderer_backlog {
+                        assert!(
+                            preceding_replies < BACKLOG as usize,
+                            "the Renderer publication and fenced reply waited behind all {preceding_replies} client commands"
+                        );
+                    } else {
+                        assert_eq!(preceding_replies, 0, "the ready reply precedes the client backlog");
+                    }
+                    assert!(
+                        !tail_projected,
                         "the reply completes before the Renderer backlog is projected"
                     );
                 }
