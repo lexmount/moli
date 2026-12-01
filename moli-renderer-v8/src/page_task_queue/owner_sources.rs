@@ -384,6 +384,7 @@ pub(crate) enum RendererPageReadyDescriptor {
     },
     Timer {
         deadline: Instant,
+        ready_at: Instant,
         selection: RendererPageTimerSelection,
     },
 }
@@ -516,7 +517,7 @@ impl RendererPageReadyDescriptor {
             | Self::WebSocket { ready, .. } => ready.ready_at,
             #[cfg(any(test, feature = "devtools"))]
             Self::ActionWindow { deadline } => deadline,
-            Self::Timer { deadline, .. } => deadline,
+            Self::Timer { ready_at, .. } => ready_at,
         }
     }
 
@@ -1613,6 +1614,7 @@ impl RendererPageOwnedTaskSources {
             RendererPageReadyDescriptor::Timer {
                 deadline,
                 selection,
+                ..
             } => RendererPageSchedulerTask::Timer {
                 deadline,
                 selection,

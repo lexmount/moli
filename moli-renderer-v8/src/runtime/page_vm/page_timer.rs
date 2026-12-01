@@ -36,7 +36,10 @@ impl PageVm {
         expected_deadline: Instant,
         selection: RendererPageTimerSelection,
     ) -> Result<PageOwnerTurnOutcome<PageTimerTurnAction>> {
-        let actual_deadline = self.vm().next_ready_timeout_deadline(selection);
+        let actual_deadline = self
+            .vm()
+            .promote_and_peek_ready_timeout(selection)
+            .map(|(deadline, _)| deadline);
         let action = if actual_deadline == Some(expected_deadline) {
             let body = self.vm_mut().run_next_due_timer_callback_body(selection)?;
             ensure!(

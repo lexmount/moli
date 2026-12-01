@@ -486,6 +486,7 @@ async fn resume_standalone_document_write_page(
                 crate::page_task_queue::RendererPageReadyDescriptor::Timer {
                     deadline,
                     selection,
+                    ..
                 } => {
                     runtime
                         .page_vm

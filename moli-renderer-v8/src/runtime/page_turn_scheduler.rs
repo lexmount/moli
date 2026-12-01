@@ -74,6 +74,7 @@ pub(super) enum PageTurnClass {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum DocumentLifecycleClassReadiness {
     Absent,
+    WaitingForEarlierTasks,
     Available,
     RunnableContinuation,
     ReadyMainParserScriptContinuation,
@@ -103,7 +104,7 @@ impl DocumentLifecycleClassReadiness {
     }
 
     const fn is_available(self) -> bool {
-        !matches!(self, Self::Absent)
+        !matches!(self, Self::Absent | Self::WaitingForEarlierTasks)
     }
 }
 
@@ -316,10 +317,8 @@ impl<Entry> PageTurnScheduler<Entry> {
         let oldest = descriptors.iter().copied().min_by_key(|descriptor| {
             (
                 descriptor.runnable_since(),
-                // A timer became runnable at its deadline. Preserve the
-                // existing `deadline <= immediate_ready_at` boundary when the
-                // timestamps are exactly equal; immediate sources still use
-                // their global enqueue order among themselves.
+                // Preserve timer precedence at an exact ready-time tie.
+                // Immediate sources otherwise retain their global enqueue order.
                 descriptor.enqueue_order().unwrap_or(0),
                 descriptor.source_kind(),
             )
@@ -1034,6 +1033,7 @@ mod tests {
             },
             RendererPageTaskSourceKind::Timer => RendererPageReadyDescriptor::Timer {
                 deadline: runnable_since,
+                ready_at: runnable_since,
                 selection: RendererPageTimerSelection::AnyReady,
             },
             RendererPageTaskSourceKind::DomManipulation => {
@@ -1473,6 +1473,7 @@ mod tests {
                 dynamic_import_descriptor(base + std::time::Duration::from_millis(2), 1),
                 RendererPageReadyDescriptor::Timer {
                     deadline: base,
+                    ready_at: base,
                     selection: RendererPageTimerSelection::AnyReady,
                 },
             ])
@@ -1507,6 +1508,7 @@ mod tests {
                 dynamic_import_descriptor(runnable_at, 1),
                 RendererPageReadyDescriptor::Timer {
                     deadline: runnable_at,
+                    ready_at: runnable_at,
                     selection: RendererPageTimerSelection::AnyReady,
                 },
             ])
@@ -1553,6 +1555,7 @@ mod tests {
                 resource_descriptor(base + std::time::Duration::from_millis(2), 3),
                 RendererPageReadyDescriptor::Timer {
                     deadline: base + std::time::Duration::from_millis(3),
+                    ready_at: base + std::time::Duration::from_millis(3),
                     selection: RendererPageTimerSelection::AnyReady,
                 },
                 broadcast_channel_descriptor(base + std::time::Duration::from_millis(4), 4),

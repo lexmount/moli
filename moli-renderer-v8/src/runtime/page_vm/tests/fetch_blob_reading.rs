@@ -83,6 +83,7 @@ new Response(new Blob(['text'])).text().then(value => events.push(value));
         let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
             deadline,
             selection,
+            ..
         }) = page.due_page_timer_ready_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         )

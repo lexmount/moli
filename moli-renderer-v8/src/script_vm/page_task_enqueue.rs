@@ -771,11 +771,12 @@ impl ScriptVm {
         self.document_runtime.has_ready_timeout()
     }
 
-    pub(crate) fn next_ready_timeout_deadline(
+    pub(crate) fn promote_and_peek_ready_timeout(
         &self,
         selection: crate::page_task_queue::RendererPageTimerSelection,
-    ) -> Option<Instant> {
-        self.document_runtime.next_ready_timeout_deadline(selection)
+    ) -> Option<(Instant, Instant)> {
+        self.document_runtime
+            .promote_and_peek_ready_timeout(selection)
     }
 
     pub(crate) fn next_timeout_deadline(&self) -> Option<Instant> {
