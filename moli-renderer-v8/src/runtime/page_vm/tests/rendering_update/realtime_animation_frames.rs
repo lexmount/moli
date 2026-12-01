@@ -22,11 +22,14 @@ fn realtime_raf_batches_callbacks_and_checkpoints_without_timer_or_extra_layout(
             .eval(
                 r#"
             window.order = []; window.timestamps = [];
+            window.timelineSamples = [];
             requestAnimationFrame(t => {
                 order.push('first'); timestamps.push(t);
+                timelineSamples.push(document.timeline.currentTime === t);
                 cancelAnimationFrame(cancelled);
                 requestAnimationFrame(() => order.push('nested'));
                 Promise.resolve().then(() => {
+                    timelineSamples.push(document.timeline.currentTime === t);
                     order.push('microtask'); cancelAnimationFrame(microCancelled);
                     requestAnimationFrame(() => order.push('micro-nested'));
                 });
@@ -40,6 +43,12 @@ fn realtime_raf_batches_callbacks_and_checkpoints_without_timer_or_extra_layout(
         assert!(page.vm().next_timeout_deadline().is_none());
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(page.vm_mut().eval("JSON.stringify([order,timestamps[0]===timestamps[1],Number.isFinite(timestamps[0])])").unwrap(), "[[\"first\",\"microtask\",\"last\"],true,true]");
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(timelineSamples)")
+                .unwrap(),
+            "[true,true]"
+        );
         assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
@@ -161,23 +170,29 @@ fn realtime_raf_child_stage_uses_document_order_and_target_window_time() {
     run_page_vm_large_stack_async_test("realtime-raf-child-order", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
         let mut page = realtime_page(&loader);
-        page.vm_mut().eval("document.body.innerHTML='<iframe id=first></iframe><iframe id=second></iframe>';window.order=[];window.epochs=[]").unwrap();
+        page.vm_mut().eval("document.body.innerHTML='<iframe id=first></iframe><iframe id=second></iframe>';window.order=[];window.epochs=[];window.timelineSamples=[]").unwrap();
         materialize_child_realm_through_page_turn_for_test(&mut page, "first").unwrap();
         materialize_child_realm_through_page_turn_for_test(&mut page, "second").unwrap();
         page.vm_mut().eval(r#"
             window.child=first.contentWindow; window.other=second.contentWindow;
             window.parentOrigin=performance.timeOrigin; window.childOrigin=child.performance.timeOrigin;
-            child.requestAnimationFrame(child.Function('t',"parent.order.push('child');parent.epochs.push(t+performance.timeOrigin);requestAnimationFrame(()=>parent.order.push('child-nested'))"));
+            child.requestAnimationFrame(child.Function('t',"parent.order.push('child');parent.epochs.push(t+performance.timeOrigin);parent.timelineSamples.push(document.timeline.currentTime===t);requestAnimationFrame(()=>parent.order.push('child-nested'))"));
             other.requestAnimationFrame(other.Function('t',"parent.order.push('other')"));
             requestAnimationFrame(t=>{
                 order.push('parent'); epochs.push(t+parentOrigin);
-                child.requestAnimationFrame(function(t){order.push(this===window?'borrowed-parent-realm':'wrong-realm');epochs.push(t+childOrigin)});
+                child.requestAnimationFrame(function(t){order.push(this===window?'borrowed-parent-realm':'wrong-realm');epochs.push(t+childOrigin);timelineSamples.push(child.document.timeline.currentTime===t)});
             });
         "#).unwrap();
         run_opportunity(&mut page, &loader).await.unwrap();
         assert_eq!(
             page.vm_mut().eval("order.join('|')").unwrap(),
             "parent|child|borrowed-parent-realm|other"
+        );
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(timelineSamples)")
+                .unwrap(),
+            "[true,true]"
         );
         assert_eq!(
             page.vm_mut()

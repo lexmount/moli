@@ -2,7 +2,9 @@ use anyhow::{Result, anyhow};
 
 use super::ScriptVm;
 use crate::{
-    context_bootstrap::current_window_performance_time_origin_seed,
+    context_bootstrap::{
+        current_window_performance_time_origin_seed, with_document_timeline_frame_sample,
+    },
     native_bridge::{
         PageScriptHost, WindowDocumentTaskTarget,
         element::{queue_revealed_lazy_image_load, revealed_lazy_image_load_candidates},
@@ -106,11 +108,20 @@ impl ScriptVm {
                     continue;
                 }
                 invoked = true;
-                invoke_animation_frame(scope, &callback, timestamp)?;
-                // Explicit microtask policy requires embedder cleanup after
-                // each callback, including a reported exception. This is not
-                // the Page task completion and does not pump other tasks.
-                Self::perform_microtask_checkpoints(scope, None)?;
+                let document = unsafe { &*host_ptr }
+                    .window_document_handle_for_dispatch_scope(target.dispatch_scope());
+                // Sampling the Document clock must keep the original callback Realm.
+                if let Some(document) = document {
+                    with_document_timeline_frame_sample(
+                        scope,
+                        host_ptr,
+                        document,
+                        timestamp,
+                        |scope| invoke_animation_frame(scope, &callback, timestamp),
+                    )?;
+                } else {
+                    invoke_animation_frame(scope, &callback, timestamp)?;
+                }
             }
         }
         unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
@@ -220,5 +231,7 @@ fn invoke_animation_frame(
             callback.report_exception(scope, "animation frame", report);
         }
         Ok(())
-    })
+    })?;
+    // Explicit microtask policy requires embedder cleanup after each callback.
+    ScriptVm::perform_microtask_checkpoints(scope, None)
 }
