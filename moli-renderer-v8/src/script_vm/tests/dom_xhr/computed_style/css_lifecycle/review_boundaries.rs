@@ -161,6 +161,41 @@ async fn css_removal_changes_transition_composite_priority_on_replay() {
 }
 
 #[tokio::test]
+async fn css_removal_disassociates_a_transition_previously_cancelled_by_script() {
+    super::playback_contracts::assert_async_sample(
+        "<!doctype html><div id=box style='opacity:0;transition:opacity 10s linear'></div>",
+        r#"
+        globalThis.result = null;
+        const box = document.getElementById('box');
+        void getComputedStyle(box).opacity;
+        box.style.opacity = '1';
+        const transition = box.getAnimations()[0];
+        transition.pause();
+        transition.currentTime = 5000;
+        transition.cancel();
+
+        box.style.setProperty('opacity', '1', 'important');
+        const cancelledOpacity = getComputedStyle(box).opacity;
+        transition.play();
+        transition.currentTime = 5000;
+        const associatedOpacity = getComputedStyle(box).opacity;
+        transition.cancel();
+
+        box.style.transitionProperty = 'none';
+        void getComputedStyle(box).opacity;
+        box.style.setProperty('opacity', '.2', 'important');
+        transition.play();
+        transition.currentTime = 5000;
+        result = JSON.stringify([
+            cancelledOpacity, associatedOpacity, getComputedStyle(box).opacity
+        ]);
+        "#,
+        r#"["1","0.5","0.2"]"#,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn completed_transition_cleanup_does_not_dispatch_cancel() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     for cleanup in [
