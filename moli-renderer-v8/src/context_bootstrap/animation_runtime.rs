@@ -529,11 +529,11 @@ fn animations_in_tree<'s>(
         } else {
             bridge.wrap_handle_for_receiver(scope, runtime_ptr, root, handle)
         };
-        unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+        unsafe { &mut *runtime_ptr }.observe_css_transition_styles(
             scope,
             handle,
             target,
-            observed_target.transition_style,
+            observed_target.transition_styles,
         );
         let target = target.or_else(|| {
             unsafe { &*runtime_ptr }
@@ -648,7 +648,7 @@ pub(crate) fn css_animations_for_element<'s>(
         return Vec::new();
     };
     if !unsafe { &*runtime_ptr }.dom_host().is_connected(handle) {
-        unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+        unsafe { &mut *runtime_ptr }.observe_css_transition_styles(
             scope,
             handle,
             Some(target),
@@ -659,12 +659,12 @@ pub(crate) fn css_animations_for_element<'s>(
     let read =
         crate::native_bridge::element::ComputedStyleRead::new(unsafe { &*runtime_ptr }, handle);
     let animations = read.active_css_animations();
-    let transition_style = read.transition_style();
-    unsafe { &mut *runtime_ptr }.observe_css_transition_style(
+    let transition_styles = read.transition_styles();
+    unsafe { &mut *runtime_ptr }.observe_css_transition_styles(
         scope,
         handle,
         Some(target),
-        transition_style,
+        transition_styles,
     );
     synchronize_css_animations(scope, target, &animations)
 }
@@ -1268,7 +1268,7 @@ fn css_animation_position<'s>(
         return (target_host == host).then(|| CssAnimationPosition {
             is_transition: true,
             owner,
-            pseudo_element: None,
+            pseudo_element: css_transitions::pseudo_element(scope, animation),
             index: animation_creation_order(scope, animation) as usize,
         });
     }

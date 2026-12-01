@@ -62,9 +62,9 @@ pub fn initialize_css_transition_event<'s>(
     state: v8::Local<'s, v8::Object>,
     animation: v8::Local<'s, v8::Object>,
     property_name: v8::Local<'s, v8::String>,
+    pseudo_element: v8::Local<'s, v8::String>,
     elapsed_time: f64,
 ) -> Option<()> {
-    let pseudo_element = v8str(scope, "");
     TransitionEventInit {
         base: EventInit::default(),
         animation: Some(animation),
