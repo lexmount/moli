@@ -301,6 +301,7 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
     pseudo_element: &str,
     property: &str,
     context: StyleComputationContext,
+    script_samples: &[ScriptAnimationSample],
 ) -> String {
     if !computed_style_applies(runtime, handle) {
         return String::new();
@@ -312,6 +313,7 @@ pub(in crate::native_bridge::element::styles) fn style_property_value_for_pseudo
         pseudo_element,
         &property,
         context,
+        script_samples,
     );
     match property.as_str() {
         "left" | "right" | "top" | "bottom" => value.unwrap_or_default(),

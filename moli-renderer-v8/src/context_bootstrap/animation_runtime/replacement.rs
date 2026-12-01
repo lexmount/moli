@@ -1,5 +1,6 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use moli_selector::{GetComputedStylePseudoElement, get_computed_style_pseudo_element};
 use style::logical_geometry::WritingMode;
 use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId};
 
@@ -130,17 +131,26 @@ pub(crate) fn remove_replaced_animations_on_element<'s>(
     {
         return !candidates.is_empty();
     }
-    let mut writing_mode = None;
-    let mut physical = |property: LonghandId| {
-        let mode = writing_mode.get_or_insert_with(|| {
-            ComputedStyleRead::new(unsafe { &*host }, element)
-                .computed_values()
-                .map_or_else(WritingMode::empty, |style| style.writing_mode)
-        });
-        property.to_physical(*mode)
-    };
-    let mut covered = HashSet::new();
+    let mut by_target = HashMap::<_, (Option<WritingMode>, HashSet<_>)>::new();
     for (animation, effect) in candidates.into_iter().rev() {
+        let pseudo =
+            v8::Local::<v8::String>::try_from(keyframe_effect_pseudo_element(scope, effect))
+                .ok()
+                .map(|selector| selector.to_rust_string_lossy(scope));
+        let (writing_mode, covered) = by_target.entry(pseudo.clone()).or_default();
+        let mut physical = |property: LonghandId| {
+            let mode = writing_mode.get_or_insert_with(|| {
+                let read = ComputedStyleRead::new(unsafe { &*host }, element);
+                let style = match pseudo.as_deref().map(get_computed_style_pseudo_element) {
+                    Some(GetComputedStylePseudoElement::PseudoElement(pseudo)) => {
+                        read.pseudo_computed_values(&pseudo)
+                    }
+                    _ => read.computed_values(),
+                };
+                style.map_or_else(WritingMode::empty, |style| style.writing_mode)
+            });
+            property.to_physical(*mode)
+        };
         let mut properties = HashSet::new();
         for (property, _) in keyframe_effect_style(scope, effect)
             .into_iter()
@@ -163,7 +173,7 @@ pub(crate) fn remove_replaced_animations_on_element<'s>(
                 },
             }
         }
-        if state(scope, animation) == ReplaceState::Active && properties.is_subset(&covered) {
+        if state(scope, animation) == ReplaceState::Active && properties.is_subset(covered) {
             set_state(scope, animation, ReplaceState::Removed);
             element_registry::unregister(scope, animation);
             let current = read_animation_current_time(scope, animation);
