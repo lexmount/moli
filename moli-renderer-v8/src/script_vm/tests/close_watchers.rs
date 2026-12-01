@@ -1,11 +1,13 @@
 use super::*;
 
+#[cfg(feature = "devtools")]
 fn close_watcher_input_vm() -> StandaloneScriptVmHarness {
     let mut vm = new_storage_test_vm("https://close-watcher-input.test/");
     setup_close_watcher_input_document(&mut vm);
     vm
 }
 
+#[cfg(feature = "devtools")]
 fn setup_close_watcher_input_document(vm: &mut ScriptVm) {
     vm.eval(r#"
         if (!document.documentElement) document.appendChild(document.createElement('html'));
@@ -20,11 +22,13 @@ fn setup_close_watcher_input_document(vm: &mut ScriptVm) {
     "#).expect("prepare CloseWatcher input document");
 }
 
+#[cfg(feature = "devtools")]
 fn close_watcher_key(vm: &mut ScriptVm, event: &str, key: &str) {
     vm.dispatch_key_event(event, key, key, "", 0, false, false)
         .expect("native key input");
 }
 
+#[cfg(feature = "devtools")]
 fn close_watcher_protocol(
     vm: &mut ScriptVm,
     method: &str,
@@ -47,6 +51,7 @@ fn close_watcher_protocol(
     response["result"].clone()
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_protocol_activation_survives_evaluate_and_call_function_on() {
     let mut vm = close_watcher_input_vm();
@@ -80,6 +85,7 @@ fn close_watcher_protocol_activation_survives_evaluate_and_call_function_on() {
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_groups_are_shared_by_isolated_realms_and_release_retired_watchers() {
     let mut vm = close_watcher_input_vm();
@@ -117,6 +123,7 @@ fn close_watcher_groups_are_shared_by_isolated_realms_and_release_retired_watche
     );
 }
 
+#[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn close_watcher_activation_and_consumption_follow_the_focused_frame_tree() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
@@ -212,6 +219,7 @@ async fn close_watcher_activation_and_consumption_follow_the_focused_frame_tree(
     }
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_native_escape_honors_keydown_cancellation_and_ignores_synthetic_input() {
     let mut vm = close_watcher_input_vm();
@@ -238,6 +246,7 @@ fn close_watcher_native_escape_honors_keydown_cancellation_and_ignores_synthetic
     );
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_native_requests_close_only_the_last_activation_group() {
     let mut vm = close_watcher_input_vm();
@@ -257,6 +266,7 @@ fn close_watcher_native_requests_close_only_the_last_activation_group() {
     );
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_canceling_a_request_consumes_activation_until_the_next_input() {
     let mut vm = close_watcher_input_vm();
@@ -283,6 +293,7 @@ fn close_watcher_canceling_a_request_consumes_activation_until_the_next_input() 
     );
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_user_activation_cannot_bank_unlimited_groups() {
     let mut vm = close_watcher_input_vm();
@@ -304,6 +315,7 @@ fn close_watcher_user_activation_cannot_bank_unlimited_groups() {
     );
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_native_group_snapshot_survives_mutation_inside_cancel() {
     let mut vm = close_watcher_input_vm();
@@ -328,6 +340,7 @@ fn close_watcher_native_group_snapshot_survives_mutation_inside_cancel() {
     );
 }
 
+#[cfg(feature = "devtools")]
 #[test]
 fn close_watcher_mouse_and_touch_activate_at_their_respective_input_phases() {
     for touch in [false, true] {
