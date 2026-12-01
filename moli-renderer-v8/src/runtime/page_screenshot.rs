@@ -570,7 +570,11 @@ impl PreparedImageCapture {
                 vision::BLURRED_VISION_SIGMA_CSS_PX * raster_scale,
             )?;
         }
-        let mut raster = moli_paint::raster_snapshot(&snapshot)?;
+        let mut raster = if reason == LayoutFlushReason::Screencast {
+            moli_paint::raster_snapshot(&snapshot)?
+        } else {
+            moli_paint::raster_snapshot_transient(&snapshot)?
+        };
         vision::apply(&mut raster, deficiency, raster_scale)?;
         if let Some(crop) = snapshot.raster_crop {
             crop_capture(&mut raster, crop)?;

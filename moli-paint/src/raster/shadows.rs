@@ -14,15 +14,38 @@ use crate::geometry::device_transform;
 use crate::scene::paint_box_shadow;
 
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
-pub(super) const MAX_RASTER_SHADOW_IMAGE_BYTES: usize = 2 * MAX_CACHE_BYTES;
+const MAX_RASTER_SHADOW_IMAGE_BYTES: usize = 2 * MAX_CACHE_BYTES;
 const MAX_ENTRIES: usize = 16;
 const TILE_SIDE: usize = 256;
 
 thread_local! {
-    static SHADOWS: RefCell<ShadowCache> = const { RefCell::new(ShadowCache {
-        entries: VecDeque::new(),
-        bytes: 0,
-    }) };
+    static SHADOWS: RefCell<ShadowCache> = const { RefCell::new(ShadowCache::new()) };
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ShadowCacheScope {
+    Snapshot,
+    RasterThread,
+}
+
+impl ShadowCacheScope {
+    pub(super) fn with_cache<T>(self, paint: impl FnOnce(&mut RasterShadows<'_>) -> T) -> T {
+        let paint = |cache: &mut ShadowCache| {
+            paint(&mut RasterShadows {
+                cache,
+                image_bytes: MAX_RASTER_SHADOW_IMAGE_BYTES,
+            })
+        };
+        match self {
+            Self::Snapshot => paint(&mut ShadowCache::new()),
+            Self::RasterThread => SHADOWS.with_borrow_mut(paint),
+        }
+    }
+}
+
+pub(super) struct RasterShadows<'a> {
+    cache: &'a mut ShadowCache,
+    image_bytes: usize,
 }
 
 #[derive(PartialEq)]
@@ -220,6 +243,13 @@ struct ShadowCache {
 }
 
 impl ShadowCache {
+    const fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
     fn insert(&mut self, entry: ShadowEntry) {
         let bytes = entry.bytes();
         while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_CACHE_BYTES {
@@ -262,32 +292,35 @@ impl ShadowCache {
     }
 }
 
-pub(super) fn paint_cached_shadow(
-    scene: &mut impl PaintScene,
-    shadow: &PaintBoxShadow,
-    scale: f64,
-    output: Option<Rect>,
-    image_bytes: &mut usize,
-) -> bool {
-    let Some((key, position)) = ShadowKey::new(shadow, scale) else {
-        return false;
-    };
-    let Some(bounds) = key.bounds() else {
-        return false;
-    };
-    let output = if let Some(output) = output {
-        let visible = bounds.intersect(output - position);
-        if visible.is_zero_area() {
-            return true;
+impl RasterShadows<'_> {
+    pub(super) fn paint(
+        &mut self,
+        scene: &mut impl PaintScene,
+        shadow: &PaintBoxShadow,
+        scale: f64,
+        output: Option<Rect>,
+    ) -> bool {
+        let Some((key, position)) = ShadowKey::new(shadow, scale) else {
+            return false;
+        };
+        let Some(bounds) = key.bounds() else {
+            return false;
+        };
+        let output = if let Some(output) = output {
+            let visible = bounds.intersect(output - position);
+            if visible.is_zero_area() {
+                return true;
+            }
+            (visible != bounds).then_some(visible)
+        } else {
+            None
+        };
+        if self.image_bytes == 0 {
+            return false;
         }
-        (visible != bounds).then_some(visible)
-    } else {
-        None
-    };
-    if *image_bytes == 0 {
-        return false;
+        self.cache
+            .paint(scene, key, bounds, position, output, &mut self.image_bytes)
     }
-    SHADOWS.with_borrow_mut(|cache| cache.paint(scene, key, bounds, position, output, image_bytes))
 }
 
 #[cfg(test)]
@@ -315,16 +348,59 @@ mod tests {
 
     fn record_shadows(snapshot: &PaintSnapshot, output: Rect, image_bytes: &mut usize) -> Scene {
         let mut scene = Scene::new();
-        super::super::paint_fragment_stream(
-            &mut scene,
-            snapshot,
-            &snapshot.fragments,
-            f64::from(snapshot.surface.device_scale),
-            super::super::validated_snapshot_layout(snapshot).unwrap(),
-            output,
-            image_bytes,
-        );
+        ShadowCacheScope::RasterThread.with_cache(|shadows| {
+            shadows.image_bytes = *image_bytes;
+            super::super::paint_fragment_stream(
+                &mut scene,
+                snapshot,
+                &snapshot.fragments,
+                f64::from(snapshot.surface.device_scale),
+                super::super::validated_snapshot_layout(snapshot).unwrap(),
+                output,
+                shadows,
+            );
+            *image_bytes = shadows.image_bytes;
+        });
         scene
+    }
+
+    #[test]
+    fn transient_capture_keeps_no_shadow_tiles_while_repeated_rasters_reuse_them() {
+        let mut snapshot = PaintSnapshot::new(PaintViewport::new(270, 250, 1.0), PaintColor::WHITE);
+        snapshot.push_fragment(PaintFragment::BoxShadow(shadow_for(
+            PaintRect::new(34.0, 42.0, 200.0, 180.0),
+            12.0,
+        )));
+        let cold = crate::raster_snapshot_transient(&snapshot).unwrap();
+        let repeated_capture = crate::raster_snapshot_transient(&snapshot).unwrap();
+        assert_eq!(cold.rgba, repeated_capture.rgba);
+        SHADOWS.with_borrow(|cache| {
+            assert_eq!(cache.bytes, 0);
+            assert!(cache.entries.is_empty());
+        });
+
+        let first_frame = crate::raster_snapshot(&snapshot).unwrap();
+        assert_eq!(first_frame.rgba, cold.rgba);
+        let warm_frame = crate::raster_snapshot(&snapshot).unwrap();
+        let retained_tile = || {
+            SHADOWS.with_borrow(|cache| {
+                assert_eq!(cache.entries.len(), 1);
+                // One tile, including the blur outset and raster margin.
+                assert_eq!(cache.bytes, 250 * 230 * 4);
+                cache.entries[0].mask.as_ref().unwrap().tiles[0]
+                    .brush
+                    .image
+                    .data
+                    .id()
+            })
+        };
+        let tile_id = retained_tile();
+
+        let capture_while_warm = crate::raster_snapshot_transient(&snapshot).unwrap();
+        assert_eq!(capture_while_warm.rgba, cold.rgba);
+        let next_frame = crate::raster_snapshot(&snapshot).unwrap();
+        assert_eq!(next_frame.rgba, warm_frame.rgba);
+        assert_eq!(retained_tile(), tile_id);
     }
 
     #[test]

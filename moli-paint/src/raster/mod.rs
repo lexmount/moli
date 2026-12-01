@@ -30,6 +30,7 @@ use peniko::{
     Blob, Extend, Fill, ImageAlphaType, ImageBrush, ImageData, ImageFormat, ImageQuality,
     ImageSampler,
 };
+use shadows::{RasterShadows, ShadowCacheScope};
 #[cfg(feature = "molio")]
 use std::ops::Range;
 use std::sync::Arc;
@@ -55,9 +56,22 @@ pub enum RasterPixelFormat {
 
 /// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
+    raster_snapshot_with_cache_scope(snapshot, ShadowCacheScope::RasterThread)
+}
+
+/// Rasterizes a one-shot capture to straight-alpha RGBA8, reusing box-shadow
+/// images within the snapshot and releasing them when the raster call returns.
+pub fn raster_snapshot_transient(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
+    raster_snapshot_with_cache_scope(snapshot, ShadowCacheScope::Snapshot)
+}
+
+fn raster_snapshot_with_cache_scope(
+    snapshot: &PaintSnapshot,
+    cache_scope: ShadowCacheScope,
+) -> Result<RasterImage, PaintError> {
     let dimensions = validated_snapshot_layout(snapshot)?;
     let mut rgba = vec![0; dimensions.byte_len];
-    render_snapshot(snapshot, dimensions, &mut rgba);
+    render_snapshot(snapshot, dimensions, &mut rgba, cache_scope);
     unpremultiply::<false>(&mut rgba);
     Ok(RasterImage {
         width: dimensions.width,
@@ -95,7 +109,7 @@ pub fn raster_snapshot_into(
             actual: pixels.len(),
         });
     }
-    render_snapshot(snapshot, dimensions, pixels);
+    render_snapshot(snapshot, dimensions, pixels, ShadowCacheScope::RasterThread);
     convert_raster_output(pixels, format);
     Ok(dimensions)
 }
@@ -216,7 +230,7 @@ pub fn raster_snapshot_rows_into(
             )
         })
     {
-        render_snapshot(snapshot, layout, pixels);
+        render_snapshot(snapshot, layout, pixels, ShadowCacheScope::RasterThread);
         convert_raster_output(pixels, format);
         return Ok(layout);
     }
@@ -228,21 +242,22 @@ pub fn raster_snapshot_rows_into(
         byte_len: target.len(),
     };
     let mut recording = anyrender::Scene::new();
-    let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
-    paint_fragment_stream(
-        &mut recording,
-        snapshot,
-        &snapshot.fragments,
-        f64::from(snapshot.surface.device_scale),
-        layout,
-        Rect::new(
-            0.0,
-            f64::from(start),
-            f64::from(layout.width),
-            f64::from(end),
-        ),
-        &mut shadow_image_bytes,
-    );
+    ShadowCacheScope::RasterThread.with_cache(|shadows| {
+        paint_fragment_stream(
+            &mut recording,
+            snapshot,
+            &snapshot.fragments,
+            f64::from(snapshot.surface.device_scale),
+            layout,
+            Rect::new(
+                0.0,
+                f64::from(start),
+                f64::from(layout.width),
+                f64::from(end),
+            ),
+            shadows,
+        );
+    });
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
         |scene| {
@@ -269,28 +284,34 @@ fn validated_snapshot_layout(snapshot: &PaintSnapshot) -> Result<RasterBufferLay
 }
 
 /// Paints premultiplied RGBA into the supplied pixel buffer.
-fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pixels: &mut [u8]) {
+fn render_snapshot(
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    pixels: &mut [u8],
+    cache_scope: ShadowCacheScope,
+) {
     let scale = f64::from(snapshot.surface.device_scale);
 
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, dimensions);
-            let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
-            paint_fragment_stream(
-                scene,
-                snapshot,
-                &snapshot.fragments,
-                scale,
-                dimensions,
-                Rect::new(
-                    0.0,
-                    0.0,
-                    f64::from(dimensions.width),
-                    f64::from(dimensions.height),
-                ),
-                &mut shadow_image_bytes,
-            );
+            cache_scope.with_cache(|shadows| {
+                paint_fragment_stream(
+                    scene,
+                    snapshot,
+                    &snapshot.fragments,
+                    scale,
+                    dimensions,
+                    Rect::new(
+                        0.0,
+                        0.0,
+                        f64::from(dimensions.width),
+                        f64::from(dimensions.height),
+                    ),
+                    shadows,
+                );
+            });
         },
         pixels,
     );
@@ -408,7 +429,7 @@ fn paint_fragment_stream(
     scale: f64,
     dimensions: RasterBufferLayout,
     output: Rect,
-    shadow_image_bytes: &mut usize,
+    shadows: &mut RasterShadows<'_>,
 ) {
     // Native filters can move offscreen ink into the output. Count their
     // enclosing scope, including layers and clips pushed inside it.
@@ -417,12 +438,11 @@ fn paint_fragment_stream(
     while index < fragments.len() {
         let fragment = &fragments[index];
         if let PaintFragment::BoxShadow(shadow) = fragment
-            && shadows::paint_cached_shadow(
+            && shadows.paint(
                 scene,
                 shadow,
                 scale,
                 (filter_scope_depth == 0).then_some(output),
-                shadow_image_bytes,
             )
         {
             index += 1;
@@ -483,7 +503,7 @@ fn paint_fragment_stream(
                     scale,
                     dimensions,
                     output,
-                    shadow_image_bytes,
+                    shadows,
                 );
             },
             &mut filtered_rgba,

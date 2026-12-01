@@ -17,7 +17,7 @@ pub use error::PaintError;
 pub use moli_image::RgbaImage as RasterImage;
 pub use raster::{
     MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterPixelFormat, raster_buffer_layout,
-    raster_snapshot, raster_snapshot_into,
+    raster_snapshot, raster_snapshot_into, raster_snapshot_transient,
 };
 #[cfg(feature = "molio")]
 pub use raster::{raster_damage_rows, raster_snapshot_rows_into};
