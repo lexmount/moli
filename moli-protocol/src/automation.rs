@@ -100,10 +100,14 @@ pub fn webdriver_bidi_node_shared_id_for_backend_node_id(
 }
 
 pub fn is_webdriver_bidi_node_shared_id(shared_id: &str) -> bool {
+    webdriver_bidi_backend_node_id(shared_id).is_some()
+}
+
+pub(crate) fn webdriver_bidi_backend_node_id(shared_id: &str) -> Option<u32> {
     shared_id
         .strip_prefix(WEBDRIVER_BIDI_RENDERER_NODE_SHARED_ID_PREFIX)
         .and_then(|id| id.parse::<u32>().ok())
-        .is_some_and(is_renderer_backend_node_id)
+        .filter(|id| is_renderer_backend_node_id(*id))
 }
 
 #[cfg(test)]

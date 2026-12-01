@@ -117,11 +117,8 @@ pub(super) async fn devtools_call_function_params_using(
     execution_context_id: Option<i64>,
     script_bindings: Option<RendererWebDriverScriptBindings>,
 ) -> Result<Value> {
-    // locateNodes arguments are already native node references and selector
-    // values. Keep its private argument out of an authored array deserializer.
-    let deserialize_bidi_local_values = script_bindings
-        != Some(RendererWebDriverScriptBindings::LocateNodes)
-        && devtools_call_function_deserializes_bidi_local_values(command);
+    let deserialize_bidi_local_values =
+        devtools_call_function_deserializes_bidi_local_values(command);
     let private_call = script_bindings == Some(RendererWebDriverScriptBindings::BidiCall);
     let mut arguments =
         devtools_call_function_cdp_arguments(command, deserialize_bidi_local_values);

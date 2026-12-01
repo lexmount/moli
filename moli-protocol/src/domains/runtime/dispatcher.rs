@@ -1542,8 +1542,8 @@ mod protocol_neutral_tests {
         start_devtools_runtime_command,
     };
     use crate::automation::{
-        AutomationResult, DevToolsErrorKind, DevToolsLocateNodesLocator, DevToolsRemoteHandleId,
-        DevToolsRemoteValue, DevToolsScriptException, DevToolsScriptResult, DevToolsTargetId,
+        AutomationResult, DevToolsErrorKind, DevToolsLocateNodesLocator, DevToolsRemoteValue,
+        DevToolsScriptException, DevToolsScriptResult, DevToolsTargetId,
     };
 
     fn worker_context_created_event(context_id: i64) -> RuntimeExecutionContextEvent {
@@ -1791,38 +1791,29 @@ mod protocol_neutral_tests {
     }
 
     #[test]
-    fn locate_nodes_deep_serialized_records_use_backend_node_id() {
+    fn locate_nodes_uses_native_shared_ids_and_preserves_duplicate_results() {
         let backend_node_id = moli_core::page::RENDERER_BACKEND_NODE_ID_START + 42;
+        let shared_id = super::webdriver_bidi_node_shared_id_for_backend_node_id(backend_node_id);
         let value = json!({
             "type": "array",
             "value": [
                 {
-                    "type": "object",
-                    "value": [
-                        ["backendNodeId", { "type": "number", "value": backend_node_id }],
-                        ["node", {
-                            "type": "node",
-                            "sharedId": "NODE-1",
-                            "value": {
-                                "nodeType": 1,
-                                "localName": "button"
-                            }
-                        }]
-                    ]
-                }
-            ]
+                    "type": "node",
+                    "weakLocalObjectReference": 1,
+                    "sharedId": shared_id.as_str(),
+                    "value": { "nodeType": 1, "localName": "button" },
+                },
+                { "type": "node", "weakLocalObjectReference": 1 },
+            ],
         });
-
         let nodes = super::locate_nodes_remote_values_from_deep_serialized_array(&value)
             .expect("locateNodes deepSerializedValue should parse");
-
-        assert_eq!(nodes.len(), 1);
-        assert_eq!(nodes[0].backend_node_id, Some(backend_node_id));
-        assert_eq!(nodes[0].node_id, None);
-        assert_eq!(
-            nodes[0].shared_id,
-            Some(DevToolsRemoteHandleId::from("NODE-1"))
-        );
+        assert_eq!(nodes.len(), 2);
+        for node in nodes {
+            assert_eq!(node.backend_node_id, Some(backend_node_id));
+            assert_eq!(node.node_id, None);
+            assert_eq!(node.shared_id.as_ref(), Some(&shared_id));
+        }
     }
 
     #[test]

@@ -12,19 +12,6 @@ pub(super) fn is_attribute_node_remote_metadata(
             || matches!(description, Some("Attr") | Some("[object Attr]")))
 }
 
-pub(super) fn deep_serialized_property<'a>(
-    properties: &'a [Value],
-    name: &str,
-) -> Option<&'a Value> {
-    properties.iter().find_map(|property| {
-        let pair = property.as_array()?;
-        let [key, value] = pair.as_slice() else {
-            return None;
-        };
-        (key.as_str() == Some(name)).then_some(value)
-    })
-}
-
 pub(super) async fn materialize_devtools_script_node_remote_value_using(
     workflow: &mut RuntimeWorkflow,
     result: &mut AutomationResult,

@@ -1283,12 +1283,12 @@ async fn locate_nodes_start_node_shared_id_uses_renderer_binding_without_protoco
     else {
         panic!("expected locateNodes result");
     };
+    assert!(locate_result.node_ids.is_empty());
     assert_eq!(
-        locate_result.node_ids.len(),
+        locate_result.nodes.len(),
         1,
         "locateNodes should search under the renderer-bound start node only"
     );
-    assert_eq!(locate_result.nodes.len(), 1);
 }
 
 #[tokio::test]

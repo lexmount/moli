@@ -44,20 +44,23 @@ pub(super) async fn execute_devtools_locate_nodes_command_using(
         Err(error) => return Err(error),
     };
     let call_function = locate_nodes_call_function_command(command, start_node_arguments);
-    let result = Box::pin(workflow.execute_native_references(
-        AutomationCommand::CallFunctionWithNativeBindings(
-            call_function,
-            RendererWebDriverScriptBindings::LocateNodes,
-        ),
-    ))
+    let result = Box::pin(
+        workflow.execute_native_references(AutomationCommand::CallFunction(call_function)),
+    )
     .await;
     workflow.state(move |state| state.release_runtime_object_group(lease))?;
-    match result {
-        Ok(result) => {
-            locate_nodes_result_from_script_result_using(workflow, &target, result, &locator).await
-        }
-        Err(error) => Err(error),
+    let mut result = result?;
+    let needs_frontend_ids = context.protocol != FrontendProtocol::WebDriverBidi;
+    if needs_frontend_ids && let Some(value) = devtools_script_result_remote_value_mut(&mut result)
+    {
+        let owner = CommandOwnerScope::for_route(target.route.clone());
+        workflow.state(|state| state.export_runtime_script_nodes(&owner, value))?;
     }
+    let mut result = locate_nodes_result_from_script_result(result, &locator)?;
+    if needs_frontend_ids && let AutomationResult::LocateNodes(nodes) = &mut result {
+        materialize_locate_nodes_result_node_ids_using(workflow, &target, nodes).await;
+    }
+    Ok(result)
 }
 
 pub(super) async fn execute_devtools_locate_nodes_context_command_using(
@@ -207,7 +210,7 @@ pub(super) fn locate_nodes_call_function_command(
         object_id: None,
         this_parameter: None,
         function_declaration: format!(
-            "(function() {{ 'use strict'; {LOCATED_NODE_RECORDS} return ({}); }})()",
+            "(function() {{ 'use strict'; {LIMIT_LOCATED_NODES} return ({}); }})()",
             locate_nodes_function_declaration(&locator)
         ),
         arguments,
@@ -219,7 +222,7 @@ pub(super) fn locate_nodes_call_function_command(
         preserve_remote_metadata: false,
         materialize_bidi_script_result: false,
         serialization_options: Some(DevToolsSerializationOptions {
-            max_object_depth: Some(2),
+            max_object_depth: Some(1),
             max_dom_depth,
             include_shadow_tree: serialization_options
                 .as_ref()
@@ -434,14 +437,12 @@ pub(super) fn locate_nodes_locator_arguments(
     }
 }
 
-const LOCATED_NODE_RECORDS: &str = r#"
-    function locatedNodeRecords(bindings, nodes, maxNodeCount) {
-        const records = [];
-        for (let index = 0; index < nodes.length && (maxNodeCount === 0 || index < maxNodeCount); index++) {
-            const node = nodes[index];
-            records[index] = { backendNodeId: bindings.backendNodeId(node), node };
+const LIMIT_LOCATED_NODES: &str = r#"
+    function limitLocatedNodes(nodes, maxNodeCount) {
+        if (maxNodeCount !== 0 && nodes.length > maxNodeCount) {
+            nodes.length = maxNodeCount;
         }
-        return records;
+        return nodes;
     }"#;
 
 pub(super) fn locate_nodes_function_declaration(
@@ -452,7 +453,7 @@ pub(super) fn locate_nodes_function_declaration(
             unreachable!("context locator is handled before selector delegate")
         }
         DevToolsLocateNodesLocator::Css(_) => {
-            r#"function(bindings, cssSelector, maxNodeCount, ...startNodes) {
+            r#"function(cssSelector, maxNodeCount, ...startNodes) {
                 const locateNodesUsingCss = (node) => {
                     if (!(node instanceof HTMLElement ||
                         node instanceof Document ||
@@ -466,11 +467,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingCss(startNode));
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::XPath(_) => {
-            r#"function(bindings, xPathSelector, maxNodeCount, ...startNodes) {
+            r#"function(xPathSelector, maxNodeCount, ...startNodes) {
                 const locateNodesUsingXpath = (node) => {
                     const documentForNode = node.nodeType === Node.DOCUMENT_NODE ? node : node.ownerDocument;
                     const xPathResult = documentForNode.evaluate(
@@ -490,11 +491,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingXpath(startNode));
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::TagName(_) => {
-            r#"function(bindings, tagName, maxNodeCount, ...startNodes) {
+            r#"function(tagName, maxNodeCount, ...startNodes) {
                 if (tagName === '') {
                     throw new Error('Unable to locate an element with the tagName ""');
                 }
@@ -511,11 +512,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingTagName(startNode));
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::LinkText { .. } => {
-            r#"function(bindings, linkText, fullMatch, maxNodeCount, ...startNodes) {
+            r#"function(linkText, fullMatch, maxNodeCount, ...startNodes) {
                 const visibleLinkText = (element) => (element.innerText || element.textContent || '').trim();
                 const linkMatches = (element) => {
                     const text = visibleLinkText(element);
@@ -534,11 +535,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingLinkText(startNode));
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::InnerText { .. } => {
-            r#"function(bindings, innerTextSelector, fullMatch, ignoreCase, maxNodeCount, maxDepth, ...startNodes) {
+            r#"function(innerTextSelector, fullMatch, ignoreCase, maxNodeCount, maxDepth, ...startNodes) {
                 const searchText = ignoreCase ? innerTextSelector.toUpperCase() : innerTextSelector;
                 const locateNodesUsingInnerText = (node, currentMaxDepth) => {
                     const returnedNodes = [];
@@ -578,11 +579,11 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : [document];
                 const returnedNodes = startNodes.flatMap((startNode) => locateNodesUsingInnerText(startNode, maxDepth));
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
         DevToolsLocateNodesLocator::Accessibility { .. } => {
-            r#"function(bindings, name, role, maxNodeCount, ...startNodes) {
+            r#"function(name, role, maxNodeCount, ...startNodes) {
                 const implicitRole = (element) => {
                     const localName = element.localName;
                     if (/^h[1-6]$/.test(localName)) { return 'heading'; }
@@ -623,23 +624,10 @@ pub(super) fn locate_nodes_function_declaration(
                     ? startNodes.filter(Boolean)
                     : Array.from(document.documentElement.children).filter((child) => child instanceof HTMLElement || child instanceof SVGElement);
                 collect(startNodes);
-                return locatedNodeRecords(bindings, returnedNodes, maxNodeCount);
+                return limitLocatedNodes(returnedNodes, maxNodeCount);
             }"#
         }
     }
-}
-
-pub(super) async fn locate_nodes_result_from_script_result_using(
-    workflow: &mut RuntimeWorkflow,
-    target: &DevToolsRuntimeTarget,
-    result: AutomationResult,
-    locator: &DevToolsLocateNodesLocator,
-) -> Result<AutomationResult, DevToolsError> {
-    let mut result = locate_nodes_result_from_script_result(result, locator)?;
-    if let AutomationResult::LocateNodes(result) = &mut result {
-        materialize_locate_nodes_result_node_ids_using(workflow, target, result).await;
-    }
-    Ok(result)
 }
 
 pub(super) async fn materialize_locate_nodes_result_node_ids_using(
@@ -794,46 +782,27 @@ pub(super) fn locate_nodes_remote_values_from_deep_serialized_array(
     if object.get("type").and_then(Value::as_str) != Some("array") {
         return None;
     }
+    let mut by_reference = std::collections::HashMap::<u64, DevToolsRemoteValue>::new();
     object
         .get("value")?
         .as_array()?
         .iter()
-        .map(locate_node_remote_value_from_deep_serialized)
+        .map(|entry| {
+            let reference = entry
+                .get("weakLocalObjectReference")
+                .and_then(Value::as_u64);
+            if let Some(reference) = reference
+                && let Some(remote) = by_reference.get(&reference)
+            {
+                return Some(remote.clone());
+            }
+            let remote = locate_node_remote_value_from_deep_serialized_node(entry)?;
+            if let Some(reference) = reference {
+                by_reference.insert(reference, remote.clone());
+            }
+            Some(remote)
+        })
         .collect()
-}
-
-pub(super) fn locate_node_remote_value_from_deep_serialized(
-    value: &Value,
-) -> Option<DevToolsRemoteValue> {
-    if let Some((backend_node_id, node)) = locate_node_record_from_deep_serialized(value) {
-        let mut remote = locate_node_remote_value_from_deep_serialized_node(node)?;
-        remote.backend_node_id = backend_node_id;
-        return Some(remote);
-    }
-    locate_node_remote_value_from_deep_serialized_node(value)
-}
-
-pub(super) fn locate_node_record_from_deep_serialized(
-    value: &Value,
-) -> Option<(Option<u32>, &Value)> {
-    let object = value.as_object()?;
-    if object.get("type").and_then(Value::as_str) != Some("object") {
-        return None;
-    }
-    let properties = object.get("value")?.as_array()?;
-    let node = deep_serialized_property(properties, "node")?;
-    let backend_node_id = deep_serialized_property(properties, "backendNodeId")
-        .and_then(deep_serialized_number_value)
-        .and_then(|id| u32::try_from(id).ok());
-    Some((backend_node_id, node))
-}
-
-pub(super) fn deep_serialized_number_value(value: &Value) -> Option<u64> {
-    let object = value.as_object()?;
-    if object.get("type").and_then(Value::as_str) != Some("number") {
-        return None;
-    }
-    object.get("value")?.as_u64()
 }
 
 pub(super) fn locate_node_remote_value_from_deep_serialized_node(
@@ -847,12 +816,15 @@ pub(super) fn locate_node_remote_value_from_deep_serialized_node(
         .get("sharedId")
         .and_then(Value::as_str)
         .map(|shared_id| DevToolsRemoteHandleId::from(shared_id.to_owned()));
+    let backend_node_id = shared_id
+        .as_ref()
+        .and_then(|id| crate::automation::webdriver_bidi_backend_node_id(id.as_str()));
     Some(DevToolsRemoteValue {
         value: Value::Null,
         handle: None,
         shared_id,
         node_id: None,
-        backend_node_id: None,
+        backend_node_id,
         window_context: None,
         realm: None,
         remote_type: Some("object".to_owned()),
