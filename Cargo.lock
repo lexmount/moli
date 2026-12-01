@@ -5112,7 +5112,6 @@ dependencies = [
  "serde",
  "serde_json",
  "servo_arc",
- "smallvec",
  "strum 0.28.0",
  "stylo",
  "thin-vec",
