@@ -779,6 +779,88 @@ impl ProtocolWorkflowState<'_> {
             .publish_runtime_listener_for_target(target_id)
     }
 
+    pub fn publish_bidi_runtime_listener(
+        mut self,
+        target_id: Option<&str>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let command = match target_id {
+            Some(target) => self.connection.prepare_runtime_listener_for_target(
+                target,
+                true,
+                Default::default(),
+            )?,
+            None => self.prepare_internal_bidi_hook("Runtime.enable"),
+        };
+        Some(self.publish_bidi_event_source_hook(command, target_id))
+    }
+
+    pub fn publish_bidi_root_network_listener(mut self) -> tokio::sync::oneshot::Receiver<()> {
+        let command = self.prepare_internal_bidi_hook("Network.enable");
+        self.publish_bidi_event_source_hook(command, None)
+    }
+
+    fn prepare_internal_bidi_hook(&mut self, method: &'static str) -> PreparedProtocolCommand {
+        let id = self.connection.next_internal_runtime_command_id();
+        let message = serde_json::json!({"id": id, "method": method, "params": {}});
+        PreparedProtocolCommand::new(
+            self.connection,
+            ParsedCdpCommand::parse_value(message),
+            Some(RendererInspectorResponseDelivery::AdapterReply),
+            Default::default(),
+        )
+    }
+
+    fn publish_bidi_event_source_hook(
+        self,
+        command: PreparedProtocolCommand,
+        target_id: Option<&str>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let (done, receipt) = tokio::sync::oneshot::channel();
+        let workflow = command.into_workflow(self.connection.protocol_state_access());
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow_with_completion(
+            self.connection,
+            workflow,
+            target_id.map(str::to_owned),
+            move || {
+                let _ = done.send(());
+            },
+        );
+        receipt
+    }
+
+    pub fn publish_bidi_realm_inventory(
+        self,
+        context: crate::automation::AutomationContext,
+    ) -> tokio::sync::oneshot::Receiver<Vec<crate::automation::RuntimeExecutionContextEvent>> {
+        use crate::automation::{AutomationCommand, AutomationResult, DevToolsGetRealmsCommand};
+        let (done, receipt) = tokio::sync::oneshot::channel();
+        let result = crate::conn::AutomationCommandResult::default();
+        let id = self.connection.next_internal_runtime_command_id();
+        let workflow = crate::domains::runtime::prepare_automation_runtime_workflow(
+            self.connection,
+            AutomationCommand::GetRealms(DevToolsGetRealmsCommand {
+                context,
+                realm_type: None,
+            }),
+            self.connection.protocol_state_access(),
+            id,
+            result.clone(),
+        );
+        crate::conn::PendingProtocolSchedulerWork::publish_workflow_with_completion(
+            self.connection,
+            workflow,
+            None,
+            move || {
+                let realms = match result.take() {
+                    Some(Ok(AutomationResult::Realms(result))) => result.realms,
+                    _ => Vec::new(),
+                };
+                let _ = done.send(realms);
+            },
+        );
+        receipt
+    }
+
     pub fn start_runtime_listener_for_target_with_context(
         self,
         target_id: &str,

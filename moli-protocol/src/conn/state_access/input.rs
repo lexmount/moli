@@ -28,9 +28,9 @@ impl ProtocolWorkflowState<'_> {
     ) -> RendererOutputDependencies {
         let dependencies = context.take_renderer_output_dependencies();
         context.extend_renderer_output_dependencies(dependencies.clone());
-        let events = self
-            .connection
-            .finish_protocol_output_projection(context, target_id.clone());
+        let events =
+            self.connection
+                .finish_protocol_output_projection(context, target_id.clone(), None);
         if !events.is_empty() {
             self.connection
                 .publish_renderer_fenced_protocol_output_after(events, Vec::new(), target_id);

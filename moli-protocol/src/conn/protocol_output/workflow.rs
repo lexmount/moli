@@ -10,6 +10,8 @@ use crate::conn::{
     PreparedCommandWorkflow,
 };
 
+type WorkflowCompletion = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
 pub(super) type SharedProtocolWorkflowResult = Rc<RefCell<Option<CompletedCommandWorkflow>>>;
 
 /// One supervised owner workflow, including its move-only output context.
@@ -19,6 +21,7 @@ pub(super) struct PendingProtocolWorkflow {
     pending: Shared<LocalBoxFuture<'static, SharedProtocolWorkflowResult>>,
     context: Rc<RefCell<CommandDispatchContext>>,
     target_id: Option<String>,
+    completion: Option<WorkflowCompletion>,
 }
 
 impl PendingProtocolWorkflow {
@@ -39,7 +42,13 @@ impl PendingProtocolWorkflow {
                 .shared(),
             context: Rc::new(RefCell::new(context)),
             target_id,
+            completion: None,
         }
+    }
+
+    pub(super) fn on_completion(mut self, completion: Box<dyn FnOnce()>) -> Self {
+        self.completion = Some(Rc::new(RefCell::new(Some(completion))));
+        self
     }
 
     pub(super) async fn wait(&self) -> SharedProtocolWorkflowResult {
@@ -69,7 +78,8 @@ impl PendingProtocolWorkflow {
             None,
             None,
         );
-        let events = conn.finish_protocol_output_projection(context, self.target_id);
+        let on_delivery = self.completion.and_then(|completion| completion.take());
+        let events = conn.finish_protocol_output_projection(context, self.target_id, on_delivery);
         CdpTurnOutcome::new_with_protocol_events(events, conn.take_scheduler_events())
     }
 }
@@ -79,10 +89,28 @@ impl CdpConnection {
         &mut self,
         mut context: CommandDispatchContext,
         target_id: Option<String>,
+        on_delivery: Option<Box<dyn FnOnce()>>,
     ) -> Vec<crate::conn::BackgroundProtocolEvent> {
         let (mut events, boundary, mut after) = context.take_renderer_fenced_protocol_events();
         after.extend(context.take_post_response_events());
         let dependencies = context.take_renderer_output_dependencies();
+        if let Some(on_delivery) = on_delivery {
+            assert!(
+                boundary.is_none(),
+                "event-source work owns one output batch"
+            );
+            events.extend(after);
+            self.publish_protocol_work(move |sequence| {
+                crate::domains::activity::ProtocolSchedulerWork::renderer_fenced_output(
+                    sequence,
+                    events,
+                    dependencies.into_iter().collect(),
+                    target_id,
+                )
+                .acknowledge_delivery(on_delivery)
+            });
+            return Vec::new();
+        }
         if let Some(boundary) = boundary {
             if !dependencies.is_empty() && !events.is_empty() {
                 self.publish_renderer_fenced_protocol_output_after(

@@ -151,10 +151,29 @@ impl PendingProtocolSchedulerWork {
         workflow: PreparedCommandWorkflow,
         target_id: Option<String>,
     ) {
+        Self::publish_prepared_workflow(
+            conn,
+            super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id),
+        );
+    }
+
+    pub(crate) fn publish_workflow_with_completion(
+        conn: &mut CdpConnection,
+        workflow: PreparedCommandWorkflow,
+        target_id: Option<String>,
+        complete: impl FnOnce() + 'static,
+    ) {
+        let pending = super::workflow::PendingProtocolWorkflow::prepare(workflow, target_id)
+            .on_completion(Box::new(complete));
+        Self::publish_prepared_workflow(conn, pending);
+    }
+
+    fn publish_prepared_workflow(
+        conn: &mut CdpConnection,
+        pending: super::workflow::PendingProtocolWorkflow,
+    ) {
         let pending = Self {
-            work: PendingProtocolWork::Workflow(super::workflow::PendingProtocolWorkflow::prepare(
-                workflow, target_id,
-            )),
+            work: PendingProtocolWork::Workflow(pending),
             access: conn.protocol_state_access(),
         };
         conn.scheduler_state

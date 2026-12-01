@@ -1140,6 +1140,46 @@ impl CdpScheduler {
         admitted
     }
 
+    pub(crate) fn publish_bidi_runtime_listener(
+        &mut self,
+        target_id: Option<&str>,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let receipt = self
+            .state
+            .with_state(|state| state.publish_bidi_runtime_listener(target_id))
+            .expect("live protocol actor state");
+        self.apply_protocol_state_events();
+        receipt
+    }
+
+    pub(crate) fn publish_bidi_root_network_listener(
+        &mut self,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        let receipt = self
+            .state
+            .with_state(|state| state.publish_bidi_root_network_listener())
+            .expect("live protocol actor state");
+        self.apply_protocol_state_events();
+        receipt
+    }
+
+    pub(crate) fn bidi_realm_inventory_owner(
+        &self,
+    ) -> impl Fn(
+        moli_protocol::automation::AutomationContext,
+    ) -> Option<
+        tokio::sync::oneshot::Receiver<
+            Vec<moli_protocol::automation::RuntimeExecutionContextEvent>,
+        >,
+    > + use<> {
+        let owner = self.state.handle();
+        move |context| {
+            owner
+                .with_state(|state| state.publish_bidi_realm_inventory(context))
+                .ok()
+        }
+    }
+
     pub(crate) async fn enable_runtime_listener_for_target_with_output(
         &mut self,
         receivers: &mut CdpSchedulerEventReceivers,

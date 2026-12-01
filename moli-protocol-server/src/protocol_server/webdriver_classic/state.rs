@@ -1331,6 +1331,9 @@ async fn classic_session_runtime_loop(
                                     detach_bidi = true;
                                 }
                             }
+                            BidiSocketActorInput::SubscriptionReady(ready) => {
+                                detach_bidi = !attached.actor.complete_subscription(*ready).await;
+                            }
                             BidiSocketActorInput::InputDeadline => {
                                 if !attached.actor.advance_pending_commands(&mut scheduler, &mut receivers).await { detach_bidi = true; }
                             }

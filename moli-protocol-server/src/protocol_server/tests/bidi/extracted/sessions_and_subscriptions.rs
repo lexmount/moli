@@ -628,9 +628,28 @@ async fn websocket_bidi_subscribe_reconciles_live_realms_with_snapshot() {
             || (message["goog:channel"] == "replay" && message["params"]["text"] == "live message")
     })
     .await;
+    socket
+        .send(WsMessage::Text(
+            json!({"id": 11, "method": "session.status", "params": {}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    let independent = recv_until_match(&mut socket, |message| {
+        message["id"] == 11 || message["id"] == 10
+    })
+    .await;
     release_evaluation.notify_one();
     assert_eq!(overlap.last().unwrap()["params"]["text"], "live message");
+    assert_eq!(
+        independent.last().unwrap()["id"],
+        11,
+        "subscribe still owns a blocked listener"
+    );
+    assert_eq!(independent.last().unwrap()["type"], "success");
     during_subscribe.extend(overlap);
+    during_subscribe.extend(independent);
     during_subscribe.extend(recv_until_id(&mut socket, 10).await);
     assert_eq!(during_subscribe.last().unwrap()["type"], "success");
     let realms = during_subscribe
