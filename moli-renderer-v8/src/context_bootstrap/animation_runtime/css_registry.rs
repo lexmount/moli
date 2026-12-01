@@ -2,6 +2,7 @@ use super::*;
 use std::collections::HashMap;
 
 const ELEMENT_CSS_ANIMATIONS_SLOT: &str = "__moliElementCssAnimations";
+const ELEMENT_CSS_KEYFRAME_STYLE_SLOT: &str = "__moliElementCssKeyframeStyle";
 
 pub(super) fn synchronize_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -36,6 +37,27 @@ pub(super) fn synchronize<'s>(
     if previous.is_empty() && metadata.is_empty() {
         return previous;
     }
+    let owner = if metadata.is_empty() {
+        None
+    } else {
+        node_runtime_and_handle_from_object(scope, target).ok()
+    };
+    let style_stamp = metadata.first().and_then(|animation| {
+        v8::BigInt::new_from_words(scope, false, &animation.keyframe_style_stamp)
+    });
+    let refresh_keyframes = style_stamp.is_none_or(|stamp| {
+        !get_private_value(scope, target, ELEMENT_CSS_KEYFRAME_STYLE_SLOT)
+            .is_some_and(|current| current.strict_equals(stamp.into()))
+    });
+    let read_keyframes = |metadata: &CssAnimationMetadata| {
+        let (host, handle) = owner?;
+        unsafe { &*host }.css_keyframes_from_current_observation(
+            handle,
+            &metadata.base_style,
+            metadata.index,
+            &metadata.name,
+        )
+    };
     let document_timeline = if metadata
         .iter()
         .any(|metadata| metadata.uses_document_timeline)
@@ -69,6 +91,16 @@ pub(super) fn synchronize<'s>(
         if let Some(index) = existing {
             retained[index] = true;
             let animation = previous[index];
+            let order = animation_creation_order(scope, animation);
+            // Keep the latest observed rule with the effect so cancellation
+            // can leave it usable after that rule or animation-name is gone.
+            if refresh_keyframes
+                && let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+                && uses_stylesheet_keyframes(scope, effect, order)
+                && let Some(frames) = read_keyframes(metadata)
+            {
+                update_css_effect_keyframes(scope, effect, frames);
+            }
             let timeline_changed =
                 !get_private_value(scope, animation, CSS_ANIMATION_TIMELINE_OVERRIDE_SLOT)
                     .is_some_and(|value| value.is_true())
@@ -80,7 +112,9 @@ pub(super) fn synchronize<'s>(
                 playback::schedule_if_needed(scope, animation);
             }
             animations.push(animation);
-        } else if let Some(animation) = new_css_animation(scope, target, metadata, timeline) {
+        } else if let Some(animation) =
+            new_css_animation(scope, target, metadata, timeline, read_keyframes(metadata))
+        {
             animations.push(animation);
         }
     }
@@ -92,6 +126,9 @@ pub(super) fn synchronize<'s>(
         .collect::<Vec<_>>();
     let array = v8::Array::new_with_elements(scope, &values);
     set_private_value(scope, target, ELEMENT_CSS_ANIMATIONS_SLOT, array.into());
+    if refresh_keyframes && let Some(stamp) = style_stamp {
+        set_private_value(scope, target, ELEMENT_CSS_KEYFRAME_STYLE_SLOT, stamp.into());
+    }
 
     // Publish the new association before settling promises. Resolving a ready
     // promise can read an author-defined then property on the animation.
@@ -99,6 +136,12 @@ pub(super) fn synchronize<'s>(
     for (animation, retained) in previous.into_iter().zip(retained) {
         if retained {
             continue;
+        }
+        let order = animation_creation_order(scope, animation);
+        if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+            && uses_stylesheet_keyframes(scope, effect, order)
+        {
+            preserve_css_effect_keyframes(scope, effect);
         }
         if cancel_animation(scope, animation) {
             ready.push(animation);

@@ -8,10 +8,11 @@ pub(super) use moli_webapi::animation::{
     initialize_animation_object, require_animation_receiver,
 };
 use moli_webapi::animation::{
-    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, AnimationStyleUpdateHook,
+    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, AnimationStyleUpdateHook, CssKeyframe,
     KeyframeAnimationOptions, animation_creation_order, animation_timeline_getter,
     convert_animation_timeline, css_effect_composition_override, effect_timing::EffectTiming,
-    keyframe_effect_style, set_animation_timeline_value, synchronize_css_effect_composition,
+    keyframe_effect_style, preserve_css_effect_keyframes, set_animation_timeline_value,
+    synchronize_css_effect_composition, update_css_effect_keyframes,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -575,6 +576,7 @@ fn new_css_animation<'s>(
     target: v8::Local<'s, v8::Object>,
     metadata: &CssAnimationMetadata,
     timeline: v8::Local<'s, v8::Value>,
+    keyframes: Option<Vec<CssKeyframe>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = v8_string(scope, &metadata.name)?;
     let animation = CssAnimationObjectDeclaration::new(name).bind(scope).ok()?;
@@ -583,6 +585,9 @@ fn new_css_animation<'s>(
         target.into(),
         v8::null(scope).into(),
     )?;
+    if let Some(frames) = keyframes {
+        update_css_effect_keyframes(scope, effect, frames);
+    }
     initialize_animation_object(scope, animation, effect.into(), timeline);
     effect_timing::attach(scope, effect, animation);
     set_private_value(scope, animation, CSS_ANIMATION_TARGET_SLOT, target.into());
@@ -1106,6 +1111,16 @@ fn has_script_keyframes<'s>(
         .is_some_and(|frames| frames.is_array())
 }
 
+fn uses_stylesheet_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    animation_order: u64,
+) -> bool {
+    !has_script_keyframes(scope, effect)
+        && private_number(scope, effect, CSS_KEYFRAME_EFFECT_SOURCE_SLOT)
+            == Some(animation_order as f64)
+}
+
 fn script_keyframe_effect<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -1151,11 +1166,8 @@ fn css_animation_style_sample<'s>(
     let animation_order = animation_creation_order(scope, animation);
     // The CSS owner still supplies events after script changes its effect.
     // Only the effect created for this animation can use its stylesheet keyframes.
-    let uses_stylesheet_keyframes = effect.is_some_and(|effect| {
-        !has_script_keyframes(scope, effect)
-            && private_number(scope, effect, CSS_KEYFRAME_EFFECT_SOURCE_SLOT)
-                == Some(animation_order as f64)
-    });
+    let uses_stylesheet_keyframes =
+        effect.is_some_and(|effect| uses_stylesheet_keyframes(scope, effect, animation_order));
     let effect_progress = if uses_stylesheet_keyframes {
         script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)))
     } else {
@@ -1759,6 +1771,10 @@ fn set_animation_effect_value<'s>(
     }
     element_registry::unregister(scope, animation);
     if let Some(previous) = previous {
+        let order = animation_creation_order(scope, animation);
+        if uses_stylesheet_keyframes(scope, previous, order) {
+            preserve_css_effect_keyframes(scope, previous);
+        }
         effect_timing::detach(scope, previous);
     }
     if let Some(effect) = effect {

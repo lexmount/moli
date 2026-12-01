@@ -18,7 +18,7 @@ pub mod effect_timing;
 mod keyframes;
 
 use effect_timing::{EffectTiming, TimingMembers};
-pub use keyframes::StyleKeyframe;
+pub use keyframes::{CssKeyframe, StyleKeyframe};
 
 pub const ANIMATION_PLAY_STATE_SLOT: &str = "__moliAnimationPlayState";
 
@@ -50,6 +50,7 @@ pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
 pub const KEYFRAME_EFFECT_ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
+const KEYFRAME_EFFECT_CSS_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectCssKeyframes";
 const KEYFRAME_EFFECT_COMPOSITE_SLOT: &str = "__moliKeyframeEffectComposite";
 const KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT: &str = "__moliKeyframeEffectIterationComposite";
 const KEYFRAME_EFFECT_CSS_COMPOSITION_SLOT: &str = "__moliKeyframeEffectCssComposition";
@@ -454,9 +455,11 @@ fn construct_keyframe_effect<'s>(
             return;
         };
         update_style_for_keyframe_effect(scope, source);
+        let frames =
+            read_effect_keyframes(scope, source).map_or_else(|| v8::null(scope).into(), Into::into);
         let declaration = KeyframeEffectObjectDeclaration::new(
             animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
-            animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT),
+            frames,
             read_composite_mode(scope, source, KEYFRAME_EFFECT_COMPOSITE_SLOT),
             read_composite_mode(scope, source, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT),
         );
@@ -522,13 +525,54 @@ fn keyframe_effect_get_keyframes_callback<'s>(
 ) {
     let effect = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated KeyframeEffect receiver validation");
-    let frames = animation_slot_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT);
-    if let Ok(frames) = v8::Local::<v8::Array>::try_from(frames) {
+    if let Some(frames) = read_effect_keyframes(scope, effect) {
         if let Some(snapshot) = keyframes::snapshot(scope, frames) {
             rv.set(snapshot.into());
         }
     } else {
         rv.set(v8::Array::new(scope, 0).into());
+    }
+}
+
+fn read_effect_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Array>> {
+    update_style_for_keyframe_effect(scope, effect);
+    stored_effect_keyframes(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)
+        .or_else(|| stored_effect_keyframes(scope, effect, KEYFRAME_EFFECT_CSS_KEYFRAMES_SLOT))
+}
+
+fn stored_effect_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    slot: &str,
+) -> Option<v8::Local<'s, v8::Array>> {
+    v8::Local::<v8::Array>::try_from(get_private_value(scope, effect, slot)?).ok()
+}
+
+pub fn update_css_effect_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+    frames: Vec<CssKeyframe>,
+) {
+    if let Some(frames) = keyframes::store_css_frames(scope, frames) {
+        set_private_value(
+            scope,
+            effect,
+            KEYFRAME_EFFECT_CSS_KEYFRAMES_SLOT,
+            frames.into(),
+        );
+    }
+}
+
+pub fn preserve_css_effect_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) {
+    if let Some(frames) = stored_effect_keyframes(scope, effect, KEYFRAME_EFFECT_CSS_KEYFRAMES_SLOT)
+    {
+        set_private_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT, frames.into());
     }
 }
 
