@@ -43,10 +43,27 @@ use style::{
 
 mod dependencies;
 
-#[derive(Clone, Copy, Default)]
 pub(crate) struct AnimationStyleContext<'a> {
     pub(crate) parent: Option<&'a Arc<ComputedValues>>,
     pub(crate) device: Option<&'a Device>,
+}
+
+pub(crate) fn sampled_root_font_basis_changed(
+    base: &Arc<ComputedValues>,
+    sampled: &Arc<ComputedValues>,
+) -> bool {
+    if Arc::ptr_eq(base, sampled)
+        || !sampled
+            .flags
+            .contains(ComputedValueFlags::IS_ROOT_ELEMENT_STYLE)
+    {
+        return false;
+    }
+    let base_font = base.get_font();
+    let sampled_font = sampled.get_font();
+    base.effective_zoom != sampled.effective_zoom
+        || base.writing_mode != sampled.writing_mode
+        || (!std::ptr::eq(base_font, sampled_font) && base_font != sampled_font)
 }
 
 pub(crate) struct TransitionDeclaration {
