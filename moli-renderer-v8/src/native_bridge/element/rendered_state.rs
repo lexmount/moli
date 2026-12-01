@@ -1,5 +1,5 @@
 use moli_webapi::element_visibility::parse_check_visibility_options;
-use std::collections::HashSet;
+use smallvec::SmallVec;
 
 use crate::{
     document_runtime::DomHandle,
@@ -145,20 +145,12 @@ fn computed_text_wrap_mode_kind(value: &str) -> ComputedTextWrapModeKind {
     }
 }
 
-struct RenderedPathEntry {
-    style: Option<ElementRenderedStyle>,
-}
-
-/// A single computed-style snapshot of the target's inclusive flat-tree path.
-///
-/// Blink answers these questions from its retained layout tree. Moli has no
-/// layout tree, so this is the lightweight owner for the same observable
-/// boundary: flat-tree membership, an active render root, `display`, and
-/// `content-visibility`.
+/// Computed facts from an element's rendered ancestor path.
 pub(super) struct ElementRenderedState {
-    path: Vec<RenderedPathEntry>,
-    reaches_active_root: bool,
-    hidden_by_closed_details: bool,
+    box_state: ElementBoxState,
+    target_style: Option<ElementRenderedStyle>,
+    has_content_visibility_lock: bool,
+    has_zero_opacity: bool,
 }
 
 impl ElementRenderedState {
@@ -169,114 +161,90 @@ impl ElementRenderedState {
 
     pub(super) fn read_in_scope(scope: &mut StyleObservation<'_>, handle: DomHandle) -> Self {
         let runtime = scope.runtime();
+        let mut state = Self {
+            box_state: ElementBoxState::Box,
+            target_style: None,
+            has_content_visibility_lock: false,
+            has_zero_opacity: false,
+        };
         if super::details_dialog::node_is_hidden_by_closed_details(runtime, handle) {
-            return Self {
-                path: Vec::new(),
-                reaches_active_root: false,
-                hidden_by_closed_details: true,
-            };
+            state.box_state = ElementBoxState::NoBox;
+            state.has_content_visibility_lock = true;
+            return state;
         }
+
+        let dom = runtime.dom_host();
         let mut current = handle;
-        let mut visited = HashSet::new();
-        let mut path = Vec::new();
-
+        // DOM insertion and slot assignment keep flat-tree ancestry acyclic.
+        // Frame ownership extends the walk through separate document trees.
+        let mut documents = SmallVec::<[DomHandle; 4]>::new();
         loop {
-            if !visited.insert(current) {
-                return Self {
-                    path,
-                    reaches_active_root: false,
-                    hidden_by_closed_details: false,
-                };
+            if dom.element(current).is_some() {
+                let style = ElementRenderedStyle::read_in_scope(scope, current);
+                state.record_style(style, current == handle);
             }
-
-            let style = runtime
-                .dom_host()
-                .node(current)
-                .filter(|node| node.is_element())
-                .map(|_| ElementRenderedStyle::read_in_scope(scope, current));
-            path.push(RenderedPathEntry { style });
-
-            let Some(parent) = rendered_tree_parent(runtime, current) else {
-                return Self {
-                    path,
-                    reaches_active_root: is_active_render_tree_root(runtime, current),
-                    hidden_by_closed_details: false,
-                };
+            let parent = if dom.node(current).is_some_and(Node::is_document) {
+                if documents.contains(&current) {
+                    break;
+                }
+                documents.push(current);
+                runtime.child_browsing_context_host_for_document_handle(current)
+            } else {
+                dom.flat_tree_parent(current)
             };
-            current = parent;
+            if let Some(parent) = parent {
+                current = parent;
+            } else if is_active_render_tree_root(runtime, current) {
+                return state;
+            } else {
+                break;
+            }
         }
+        state.box_state = ElementBoxState::NoBox;
+        state.has_content_visibility_lock = false;
+        state
     }
 
-    /// Returns the lightweight equivalent of whether the target has an
-    /// associated CSS box.
+    fn record_style(&mut self, style: ElementRenderedStyle, is_target: bool) {
+        if is_target {
+            self.target_style = Some(style);
+            if style.display == ComputedDisplayKind::Contents {
+                self.box_state = ElementBoxState::DisplayContents;
+            }
+        }
+        // The outermost suppression determines whether there is an active lock.
+        // A display:none subtree cannot create a lock inside itself.
+        if style.display == ComputedDisplayKind::None {
+            self.box_state = ElementBoxState::NoBox;
+            self.has_content_visibility_lock = false;
+        } else if style.hides_contents {
+            self.has_content_visibility_lock = true;
+            if !is_target {
+                self.box_state = ElementBoxState::NoBox;
+            }
+        }
+        self.has_zero_opacity |= style.opacity_zero;
+    }
+
     pub(super) fn box_state(&self) -> ElementBoxState {
-        if self.hidden_by_closed_details || !self.reaches_active_root {
-            return ElementBoxState::NoBox;
-        }
-        let target_display_contents = self
-            .target_style()
-            .is_some_and(|style| style.display == ComputedDisplayKind::Contents);
-        for (index, entry) in self.path.iter().enumerate() {
-            let Some(style) = entry.style.as_ref() else {
-                continue;
-            };
-            if style.display == ComputedDisplayKind::None || (index != 0 && style.hides_contents) {
-                return ElementBoxState::NoBox;
-            }
-        }
-        if target_display_contents {
-            ElementBoxState::DisplayContents
-        } else {
-            ElementBoxState::Box
-        }
+        self.box_state
     }
 
-    /// Models Blink's `LockedInclusiveAncestorPreventingPaint` rather than
-    /// merely looking for a declaration. A detached or `display:none` subtree
-    /// never creates a display lock, while an outer active lock still hides a
-    /// `display:none` descendant.
     pub(super) fn has_content_visibility_lock(&self) -> bool {
-        if self.hidden_by_closed_details {
-            return true;
-        }
-        if !self.reaches_active_root {
-            return false;
-        }
-        for entry in self.path.iter().rev() {
-            let Some(style) = entry.style.as_ref() else {
-                continue;
-            };
-            if style.display == ComputedDisplayKind::None {
-                return false;
-            }
-            if style.hides_contents {
-                return true;
-            }
-        }
-        false
+        self.has_content_visibility_lock
     }
 
     pub(super) fn target_style(&self) -> Option<&ElementRenderedStyle> {
-        self.path.first().and_then(|entry| entry.style.as_ref())
+        self.target_style.as_ref()
     }
 
     /// Returns the cumulative CSS zoom of the target's generated box.
-    ///
-    /// CSSOM View exposes `1` when the element has no associated box. Reading
-    /// the value from this style-observation path keeps it synchronous without
-    /// coupling the API to a retained screenshot geometry snapshot.
     fn current_css_zoom(&self) -> f64 {
         if self.box_state() != ElementBoxState::Box {
             return 1.0;
         }
         self.target_style()
             .map_or(1.0, |style| f64::from(style.effective_zoom))
-    }
-
-    fn has_zero_opacity(&self) -> bool {
-        self.path
-            .iter()
-            .any(|entry| entry.style.as_ref().is_some_and(|style| style.opacity_zero))
     }
 }
 
@@ -297,17 +265,6 @@ pub(super) fn rendered_child_participates_in_flat_tree(
                 || ElementRenderedState::read_in_scope(scope, child).box_state()
                     != ElementBoxState::NoBox
         })
-}
-
-fn rendered_tree_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    if runtime
-        .dom_host()
-        .node(handle)
-        .is_some_and(Node::is_document)
-    {
-        return runtime.child_browsing_context_host_for_document_handle(handle);
-    }
-    runtime.dom_host().flat_tree_parent(handle)
 }
 
 fn is_active_render_tree_root(runtime: &PageScriptHost, handle: DomHandle) -> bool {
@@ -366,7 +323,7 @@ pub(super) fn node_check_visibility_callback<'s>(
         return;
     }
 
-    if (options.check_opacity || options.opacity_property) && rendered_state.has_zero_opacity() {
+    if (options.check_opacity || options.opacity_property) && rendered_state.has_zero_opacity {
         rv.set_bool(false);
         return;
     }
