@@ -1,4 +1,6 @@
-use super::{CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, canvas_context_relevant_context, context_bool_slot};
+use super::{
+    CANVAS_CONTEXT_IMAGE_SMOOTHING_ENABLED_SLOT, canvas_context_relevant_context, context_bool_slot,
+};
 use crate::context_bootstrap::canvas::{
     backing_store::canvas_owner_from_context,
     image_paint::CanvasImagePaint,
@@ -168,9 +170,12 @@ fn canvas_context_draw_image_callback<'s>(
         return;
     };
     let realm = canvas_context_relevant_context(scope, context);
-    let Some(snapshot) =
-        image_source_snapshot(scope, source, moli_image::ColorProfileConversion::Apply, realm)
-    else {
+    let Some(snapshot) = image_source_snapshot(
+        scope,
+        source,
+        moli_image::ColorProfileConversion::Apply,
+        realm,
+    ) else {
         return;
     };
     if matches!(&snapshot, SourceSnapshot::Pixels(image, _) if image.pixels.width() == 0 || image.pixels.height() == 0)

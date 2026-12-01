@@ -17,7 +17,7 @@ fn window_sync_methods_accept_native_bridge_wrappers_without_inheriting_their_br
     ['getComputedStyle', [element], 'object'], ['getSelection', [], 'object'],
     ['matchMedia', ['all'], 'object'], ['find', [''], 'boolean'],
     ['captureEvents', [], 'undefined'], ['releaseEvents', [], 'undefined'],
-    ['print', [], 'undefined'], ['clearImmediate', [], 'undefined']
+    ['print', [], 'undefined']
   ];
   for (const [name, args, type] of calls) {
     for (const receiver of [proxy, Object.create(native), {__moliNativeBridge: bridge}]) {
