@@ -23,6 +23,9 @@ const TYPES: &str = "__moliReportingObserverTypes";
 const BUFFERED: &str = "__moliReportingObserverBuffered";
 const PENDING: &str = "__moliReportingObserverPending";
 const REPORT_BUFFER: &str = "__moliReportingObserverReportBuffer";
+const REPORTS_BY_TYPE: &str = "__moliReportingObserverReportsByType";
+const OLDEST_REPORT_INDEX: &str = "__moliReportingObserverOldestReportIndex";
+const MAX_REPORTS_PER_TYPE: u32 = 100;
 const REPORT_TYPE: &str = "__moliReportingObserverReportType";
 
 #[derive(WebApiObject)]
@@ -146,9 +149,14 @@ fn observe<'s>(
     }
     let buffered = v8::Boolean::new(scope, false);
     set_private_value(scope, observer, BUFFERED, buffered.into());
-    let buffer = global_array(scope, REPORT_BUFFER);
-    for index in 0..buffer.length() {
-        let report = buffer.get_index(scope, index).expect("dense report buffer");
+    let Some(buffer) = report_buffer(scope) else {
+        return;
+    };
+    let reports = buffer.as_array(scope);
+    for index in 0..reports.length() {
+        let report = reports
+            .get_index(scope, index)
+            .expect("dense report buffer");
         let data = v8::Array::new_with_elements(scope, &[observer.into(), report]);
         queue_task(scope, add_buffered_report, data.into());
     }
@@ -205,37 +213,7 @@ pub(crate) fn notify_report(
         add_report(scope, observer, report);
     }
 
-    let buffer = global_array(scope, REPORT_BUFFER);
-    let next = v8::Array::new(scope, 0);
-    let matching = (0..buffer.length())
-        .filter(|index| {
-            let previous = v8::Local::<v8::Object>::try_from(
-                buffer
-                    .get_index(scope, *index)
-                    .expect("dense report buffer"),
-            )
-            .expect("internal report is an object");
-            get_private_value(scope, previous, REPORT_TYPE)
-                .is_some_and(|value| value.strict_equals(kind.into()))
-        })
-        .count();
-    let mut drop_first = matching >= 100;
-    for index in 0..buffer.length() {
-        let previous = buffer.get_index(scope, index).expect("dense report buffer");
-        let object =
-            v8::Local::<v8::Object>::try_from(previous).expect("internal report is an object");
-        if drop_first
-            && get_private_value(scope, object, REPORT_TYPE)
-                .is_some_and(|value| value.strict_equals(kind.into()))
-        {
-            drop_first = false;
-            continue;
-        }
-        append(scope, next, previous);
-    }
-    append(scope, next, report.into());
-    let global = scope.get_current_context().global(scope);
-    set_private_value(scope, global, REPORT_BUFFER, next.into());
+    buffer_report(scope, kind, report);
 }
 
 fn add_buffered_report<'s>(
@@ -448,14 +426,59 @@ fn expose_reports<'s>(
     reports
 }
 
-fn global_array<'s>(scope: &mut v8::PinScope<'s, '_>, slot: &str) -> v8::Local<'s, v8::Array> {
+fn report_buffer<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Set>> {
     let global = scope.get_current_context().global(scope);
-    if let Some(value) = get_private_value(scope, global, slot) {
-        return v8::Local::<v8::Array>::try_from(value).expect("global report array");
+    get_private_value(scope, global, REPORT_BUFFER)
+        .map(|value| v8::Local::<v8::Set>::try_from(value).expect("ordered report buffer"))
+}
+
+fn buffer_report<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    kind: v8::Local<'s, v8::String>,
+    report: v8::Local<'s, v8::Object>,
+) {
+    let buffer = report_buffer(scope).unwrap_or_else(|| {
+        let buffer = v8::Set::new(scope);
+        let by_type = v8::Map::new(scope);
+        set_private_value(scope, buffer.into(), REPORTS_BY_TYPE, by_type.into());
+        let global = scope.get_current_context().global(scope);
+        set_private_value(scope, global, REPORT_BUFFER, buffer.into());
+        buffer
+    });
+    let by_type = get_private_value(scope, buffer.into(), REPORTS_BY_TYPE)
+        .and_then(|value| v8::Local::<v8::Map>::try_from(value).ok())
+        .expect("report queues by type");
+    let queue = by_type
+        .get(scope, kind.into())
+        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
+        .unwrap_or_else(|| {
+            let queue = v8::Array::new(scope, 0);
+            by_type
+                .set(scope, kind.into(), queue.into())
+                .expect("report queue should initialize");
+            queue
+        });
+
+    // The per-type ring identifies the oldest report to evict. The ordered
+    // set keeps generation order across types and owns the same snapshots.
+    if queue.length() < MAX_REPORTS_PER_TYPE {
+        append(scope, queue, report.into());
+    } else {
+        let index = get_private_value(scope, queue.into(), OLDEST_REPORT_INDEX)
+            .and_then(|value| value.uint32_value(scope))
+            .unwrap_or_default();
+        let oldest = queue.get_index(scope, index).expect("dense report queue");
+        assert_eq!(buffer.delete(scope, oldest), Some(true));
+        assert_eq!(
+            define_v8_array_data_property(scope, queue, index, report.into()),
+            Some(())
+        );
+        let next = v8::Integer::new_from_unsigned(scope, (index + 1) % MAX_REPORTS_PER_TYPE);
+        set_private_value(scope, queue.into(), OLDEST_REPORT_INDEX, next.into());
     }
-    let array = v8::Array::new(scope, 0);
-    set_private_value(scope, global, slot, array.into());
-    array
+    buffer
+        .add(scope, report.into())
+        .expect("report should be buffered");
 }
 
 fn append<'s>(

@@ -69,17 +69,34 @@ fn reporting_observer_disconnect_keeps_queued_reports_and_take_records_drains() 
 #[test]
 fn reporting_observer_buffer_is_once_only_ordered_and_limited_per_type() {
     let mut vm = new_storage_page_task_executor_test_vm("https://reporting.test/");
-    for index in 0..110 {
+    let mut expected = Vec::new();
+    for index in 0..230 {
         report(&mut vm, "first", index);
-        report(&mut vm, "second", index);
+        if index >= 130 {
+            expected.push(("first", index));
+        }
+        if index % 2 == 0 {
+            report(&mut vm, "second", index);
+            if index >= 30 {
+                expected.push(("second", index));
+            }
+        }
+        if index == 2 || index == 229 {
+            report(&mut vm, "occasional", index);
+            expected.push(("occasional", index));
+        }
     }
     vm.eval("globalThis.reports=[];globalThis.observer=new ReportingObserver(values=>reports.push(...values),{buffered:true});observer.observe();observer.observe();").unwrap();
     assert_eq!(vm.eval("reports.length").unwrap(), "0");
     drain_reporting_tasks(&mut vm);
-    assert_eq!(vm.eval("JSON.stringify([reports.length,reports.slice(0,4).map(r=>[r.type,r.body.value]),reports.slice(-2).map(r=>[r.type,r.body.value])])").unwrap(),r#"[200,[["first",10],["second",10],["first",11],["second",11]],[["first",109],["second",109]]]"#);
+    assert_eq!(
+        vm.eval("JSON.stringify(reports.map(r=>[r.type,r.body.value]))")
+            .unwrap(),
+        serde_json::to_string(&expected).unwrap()
+    );
     vm.eval("observer.disconnect();observer.observe()").unwrap();
     drain_reporting_tasks(&mut vm);
-    assert_eq!(vm.eval("reports.length").unwrap(), "200");
+    assert_eq!(vm.eval("reports.length").unwrap(), "202");
 }
 
 #[test]
