@@ -1,10 +1,7 @@
-use std::{fmt::Debug, hash::Hash};
-
 use crate::{
-    LayoutBoxId, LayoutPoint, LayoutRect, LayoutScrollbarAxis, LayoutScrollbarGeometry,
+    LayoutPoint, LayoutRect, LayoutScrollbarAxis, LayoutScrollbarControls, LayoutScrollbarGeometry,
     LayoutTransform2D, PaintBrush, PaintColor, PaintCornerRadii, PaintCornerRadius, PaintFragment,
-    PaintPath, PaintPathElement, PaintShape, PaintSnapshot,
-    projection::{PaintProjection, PaintSpace},
+    PaintPath, PaintPathElement, PaintShape, PaintSnapshot, projection::PaintSpace,
 };
 
 const DEFAULT_TRACK: PaintColor = PaintColor::new(252.0 / 255.0, 252.0 / 255.0, 252.0 / 255.0, 1.0);
@@ -12,39 +9,26 @@ const DEFAULT_THUMB: PaintColor = PaintColor::new(139.0 / 255.0, 139.0 / 255.0, 
 const FLUENT_BUTTON_LENGTH: f32 = 18.0;
 const FLUENT_ARROW_SIDE: f32 = 9.0;
 
-pub(super) fn project_scrollbars<N>(
-    projection: &PaintProjection<'_, N>,
-    id: LayoutBoxId,
+pub(super) fn project_scrollbars(
+    controls: &LayoutScrollbarControls,
+    paint_space: PaintSpace,
     snapshot: &mut PaintSnapshot,
-) where
-    N: Copy + Debug + Eq + Hash,
-{
-    let index = projection.world.boxes.index_of(id);
-    if !projection.world.boxes[index].style.is_visible() {
-        return;
-    }
-    let extent = projection.scroll_extent(index);
-    let colors = extent.scrollbar_colors;
+) {
+    let colors = controls.scrollbar_colors;
     let track = colors.map_or(DEFAULT_TRACK, |colors| colors.track);
     let thumb = colors.map_or(DEFAULT_THUMB, |colors| colors.thumb);
-    let paint_space = if id == projection.world.root {
-        PaintSpace::ROOT.with_outer_transform(snapshot.viewport_to_surface)
-    } else {
-        let geometry = projection.geometry(index);
-        projection.paint_spaces[geometry.coordinate_space.index()]
-            .with_outer_transform(snapshot.viewport_to_surface)
-    };
 
-    for scrollbar in [extent.horizontal_scrollbar, extent.vertical_scrollbar]
-        .into_iter()
-        .flatten()
+    for scrollbar in controls
+        .horizontal_scrollbar
+        .iter()
+        .chain(controls.vertical_scrollbar.as_ref())
     {
         paint_rect(snapshot, paint_space, scrollbar.frame, track);
         paint_thumb(snapshot, paint_space, scrollbar, thumb);
         paint_button_arrow(snapshot, paint_space, scrollbar, false, thumb);
         paint_button_arrow(snapshot, paint_space, scrollbar, true, thumb);
     }
-    if let Some(corner) = extent.scrollbar_corner {
+    if let Some(corner) = controls.scrollbar_corner {
         paint_rect(snapshot, paint_space, corner, track);
     }
 }
@@ -52,7 +36,7 @@ pub(super) fn project_scrollbars<N>(
 fn paint_thumb(
     snapshot: &mut PaintSnapshot,
     paint_space: PaintSpace,
-    scrollbar: LayoutScrollbarGeometry,
+    scrollbar: &LayoutScrollbarGeometry,
     color: PaintColor,
 ) {
     let Some(rect) = paint_space.pixel_snapped_rect(scrollbar.painted_thumb, snapshot.pixel_grid())
@@ -75,7 +59,7 @@ fn paint_thumb(
 fn paint_button_arrow(
     snapshot: &mut PaintSnapshot,
     paint_space: PaintSpace,
-    scrollbar: LayoutScrollbarGeometry,
+    scrollbar: &LayoutScrollbarGeometry,
     forward: bool,
     color: PaintColor,
 ) {

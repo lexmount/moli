@@ -4,7 +4,7 @@ use crate::{
     FrozenLayoutBox, FrozenLayoutTree, InlineSvgImageLookup, LayoutBoxGeometry, LayoutBoxId,
     LayoutClipChainId, LayoutClipNode, LayoutFragment, LayoutFragmentId, LayoutImageResource,
     LayoutReplacedKind, LayoutScrollExtent, LayoutViewport, LayoutWorld, PaintDiagnostic,
-    layout_tree::FrozenInlineSvgInputs,
+    layout_tree::{FrozenInlineSvgInputs, LayoutScrollbarControls},
     source::{CssImageLookup, LiveReplacedImageLookup},
     stacking::PaintOrderEvent,
     style::ResolvedLayoutTransform,
@@ -31,10 +31,12 @@ enum PaintGeometry<'a, N> {
     LayoutPass {
         boxes: &'a [LayoutBoxGeometry],
         scroll_extents: &'a [LayoutScrollExtent],
+        scrollbar_controls: &'a [LayoutScrollbarControls],
         transforms: &'a [ResolvedLayoutTransform],
     },
     Published {
         boxes: &'a [FrozenLayoutBox<N>],
+        scrollbar_controls: &'a [LayoutScrollbarControls],
         scroll: &'a ScrollProjection<N>,
     },
 }
@@ -83,6 +85,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             geometry: PaintGeometry::LayoutPass {
                 boxes: &pass.boxes,
                 scroll_extents: &pass.scroll_extents,
+                scrollbar_controls: &pass.scrollbar_controls,
                 transforms: &pass.resolved_transforms,
             },
         }
@@ -111,6 +114,7 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
             inline_svg: Some(inline_svg),
             geometry: PaintGeometry::Published {
                 boxes: &tree.boxes,
+                scrollbar_controls: &tree.scrollbar_controls,
                 scroll,
             },
         }
@@ -158,11 +162,20 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
         }
     }
 
-    pub(crate) fn scroll_extent(&self, index: usize) -> &LayoutScrollExtent {
-        match self.geometry {
-            PaintGeometry::LayoutPass { scroll_extents, .. } => &scroll_extents[index],
-            PaintGeometry::Published { boxes, .. } => &boxes[index].scroll_extent,
-        }
+    pub(crate) fn scrollbar_controls(&self, index: usize) -> Option<&LayoutScrollbarControls> {
+        let (extent, controls) = match self.geometry {
+            PaintGeometry::LayoutPass {
+                scroll_extents,
+                scrollbar_controls,
+                ..
+            } => (&scroll_extents[index], scrollbar_controls),
+            PaintGeometry::Published {
+                boxes,
+                scrollbar_controls,
+                ..
+            } => (&boxes[index].scroll_extent, scrollbar_controls),
+        };
+        controls.get(extent.scrollbar_controls_index()?)
     }
 
     pub(crate) fn inline_fragments(&self, id: LayoutBoxId) -> &[LayoutFragment] {

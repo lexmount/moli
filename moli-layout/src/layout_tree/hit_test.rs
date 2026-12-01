@@ -199,17 +199,17 @@ where
         viewport_point: LayoutPoint,
     ) -> Vec<crate::LayoutControlSurfaceHit<N>> {
         let mut hits = Vec::new();
-        for (index, layout_box) in self.boxes.iter().enumerate() {
+        for controls in &self.scrollbar_controls {
+            let Some(paint_order) = controls.paint_order else {
+                continue;
+            };
+            let layout_box = &self.boxes[controls.owner.index()];
             if !layout_box.visible || !layout_box.pointer_events {
                 continue;
             }
-            let Some(paint_order) = layout_box.control_paint_order else {
-                continue;
-            };
             let Some(source) = layout_box.geometry_source.or(layout_box.hit_source) else {
                 continue;
             };
-            let layout_box = &self.boxes[index];
             let is_root = layout_box.id == self.root_box;
             if !is_root && !self.point_passes_clip_chain(viewport_point, layout_box.clip_chain) {
                 continue;
@@ -227,7 +227,7 @@ where
                 continue;
             };
             let local_point = viewport_to_local.map_point(viewport_point);
-            if let Some(rect) = layout_box.scroll_extent.scrollbar_corner
+            if let Some(rect) = controls.scrollbar_corner
                 && rect.contains(local_point)
             {
                 hits.push(crate::LayoutControlSurfaceHit::ScrollbarCorner(
@@ -241,20 +241,18 @@ where
                 ));
                 continue;
             }
-            for scrollbar in [
-                layout_box.scroll_extent.vertical_scrollbar,
-                layout_box.scroll_extent.horizontal_scrollbar,
-            ] {
-                let Some(scrollbar) = scrollbar else {
-                    continue;
-                };
+            for scrollbar in controls
+                .vertical_scrollbar
+                .iter()
+                .chain(controls.horizontal_scrollbar.as_ref())
+            {
                 let Some(part) = scrollbar.part_at(local_point) else {
                     continue;
                 };
                 hits.push(crate::LayoutControlSurfaceHit::Scrollbar(
                     crate::LayoutScrollbarHit {
                         source,
-                        scrollbar,
+                        scrollbar: *scrollbar,
                         part,
                         local_point,
                         viewport_to_local,

@@ -12,8 +12,8 @@ use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
 use super::model::{
     FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode, LayoutCoordinateSpaceId,
     LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId, LayoutFragmentKind,
-    LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect, LayoutScrollExtent, LayoutSize,
-    LayoutTransform2D, LayoutViewport,
+    LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect, LayoutScrollExtent,
+    LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
 
 pub(super) fn frame_viewport_transform(
@@ -85,8 +85,6 @@ pub struct FrozenLayoutBox<N> {
     /// snapshot. This is interpretation metadata, not another copy of sizes.
     pub(crate) css_sizing: Option<CssSizing>,
     pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
-    /// Paint ordinal of this box's scrollbar/corner surface, if any.
-    pub(crate) control_paint_order: Option<u32>,
 }
 
 /// One child browsing context owned by the same latest frozen snapshot as its
@@ -221,6 +219,8 @@ where
     pub boxes: Vec<FrozenLayoutBox<N>>,
     pub fragments: Vec<LayoutFragment>,
     inline_box_models: Vec<LayoutFragmentBoxModel>,
+    /// Control records are in box order and only present for boxes with geometry.
+    pub(crate) scrollbar_controls: Vec<LayoutScrollbarControls>,
     /// Geometry for a split inline can span more than one physical box.
     /// Only those sources need an explicit order for their CSSOM fragments.
     pub(crate) split_inline_boxes: HashMap<N, Vec<LayoutOutputBoxId>>,
@@ -472,21 +472,16 @@ where
                         });
                 numeric_bytes.saturating_add(line_name_bytes)
             });
-            let scrollbar_bytes = layout_box
-                .scroll_extent
-                .scrollbar_controls
-                .as_ref()
-                .map_or(0, |_| {
-                    std::mem::size_of::<super::model::LayoutScrollbarControls>()
-                });
             bytes
                 .saturating_add(fragment_bytes)
                 .saturating_add(grid_bytes)
-                .saturating_add(scrollbar_bytes)
         });
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
             .saturating_add(allocation::<LayoutFragment>(self.fragments.capacity()))
+            .saturating_add(allocation::<LayoutScrollbarControls>(
+                self.scrollbar_controls.capacity(),
+            ))
             .saturating_add(self.split_inline_boxes.values().fold(
                 allocation::<(N, Vec<LayoutOutputBoxId>)>(self.split_inline_boxes.capacity()),
                 |bytes, boxes| {
@@ -670,6 +665,12 @@ where
             .map(|layout_box| &layout_box.scroll_extent)
     }
 
+    /// Returns the published control geometry and colors for a box with a scrollbar or corner.
+    pub fn scrollbar_controls(&self, id: LayoutOutputBoxId) -> Option<&LayoutScrollbarControls> {
+        let index = self.scroll_extent(id)?.scrollbar_controls_index()?;
+        self.scrollbar_controls.get(index)
+    }
+
     /// Returns the embedded child tree frozen into this same retained snapshot.
     pub fn embedded_frame_tree(&self, source: N) -> Option<&FrozenLayoutTree<N>> {
         self.embedded_frames
@@ -716,7 +717,12 @@ where
             .scroll_projection
             .as_mut()
             .expect("validated scroll inputs");
-        let mut changed = projection.refresh(&mut self.boxes, &mut self.viewport_scroll, offset)?;
+        let mut changed = projection.refresh(
+            &mut self.boxes,
+            &mut self.scrollbar_controls,
+            &mut self.viewport_scroll,
+            offset,
+        )?;
         for child in &mut self.embedded_frames {
             changed |= child.tree.refresh_scroll_projection_recursive(offset)?;
         }
@@ -751,6 +757,7 @@ where
             boxes,
             fragments,
             inline_box_models,
+            scrollbar_controls: Vec::new(),
             split_inline_boxes: HashMap::new(),
             scroll_proxy_links,
             object_geometry: Vec::new(),
