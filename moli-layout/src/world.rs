@@ -1489,7 +1489,7 @@ where
         mut style: ResolvedLayoutStyle,
         text: Option<Arc<str>>,
     ) -> LayoutBox<N> {
-        if kind.is_internal_table_box() {
+        if kind.is_internal_table_box() && style.taffy.aspect_ratio.is_some() {
             // Keep the authored/computed value in `preferred_aspect_ratio`.
             // Only the numeric backend projection is suppressed: CSS Sizing
             // excludes internal table boxes from `aspect-ratio`, and the table

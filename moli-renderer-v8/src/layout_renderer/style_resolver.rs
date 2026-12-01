@@ -1,6 +1,7 @@
 use moli_layout::{
-    LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutStyleResolver, LayoutViewport,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
+    LayoutAnonymousStyleContext, LayoutDisplay, LayoutError, LayoutNumericStyleCache,
+    LayoutStyleResolver, LayoutViewport, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle,
 };
 use std::time::Instant;
 use style::{
@@ -21,6 +22,7 @@ pub(super) struct NativeLayoutStyleResolver<'a, 'world, 'dom> {
     runtime: &'a PageScriptHost,
     pass: &'a mut StyleResolutionPass<'world, 'dom>,
     scripting_enabled: bool,
+    numeric_styles: LayoutNumericStyleCache,
     screen_style_coverage: Option<&'a mut ScreenStyleCoverage>,
     profile: Option<NativeLayoutStyleResolverProfile>,
 }
@@ -60,6 +62,7 @@ pub(super) fn with_layout_styles<R>(
             pass,
             scripting_enabled: runtime.document_scripting_enabled(document),
             screen_style_coverage,
+            numeric_styles: LayoutNumericStyleCache::default(),
             profile: moli_trace::cpu_profile_enabled()
                 .then(NativeLayoutStyleResolverProfile::default),
         };
@@ -79,6 +82,7 @@ impl NativeLayoutStyleResolver<'_, '_, '_> {
             target: "moli_cpu_profile",
             stage = "layout_style_resolver",
             document = document.index_u32(),
+            numeric_style_cache_hits = self.numeric_styles.hits(),
             primary_count = profile.primary_count,
             primary_read_us = profile.primary_read_ns / 1_000,
             primary_projection_us = profile.primary_projection_ns / 1_000,
@@ -172,7 +176,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             );
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
-        let mut resolved = ResolvedLayoutStyle::from_stylo(computed);
+        let mut resolved = self.numeric_styles.project(computed);
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_projection_ns = profile.primary_projection_ns.saturating_add(
                 phase_started
@@ -181,8 +185,8 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             );
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
-        let before = before.map(ResolvedLayoutStyle::from_stylo);
-        let after = after.map(ResolvedLayoutStyle::from_stylo);
+        let before = before.map(|computed| self.numeric_styles.project(computed));
+        let after = after.map(|computed| self.numeric_styles.project(computed));
         if let Some(profile) = self.profile.as_mut() {
             profile.eager_pseudo_count = profile
                 .eager_pseudo_count
@@ -231,9 +235,8 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             );
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
-        let resolved = computed.map(|computed| {
-            ResolvedLayoutPseudoStyle::new(ResolvedLayoutStyle::from_stylo(computed))
-        });
+        let resolved = computed
+            .map(|computed| ResolvedLayoutPseudoStyle::new(self.numeric_styles.project(computed)));
         if let Some(profile) = self.profile.as_mut() {
             profile.marker_projection_ns = profile.marker_projection_ns.saturating_add(
                 phase_started
@@ -262,9 +265,10 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if let Some(coverage) = &mut self.screen_style_coverage {
             coverage.lazy_pseudo_owners.insert(node);
         }
-        Ok(self.pass.pseudo_style(node, "placeholder").map(|computed| {
-            ResolvedLayoutPseudoStyle::new(ResolvedLayoutStyle::from_stylo(computed))
-        }))
+        Ok(self
+            .pass
+            .pseudo_style(node, "placeholder")
+            .map(|computed| ResolvedLayoutPseudoStyle::new(self.numeric_styles.project(computed))))
     }
 
     fn anonymous_style(
@@ -300,7 +304,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             );
         }
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
-        let mut resolved = ResolvedLayoutStyle::from_stylo(computed);
+        let mut resolved = self.numeric_styles.project(computed);
         resolved.force_layout_display(display);
         if let Some(profile) = self.profile.as_mut() {
             profile.anonymous_projection_ns = profile.anonymous_projection_ns.saturating_add(

@@ -574,7 +574,7 @@ fn restrict_scrollable_percentage_children<N>(
     cell: LayoutBoxId,
     mode: WritingMode,
     restricted: bool,
-) -> Vec<(LayoutBoxId, Style<Atom>)>
+) -> Vec<(LayoutBoxId, crate::style::NumericLayoutStyle)>
 where
     N: Copy + Debug + Eq + Hash,
 {

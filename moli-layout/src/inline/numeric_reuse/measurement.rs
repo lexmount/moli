@@ -10,7 +10,7 @@ use taffy::{
 };
 
 use super::{InlineNumericInputs, cache_slot};
-use crate::LayoutBoxId;
+use crate::{LayoutBoxId, style::NumericLayoutStyle};
 
 // Each owner can be probed under several intrinsic/definite constraints. Keep
 // a small LRU rather than replacing its accepted final-layout result.
@@ -65,7 +65,7 @@ impl InlineMeasurementInputs {
 #[derive(Debug)]
 struct ResultEntry {
     inputs: InlineMeasurementInputs,
-    style: Style<Atom>,
+    style: NumericLayoutStyle,
     output: LayoutOutput,
     restored: bool,
 }
@@ -144,7 +144,7 @@ impl InlineMeasurements {
         let results = &mut self.owners[slot].results;
         let index = results
             .iter()
-            .position(|result| result.inputs == inputs && result.style == *style)?;
+            .position(|result| result.inputs == inputs && result.style.as_ref() == style)?;
         let result = results.remove(index);
         let output = result.output.clone();
         if result.restored {
@@ -158,7 +158,7 @@ impl InlineMeasurements {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: Style<Atom>,
+        style: NumericLayoutStyle,
         output: LayoutOutput,
     ) {
         assert_eq!(inputs.numeric.layout.run_mode, RunMode::ComputeSize);
@@ -177,7 +177,7 @@ impl InlineMeasurements {
         let results = &mut self.owners[slot].results;
         if let Some(index) = results
             .iter()
-            .position(|result| result.inputs == inputs && result.style == style)
+            .position(|result| result.inputs == inputs && result.style.as_ref() == style.as_ref())
         {
             results.remove(index);
         } else if results.len() == CAPACITY {
@@ -225,7 +225,7 @@ mod tests {
     fn dense_owner_indices_reject_a_retired_generation_without_removing_its_replacement() {
         let mut arena = slotmap::SlotMap::<LayoutBoxId, ()>::with_key();
         let retired = arena.insert(());
-        let style = Style::default();
+        let style = NumericLayoutStyle::text_leaf();
         let input = inputs(100.0);
         let mut measurement = InlineMeasurements::new();
         let mut accepted = super::super::InlineNumericReuse::new();
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn inline_measurements_bound_results_and_distinguish_retained_hits() {
         let owner = LayoutBoxId::from_index(0);
-        let style = Style::default();
+        let style = NumericLayoutStyle::text_leaf();
         let mut cache = InlineMeasurements::new();
         for width in 0..CAPACITY {
             cache.store(
@@ -334,7 +334,7 @@ mod tests {
     fn inline_measurement_owner_retirement_releases_keys_and_never_revives_them() {
         let mut cache = InlineMeasurements::new();
         let owner = LayoutBoxId::from_index(2);
-        let style = Style::default();
+        let style = NumericLayoutStyle::text_leaf();
         cache.store(owner, inputs(100.0), style.clone(), LayoutOutput::DEFAULT);
         cache.retain_owners(|id| id != owner);
         assert!(!cache.contains(owner));

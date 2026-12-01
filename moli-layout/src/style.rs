@@ -452,16 +452,15 @@ impl ResolvedLayoutTransform {
     };
 }
 
+mod numeric;
+pub use numeric::LayoutNumericStyleCache;
+pub(crate) use numeric::NumericLayoutStyle;
+
 /// Owned style input for one pass-local layout box.
-///
-/// `computed` deliberately stays alive beside the converted Taffy style. A
-/// Taffy calc value can contain a pointer into the Stylo value, so dropping the
-/// `ComputedValues` before the world would make otherwise-owned Taffy data
-/// invalid.
 #[derive(Clone)]
 pub struct ResolvedLayoutStyle {
     pub(crate) computed: Option<ServoArc<ComputedValues>>,
-    pub(crate) taffy: Style<Atom>,
+    pub(crate) taffy: NumericLayoutStyle,
     preferred_aspect_ratio: PreferredAspectRatio,
     display: LayoutDisplay,
     background_color: PaintColor,
@@ -585,6 +584,13 @@ impl ResolvedLayoutStyle {
     /// Converts one retained Stylo style while preserving its allocation for
     /// the full lifetime of the pass-local Taffy projection.
     pub fn from_stylo(computed: ServoArc<ComputedValues>) -> Self {
+        Self::from_stylo_with_cache(computed, None)
+    }
+
+    fn from_stylo_with_cache(
+        computed: ServoArc<ComputedValues>,
+        cache: Option<&mut LayoutNumericStyleCache>,
+    ) -> Self {
         let display = LayoutDisplay::from(&*computed);
         let background_color = stylo_background_color(&computed);
         let border_colors = stylo_border_colors(&computed);
@@ -832,6 +838,10 @@ impl ResolvedLayoutStyle {
                 bottom: taffy::LengthPercentageAuto::auto(),
             };
         }
+        let taffy = match cache {
+            Some(cache) => cache.intern(taffy, Some(computed.clone())),
+            None => NumericLayoutStyle::new(taffy, Some(computed.clone())),
+        };
         Self {
             computed: Some(computed),
             taffy,
@@ -913,7 +923,7 @@ impl ResolvedLayoutStyle {
         let sticky_inset = taffy.inset;
         Self {
             computed: None,
-            taffy,
+            taffy: NumericLayoutStyle::new(taffy, None),
             preferred_aspect_ratio,
             display,
             background_color,
@@ -1603,9 +1613,12 @@ impl ResolvedLayoutStyle {
     /// separate instead of manufacturing a retained computed style.
     pub fn force_layout_display(&mut self, display: LayoutDisplay) {
         self.display = display;
-        self.taffy.display = taffy_display(display);
-        self.taffy.item_is_table =
-            matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable);
+        let taffy_display = taffy_display(display);
+        let item_is_table = matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable);
+        if self.taffy.display != taffy_display || self.taffy.item_is_table != item_is_table {
+            self.taffy.display = taffy_display;
+            self.taffy.item_is_table = item_is_table;
+        }
     }
 
     /// Returns the computed CSS font size sampled for this pass.
@@ -1654,7 +1667,7 @@ impl ResolvedLayoutStyle {
         let (Some(old), Some(new)) = (&self.computed, &next.computed) else {
             return false;
         };
-        self.taffy == next.taffy
+        self.taffy.as_ref() == next.taffy.as_ref()
             && self.display == next.display
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events
@@ -1817,24 +1830,26 @@ impl ResolvedLayoutStyle {
             !scrollbars_hidden && self.overflow_x == LayoutOverflowMode::Scroll;
         self.revealed_scrollbar_y =
             !scrollbars_hidden && self.overflow_y == LayoutOverflowMode::Scroll;
-        // Moli resolves CSS scrollbar policy to physical edge insets through
-        // `LayoutPartialTree::get_scrollbar_insets`. Keep Taffy's legacy
-        // scalar disabled so no algorithm reserves the same gutter twice.
-        self.taffy.scrollbar_width = 0.0;
-        self.taffy.overflow.x =
-            self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root);
-        self.taffy.overflow.y = self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root);
+        let mut overflow = taffy::Point {
+            x: self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root),
+            y: self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root),
+        };
         if !is_root
             && self.scrollbar_gutter != LayoutScrollbarGutter::Auto
             && self.scrollbar_width != LayoutScrollbarWidth::None
         {
             if self.uses_horizontal_writing_mode() && self.overflow_y.creates_scroll_container() {
-                self.taffy.overflow.y = taffy::Overflow::Scroll;
+                overflow.y = taffy::Overflow::Scroll;
             } else if !self.uses_horizontal_writing_mode()
                 && self.overflow_x.creates_scroll_container()
             {
-                self.taffy.overflow.x = taffy::Overflow::Scroll;
+                overflow.x = taffy::Overflow::Scroll;
             }
+        }
+        if self.taffy.scrollbar_width.to_bits() != 0 || self.taffy.overflow != overflow {
+            // The layout tree provides physical edge insets separately.
+            self.taffy.scrollbar_width = 0.0;
+            self.taffy.overflow = overflow;
         }
     }
 
@@ -2060,10 +2075,7 @@ impl ResolvedLayoutStyle {
     pub(crate) fn text_leaf_from(parent: &Self) -> Self {
         Self {
             computed: parent.computed.clone(),
-            taffy: Style {
-                display: TaffyDisplay::Block,
-                ..Style::default()
-            },
+            taffy: NumericLayoutStyle::text_leaf(),
             preferred_aspect_ratio: PreferredAspectRatio::Auto,
             display: LayoutDisplay::Inline,
             background_color: PaintColor::TRANSPARENT,
@@ -2127,11 +2139,17 @@ impl ResolvedLayoutStyle {
     pub fn anonymous_from(parent: &Self, display: LayoutDisplay) -> Self {
         Self {
             computed: parent.computed.clone(),
-            taffy: Style {
-                display: taffy_display(display),
-                item_is_table: matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable),
-                ..Style::default()
-            },
+            taffy: NumericLayoutStyle::new(
+                Style {
+                    display: taffy_display(display),
+                    item_is_table: matches!(
+                        display,
+                        LayoutDisplay::Table | LayoutDisplay::InlineTable
+                    ),
+                    ..Style::default()
+                },
+                None,
+            ),
             preferred_aspect_ratio: PreferredAspectRatio::Auto,
             display,
             background_color: PaintColor::TRANSPARENT,
@@ -2192,12 +2210,15 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn blockify_for_item(&mut self) {
         if self.display.is_inline_level() {
-            self.taffy.display = match self.display {
+            let display = match self.display {
                 LayoutDisplay::InlineBlock => TaffyDisplay::FlowRoot,
                 LayoutDisplay::InlineFlex => TaffyDisplay::Flex,
                 LayoutDisplay::InlineGrid => TaffyDisplay::Grid,
                 _ => TaffyDisplay::Block,
             };
+            if self.taffy.display != display {
+                self.taffy.display = display;
+            }
         }
     }
 
