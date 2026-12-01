@@ -2,7 +2,7 @@ use moli_animation::{AnimationPhase, FillMode, SamplingMode};
 use std::time::Instant;
 
 use crate::animation_model::{
-    Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent,
+    Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent, EffectSample,
     PlaybackEventKind, QueuedAnimationEvent,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
@@ -415,30 +415,14 @@ pub(crate) fn sample_animation_values(
     sample_effect_values(runtime, &effects_for_element(runtime, handle), now)
 }
 
-// Captured before CSS animation reconciliation. Transition comparison projects
-// this same old configuration on both canonical style baselines.
-struct TransitionAnimationSnapshot {
-    values: Vec<crate::animation_model::EffectSample>,
-}
-
-fn capture_transition_animation_snapshot(
-    runtime: &PageScriptHost,
-    handle: DomHandle,
-    now: Instant,
-) -> TransitionAnimationSnapshot {
-    let effects = effects_for_element(runtime, handle)
-        .into_iter()
-        .filter(|effect| effect.borrow().composite_kind() != AnimationKind::CssTransition)
-        .collect::<Vec<_>>();
-    TransitionAnimationSnapshot {
-        values: sample_effect_values(runtime, &effects, now),
-    }
-}
-
 #[derive(Clone, Copy)]
 enum TransitionStyle {
     Before,
     After,
+}
+
+fn animation_origin_samples(samples: &[EffectSample]) -> &[EffectSample] {
+    &samples[..samples.partition_point(|sample| sample.kind != AnimationKind::CssTransition)]
 }
 
 fn transition_parent_sample(
@@ -448,7 +432,13 @@ fn transition_parent_sample(
     now: Instant,
     phase: TransitionStyle,
 ) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
-    if !runtime.animation_transition_state().has_effects() {
+    let state = runtime.animation_transition_state();
+    let before = matches!(phase, TransitionStyle::Before);
+    if !state.has_effects()
+        && state
+            .document(owner)
+            .is_none_or(|document| document.before_change_styles.is_empty())
+    {
         return None;
     }
     let document = runtime.dom_host().owner_document_handle(handle)?;
@@ -460,34 +450,52 @@ fn transition_parent_sample(
     }
     let mut sampled = None;
     for (parent, base) in ancestors.into_iter().rev() {
-        let mut effects = effects_for_element(runtime, parent);
-        if matches!(phase, TransitionStyle::After) {
-            effects
-                .retain(|effect| effect.borrow().composite_kind() != AnimationKind::CssTransition);
-        }
-        let values = sample_effect_values(runtime, &effects, now);
+        let retained = state
+            .document(owner)
+            .and_then(|document| document.before_change_styles.get(&parent).cloned());
+        let live_samples;
+        let (base, values) = if let Some(retained) = retained.as_deref() {
+            // The after-change base inherits from the current cascade, with
+            // the previous CSS animations and without any CSS transitions.
+            if before {
+                (
+                    retained.canonical.computed_values(),
+                    retained.samples.as_slice(),
+                )
+            } else {
+                (base, animation_origin_samples(&retained.samples))
+            }
+        } else {
+            let mut effects = effects_for_element(runtime, parent);
+            if !before {
+                effects.retain(|effect| {
+                    effect.borrow().composite_kind() != AnimationKind::CssTransition
+                });
+            }
+            live_samples = sample_effect_values(runtime, &effects, now);
+            let base = if before {
+                state
+                    .document(owner)
+                    .and_then(|state| {
+                        state
+                            .before_styles
+                            .get(&parent)
+                            .map(StyloComputedStyleSnapshot::computed_values)
+                    })
+                    .unwrap_or(base)
+            } else {
+                base
+            };
+            (base, live_samples.as_slice())
+        };
         if values.is_empty() && sampled.is_none() {
             continue;
         }
-        let base = if matches!(phase, TransitionStyle::Before) {
-            runtime
-                .animation_transition_state()
-                .document(owner)
-                .and_then(|state| {
-                    state
-                        .before_styles
-                        .get(&parent)
-                        .map(StyloComputedStyleSnapshot::computed_values)
-                })
-                .unwrap_or(base)
-        } else {
-            base
-        };
         sampled = Some(runtime.project_animation_values_with_parent(
             document,
             parent,
             &base,
-            &values,
+            values,
             sampled.as_ref(),
         ));
     }
@@ -613,6 +621,7 @@ pub(crate) fn dispatch_animation_transition_scan(
         let runtime = unsafe { &*runtime_ptr };
         let mut document = runtime.animation_transition_state().document_mut(owner);
         document.reconciling_style = false;
+        document.before_change_styles.clear();
         document.engine.prune();
         let effects = handles
             .iter()
@@ -701,11 +710,34 @@ fn reconcile_css_element(
 ) -> AnimationUpdates {
     let handle = style.handle_for_animation();
     let rendered = style.css_lifecycle_is_rendered();
-    let before = capture_transition_animation_snapshot(runtime, handle, now);
+    let state = runtime.animation_transition_state();
+    let samples = sample_animation_values(runtime, handle, now);
+    let before = state.document(owner).and_then(|document| {
+        let before = document.before_styles.get(&handle)?;
+        let style_changed = !style.style_snapshot().is_some_and(|current| {
+            style::servo_arc::Arc::ptr_eq(&before.computed_values(), &current.computed_values())
+        });
+        // An unsampled ancestor can still supply the base for inherited
+        // animation values from further up the tree.
+        (!samples.is_empty() || style_changed).then(|| before.clone())
+    });
+    // Interrupted transitions sample their own old effect below. At the
+    // animation origin the same old values apply to this element's two bases.
     let mut updates = scan_element_animations(runtime, style, rendered, handle, changed_at, owner);
     updates.append(scan_element_transitions(
-        runtime, style, rendered, handle, now, owner, &before,
+        runtime,
+        style,
+        rendered,
+        handle,
+        now,
+        owner,
+        animation_origin_samples(&samples),
     ));
+    if let Some(before) = before {
+        state
+            .document_mut(owner)
+            .remember_before_change_style(handle, before, samples);
+    }
     updates
 }
 
@@ -1307,7 +1339,7 @@ fn scan_element_transitions(
     handle: DomHandle,
     now: Instant,
     owner: WindowDocumentOwner,
-    before_samples: &TransitionAnimationSnapshot,
+    before_samples: &[EffectSample],
 ) -> AnimationUpdates {
     if !rendered {
         let mut document = runtime.animation_transition_state().document_mut(owner);
@@ -1358,14 +1390,14 @@ fn scan_element_transitions(
         let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::Before);
         style.project_animation_samples_from(
             &before.computed_values(),
-            &before_samples.values,
+            before_samples,
             parent.as_ref(),
         )
     });
     let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
     let current_style = style.project_animation_samples_from(
         &canonical.computed_values(),
-        &before_samples.values,
+        before_samples,
         parent.as_ref(),
     );
     let current_values = current_style.computed_values();
