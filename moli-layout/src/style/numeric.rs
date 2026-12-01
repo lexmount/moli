@@ -25,6 +25,10 @@ macro_rules! fallback {
 }
 
 mod grid;
+mod projection_cache;
+
+pub(super) use projection_cache::CachedConversions;
+pub use projection_cache::LayoutNumericConversionCache;
 
 #[derive(Clone, Default, PartialEq)]
 struct BoxOverrides {
@@ -38,7 +42,7 @@ struct BoxOverrides {
 
 #[derive(Clone)]
 enum StyleSource {
-    Computed(ServoArc<ComputedValues>),
+    Computed(ServoArc<ComputedValues>, Option<Rc<CachedConversions>>),
     Initial(Option<ServoArc<ComputedValues>>),
     Explicit(Rc<Style<Atom>>),
 }
@@ -78,7 +82,10 @@ impl std::fmt::Debug for NumericStyle {
 }
 
 impl NumericStyle {
-    pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
+    pub(super) fn from_computed(
+        computed: ServoArc<ComputedValues>,
+        conversions: Option<Rc<CachedConversions>>,
+    ) -> Self {
         let display = convert::display(computed.clone_display());
         let position = convert::position(computed.clone_position());
         let overflow = Point {
@@ -86,7 +93,7 @@ impl NumericStyle {
             y: convert::overflow(computed.clone_overflow_y()),
         };
         Self {
-            source: StyleSource::Computed(computed),
+            source: StyleSource::Computed(computed, conversions),
             overrides: None,
             adjustments: BoxAdjustments {
                 position,
@@ -127,21 +134,26 @@ impl NumericStyle {
 
     pub(super) fn computed_values(&self) -> Option<&ServoArc<ComputedValues>> {
         match &self.source {
-            StyleSource::Computed(computed) => Some(computed),
+            StyleSource::Computed(computed, _) => Some(computed),
             StyleSource::Initial(inherited) => inherited.as_ref(),
             StyleSource::Explicit(_) => None,
         }
     }
 
     pub(crate) fn view(&self) -> LayoutStyleView<'_> {
+        let conversions = match &self.source {
+            StyleSource::Computed(_, conversions) => conversions.as_deref(),
+            _ => None,
+        };
         let (computed, fallback) = match &self.source {
-            StyleSource::Computed(computed) => (Some(TaffyStyloStyle::from(&**computed)), None),
+            StyleSource::Computed(computed, _) => (Some(TaffyStyloStyle::from(&**computed)), None),
             StyleSource::Initial(_) => (None, None),
             StyleSource::Explicit(style) => (None, Some(&**style)),
         };
         LayoutStyleView {
             computed,
             fallback,
+            conversions,
             adjustments: Some(&self.adjustments),
             overrides: self.overrides.as_deref(),
         }
@@ -222,7 +234,9 @@ impl NumericStyle {
         self.adjustments == other.adjustments
             && self.overrides == other.overrides
             && match (&self.source, &other.source) {
-                (StyleSource::Computed(a), StyleSource::Computed(b)) => ServoArc::ptr_eq(a, b),
+                (StyleSource::Computed(a, _), StyleSource::Computed(b, _)) => {
+                    ServoArc::ptr_eq(a, b)
+                }
                 (StyleSource::Explicit(a), StyleSource::Explicit(b)) => Rc::ptr_eq(a, b),
                 (StyleSource::Initial(_), StyleSource::Initial(_)) => true,
                 _ => false,
@@ -254,6 +268,7 @@ impl BoxAdjustments {
 pub struct LayoutStyleView<'a> {
     computed: Option<TaffyStyloStyle<&'a ComputedValues>>,
     fallback: Option<&'a Style<Atom>>,
+    conversions: Option<&'a CachedConversions>,
     adjustments: Option<&'a BoxAdjustments>,
     overrides: Option<&'a BoxOverrides>,
 }
@@ -263,8 +278,20 @@ impl<'a> LayoutStyleView<'a> {
         Self {
             computed: None,
             fallback: Some(style),
+            conversions: None,
             adjustments: None,
             overrides: None,
+        }
+    }
+
+    fn memoized<T: Copy + 'a>(
+        &self,
+        slot: impl FnOnce(&'a CachedConversions) -> &'a std::cell::OnceCell<T>,
+        convert: impl FnOnce() -> T,
+    ) -> T {
+        match self.conversions {
+            Some(values) => *slot(values).get_or_init(convert),
+            None => convert(),
         }
     }
 
@@ -285,56 +312,86 @@ impl<'a> LayoutStyleView<'a> {
         self.adjustments
             .and_then(|style| style.align_content)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, align_content), |style| {
-                    convert::content_alignment(
-                        style.get_position().align_content,
-                        style.clone_display(),
-                    )
-                })
-            })
-    }
-
-    pub(crate) fn justify_content(&self) -> JustifyContent {
-        self.css()
-            .map_or(fallback!(self, justify_content), |style| {
-                let position = style.get_position();
-                convert::justify_content(
-                    position.justify_content,
-                    position.flex_direction,
-                    style.clone_direction(),
-                    style.clone_display(),
+                self.memoized(
+                    |values| &values.align_content,
+                    || {
+                        self.css().map_or(fallback!(self, align_content), |style| {
+                            convert::content_alignment(
+                                style.get_position().align_content,
+                                style.clone_display(),
+                            )
+                        })
+                    },
                 )
             })
     }
 
+    pub(crate) fn justify_content(&self) -> JustifyContent {
+        self.memoized(
+            |values| &values.justify_content,
+            || {
+                self.css()
+                    .map_or(fallback!(self, justify_content), |style| {
+                        let position = style.get_position();
+                        convert::justify_content(
+                            position.justify_content,
+                            position.flex_direction,
+                            style.clone_direction(),
+                            style.clone_display(),
+                        )
+                    })
+            },
+        )
+    }
+
     pub(crate) fn align_items(&self) -> AlignItems {
-        self.css().map_or(fallback!(self, align_items), |style| {
-            convert::default_item_alignment(style.get_position().align_items.0, false)
-        })
+        self.memoized(
+            |values| &values.align_items,
+            || {
+                self.css().map_or(fallback!(self, align_items), |style| {
+                    convert::default_item_alignment(style.get_position().align_items.0, false)
+                })
+            },
+        )
     }
 
     pub(crate) fn align_self(&self) -> Option<AlignSelf> {
-        self.css().map_or(fallback!(self, align_self), |style| {
-            convert::item_alignment(style.get_position().align_self.0, false)
-        })
+        self.memoized(
+            |values| &values.align_self,
+            || {
+                self.css().map_or(fallback!(self, align_self), |style| {
+                    convert::item_alignment(style.get_position().align_self.0, false)
+                })
+            },
+        )
     }
 
     fn justify_items(&self) -> AlignItems {
-        self.css().map_or(fallback!(self, justify_items), |style| {
-            convert::default_item_alignment(
-                (style.get_position().justify_items.computed.0).0,
-                style.clone_direction() == style::computed_values::direction::T::Rtl,
-            )
-        })
+        self.memoized(
+            |values| &values.justify_items,
+            || {
+                self.css().map_or(fallback!(self, justify_items), |style| {
+                    convert::default_item_alignment(
+                        (style.get_position().justify_items.computed.0).0,
+                        style.clone_direction() == style::computed_values::direction::T::Rtl,
+                    )
+                })
+            },
+        )
     }
 
     fn justify_self(&self) -> Option<AlignSelf> {
-        self.css().map_or(fallback!(self, justify_self), |style| {
-            convert::item_alignment(
-                style.get_position().justify_self.0,
-                style.clone_direction() == style::computed_values::direction::T::Rtl,
-            )
-        })
+        self.memoized(
+            |values| &values.justify_self,
+            || {
+                self.css().map_or(fallback!(self, justify_self), |style| {
+                    convert::item_alignment(
+                        style.get_position().justify_self.0,
+                        style.clone_direction() == style::computed_values::direction::T::Rtl,
+                    )
+                })
+            },
+        )
     }
 
     pub(crate) fn is_table(&self) -> bool {
@@ -411,15 +468,25 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn box_sizing(&self) -> BoxSizing {
-        self.css().map_or(fallback!(self, box_sizing), |style| {
-            convert::box_sizing(style.clone_box_sizing())
-        })
+        self.memoized(
+            |values| &values.box_sizing,
+            || {
+                self.css().map_or(fallback!(self, box_sizing), |style| {
+                    convert::box_sizing(style.clone_box_sizing())
+                })
+            },
+        )
     }
 
     fn direction(&self) -> Direction {
-        self.css().map_or(fallback!(self, direction), |style| {
-            convert::direction(style.clone_direction())
-        })
+        self.memoized(
+            |values| &values.direction,
+            || {
+                self.css().map_or(fallback!(self, direction), |style| {
+                    convert::direction(style.clone_direction())
+                })
+            },
+        )
     }
 
     fn overflow(&self) -> Point<Overflow> {
@@ -435,9 +502,14 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn contain(&self) -> Contain {
-        self.css().map_or(fallback!(self, contain), |style| {
-            convert::contain(style.clone_contain(), style.clone_display())
-        })
+        self.memoized(
+            |values| &values.contain,
+            || {
+                self.css().map_or(fallback!(self, contain), |style| {
+                    convert::contain(style.clone_contain(), style.clone_display())
+                })
+            },
+        )
     }
 
     fn position(&self) -> Position {
@@ -449,8 +521,13 @@ impl CoreStyle for LayoutStyleView<'_> {
         if self.adjustments.is_some_and(|style| style.clear_insets) {
             Rect::auto()
         } else {
-            self.css()
-                .map_or(fallback!(self, inset), convert::inset_rect)
+            self.memoized(
+                |values| &values.inset,
+                || {
+                    self.css()
+                        .map_or(fallback!(self, inset), convert::inset_rect)
+                },
+            )
         }
     }
 
@@ -458,19 +535,24 @@ impl CoreStyle for LayoutStyleView<'_> {
         self.overrides
             .and_then(|edges| edges.size)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, size), |style| {
-                    let position = style.get_position();
-                    Size {
-                        width: taffy_size_dimension(
-                            &position.width,
-                            convert::dimension(&position.width),
-                        ),
-                        height: taffy_size_dimension(
-                            &position.height,
-                            convert::dimension(&position.height),
-                        ),
-                    }
-                })
+                self.memoized(
+                    |values| &values.size,
+                    || {
+                        self.css().map_or(fallback!(self, size), |style| {
+                            let position = style.get_position();
+                            Size {
+                                width: taffy_size_dimension(
+                                    &position.width,
+                                    convert::dimension(&position.width),
+                                ),
+                                height: taffy_size_dimension(
+                                    &position.height,
+                                    convert::dimension(&position.height),
+                                ),
+                            }
+                        })
+                    },
+                )
             })
     }
 
@@ -478,15 +560,21 @@ impl CoreStyle for LayoutStyleView<'_> {
         self.overrides
             .and_then(|edges| edges.min_size)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, min_size), |style| {
-                    let position = style.get_position();
-                    let size =
-                        |value| taffy_size_dimension(value, convert::min_size(value).into()).into();
-                    Size {
-                        width: size(&position.min_width),
-                        height: size(&position.min_height),
-                    }
-                })
+                self.memoized(
+                    |values| &values.min_size,
+                    || {
+                        self.css().map_or(fallback!(self, min_size), |style| {
+                            let position = style.get_position();
+                            let size = |value| {
+                                taffy_size_dimension(value, convert::min_size(value).into()).into()
+                            };
+                            Size {
+                                width: size(&position.min_width),
+                                height: size(&position.min_height),
+                            }
+                        })
+                    },
+                )
             })
     }
 
@@ -494,16 +582,22 @@ impl CoreStyle for LayoutStyleView<'_> {
         self.overrides
             .and_then(|edges| edges.max_size)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, max_size), |style| {
-                    let position = style.get_position();
-                    let size = |value| {
-                        taffy_max_size_dimension(value, convert::max_size(value).into()).into()
-                    };
-                    Size {
-                        width: size(&position.max_width),
-                        height: size(&position.max_height),
-                    }
-                })
+                self.memoized(
+                    |values| &values.max_size,
+                    || {
+                        self.css().map_or(fallback!(self, max_size), |style| {
+                            let position = style.get_position();
+                            let size = |value| {
+                                taffy_max_size_dimension(value, convert::max_size(value).into())
+                                    .into()
+                            };
+                            Size {
+                                width: size(&position.max_width),
+                                height: size(&position.max_height),
+                            }
+                        })
+                    },
+                )
             })
     }
 
@@ -516,30 +610,40 @@ impl CoreStyle for LayoutStyleView<'_> {
         if self.table_cell_tracks().is_some() {
             return Rect::ZERO.map(taffy::style_helpers::length);
         }
-        self.css().map_or(fallback!(self, margin), |style| {
-            let margin = style.get_margin();
-            Rect {
-                left: convert::margin(&margin.margin_left),
-                right: convert::margin(&margin.margin_right),
-                top: convert::margin(&margin.margin_top),
-                bottom: convert::margin(&margin.margin_bottom),
-            }
-        })
+        self.memoized(
+            |values| &values.margin,
+            || {
+                self.css().map_or(fallback!(self, margin), |style| {
+                    let margin = style.get_margin();
+                    Rect {
+                        left: convert::margin(&margin.margin_left),
+                        right: convert::margin(&margin.margin_right),
+                        top: convert::margin(&margin.margin_top),
+                        bottom: convert::margin(&margin.margin_bottom),
+                    }
+                })
+            },
+        )
     }
 
     fn padding(&self) -> Rect<LengthPercentage> {
         self.overrides
             .and_then(|edges| edges.padding)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, padding), |style| {
-                    let padding = style.get_padding();
-                    Rect {
-                        left: convert::length_percentage(&padding.padding_left.0),
-                        right: convert::length_percentage(&padding.padding_right.0),
-                        top: convert::length_percentage(&padding.padding_top.0),
-                        bottom: convert::length_percentage(&padding.padding_bottom.0),
-                    }
-                })
+                self.memoized(
+                    |values| &values.padding,
+                    || {
+                        self.css().map_or(fallback!(self, padding), |style| {
+                            let padding = style.get_padding();
+                            Rect {
+                                left: convert::length_percentage(&padding.padding_left.0),
+                                right: convert::length_percentage(&padding.padding_right.0),
+                                top: convert::length_percentage(&padding.padding_top.0),
+                                bottom: convert::length_percentage(&padding.padding_bottom.0),
+                            }
+                        })
+                    },
+                )
             })
     }
 
@@ -547,36 +651,52 @@ impl CoreStyle for LayoutStyleView<'_> {
         self.overrides
             .and_then(|edges| edges.border)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, border), |style| {
-                    let border = style.get_border();
-                    Rect {
-                        left: convert::border(&border.border_left_width, border.border_left_style),
-                        right: convert::border(
-                            &border.border_right_width,
-                            border.border_right_style,
-                        ),
-                        top: convert::border(&border.border_top_width, border.border_top_style),
-                        bottom: convert::border(
-                            &border.border_bottom_width,
-                            border.border_bottom_style,
-                        ),
-                    }
-                })
+                self.memoized(
+                    |values| &values.border,
+                    || {
+                        self.css().map_or(fallback!(self, border), |style| {
+                            let border = style.get_border();
+                            Rect {
+                                left: convert::border(
+                                    &border.border_left_width,
+                                    border.border_left_style,
+                                ),
+                                right: convert::border(
+                                    &border.border_right_width,
+                                    border.border_right_style,
+                                ),
+                                top: convert::border(
+                                    &border.border_top_width,
+                                    border.border_top_style,
+                                ),
+                                bottom: convert::border(
+                                    &border.border_bottom_width,
+                                    border.border_bottom_style,
+                                ),
+                            }
+                        })
+                    },
+                )
             })
     }
 }
 
 impl BlockContainerStyle for LayoutStyleView<'_> {
     fn text_align(&self) -> TextAlign {
-        use style::values::specified::TextAlignKeyword;
-        self.css().map_or(fallback!(self, text_align), |style| {
-            match style.clone_text_align() {
-                TextAlignKeyword::MozLeft => TextAlign::LegacyLeft,
-                TextAlignKeyword::MozRight => TextAlign::LegacyRight,
-                TextAlignKeyword::MozCenter => TextAlign::LegacyCenter,
-                _ => TextAlign::Auto,
-            }
-        })
+        self.memoized(
+            |values| &values.text_align,
+            || {
+                use style::values::specified::TextAlignKeyword;
+                self.css().map_or(fallback!(self, text_align), |style| {
+                    match style.clone_text_align() {
+                        TextAlignKeyword::MozLeft => TextAlign::LegacyLeft,
+                        TextAlignKeyword::MozRight => TextAlign::LegacyRight,
+                        TextAlignKeyword::MozCenter => TextAlign::LegacyCenter,
+                        _ => TextAlign::Auto,
+                    }
+                })
+            },
+        )
     }
 
     fn align_content(&self) -> AlignContent {
@@ -634,29 +754,49 @@ impl FlexboxContainerStyle for LayoutStyleView<'_> {
         self.adjustments
             .and_then(|style| style.flex_direction)
             .unwrap_or_else(|| {
-                self.css().map_or(fallback!(self, flex_direction), |style| {
-                    convert::flex_direction(style.get_position().flex_direction)
-                })
+                self.memoized(
+                    |values| &values.flex_direction,
+                    || {
+                        self.css().map_or(fallback!(self, flex_direction), |style| {
+                            convert::flex_direction(style.get_position().flex_direction)
+                        })
+                    },
+                )
             })
     }
 
     fn flex_wrap(&self) -> FlexWrap {
-        self.computed
-            .as_ref()
-            .map_or(fallback!(self, flex_wrap), FlexboxContainerStyle::flex_wrap)
+        self.memoized(
+            |values| &values.flex_wrap,
+            || {
+                self.computed
+                    .as_ref()
+                    .map_or(fallback!(self, flex_wrap), FlexboxContainerStyle::flex_wrap)
+            },
+        )
     }
 
     fn flex_line_count(&self) -> u16 {
-        self.computed.as_ref().map_or(
-            fallback!(self, flex_line_count),
-            FlexboxContainerStyle::flex_line_count,
+        self.memoized(
+            |values| &values.flex_line_count,
+            || {
+                self.computed.as_ref().map_or(
+                    fallback!(self, flex_line_count),
+                    FlexboxContainerStyle::flex_line_count,
+                )
+            },
         )
     }
 
     fn gap(&self) -> Size<LengthPercentage> {
-        self.computed
-            .as_ref()
-            .map_or(fallback!(self, gap), FlexboxContainerStyle::gap)
+        self.memoized(
+            |values| &values.gap,
+            || {
+                self.computed
+                    .as_ref()
+                    .map_or(fallback!(self, gap), FlexboxContainerStyle::gap)
+            },
+        )
     }
 
     fn align_content(&self) -> AlignContent {
@@ -672,21 +812,36 @@ impl FlexboxContainerStyle for LayoutStyleView<'_> {
 
 impl FlexboxItemStyle for LayoutStyleView<'_> {
     fn flex_basis(&self) -> Dimension {
-        self.computed
-            .as_ref()
-            .map_or(fallback!(self, flex_basis), FlexboxItemStyle::flex_basis)
+        self.memoized(
+            |values| &values.flex_basis,
+            || {
+                self.computed
+                    .as_ref()
+                    .map_or(fallback!(self, flex_basis), FlexboxItemStyle::flex_basis)
+            },
+        )
     }
 
     fn flex_grow(&self) -> f32 {
-        self.computed
-            .as_ref()
-            .map_or(fallback!(self, flex_grow), FlexboxItemStyle::flex_grow)
+        self.memoized(
+            |values| &values.flex_grow,
+            || {
+                self.computed
+                    .as_ref()
+                    .map_or(fallback!(self, flex_grow), FlexboxItemStyle::flex_grow)
+            },
+        )
     }
 
     fn flex_shrink(&self) -> f32 {
-        self.computed
-            .as_ref()
-            .map_or(fallback!(self, flex_shrink), FlexboxItemStyle::flex_shrink)
+        self.memoized(
+            |values| &values.flex_shrink,
+            || {
+                self.computed
+                    .as_ref()
+                    .map_or(fallback!(self, flex_shrink), FlexboxItemStyle::flex_shrink)
+            },
+        )
     }
 
     fn align_self(&self) -> Option<AlignSelf> {
@@ -800,5 +955,28 @@ mod tests {
         assert!(text.stylo_computed_values().is_some());
         assert_eq!(text.numeric().padding(), INITIAL_STYLE.padding);
         assert_eq!(text.numeric().size(), INITIAL_STYLE.size);
+    }
+
+    #[test]
+    fn same_computed_style_reuses_conversions_and_keeps_box_overrides_local() {
+        let computed = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let mut cache = LayoutNumericConversionCache::default();
+        let mut first = cache.project(computed.clone());
+        let second = cache.project(computed);
+        let StyleSource::Computed(_, Some(first_values)) = &first.numeric.source else {
+            panic!("expected cached computed style");
+        };
+        let StyleSource::Computed(_, Some(second_values)) = &second.numeric.source else {
+            panic!("expected cached computed style");
+        };
+        assert!(Rc::ptr_eq(first_values, second_values));
+        assert!(second_values.padding.get().is_none());
+        let original = second.numeric().padding();
+        assert_eq!(second_values.padding.get().copied(), Some(original));
+
+        let padding = Rect::ZERO.map(|_| LengthPercentage::length(7.0));
+        first.numeric.set_padding(padding);
+        assert_eq!(first.numeric().padding(), padding);
+        assert_eq!(second.numeric().padding(), original);
     }
 }

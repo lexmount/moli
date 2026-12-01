@@ -454,6 +454,7 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
+pub use numeric::LayoutNumericConversionCache;
 pub(crate) use numeric::{LayoutStyleView, NumericStyle};
 
 /// Owned style input for one pass-local layout box.
@@ -586,6 +587,13 @@ impl ResolvedLayoutStyle {
     /// Converts one retained Stylo style while preserving its allocation for
     /// the full lifetime of the pass-local Taffy projection.
     pub fn from_stylo(computed: ServoArc<ComputedValues>) -> Self {
+        Self::from_stylo_with_conversions(computed, None)
+    }
+
+    fn from_stylo_with_conversions(
+        computed: ServoArc<ComputedValues>,
+        conversions: Option<std::rc::Rc<numeric::CachedConversions>>,
+    ) -> Self {
         let display = LayoutDisplay::from(&*computed);
         let background_color = stylo_background_color(&computed);
         let border_colors = stylo_border_colors(&computed);
@@ -773,7 +781,7 @@ impl ResolvedLayoutStyle {
             position_style.aspect_ratio.auto,
             specified_aspect_ratio,
         );
-        let mut numeric = NumericStyle::from_computed(computed.clone());
+        let mut numeric = NumericStyle::from_computed(computed.clone(), conversions);
         if computed.clone_display().inside() == DisplayInside::WebkitBox {
             use style::computed_values::_webkit_box_orient::T as BoxOrient;
 

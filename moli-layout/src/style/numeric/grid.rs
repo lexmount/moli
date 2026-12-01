@@ -289,9 +289,14 @@ impl GridContainerStyle for LayoutStyleView<'_> {
     }
 
     fn grid_auto_flow(&self) -> GridAutoFlow {
-        self.computed.as_ref().map_or(
-            fallback!(self, grid_auto_flow),
-            GridContainerStyle::grid_auto_flow,
+        self.memoized(
+            |values| &values.grid_auto_flow,
+            || {
+                self.computed.as_ref().map_or(
+                    fallback!(self, grid_auto_flow),
+                    GridContainerStyle::grid_auto_flow,
+                )
+            },
         )
     }
 
