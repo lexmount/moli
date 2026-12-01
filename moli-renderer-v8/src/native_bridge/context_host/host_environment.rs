@@ -2088,7 +2088,9 @@ impl PageScriptHost {
         {
             return;
         }
-        let active = self.set_dom_focus_within_root(root);
+        // Parser removals can still owe blur events for a disconnected element.
+        let active = dom.active_element_raw();
+        dom.set_element_focus(active, root);
         self.invalidate_focus_style_change(active, active, previous_path.to_vec());
     }
 
@@ -2100,7 +2102,7 @@ impl PageScriptHost {
         previous_focus_within: Option<Vec<DomHandle>>,
     ) {
         let previous_root = self.dom_host().focus_within_root();
-        self.set_dom_element_focus(next, focus_within_root);
+        self.dom_host().set_element_focus(next, focus_within_root);
         if previous == next && previous_root == focus_within_root {
             return;
         }

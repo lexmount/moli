@@ -118,7 +118,6 @@ pub struct HostDocumentState {
     // telemetry, all of which may differ between two documents sharing the
     // same backend cookie store.
     cookie_facade: DocumentCookieFacadeState,
-    active_element: Option<NativeNodeId>,
     replace_on_close: bool,
 }
 
@@ -487,7 +486,6 @@ impl HostDocumentState {
             cookie_store: None,
             document_cookie_cache: RefCell::new(None),
             cookie_facade,
-            active_element: None,
             replace_on_close: false,
         }
     }
@@ -506,14 +504,6 @@ impl HostDocumentState {
 
     pub(crate) fn set_ready_state(&mut self, state: DocumentReadyState) {
         self.ready_state = state;
-    }
-
-    pub(crate) fn active_element(&self) -> Option<NativeNodeId> {
-        self.active_element
-    }
-
-    pub(crate) fn set_active_element(&mut self, handle: Option<NativeNodeId>) {
-        self.active_element = handle;
     }
 
     pub(crate) fn cookie_for_url(
@@ -827,7 +817,6 @@ impl HostDocumentState {
 
     pub(crate) fn open_document(&mut self) {
         self.replace_on_close = true;
-        self.active_element = None;
     }
 
     pub(crate) fn close_live_document_stream(&mut self) -> bool {
@@ -835,7 +824,6 @@ impl HostDocumentState {
             return false;
         }
         self.replace_on_close = false;
-        self.active_element = None;
         true
     }
 

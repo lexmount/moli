@@ -48,6 +48,12 @@ impl DocumentRuntime {
             shadow_bindings.extend(parked_bindings);
         }
         dom_host.restore_shadow_root_bindings(shadow_bindings);
+        let active_element = self.dom_host.active_element_raw().filter(|handle| {
+            dom_host
+                .node(*handle)
+                .is_some_and(|node| node.is_element() && node.is_connected())
+        });
+        dom_host.set_active_element_handle(active_element);
         self.dom_host.dom_host = dom_host;
         self.set_viewport_surface(self.configured_viewport_surface());
         self.style_source_document_sync_pending = true;
@@ -64,13 +70,6 @@ impl DocumentRuntime {
                 .filter(|handle| self.dom_host.node(*handle).is_some());
             context.parser_connected = None;
         }
-        let active_element = self.document.active_element().filter(|handle| {
-            self.dom_host
-                .node(*handle)
-                .is_some_and(|node| node.is_element() && node.is_connected())
-        });
-        self.document.set_active_element(active_element);
-        self.dom_host.set_active_element_handle(active_element);
         self.stylesheet_lifecycle
             .pending_connected_loads
             .retain(|queued| self.dom_host.node(queued.owner()).is_some());
@@ -777,27 +776,7 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn active_element_handle(&self) -> Option<DomHandle> {
-        self.document.active_element().filter(|handle| {
-            self.dom_host
-                .node(*handle)
-                .is_some_and(|node| node.is_element() && node.is_connected())
-        })
-    }
-
-    pub(crate) fn set_dom_element_focus(
-        &mut self,
-        handle: Option<DomHandle>,
-        focus_within_root: Option<DomHandle>,
-    ) {
-        self.document.set_active_element(handle);
-        self.dom_host.set_element_focus(handle, focus_within_root);
-    }
-
-    pub(crate) fn set_dom_focus_within_root(&self, root: Option<DomHandle>) -> Option<DomHandle> {
-        // Parser removals can still owe blur events for a disconnected element.
-        let active = self.document.active_element();
-        self.dom_host.set_element_focus(active, root);
-        active
+        self.dom_host.active_element_handle()
     }
 
     pub(crate) fn document_focus_fallback_handle(&self) -> Option<DomHandle> {
