@@ -82,21 +82,21 @@ use moli_webapi_declare::WebApiFunctionTemplate;
 #[webapi(interface = web_api_interfaces::CSSStyleDeclaration, enumerable)]
 struct CssStyleDeclarationTemplateMethodsDeclaration {
     #[webapi(
-        method = "getPropertyValue",
-        length = 1,
-        callback = element::style_get_property_value_callback
-    )]
-    get_property_value: (),
-
-    #[webapi(
         method = "getPropertyPriority",
         length = 1,
         callback = element::style_get_property_priority_callback
     )]
     get_property_priority: (),
 
-    #[webapi(method = "setProperty", length = 2, callback = element::style_set_property_callback)]
-    set_property: (),
+    #[webapi(
+        method = "getPropertyValue",
+        length = 1,
+        callback = element::style_get_property_value_callback
+    )]
+    get_property_value: (),
+
+    #[webapi(method = "item", length = 1, callback = element::style_item_callback)]
+    item: (),
 
     #[webapi(
         method = "removeProperty",
@@ -105,8 +105,8 @@ struct CssStyleDeclarationTemplateMethodsDeclaration {
     )]
     remove_property: (),
 
-    #[webapi(method = "item", length = 1, callback = element::style_item_callback)]
-    item: (),
+    #[webapi(method = "setProperty", length = 2, callback = element::style_set_property_callback)]
+    set_property: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

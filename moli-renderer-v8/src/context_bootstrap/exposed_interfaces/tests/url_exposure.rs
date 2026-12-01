@@ -28,8 +28,7 @@ fn url_object_url_statics_follow_realm_exposure() {
                 scope,
                 global_template,
                 &registry,
-            )
-            .expect("window lazy interface properties");
+            );
         }
         let context = v8::Context::new(
             scope,

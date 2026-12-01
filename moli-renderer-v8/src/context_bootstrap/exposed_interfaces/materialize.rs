@@ -41,28 +41,61 @@ pub(super) fn exposed_interface_lazy_getter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let Some((context, id)) = exposed_interface_property_target(scope, args) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    match materialize_interface(scope, id) {
+        Ok(interface_object) => rv.set(interface_object),
+        Err(error) => throw_error(scope, &format!("Failed to materialize Web API: {error}")),
+    }
+}
+
+pub(super) fn exposed_interface_eager_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _name: v8::Local<'s, v8::Name>,
+    args: v8::PropertyCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some((context, id)) = exposed_interface_property_target(scope, args) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let constructor = ExposedInterfaceTemplateRegistry::current(scope)
+        .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))
+        .and_then(|registry| registry.get_or_build_template(scope, id))
+        .and_then(|template| {
+            template
+                .get_function(scope)
+                .ok_or_else(|| anyhow!("V8 failed to create an eager constructor"))
+        });
+    match constructor {
+        Ok(constructor) => rv.set(constructor.into()),
+        Err(error) => throw_error(scope, &format!("Failed to instantiate Web API: {error}")),
+    }
+}
+
+fn exposed_interface_property_target<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::PropertyCallbackArguments<'s>,
+) -> Option<(v8::Local<'s, v8::Context>, InterfaceId)> {
     let Some(raw_id) = args.data().uint32_value(scope) else {
         throw_error(
             scope,
-            "Exposed interface lazy property has invalid callback data.",
+            "Exposed interface property has invalid callback data.",
         );
-        return;
+        return None;
     };
     let Some(relevant_context) = args.holder().get_creation_context(scope) else {
         // Falling back to the caller's current context would create the
         // constructor in the wrong realm for parent -> iframe property reads.
         throw_error(
             scope,
-            "Exposed interface lazy property holder has no creation context.",
+            "Exposed interface property holder has no creation context.",
         );
-        return;
+        return None;
     };
-
-    let scope = &mut v8::ContextScope::new(scope, relevant_context);
-    match materialize_interface(scope, InterfaceId::from_callback_data(raw_id)) {
-        Ok(interface_object) => rv.set(interface_object),
-        Err(error) => throw_error(scope, &format!("Failed to materialize Web API: {error}")),
-    }
+    Some((relevant_context, InterfaceId::from_callback_data(raw_id)))
 }
 
 pub(super) fn materialize_interface<'s>(

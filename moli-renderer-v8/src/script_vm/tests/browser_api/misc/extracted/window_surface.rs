@@ -844,8 +844,16 @@ fn window_interface_registration_preserves_public_order_and_alias_identity() {
               const html = ['HTMLVideoElement', 'HTMLUnknownElement', 'HTMLUListElement',
                 'HTMLTableElement', 'HTMLElement', 'HTMLAudioElement', 'HTMLAnchorElement'];
               const positions = html.map(name => names.indexOf(name));
+              const windowPosition = names.indexOf('Window');
+              const windowProperty = Object.getOwnPropertyDescriptor(window, 'Window');
               return [
                 positions.every((index, i) => index >= 0 && (i === 0 || index > positions[i - 1])),
+                names.indexOf('WritableStream') >= 0 && names.indexOf('WritableStream') < windowPosition &&
+                  windowPosition < names.indexOf('WheelEvent'),
+                windowProperty.value === Window && windowProperty.writable &&
+                  windowProperty.configurable && !windowProperty.enumerable &&
+                  Window.prototype === Object.getPrototypeOf(window) && window instanceof Window,
+                !('clearImmediate' in window),
                 Object.getOwnPropertyNames(Navigator.prototype).slice(0, 5).join(','),
                 WebKitMutationObserver === MutationObserver,
                 webkitRTCPeerConnection === RTCPeerConnection,
@@ -856,6 +864,6 @@ fn window_interface_registration_preserves_public_order_and_alias_identity() {
         .unwrap();
     assert_eq!(
         result,
-        "true;vendorSub,productSub,vendor,maxTouchPoints,userActivation;true;true;true"
+        "true;true;true;true;vendorSub,productSub,vendor,maxTouchPoints,userActivation;true;true;true"
     );
 }
