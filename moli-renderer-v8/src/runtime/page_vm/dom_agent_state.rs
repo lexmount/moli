@@ -64,6 +64,7 @@ impl RendererDomAgentState {
         self.backend_nodes.borrow().key_for_id(backend_node_id)
     }
 
+    #[cfg(feature = "devtools")]
     pub(crate) fn backend_node_object_for_id<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

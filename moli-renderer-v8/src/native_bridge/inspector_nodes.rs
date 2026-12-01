@@ -128,6 +128,7 @@ fn attribute_document<'s>(
     })
 }
 
+#[cfg(feature = "devtools")]
 pub(crate) fn attr_document_id<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
