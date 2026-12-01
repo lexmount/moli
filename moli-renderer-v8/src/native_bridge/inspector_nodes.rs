@@ -124,25 +124,48 @@ pub(crate) fn serialize_node<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let node = NativeNodeReference::from_object(scope, object)?;
     let options = NodeSerialization::read(scope, parameters);
+    serialize_node_reference(scope, node, options)
+}
+
+pub(super) fn serialize_node_with_options<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    options: NodeSerialization,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let node = NativeNodeReference::from_object(scope, object)?;
+    serialize_node_reference(scope, node, options)
+}
+
+fn serialize_node_reference<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: NativeNodeReference<'s>,
+    options: NodeSerialization,
+) -> Option<v8::Local<'s, v8::Object>> {
     match node {
-        NativeNodeReference::Tree { node, .. } => {
-            // A retained wrapper can keep the native tree alive after its
-            // browsing context and backend identities have retired.
-            let host = unsafe { &*node.runtime_ptr };
-            let document = Document::from_handle(host, node.handle);
-            tree_value(
-                scope,
-                host,
-                document.as_ref(),
-                node.handle,
-                options,
-                // Each DOM edge adds a payload, a remote value and an array
-                // or a shadowRoot field to the Inspector protocol tree.
-                MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH / 4,
-            )
-        }
+        NativeNodeReference::Tree { node, .. } => serialize_tree_with_options(scope, node, options),
         NativeNodeReference::Attr(attr) => attribute_value(scope, &attr),
     }
+}
+
+pub(super) fn serialize_tree_with_options<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    node: TreeNodeReference,
+    options: NodeSerialization,
+) -> Option<v8::Local<'s, v8::Object>> {
+    // A retained wrapper can keep the native tree alive after its
+    // browsing context and backend identities have retired.
+    let host = unsafe { &*node.runtime_ptr };
+    let document = Document::from_handle(host, node.handle);
+    // Each DOM edge adds a payload, a remote value and an array or shadowRoot
+    // field to the Inspector protocol tree.
+    tree_value(
+        scope,
+        host,
+        document.as_ref(),
+        node.handle,
+        options,
+        MAX_INSPECTOR_PROTOCOL_VALUE_DEPTH / 4,
+    )
 }
 
 fn attribute_value<'s>(
@@ -284,7 +307,7 @@ fn node_fields<'s>(
     fields
 }
 
-fn remote_node<'s>(
+pub(super) fn remote_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Object>,
 ) -> v8::Local<'s, v8::Object> {

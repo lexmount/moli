@@ -385,7 +385,7 @@ impl LiveCollectionStore {
 #[derive(Debug)]
 pub(in crate::native_bridge) struct StaticHandleCollectionStore {
     next_id: u32,
-    handles: HashMap<u32, Vec<DomHandle>>,
+    handles: HashMap<u32, Rc<[DomHandle]>>,
 }
 
 impl Default for StaticHandleCollectionStore {
@@ -398,13 +398,16 @@ impl Default for StaticHandleCollectionStore {
 }
 
 impl StaticHandleCollectionStore {
-    pub(in crate::native_bridge) fn register(&mut self, handles: Vec<DomHandle>) -> u32 {
+    pub(in crate::native_bridge) fn register(
+        &mut self,
+        handles: impl Into<Rc<[DomHandle]>>,
+    ) -> u32 {
         let collection_id = self.next_id;
         self.next_id = self
             .next_id
             .checked_add(1)
             .expect("static handle collection id overflow");
-        let replaced = self.handles.insert(collection_id, handles);
+        let replaced = self.handles.insert(collection_id, handles.into());
         assert!(
             replaced.is_none(),
             "static handle collection ids must never be reused"
@@ -417,7 +420,13 @@ impl StaticHandleCollectionStore {
     }
 
     fn len(&self, collection_id: u32) -> Option<usize> {
-        self.handles.get(&collection_id).map(Vec::len)
+        self.handles
+            .get(&collection_id)
+            .map(|handles| handles.len())
+    }
+
+    pub(in crate::native_bridge) fn handles(&self, collection_id: u32) -> Option<Rc<[DomHandle]>> {
+        self.handles.get(&collection_id).cloned()
     }
 
     fn handle_at(&self, collection_id: u32, index: usize) -> Option<DomHandle> {

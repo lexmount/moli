@@ -11,6 +11,7 @@ mod input;
 mod navigation;
 mod network_and_storage;
 mod runtime_admission;
+mod script_deep_collections;
 mod script_preload_channels;
 mod script_runtime;
 mod sessions_and_subscriptions;

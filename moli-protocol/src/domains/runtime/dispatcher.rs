@@ -70,10 +70,9 @@ enum LocateNodesStartNodeInput {
 use super::{
     bidi_nodes::{
         BidiNodeSerializationOptions, bidi_node_remote_value_from_deep_serialized_remote_value,
-        bidi_node_remote_value_from_snapshot, bidi_node_remote_value_shared_id,
-        bidi_node_serialization_options, bidi_node_shared_id_for_snapshot,
-        bidi_node_snapshot_for_shared_id_using, bidi_node_value_from_snapshot,
-        devtools_serialization_options_for_node_probe,
+        bidi_node_remote_value_shared_id, bidi_node_serialization_options,
+        bidi_node_shared_id_for_snapshot, bidi_node_snapshot_for_shared_id_using,
+        bidi_node_value_from_snapshot,
     },
     bindings::{
         AddBindingParams, persist_runtime_binding_definition_for_owner,
@@ -1352,35 +1351,6 @@ struct BidiLocalValueDescriptorContext<'a> {
     preload_channel_error: Option<anyhow::Error>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BidiDomCollectionProbe {
-    kind: BidiDomCollectionKind,
-    length: usize,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BidiDomCollectionKind {
-    HtmlCollection,
-    NodeList,
-}
-
-impl BidiDomCollectionKind {
-    fn as_bidi_type(self) -> &'static str {
-        match self {
-            Self::HtmlCollection => "htmlcollection",
-            Self::NodeList => "nodelist",
-        }
-    }
-
-    fn from_bidi_type(value: &str) -> Option<Self> {
-        match value {
-            "htmlcollection" => Some(Self::HtmlCollection),
-            "nodelist" => Some(Self::NodeList),
-            _ => None,
-        }
-    }
-}
-
 pub(crate) fn prepare_page_runtime_command_completion(
     conn: &mut CdpConnection,
     completed: CompletedRuntimeCommandDispatch,
@@ -1561,10 +1531,6 @@ mod protocol_neutral_tests {
         assert_internal_runtime_enable_retains_output_fence(true).await;
     }
 
-    use super::super::bidi_nodes::{
-        BidiIncludeShadowTree, BidiNodeSerializationOptions,
-        devtools_serialization_options_for_node_probe,
-    };
     use super::{
         DevToolsRuntimeTarget, RuntimeCommandTaskStep,
         apply_shared_worker_runtime_completion_projection,
@@ -1755,20 +1721,6 @@ mod protocol_neutral_tests {
                 .map(DevToolsTargetId::as_str),
             Some("CHILD")
         );
-    }
-
-    #[test]
-    fn node_probe_serialization_options_keep_unbounded_dom_depth_unbounded() {
-        let options =
-            devtools_serialization_options_for_node_probe(&BidiNodeSerializationOptions {
-                value_depth: -1,
-                snapshot_depth: -1,
-                include_shadow_tree: BidiIncludeShadowTree::All,
-            });
-
-        assert_eq!(options.max_object_depth, Some(0));
-        assert_eq!(options.max_dom_depth, None);
-        assert_eq!(options.include_shadow_tree.as_deref(), Some("all"));
     }
 
     #[test]
