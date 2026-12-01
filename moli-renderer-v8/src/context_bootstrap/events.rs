@@ -438,3 +438,18 @@ pub(in crate::context_bootstrap) fn construct_css_animation_event<'s>(
     mark_event_trusted(scope, event);
     Some(event)
 }
+
+pub(in crate::context_bootstrap) fn construct_css_transition_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    property: v8::Local<'s, v8::String>,
+    event_type: &'static str,
+    elapsed_time: f64,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let state = new_event_state(scope);
+    base::initialize_event_object(scope, state, event_type, true, false);
+    value::initialize_css_transition_event(scope, state, animation, property, elapsed_time)?;
+    let event = new_event_wrapper(scope, state)?;
+    mark_event_trusted(scope, event);
+    Some(event)
+}

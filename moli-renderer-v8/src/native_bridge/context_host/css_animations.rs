@@ -1,14 +1,16 @@
 use std::collections::{HashMap, HashSet};
 
 use super::animation_playback_events::AnimationPlaybackEvent;
+use super::css_transitions::PendingTransitionEvent;
 use super::rendering_updates::PendingRenderingUpdatePayload;
 use super::{PageScriptHost, WindowDocumentTaskTarget};
 use crate::context_bootstrap::{
     animation_playback_rate, animation_start_time, construct_css_animation_event,
     css_animation_clock_is_running, css_animation_event_timing, css_animation_sample_at_frame,
     css_timing::{AnimationEvent, Phase},
-    current_performance_time_origin, publish_document_timeline_sample, read_animation_current_time,
-    synchronize_css_animations, take_css_animation_cancellation, take_css_animation_seek_time,
+    css_transitions, current_performance_time_origin, publish_document_timeline_sample,
+    read_animation_current_time, synchronize_css_animations, take_css_animation_cancellation,
+    take_css_animation_seek_time,
 };
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::page_task_queue::RendererPageRenderingUpdateTaskKind;
@@ -59,6 +61,7 @@ struct PendingEvent<'s> {
 
 enum DocumentAnimationEvent<'s> {
     Css(PendingEvent<'s>),
+    Transition(PendingTransitionEvent),
     Playback(AnimationPlaybackEvent),
 }
 
@@ -66,6 +69,7 @@ impl DocumentAnimationEvent<'_> {
     fn scheduled_time(&self) -> Option<f64> {
         match self {
             Self::Css(event) => event.scheduled_time,
+            Self::Transition(event) => event.event.scheduled_time,
             Self::Playback(event) => event.scheduled_time,
         }
     }
@@ -73,7 +77,15 @@ impl DocumentAnimationEvent<'_> {
     fn animation_order(&self) -> u64 {
         match self {
             Self::Css(event) => event.animation_order,
+            Self::Transition(event) => event.animation_order,
             Self::Playback(event) => event.animation_order,
+        }
+    }
+
+    fn transition_target(&self) -> Option<DomHandle> {
+        match self {
+            Self::Transition(event) => Some(event.target),
+            _ => None,
         }
     }
 }
@@ -103,30 +115,39 @@ impl PageScriptHost {
         event_target: EventTargetHandle,
         event_type: &(impl crate::event_type::EventTypeKey + ?Sized),
     ) {
-        if !matches!(
-            event_type.as_str(),
-            Some(
-                "animationstart"
-                    | "animationiteration"
-                    | "animationend"
-                    | "animationcancel"
-                    | "webkitAnimationStart"
-                    | "webkitAnimationIteration"
-                    | "webkitAnimationEnd"
+        let event_type = event_type.as_str();
+        let transition = matches!(
+            event_type,
+            Some("transitionrun" | "transitionstart" | "transitionend" | "transitioncancel")
+        );
+        if !transition
+            && !matches!(
+                event_type,
+                Some(
+                    "animationstart"
+                        | "animationiteration"
+                        | "animationend"
+                        | "animationcancel"
+                        | "webkitAnimationStart"
+                        | "webkitAnimationIteration"
+                        | "webkitAnimationEnd"
+                )
             )
-        ) {
+        {
             return;
         }
-        match event_target {
-            EventTargetHandle::Window => {
-                if let Some(target) = self.current_window_document_task_target(scope) {
-                    self.queue_css_animation_events(target);
-                }
-            }
+        let target = match event_target {
+            EventTargetHandle::Window => self.current_window_document_task_target(scope),
             EventTargetHandle::Node(handle) => {
-                self.queue_css_animation_events_for_node(scope, handle)
+                self.window_document_task_target_for_node(scope, handle)
             }
-            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => {}
+            EventTargetHandle::ChildWindow(_) | EventTargetHandle::PopupWindow(_) => None,
+        };
+        if let Some(target) = target {
+            if transition {
+                self.observe_transition_events(target);
+            }
+            self.queue_css_animation_events(target);
         }
     }
 
@@ -225,6 +246,7 @@ impl PageScriptHost {
     pub(super) fn discard_document_animation_events(&mut self, target: WindowDocumentTaskTarget) {
         self.css_animation_events.documents.remove(&target);
         self.animation_playback_events.rendering.remove(&target);
+        self.discard_css_transitions(target);
     }
 
     pub(super) fn animation_style_stamp(&self, document: DomHandle) -> StyleStamp {
@@ -264,6 +286,7 @@ impl PageScriptHost {
                 self.queue_css_animation_events(target);
             }
         }
+        self.queue_css_transition_style_changes();
         self.queue_animation_replacement_style_changes();
     }
 
@@ -293,6 +316,11 @@ impl PageScriptHost {
             self.sample_css_animation_events(scope, target, document, frame_epoch_ms)
         } else {
             (Vec::new(), 0)
+        };
+        let transitions = if sample_css {
+            self.sample_css_transition_events(scope, target, document)
+        } else {
+            Vec::new()
         };
         self.remove_replaced_document_animations(scope, host_ptr, target, document);
 
@@ -331,6 +359,11 @@ impl PageScriptHost {
         let mut pending: Vec<_> = css
             .into_iter()
             .map(DocumentAnimationEvent::Css)
+            .chain(
+                transitions
+                    .into_iter()
+                    .map(DocumentAnimationEvent::Transition),
+            )
             .chain(playback.into_iter().map(DocumentAnimationEvent::Playback))
             .collect();
         pending.sort_by(|left, right| {
@@ -345,6 +378,20 @@ impl PageScriptHost {
                         .total_cmp(&right_time.unwrap_or_default())
                 })
                 .then_with(|| {
+                    let left_target = left.transition_target();
+                    let right_target = right.transition_target();
+                    if let (Some(left_target), Some(right_target)) = (left_target, right_target) {
+                        return self
+                            .dom_host()
+                            .compare_handles_in_shadow_including_tree_order(
+                                left_target,
+                                right_target,
+                            )
+                            .then_with(|| left.animation_order().cmp(&right.animation_order()));
+                    }
+                    if left_target.is_some() || right_target.is_some() {
+                        return left_target.is_none().cmp(&right_target.is_none());
+                    }
                     let Some(css_order) = &css_order else {
                         return std::cmp::Ordering::Equal;
                     };
@@ -376,6 +423,21 @@ impl PageScriptHost {
                             EventTargetHandle::Node(pending.target),
                             event,
                             "CSS animation event",
+                        );
+                        dispatched = true;
+                    }
+                }
+                DocumentAnimationEvent::Transition(pending) => {
+                    let animation = v8::Local::new(scope, &pending.animation);
+                    if let Some(event) =
+                        css_transitions::construct_event(scope, animation, &pending.event)
+                    {
+                        let _ = self.dispatch_public_event_best_effort(
+                            scope,
+                            host_ptr,
+                            EventTargetHandle::Node(pending.target),
+                            event,
+                            "CSS transition event",
                         );
                         dispatched = true;
                     }

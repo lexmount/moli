@@ -48,7 +48,7 @@ enum FillMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum EffectPhase {
+pub enum EffectPhase {
     Before,
     Active,
     After,
@@ -209,6 +209,19 @@ impl EffectTiming {
                 AnimationDirection::AlternateReverse => PlaybackDirection::AlternateReverse,
             },
             ..Self::default()
+        }
+    }
+
+    pub fn for_css_transition(delay: f64, duration: f64, easing: String) -> Self {
+        Self {
+            easing,
+            ..Self::for_css(
+                delay,
+                duration,
+                1.0,
+                AnimationFillMode::Backwards,
+                AnimationDirection::Normal,
+            )
         }
     }
 
@@ -486,7 +499,7 @@ impl EffectTiming {
         (self.delay + self.active_duration() + self.end_delay).max(0.0)
     }
 
-    fn phase(&self, local_time: f64, backwards: bool, include_endpoints: bool) -> EffectPhase {
+    pub fn phase(&self, local_time: f64, backwards: bool, include_endpoints: bool) -> EffectPhase {
         let end_time = self.end_time();
         let start = self.delay.clamp(0.0, end_time);
         let end = (self.delay + self.active_duration()).clamp(0.0, end_time);

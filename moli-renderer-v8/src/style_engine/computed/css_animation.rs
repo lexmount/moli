@@ -17,8 +17,9 @@ use style::{
     rule_tree::{CascadeLevel, CascadeOrigin},
     selector_parser::PseudoElement,
     servo_arc::Arc as ServoArc,
+    shared_lock::SharedRwLock,
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
-    stylesheets::{UrlExtraData, container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
+    stylesheets::{container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
     stylist::RuleInclusion,
     values::{
         computed::{self, ToComputedValue},
@@ -33,7 +34,8 @@ use style_traits::ToCss;
 use super::{
     CssAnimationPhase, CssAnimationPosition, CssAnimationSample, DomHandle, DomHost,
     MoliStyleEngine, ScriptAnimationSample, StyloComputedStyleSnapshot,
-    script_animation::apply_script_animations, with_resolution_context,
+    script_animation::{animation_base_url, apply_script_animations},
+    with_resolution_context,
 };
 
 pub(crate) enum AnimationStyleTarget<'a> {
@@ -126,15 +128,12 @@ impl MoliStyleEngine {
                     let shared = context.shared;
                     context.thread_local.current_dom_depth = element.as_node().depth();
                     let mut sampled = AnimationValueMap::default();
-                    let mut script_samples = script_samples;
-                    let url = (!script_samples.is_empty()).then(|| {
-                        host.owner_document_handle(handle)
-                            .and_then(|document| host.document_base_url_for_handle(document))
-                            .map(UrlExtraData::from)
-                            .unwrap_or_else(|| {
-                                UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"))
-                            })
+                    let url = (!script_samples.is_empty()).then(|| animation_base_url(host, handle));
+                    let transition_count = script_samples.partition_point(|sample| {
+                        sample.css_position.is_some_and(|position| position.is_transition)
                     });
+                    let (transition_samples, mut script_samples) =
+                        script_samples.split_at(transition_count);
                     if has_css_animations {
                         let mut resolver = StyleResolverForElement::new(
                             element,
@@ -143,7 +142,10 @@ impl MoliStyleEngine {
                             PseudoElementResolution::IfApplicable,
                         );
                         let mut animations = style_animations(element, shared, base, css_samples, &mut resolver);
-                        if animations.animations.is_empty() && script_samples.is_empty() {
+                        if animations.animations.is_empty()
+                            && script_samples.is_empty()
+                            && transition_samples.is_empty()
+                        {
                             return None;
                         }
                         if let Some(url) = &url
@@ -155,7 +157,9 @@ impl MoliStyleEngine {
                             apply_sample_times(&mut animations, css_samples, Some(&mut indices));
                             let mut batch = ElementAnimationSet::default();
                             for (animation, index) in animations.animations.into_iter().zip(indices) {
-                                let position = CssAnimationPosition { owner: handle, pseudo_element: None, index };
+                                let position = CssAnimationPosition {
+                                    is_transition: false, owner: handle, pseudo_element: None, index,
+                                };
                                 let before = script_samples.partition_point(|sample| {
                                     sample.css_position.is_some_and(|script| script.compare(position, host).is_lt())
                                 });
@@ -179,13 +183,22 @@ impl MoliStyleEngine {
                             sampled = animations.get_value_map_for_active_animations(0.0).unwrap_or_default();
                         }
                     }
-                    if let Some(url) = url && !script_samples.is_empty() {
-                        apply_script_animations(
-                            context, element, base, pseudo.map(|(_, parent)| parent),
-                            &url, script_samples, &mut sampled,
-                        );
+                    let mut transitioned = AnimationValueMap::default();
+                    if let Some(url) = url {
+                        if !script_samples.is_empty() {
+                            apply_script_animations(
+                                context, element, base, pseudo.map(|(_, parent)| parent),
+                                &url, script_samples, &mut sampled,
+                            );
+                        }
+                        if !transition_samples.is_empty() {
+                            apply_script_animations(
+                                context, element, base, pseudo.map(|(_, parent)| parent),
+                                &url, transition_samples, &mut transitioned,
+                            );
+                        }
                     }
-                    if !sampled.keys().any(|id| {
+                    if !sampled.keys().chain(transitioned.keys()).any(|id| {
                         let id = id.as_borrowed();
                         matches_property(id) || matches!(id, PropertyDeclarationId::Custom(_))
                     }) {
@@ -196,30 +209,10 @@ impl MoliStyleEngine {
                         };
                     }
 
-                    let block = PropertyDeclarationBlock::from_animation_value_map(&sampled);
-                    let block = ServoArc::new(adapter.shared_lock().wrap(block));
-                    let mut inputs = CascadeInputs::new_from_style(base);
-                    inputs.rules = Some(shared.stylist.rule_tree().update_rule_at_level(
-                        CascadeLevel::new(CascadeOrigin::Animations),
-                        LayerOrder::root(),
-                        Some(block.borrow_arc()),
-                        base.rules(),
-                        &shared.guards,
-                        &mut false,
-                    )?);
-                    let computed = if let Some((pseudo, originating_style)) = pseudo {
-                        shared.stylist.compute_pseudo_element_style_with_inputs(
-                            inputs, pseudo, &shared.guards, Some(originating_style), Some(element),
-                        )
-                    } else {
-                        let mut resolver = StyleResolverForElement::new(
-                            element,
-                            context,
-                            RuleInclusion::All,
-                            PseudoElementResolution::IfApplicable,
-                        );
-                        resolver.cascade_style_and_visited_with_default_parents(inputs).0
-                    };
+                    let computed = cascade_animation_values(
+                        context, element, adapter.shared_lock(), base, pseudo,
+                        [(CascadeOrigin::Animations, sampled), (CascadeOrigin::Transitions, transitioned)],
+                    )?;
                     if is_text_size_adjust
                         && let Some(value) = computed_text_size_adjust(context, element, &computed)
                     {
@@ -231,6 +224,54 @@ impl MoliStyleEngine {
             })
         })
     }
+}
+
+pub(super) fn cascade_animation_values<'dom>(
+    context: &mut StyleContext<'_, StyloElement<'dom>>,
+    element: StyloElement<'dom>,
+    lock: &SharedRwLock,
+    base: &ComputedValues,
+    pseudo: Option<(&PseudoElement, &ComputedValues)>,
+    samples: impl IntoIterator<Item = (CascadeOrigin, AnimationValueMap)>,
+) -> Option<ServoArc<ComputedValues>> {
+    let shared = context.shared;
+    let mut inputs = CascadeInputs::new_from_style(base);
+    for (origin, values) in samples {
+        if values.is_empty() {
+            continue;
+        }
+        let block = PropertyDeclarationBlock::from_animation_value_map(&values);
+        let block = ServoArc::new(lock.wrap(block));
+        let rules = inputs.rules.as_ref().unwrap_or_else(|| base.rules());
+        inputs.rules = Some(shared.stylist.rule_tree().update_rule_at_level(
+            CascadeLevel::new(origin),
+            LayerOrder::root(),
+            Some(block.borrow_arc()),
+            rules,
+            &shared.guards,
+            &mut false,
+        )?);
+    }
+    if let Some((pseudo, originating_style)) = pseudo {
+        return Some(shared.stylist.compute_pseudo_element_style_with_inputs(
+            inputs,
+            pseudo,
+            &shared.guards,
+            Some(originating_style),
+            Some(element),
+        ));
+    }
+    let mut resolver = StyleResolverForElement::new(
+        element,
+        context,
+        RuleInclusion::All,
+        PseudoElementResolution::IfApplicable,
+    );
+    Some(
+        resolver
+            .cascade_style_and_visited_with_default_parents(inputs)
+            .0,
+    )
 }
 
 fn style_animations<'dom>(

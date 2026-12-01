@@ -1,4 +1,5 @@
 mod css_animation;
+mod css_transition;
 pub(crate) use css_animation::AnimationStyleTarget;
 mod css_keyframes;
 mod script_animation;
@@ -196,6 +197,30 @@ impl CssAnimationTiming {
 }
 
 impl MoliStyleEngine {
+    pub(crate) fn computed_ancestor_style(
+        &self,
+        host: &DomHost,
+        document_url: &url::Url,
+        handle: DomHandle,
+    ) -> Option<StyloComputedStyleSnapshot> {
+        let world = self.active_owner_document_world(host, handle)?;
+        let generation = world.document_state.style_paths.generation();
+        if let Some(styles) =
+            self.dom_adapter
+                .clone_clean_element_styles(world.document, handle, generation)
+        {
+            return Some(StyloComputedStyleSnapshot::from_element_styles(&styles));
+        }
+        with_style_resolution_pass_in_world(
+            self,
+            host,
+            document_url,
+            &world,
+            document_quirks_mode(host, world.document),
+            |pass| pass.element_styles(handle),
+        )
+    }
+
     pub(crate) fn committed_animation_style(
         &self,
         host: &DomHost,

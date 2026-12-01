@@ -57,6 +57,28 @@ pub fn initialize_css_animation_event<'s>(
     Some(())
 }
 
+pub fn initialize_css_transition_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    state: v8::Local<'s, v8::Object>,
+    animation: v8::Local<'s, v8::Object>,
+    property_name: v8::Local<'s, v8::String>,
+    elapsed_time: f64,
+) -> Option<()> {
+    let pseudo_element = v8str(scope, "");
+    TransitionEventInit {
+        base: EventInit::default(),
+        animation: Some(animation),
+        property_name,
+        elapsed_time,
+        pseudo_element,
+    }
+    .initialize_own_snapshot(scope, state)?;
+    web_api_interfaces::TransitionEvent::DESCRIPTOR
+        .initialize(scope, state)
+        .ok()?;
+    Some(())
+}
+
 #[derive(Clone, Copy)]
 pub enum ValueEventKind {
     Animation,
