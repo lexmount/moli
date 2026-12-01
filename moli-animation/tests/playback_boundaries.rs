@@ -1,6 +1,6 @@
 use moli_animation::{
     AnimationCommand, AnimationEngine, AnimationEvent, AnimationState, CssTime, EffectTiming,
-    FillMode, PlaybackNotificationKind,
+    FillMode, PlayState, PlaybackNotificationKind,
 };
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
@@ -35,7 +35,7 @@ fn reverse_completion_retires_time_service_but_preserves_fill_sampling() {
     assert!(!engine.is_active());
     let state = engine.sample(id, end + Duration::from_secs(10)).unwrap();
     assert_eq!(state.local_time, Some(0.0));
-    assert_eq!(state.play_state, "finished");
+    assert_eq!(state.play_state, PlayState::Finished);
     assert_eq!(state.progress.unwrap().fraction, 0.0);
     assert!(engine.advance(end + Duration::from_secs(10)).is_empty());
 }
@@ -87,7 +87,7 @@ fn negative_end_delay_wakes_at_the_effective_end_not_the_full_duration() {
             .sample(id, now + Duration::from_millis(250))
             .unwrap()
             .play_state,
-        "finished"
+        PlayState::Finished
     );
 }
 #[test]

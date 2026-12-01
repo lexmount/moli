@@ -1,6 +1,6 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand as Command, AnimationEvent, AnimationState, CssTime,
-    EffectTiming, FillMode, PhaseEvent, ReadyPromiseUpdate, SamplingMode,
+    EffectTiming, FillMode, PhaseEvent, PlayState, ReadyPromiseUpdate, SamplingMode,
 };
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -35,7 +35,7 @@ fn zero_rate_preserves_explicit_start_and_hold_together() {
         state.current_seconds(now + Duration::from_secs(10)),
         Some(0.5)
     );
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_reverse_infinite_animation_can_finish_at_zero() {
     let _ = state.command(Command::Seek(0.5), now).unwrap();
     let _ = state.command(Command::Finish, now).unwrap();
     assert_eq!(state.current_seconds(now), Some(0.0));
-    assert_eq!(state.play_state(now), "finished");
+    assert_eq!(state.play_state(now), PlayState::Finished);
     state.advance(now, AdvanceMode::Tick);
     assert_eq!(state.next_deadline(now + Duration::from_secs(10)), None);
 }
@@ -232,5 +232,5 @@ fn shrinking_timing_preserves_the_observable_position() {
     state.effect().unwrap().borrow_mut().duration = Duration::from_millis(500).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(0.8));
-    assert_eq!(state.play_state(now), "finished");
+    assert_eq!(state.play_state(now), PlayState::Finished);
 }

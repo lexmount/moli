@@ -362,7 +362,7 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return false;
         };
-        let _time = self.common.animations.enter_script_time(sample);
+        let _time = self.common.animation_clock.enter_script_time(sample);
         state
             .published
             .borrow()

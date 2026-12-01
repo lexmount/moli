@@ -26,7 +26,7 @@ impl ScriptVm {
     pub(crate) fn enter_animation_task_time(
         &self,
         realtime_frame: bool,
-    ) -> crate::animation_bindings::AnimationScriptTimeGuard {
+    ) -> crate::animation_clock::AnimationScriptTimeGuard {
         let host = self._context_host.borrow();
         let now = if realtime_frame {
             host.realtime_frame_sample_time()
@@ -34,7 +34,7 @@ impl ScriptVm {
         } else {
             Instant::now()
         };
-        host.common.animations.enter_script_time(now)
+        host.common.animation_clock.enter_script_time(now)
     }
 
     pub(super) fn prepare_main_document_event<'event>(

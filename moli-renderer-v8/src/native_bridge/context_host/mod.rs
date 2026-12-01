@@ -1397,7 +1397,7 @@ impl PageScriptHost {
         document: DomHandle,
     ) -> Option<std::time::Instant> {
         if document == self.document_handle() {
-            Some(self.common.animations.origin)
+            Some(self.common.animation_clock.origin)
         } else {
             self.child_document_animation_origin(document)
                 .or_else(|| self.popup_document_animation_origin(document))
@@ -1405,7 +1405,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn animation_time(&self) -> std::time::Instant {
-        self.common.animations.sample_time()
+        self.common.animation_clock.sample_time()
     }
     pub(crate) fn animation_transition_state(
         &self,

@@ -1,7 +1,7 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand as Command, AnimationEngine, AnimationEvent, AnimationId,
-    AnimationState, EffectTiming, FinishedPromiseUpdate as Finished, PlaybackNotificationKind,
-    ReadyPromiseUpdate as Ready,
+    AnimationState, EffectTiming, FinishedPromiseUpdate as Finished, PlayState,
+    PlaybackNotificationKind, ReadyPromiseUpdate as Ready,
 };
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -27,7 +27,7 @@ fn zero_rate_play_clears_start_and_renews_ready_only_when_a_hold_is_resolved() {
         state.advance(now, AdvanceMode::Tick);
         let _ = state.command(Command::SetRate(rate), now).unwrap();
         let _ = state.command(Command::Seek(0.5), now).unwrap();
-        assert_eq!(state.play_state(now), "running");
+        assert_eq!(state.play_state(now), PlayState::Running);
         assert!(state.has_start_time());
         let outcome = state.command(Command::Play, now).unwrap();
         assert_eq!(
@@ -74,7 +74,7 @@ fn zero_rate_play_commits_without_losing_its_position_or_scheduling_periodic_wor
         |e| matches!(e, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Ready)
     ));
     assert!(!state.is_pending());
-    assert_eq!(state.play_state(service), "running");
+    assert_eq!(state.play_state(service), PlayState::Running);
     assert_eq!(state.current_seconds(service), Some(0.5));
     assert!(state.has_start_time());
     assert_eq!(state.next_deadline(service), None);
@@ -130,70 +130,70 @@ fn short_command_sequences_preserve_or_replace_ready_by_pending_operation() {
             Ready::Unchanged,
             Finished::Unchanged,
             false,
-            "idle",
+            PlayState::Idle,
         ),
         (
             Command::Pause,
             Ready::Pending,
             Finished::Unchanged,
             true,
-            "paused",
+            PlayState::Paused,
         ),
         (
             Command::Pause,
             Ready::Unchanged,
             Finished::Unchanged,
             true,
-            "paused",
+            PlayState::Paused,
         ),
         (
             Command::Play,
             Ready::Unchanged,
             Finished::Unchanged,
             true,
-            "running",
+            PlayState::Running,
         ),
         (
             Command::Pause,
             Ready::Unchanged,
             Finished::Unchanged,
             true,
-            "paused",
+            PlayState::Paused,
         ),
         (
             Command::Seek(0.5),
             Ready::Resolve,
             Finished::Unchanged,
             false,
-            "paused",
+            PlayState::Paused,
         ),
         (
             Command::Play,
             Ready::Pending,
             Finished::Unchanged,
             true,
-            "running",
+            PlayState::Running,
         ),
         (
             Command::Finish,
             Ready::Resolve,
             Finished::Resolve,
             false,
-            "finished",
+            PlayState::Finished,
         ),
         (
             Command::Cancel,
             Ready::Unchanged,
             Finished::RejectAndRenew,
             false,
-            "idle",
+            PlayState::Idle,
         ),
         (
             Command::Cancel,
             Ready::Unchanged,
             Finished::Unchanged,
             false,
-            "idle",
+            PlayState::Idle,
         ),
     ] {
         let outcome = state.command(command, now).unwrap();
@@ -223,7 +223,7 @@ fn pending_pause_commits_its_hold_once_at_the_service_time() {
         state.command(Command::Pause, request).unwrap().ready,
         Ready::Pending
     );
-    assert_eq!(state.play_state(request), "paused");
+    assert_eq!(state.play_state(request), PlayState::Paused);
     assert_eq!(state.current_seconds(service), Some(0.3));
     assert_eq!(state.next_deadline(request), Some(request));
     assert!(!state.advance(service, AdvanceMode::Observe).iter().any(|event|
@@ -264,7 +264,7 @@ fn pending_pause_keeps_its_service_position_past_the_effect_end() {
         }
         state.advance(service, AdvanceMode::Tick);
         assert!(!state.is_pending());
-        assert_eq!(state.play_state(service), "paused");
+        assert_eq!(state.play_state(service), PlayState::Paused);
         assert_eq!(
             state.current_seconds(now + Duration::from_secs(2)),
             Some(1.2),
@@ -314,7 +314,7 @@ fn pending_pause_without_a_timeline_waits_until_seek_or_reattachment() {
             state.advance(now, AdvanceMode::Tick);
             assert!(!state.is_pending());
         }
-        assert_eq!(state.play_state(now), "paused");
+        assert_eq!(state.play_state(now), PlayState::Paused);
     }
 }
 
@@ -379,15 +379,15 @@ fn playback_rate_setter_completes_pending_pause_at_the_current_position() {
         Ready::Resolve
     );
     assert!(!state.is_pending());
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
     assert_eq!(state.current_seconds(now), Some(0.5));
 }
 
 #[test]
 fn finishing_without_a_timeline_keeps_ready_pending() {
     for (operation, play_state, finished) in [
-        (Command::Play, "finished", Finished::Resolve),
-        (Command::Pause, "paused", Finished::Unchanged),
+        (Command::Play, PlayState::Finished, Finished::Resolve),
+        (Command::Pause, PlayState::Paused, Finished::Unchanged),
     ] {
         let now = Instant::now();
         let mut state = effect(now);
@@ -465,10 +465,10 @@ fn css_pause_replaces_the_operation_without_consuming_ready() {
     let _ = state.command(Command::Reverse, now).unwrap();
     state.set_css_paused(true, now);
     assert!(state.is_pending());
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
     state.advance(now, AdvanceMode::Tick);
     assert!(!state.is_pending());
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
 }
 
 #[test]
@@ -491,5 +491,5 @@ fn css_unpause_at_the_effect_end_schedules_play_without_rewinding() {
     assert_ne!(state.ready_generation(), paused_ready);
     assert_eq!(state.current_seconds(now), Some(10.0));
     state.advance(now, AdvanceMode::Tick);
-    assert_eq!(state.play_state(now), "finished");
+    assert_eq!(state.play_state(now), PlayState::Finished);
 }

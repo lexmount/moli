@@ -234,12 +234,13 @@ impl AnimationInstance {
         now: Instant,
     ) -> Result<moli_animation::CommandOutcome, moli_animation::InvalidPlaybackState> {
         use moli_animation::AnimationCommand;
-        let was_paused = self.playback.play_state(now) == "paused";
+        let was_paused = self.playback.play_state(now) == moli_animation::PlayState::Paused;
         let outcome = self.playback.command(command, now)?;
         if self.css.is_none() && self.global_order.is_none() && !self.playback.is_idle() {
             self.global_order = Some(next_global_animation_order());
         }
-        let changed_paused = was_paused != (self.playback.play_state(now) == "paused");
+        let changed_paused =
+            was_paused != (self.playback.play_state(now) == moli_animation::PlayState::Paused);
         if let Some(css) = &mut self.css
             && (matches!(
                 command,

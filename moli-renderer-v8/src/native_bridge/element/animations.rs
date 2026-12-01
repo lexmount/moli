@@ -267,7 +267,7 @@ pub(crate) fn sample_animation_properties_through(
     animation: &Animation,
 ) -> Option<Vec<(String, String)>> {
     let now = runtime.animation_time();
-    let _sample = runtime.common.animations.enter_script_time(now);
+    let _sample = runtime.common.animation_clock.enter_script_time(now);
     // Retargeted effects can still receive timing and removal updates from
     // their CSS owners. Reconcile those owners before reading the effect stack.
     let mut observed = std::collections::HashSet::from([handle]);
@@ -602,7 +602,7 @@ pub(crate) fn dispatch_animation_transition_scan(
     let runtime = unsafe { &*runtime_ptr };
     let handles = document_elements_in_tree_order(runtime, document_handle);
     let now = runtime.animation_time();
-    let _sample = runtime.common.animations.enter_script_time(now);
+    let _sample = runtime.common.animation_clock.enter_script_time(now);
     let mut updates = AnimationUpdates::default();
 
     // Cancellation is observable even after removal. Take the records before
@@ -853,7 +853,8 @@ fn scan_element_animations(
                         .command(AnimationCommand::SetTimeline(timeline), changed_at);
                     if new_animation
                         && declaration.timeline == CssAnimationTimeline::None
-                        && instance.playback.play_state(changed_at) != "paused"
+                        && instance.playback.play_state(changed_at)
+                            != moli_animation::PlayState::Paused
                     {
                         // A CSS animation created without a timeline starts
                         // with a pending play and cannot advance that hold.
@@ -1357,7 +1358,7 @@ pub(crate) fn dispatch_animation_timeline_tick(
     let now = unsafe { &*runtime_ptr }.animation_time();
     let _sample = unsafe { &*runtime_ptr }
         .common
-        .animations
+        .animation_clock
         .enter_script_time(now);
     let updates = advance_active_animations(unsafe { &*runtime_ptr }, owner, now);
     dispatch_lifecycle_events(scope, runtime_ptr, document, owner, updates)

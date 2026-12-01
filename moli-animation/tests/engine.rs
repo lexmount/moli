@@ -1,6 +1,6 @@
 use moli_animation::{
     AnimationCommand, AnimationEngine, AnimationEvent, AnimationPhase, AnimationState, CssTime,
-    EffectTiming, FillMode, PhaseEvent, PlaybackNotificationKind,
+    EffectTiming, FillMode, PhaseEvent, PlayState, PlaybackNotificationKind,
 };
 use std::{
     rc::Rc,
@@ -51,7 +51,10 @@ fn sampling_finished_state_does_not_consume_overdue_notifications() {
         matches!(event, AnimationEvent::Playback(n) if n.kind == PlaybackNotificationKind::Finish)));
     assert_eq!(engine.next_deadline(later), None);
     assert!(engine.advance(later).is_empty());
-    assert_eq!(engine.sample(id, later).unwrap().play_state, "finished");
+    assert_eq!(
+        engine.sample(id, later).unwrap().play_state,
+        PlayState::Finished
+    );
 }
 
 #[test]

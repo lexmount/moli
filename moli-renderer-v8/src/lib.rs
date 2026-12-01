@@ -31,6 +31,7 @@ mod abort_signal_route;
 #[cfg(feature = "ace-protocol")]
 pub mod ace_page_task;
 mod animation_bindings;
+mod animation_clock;
 mod animation_model;
 mod app_manifest;
 mod blob;

@@ -83,20 +83,6 @@ impl<T: PlaybackState> AnimationEngine<T> {
                 .retain(|animation| animation.borrow().playback().id() != id);
         }
     }
-    pub fn command(
-        &mut self,
-        id: AnimationId,
-        command: AnimationCommand,
-        now: Instant,
-    ) -> Result<CommandOutcome, InvalidPlaybackState> {
-        let animation = self.get(id).ok_or(InvalidPlaybackState)?;
-        let outcome = animation
-            .borrow_mut()
-            .playback_mut()
-            .command(command, now)?;
-        self.activate(&animation);
-        Ok(outcome)
-    }
     pub fn sample(&self, id: AnimationId, now: Instant) -> Option<AnimationSample> {
         Some(self.get(id)?.borrow().playback().sample(now))
     }
@@ -146,6 +132,21 @@ impl<T: PlaybackState> AnimationEngine<T> {
             .filter(|entry| !entry.queued)
             .filter_map(|entry| entry.instance.upgrade())
             .chain(self.active)
+    }
+}
+
+impl<E: AsRef<EffectTiming>> AnimationEngine<AnimationState<E>> {
+    /// Standalone playback has no host association to reconcile on commands.
+    pub fn command(
+        &mut self,
+        id: AnimationId,
+        command: AnimationCommand,
+        now: Instant,
+    ) -> Result<CommandOutcome, InvalidPlaybackState> {
+        let animation = self.get(id).ok_or(InvalidPlaybackState)?;
+        let outcome = animation.borrow_mut().command(command, now)?;
+        self.activate(&animation);
+        Ok(outcome)
     }
 }
 
