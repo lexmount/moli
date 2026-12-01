@@ -580,6 +580,49 @@ async fn child_transition_keeps_unanimated_ancestor_style_during_recascade() {
     }
 }
 
+#[tokio::test]
+async fn child_transition_recascade_uses_the_previous_root_font_basis() {
+    for observe in ["root.getAnimations();", "", "await running;"] {
+        super::playback_contracts::assert_async_sample(
+            r#"<!doctype html><style>
+                html { font-size: 10px }
+                @keyframes paint { from, to { background-color: red } }
+                #inner {
+                    width: 2rem;
+                    animation: paint 1s linear both paused;
+                    transition: width 1s linear;
+                }
+            </style><div id=inner>x</div>"#,
+            &format!(
+                r#"
+                globalThis.result = null;
+                (async () => {{
+                    const root = document.documentElement;
+                    root.getAnimations();
+                    inner.getAnimations();
+                    const width = () => getComputedStyle(inner).width;
+                    const before = width();
+                    const running = new Promise(resolve =>
+                        inner.addEventListener('transitionrun', resolve, {{once:true}}));
+                    root.style.fontSize = '30px';
+                    {observe}
+                    const transition = inner.getAnimations().find(a => a.transitionProperty === 'width');
+                    if (transition) {{
+                        transition.pause();
+                        transition.currentTime = 500;
+                    }}
+                    const middle = width();
+                    transition?.cancel();
+                    return [before, !!transition, middle, width()];
+                }})().then(value => result = JSON.stringify(value), error => result = String(error));
+                "#,
+            ),
+            r#"["20px",true,"40px","60px"]"#,
+        )
+        .await;
+    }
+}
+
 #[test]
 fn sampled_position_is_adjusted_from_the_authored_display() {
     assert_eq!(

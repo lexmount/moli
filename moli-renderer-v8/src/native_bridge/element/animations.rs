@@ -1,5 +1,6 @@
 use moli_animation::{AnimationPhase, FillMode, SamplingMode};
 use std::time::Instant;
+use style::{device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc};
 
 use crate::animation_model::{
     Animation, AnimationInstance, AnimationKind, AnimationUpdates, CssLifecycleEvent, EffectSample,
@@ -8,7 +9,7 @@ use crate::animation_model::{
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::native_bridge::context_host::RunningTransition;
 use crate::native_bridge::{PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::style_engine::StyloComputedStyleSnapshot;
+use crate::style_engine::{AnimationStyleContext, StyloComputedStyleSnapshot};
 
 use super::ComputedStyleRead;
 use super::events::dispatch_public_event;
@@ -431,7 +432,7 @@ fn transition_parent_sample(
     owner: WindowDocumentOwner,
     now: Instant,
     phase: TransitionStyle,
-) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
+) -> (Option<StyleArc<ComputedValues>>, Option<Device>) {
     let state = runtime.animation_transition_state();
     let before = matches!(phase, TransitionStyle::Before);
     if !state.has_effects()
@@ -439,9 +440,11 @@ fn transition_parent_sample(
             .document(owner)
             .is_none_or(|document| document.before_change_styles.is_empty())
     {
-        return None;
+        return (None, None);
     }
-    let document = runtime.dom_host().owner_document_handle(handle)?;
+    let Some(document) = runtime.dom_host().owner_document_handle(handle) else {
+        return (None, None);
+    };
     let mut ancestors = Vec::new();
     let mut current = handle;
     while let Some((parent, base)) = runtime.animation_parent_style(current) {
@@ -449,6 +452,7 @@ fn transition_parent_sample(
         current = parent;
     }
     let mut sampled = None;
+    let mut device = None;
     for (parent, canonical) in ancestors.into_iter().rev() {
         let retained = state
             .document(owner)
@@ -468,6 +472,12 @@ fn transition_parent_sample(
         } else {
             None
         };
+        if parent == current
+            && let Some(previous) = previous.as_ref()
+        {
+            // Root-relative units use the device's root style during recascade.
+            device = runtime.animation_device_for_root_style(document, previous);
+        }
         let base = previous.as_ref().unwrap_or(&canonical);
         let live_samples;
         let values = if let Some(retained) = retained.as_deref() {
@@ -494,15 +504,18 @@ fn transition_parent_sample(
         {
             continue;
         }
-        sampled = Some(runtime.project_animation_values_with_parent(
+        sampled = Some(runtime.project_animation_values(
             document,
             parent,
             base,
             values,
-            sampled.as_ref(),
+            AnimationStyleContext {
+                parent: sampled.as_ref(),
+                device: device.as_ref(),
+            },
         ));
     }
-    sampled
+    (sampled, device)
 }
 
 fn sample_effect_values(
@@ -1390,18 +1403,25 @@ fn scan_element_transitions(
     // Keep the canonical baselines for declaration invalidation, not as the
     // visual endpoints of an effect covered by CSS/WAAPI animation.
     let before_style = before_style.map(|before| {
-        let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::Before);
+        let (parent, device) =
+            transition_parent_sample(runtime, handle, owner, now, TransitionStyle::Before);
         style.project_animation_samples_from(
             &before.computed_values(),
             before_samples,
-            parent.as_ref(),
+            AnimationStyleContext {
+                parent: parent.as_ref(),
+                device: device.as_ref(),
+            },
         )
     });
-    let parent = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
+    let (parent, _) = transition_parent_sample(runtime, handle, owner, now, TransitionStyle::After);
     let current_style = style.project_animation_samples_from(
         &canonical.computed_values(),
         before_samples,
-        parent.as_ref(),
+        AnimationStyleContext {
+            parent: parent.as_ref(),
+            ..Default::default()
+        },
     );
     let current_values = current_style.computed_values();
     // Finish style reads before borrowing state; even a lazy fallback may make
