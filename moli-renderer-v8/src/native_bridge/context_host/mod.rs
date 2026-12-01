@@ -135,7 +135,9 @@ pub(crate) use layout::LayoutQueryMode;
 mod layout_snapshot;
 #[cfg(feature = "devtools")]
 pub(crate) use layout_snapshot::PublishedFrameGeometry;
+mod animation_frames;
 mod css_animations;
+mod css_transitions;
 mod layout_state;
 mod live_ranges;
 mod main_document_lifecycle;
@@ -149,7 +151,6 @@ mod media_queries;
     target_pointer_width = "64"
 ))]
 mod media_source_playback;
-mod animation_frames;
 mod misc_platform_api_tasks;
 mod realtime_layout;
 mod rendering_environment;
@@ -1270,6 +1271,7 @@ pub(crate) struct PageScriptHost {
     rendering: Box<rendering_scheduler::RenderingScheduler>,
     rendering_updates: rendering_updates::RenderingUpdateState,
     css_animation_events: css_animations::CssAnimationEvents,
+    css_transitions: css_transitions::CssTransitions,
     animation_playback_events: animation_playback_events::AnimationPlaybackEvents,
     expect_links: render_blocking_expect::ExpectLinkState,
     script_animation_frames: script_animation_frames::ScriptAnimationFrames,

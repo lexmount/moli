@@ -232,6 +232,48 @@ fn connected_shadow_roots(host: &DomHost, document: DomHandle) -> Vec<DomHandle>
 }
 
 impl PageScriptHost {
+    pub(crate) fn document_may_have_css_transition_declarations(
+        &self,
+        document: DomHandle,
+    ) -> bool {
+        // Check the inputs before preparing a style world. A negative result
+        // keeps readiness from advancing the style caches of unrelated pages.
+        if self
+            .dom_host()
+            .shadow_including_subtree(document)
+            .any(|handle| {
+                self.dom_host()
+                    .dom()
+                    .find_attribute(handle, "style")
+                    .is_some_and(|attribute| css_text_may_declare_transition(attribute.value()))
+            })
+        {
+            return true;
+        }
+        if self.author_styles_disabled() {
+            return false;
+        }
+        let scope_may_transition = |scope| {
+            active_stylesheet_handles(self, scope, false)
+                .into_iter()
+                .any(|handle| stylesheet_may_declare_transition(&stylesheet_source(self, handle)))
+        };
+        scope_may_transition(document)
+            || self
+                .adopted_style_sheet_sources_for_document(document)
+                .iter()
+                .any(stylesheet_may_declare_transition)
+            || connected_shadow_roots(self.dom_host(), document)
+                .into_iter()
+                .any(|root| {
+                    scope_may_transition(root)
+                        || self
+                            .shadow_root_adopted_style_sheet_sources(root)
+                            .iter()
+                            .any(stylesheet_may_declare_transition)
+                })
+    }
+
     pub(crate) fn document_has_active_author_stylesheet_sources(
         &self,
         document: DomHandle,
@@ -251,6 +293,22 @@ impl PageScriptHost {
                     || self.shadow_root_has_adopted_style_sheet_sources(root)
             })
     }
+}
+
+fn stylesheet_may_declare_transition(source: &StyloStylesheetSource) -> bool {
+    let text = source.serialized_css_text();
+    css_text_may_declare_transition(&text) || css_text_contains(&text, b"@import")
+}
+
+fn css_text_may_declare_transition(text: &str) -> bool {
+    // Escaped property names are resolved by the native CSS parser.
+    text.contains('\\') || css_text_contains(text, b"transition")
+}
+
+fn css_text_contains(text: &str, keyword: &[u8]) -> bool {
+    text.as_bytes()
+        .windows(keyword.len())
+        .any(|window| window.eq_ignore_ascii_case(keyword))
 }
 
 fn document_stylesheet_sources(

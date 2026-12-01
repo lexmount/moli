@@ -534,6 +534,61 @@ fn css_animation_interfaces_transition_payload_uses_a_native_typed_association()
 "#).unwrap(), "passed");
 }
 
+#[test]
+fn css_transition_observes_document_styles_before_complete_callbacks() {
+    for html in [
+        "<!doctype html><style>@media all { #target { opacity: 0; transition: opacity 100s } }</style><div id=target></div>",
+        "<!doctype html><div id=target style='opacity: 0; transition: opacity 100s'></div>",
+    ] {
+        let mut vm = new_parsed_test_vm("https://css-transition.test/", html);
+        vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Complete)
+            .unwrap();
+        let result = vm
+            .eval(
+                r#"
+(() => {
+  const target = document.querySelector('#target');
+  target.style.opacity = '1';
+  const transition = target.getAnimations()[0];
+  return transition instanceof CSSTransition && transition.transitionProperty === 'opacity';
+})()
+"#,
+            )
+            .unwrap();
+        assert_eq!(result, "true", "{html}");
+    }
+}
+
+#[test]
+fn css_transition_survives_atomic_move_and_cancels_on_subtree_reinsertion() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.body.appendChild(document.createElement('div'));
+  const destination = document.body.appendChild(document.createElement('div'));
+  const host = source.appendChild(document.createElement('div'));
+  const shadow = host.attachShadow({ mode: 'open' });
+  const target = shadow.appendChild(document.createElement('div'));
+  target.style.cssText = 'opacity: 0; transition: opacity 100s';
+  getComputedStyle(target).opacity;
+  target.style.opacity = '1';
+  const transition = target.getAnimations()[0];
+
+  destination.moveBefore(host, null);
+  const kept = transition instanceof CSSTransition && target.getAnimations()[0] === transition;
+
+  source.append(host);
+  return [kept, target.getAnimations().length, transition.playState,
+          getComputedStyle(target).opacity].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|0|idle|1");
+}
+
 #[tokio::test]
 async fn css_animation_interfaces_native_start_elapsed_time_uses_css_delay_and_active_duration() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

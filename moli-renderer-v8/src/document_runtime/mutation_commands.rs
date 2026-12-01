@@ -2169,6 +2169,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     meta_refresh_candidates: Vec<super::meta_refresh::MetaRefreshMutationCandidate>,
     devtools_dom_mutations: Vec<super::devtools_mutations::DevToolsDomMutationFact>,
     runtime_script_start_candidates: Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>,
+    disconnected_roots: Vec<DomHandle>,
     removed_open_popovers: Vec<DomHandle>,
     svg_use_mutations: super::svg_use::SvgUseMutations,
     disconnected_svg_use_roots: Vec<DomHandle>,
@@ -2219,6 +2220,7 @@ pub(super) fn finish_runtime_mutation_effects(
         meta_refresh_candidates,
         devtools_dom_mutations,
         runtime_script_start_candidates,
+        disconnected_roots,
         removed_open_popovers,
         svg_use_mutations,
         disconnected_svg_use_roots,
@@ -2231,6 +2233,8 @@ pub(super) fn finish_runtime_mutation_effects(
         number_list_attribute_projections,
         svg_animation_documents,
     } = result;
+
+    unsafe { &mut *host_ptr }.disconnect_css_transitions(scope, &disconnected_roots);
 
     for handle in media_selection_resumes {
         crate::native_bridge::element::queue_media_load_if_needed(scope, host_ptr, handle);
@@ -2656,6 +2660,11 @@ pub(super) fn prepare_runtime_mutation_effects(
         meta_refresh_candidates,
         devtools_dom_mutations,
         runtime_script_start_candidates: Vec::new(),
+        disconnected_roots: if options.state_preserving_move {
+            Vec::new()
+        } else {
+            effects.tree().disconnected_roots().to_vec()
+        },
         removed_open_popovers: effects.tree().removed_open_popovers().to_vec(),
         svg_use_mutations: super::svg_use::svg_use_mutations(dom_host, effects),
         disconnected_svg_use_roots: if dom_host.has_svg_use_candidates() {

@@ -116,20 +116,40 @@ pub(super) fn with_resolution_context<'dom, R>(
     with_resolution_context_and_snapshots(world, adapter, &SnapshotMap::new(), resolve)
 }
 
+pub(super) fn with_transition_resolution_context<'dom, R>(
+    world: &DocumentStyleWorld,
+    adapter: &'dom StyloDomHostBinding<'dom>,
+    time: f64,
+    resolve: impl FnOnce(ResolutionContext<'_, 'dom>) -> R,
+) -> R {
+    with_resolution_inputs(world, adapter, &SnapshotMap::new(), time, resolve)
+}
+
 pub(in crate::style_engine) fn with_resolution_context_and_snapshots<'dom, R>(
     world: &DocumentStyleWorld,
     adapter: &'dom StyloDomHostBinding<'dom>,
     snapshot_map: &SnapshotMap,
     resolve: impl FnOnce(ResolutionContext<'_, 'dom>) -> R,
 ) -> R {
+    with_resolution_inputs(world, adapter, snapshot_map, 0.0, resolve)
+}
+
+fn with_resolution_inputs<'dom, R>(
+    world: &DocumentStyleWorld,
+    adapter: &'dom StyloDomHostBinding<'dom>,
+    snapshot_map: &SnapshotMap,
+    time: f64,
+    resolve: impl FnOnce(ResolutionContext<'_, 'dom>) -> R,
+) -> R {
     let guard = adapter.shared_lock().read();
     let _layout_thread_state = StyloLayoutThreadGuard::enter();
     world.document_state.with_retained_style_system(|retained| {
-        let shared = layout_style_context(
+        let mut shared = layout_style_context(
             &retained.stylist,
             StylesheetGuards::same(&guard),
             snapshot_map,
         );
+        shared.current_time_for_animations = time;
         resolve(ResolutionContext {
             world,
             adapter,

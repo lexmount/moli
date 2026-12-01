@@ -2199,6 +2199,18 @@ impl PageScriptHost {
             )
     }
 
+    pub(crate) fn computed_ancestor_style(
+        &self,
+        handle: DomHandle,
+    ) -> Option<crate::style_engine::StyloComputedStyleSnapshot> {
+        let style = self.style_engine.computed_ancestor_style(
+            self.dom_host(),
+            self.document_url(),
+            handle,
+        )?;
+        Some(self.observe_svg_style_animations(handle, style))
+    }
+
     pub(crate) fn computed_style_snapshot_with_world_update(
         &self,
         handle: DomHandle,
@@ -2317,6 +2329,7 @@ impl PageScriptHost {
             .set_document_ready_state_for_handle(document_handle, ready_state);
         if changed && ready_state == DocumentReadyState::Complete {
             self.queue_realtime_font_readiness(document_handle);
+            self.seed_css_transition_styles(document_handle);
         }
         changed
     }

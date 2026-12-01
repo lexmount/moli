@@ -4,7 +4,7 @@ mod animation_runtime;
 pub(crate) use animation_runtime::{
     animation_playback_document, animation_playback_rate, animation_start_time,
     construct_css_animation_event, css_animation_clock_is_running, css_animation_event_timing,
-    css_animation_sample_at_frame, css_timing, publish_document_timeline_sample,
+    css_animation_sample_at_frame, css_timing, css_transitions, publish_document_timeline_sample,
     read_animation_current_time, remove_replaced_animations_on_element,
     request_css_animation_sample, resume_pending_animations_after_adoption,
     sample_script_animation_frame, script_animation_samples_for_node, synchronize_css_animations,

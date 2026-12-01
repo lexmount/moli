@@ -147,10 +147,11 @@ impl<'a> StyleObservationInputs<'a> {
         self.display_none_ancestry
             .borrow_mut()
             .resolve(parent, |node| {
-                // CSS animation cancellation uses the base display of the flat tree.
+                // Reuse the observed style world for flat-tree visibility checks.
                 if host.element(node).is_some()
                     && self
-                        .style_snapshot(node)
+                        .runtime
+                        .computed_ancestor_style(node)
                         .is_some_and(|style| style.has_display_none())
                 {
                     return ControlFlow::Break(true);
