@@ -230,7 +230,7 @@ impl AnimationTransitionState {
     ) -> bool {
         self.any_ticking_effect(|target, playback| {
             !playback.is_pending()
-                && playback.play_state(now) == "running"
+                && playback.play_state(now) == moli_animation::PlayState::Running
                 && playback.current_phase(now) == moli_animation::AnimationPhase::Active
                 && has_viewport_target(target)
         })

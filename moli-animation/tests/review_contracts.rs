@@ -1,6 +1,6 @@
 use moli_animation::{
     AdvanceMode, AnimationCommand, AnimationEvent, AnimationState, CssTime, EffectTiming, FillMode,
-    PlaybackNotificationKind,
+    PlayState, PlaybackNotificationKind,
 };
 use std::time::{Duration, Instant};
 use std::{cell::RefCell, rc::Rc};
@@ -41,9 +41,9 @@ fn pending_reverse_keeps_the_old_rate_and_ready_operation_until_commit() {
     use moli_animation::ReadyPromiseUpdate::{Pending, Unchanged};
 
     for (next, rate, play_state) in [
-        (AnimationCommand::Play, -1.0, "running"),
-        (AnimationCommand::Pause, -1.0, "paused"),
-        (AnimationCommand::Reverse, 1.0, "running"),
+        (AnimationCommand::Play, -1.0, PlayState::Running),
+        (AnimationCommand::Pause, -1.0, PlayState::Paused),
+        (AnimationCommand::Reverse, 1.0, PlayState::Running),
     ] {
         let now = Instant::now();
         let mut state = effect(now);
@@ -101,7 +101,7 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
     );
     assert_eq!(state.current_seconds(now), Some(1.0));
     assert_eq!(state.playback_rate(), 1.0);
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     let events = state.advance(now, AdvanceMode::Tick);
     assert_eq!(
         events
@@ -111,7 +111,7 @@ fn reverse_before_first_ready_rewinds_without_replacing_the_pending_operation() 
             .count(),
         1
     );
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert_eq!(
         state.current_seconds(now + Duration::from_millis(250)),
         Some(0.75)
@@ -136,7 +136,7 @@ fn pausing_a_detached_pending_reverse_initializes_from_the_committed_rate() {
 
         let outcome = state.command(AnimationCommand::Pause, half).unwrap();
         assert_eq!(outcome.ready, ReadyPromiseUpdate::Unchanged);
-        assert_eq!(state.play_state(half), "paused");
+        assert_eq!(state.play_state(half), PlayState::Paused);
         assert_eq!(state.current_seconds(half), Some(0.0));
         assert_eq!(state.playback_rate(), 1.0);
         assert_eq!(state.ready_generation(), generation);
@@ -151,11 +151,11 @@ fn reversing_during_end_delay_keeps_the_effect_relevant() {
     state.effect().unwrap().borrow_mut().end_delay = CssTime::from_seconds(0.4).unwrap();
     state.finish(now);
     let _ = state.command(AnimationCommand::Reverse, now).unwrap();
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert_eq!(state.playback_rate(), 1.0);
     assert!(state.is_pending());
     state.advance(now, AdvanceMode::Tick);
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert!(state.is_relevant(now));
     assert!(state.is_relevant(now + Duration::from_millis(500)));
     let end = now + Duration::from_millis(1400);
@@ -174,7 +174,7 @@ fn explicit_seek_outside_the_playback_range_is_a_finished_hold() {
         let _ = state.command(AnimationCommand::Seek(seek), now).unwrap();
         assert_eq!(state.current_seconds(now), Some(seek));
         state.advance(now, AdvanceMode::Tick);
-        assert_eq!(state.play_state(now), "finished");
+        assert_eq!(state.play_state(now), PlayState::Finished);
         assert_eq!(
             state.current_seconds(now + Duration::from_secs(10)),
             Some(seek)
@@ -205,7 +205,7 @@ fn extending_an_effect_preserves_the_explicit_seek_position() {
     state.effect().unwrap().borrow_mut().duration = Duration::from_secs(3).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(2.0));
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert_eq!(
         state.current_seconds(now + Duration::from_millis(100)),
         Some(2.1)
@@ -225,7 +225,7 @@ fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
     state.effect().unwrap().borrow_mut().duration = Duration::from_secs(10).into();
     state.advance(now, AdvanceMode::Observe);
     assert_eq!(state.current_seconds(now), Some(1.0));
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
 
     let later = now + Duration::from_secs(10);
     state.advance(later, AdvanceMode::Tick);
@@ -233,7 +233,7 @@ fn repeated_finished_seeks_keep_the_start_mapping_until_playback_resumes() {
     assert_eq!(state.start_millis(now), start);
     let _ = state.command(AnimationCommand::Seek(5.0), later).unwrap();
     assert_eq!(state.current_seconds(later), Some(5.0));
-    assert_eq!(state.play_state(later), "running");
+    assert_eq!(state.play_state(later), PlayState::Running);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn seeking_past_the_end_before_ready_preserves_the_authors_hold() {
         state.current_seconds(now + Duration::from_secs(10)),
         Some(2.0)
     );
-    assert_eq!(state.play_state(now), "finished");
+    assert_eq!(state.play_state(now), PlayState::Finished);
 }
 
 #[test]
@@ -272,7 +272,10 @@ fn extending_a_naturally_finished_effect_keeps_its_start_time_mapping() {
         state.current_seconds(now + Duration::from_secs(2)),
         Some(2.0)
     );
-    assert_eq!(state.play_state(now + Duration::from_secs(2)), "running");
+    assert_eq!(
+        state.play_state(now + Duration::from_secs(2)),
+        PlayState::Running
+    );
 }
 
 #[test]
@@ -341,7 +344,7 @@ fn same_direction_rate_change_preserves_the_finished_start_mapping() {
         let _ = state
             .command(AnimationCommand::SetRate(2.0), finished_at)
             .unwrap();
-        assert_eq!(state.play_state(finished_at), "finished");
+        assert_eq!(state.play_state(finished_at), PlayState::Finished);
         assert_eq!(state.start_millis(now), start);
         assert_eq!(state.current_seconds(finished_at), Some(1.0));
 
@@ -361,7 +364,7 @@ fn zero_rate_keeps_an_out_of_range_seek_without_finishing() {
         state.current_seconds(now + Duration::from_secs(10)),
         Some(2.0)
     );
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert_eq!(state.next_deadline(now), None);
 }
 
@@ -403,7 +406,7 @@ fn a_delayed_finish_cannot_settle_a_later_finished_promise() {
     let _ = state.command(AnimationCommand::Seek(0.1), now).unwrap();
     state.advance(now, AdvanceMode::Observe);
     assert!(!state.accepts(finish));
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
     assert_eq!(state.current_seconds(now), Some(0.1));
 }
 
@@ -464,7 +467,11 @@ fn detaching_a_timeline_preserves_start_mapping_and_authored_pause() {
             .unwrap();
         assert_eq!(
             state.play_state(now),
-            if paused { "paused" } else { "running" }
+            if paused {
+                PlayState::Paused
+            } else {
+                PlayState::Running
+            }
         );
         assert_eq!(state.current_seconds(now), paused.then_some(0.5));
         assert_eq!(state.start_millis(now), start);
@@ -505,7 +512,7 @@ fn a_start_time_on_an_inactive_timeline_can_be_resolved_without_a_current_time()
         .unwrap();
     assert_eq!(state.current_seconds(now), None);
     assert_eq!(state.start_millis(now), Some(0.0));
-    assert_eq!(state.play_state(now), "running");
+    assert_eq!(state.play_state(now), PlayState::Running);
     assert_eq!(state.progress(now), None);
     assert_eq!(state.next_deadline(now), None);
 }
@@ -524,7 +531,7 @@ fn explicitly_seeking_an_inactive_timeline_establishes_a_paused_hold() {
     let _ = state.command(AnimationCommand::Seek(0.3), now).unwrap();
     assert_eq!(state.current_seconds(now), Some(0.3));
     assert_eq!(state.start_millis(now), None);
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
     let later = now + Duration::from_millis(100);
     let _ = state
         .command(
@@ -533,7 +540,7 @@ fn explicitly_seeking_an_inactive_timeline_establishes_a_paused_hold() {
         )
         .unwrap();
     assert_eq!(state.current_seconds(later), Some(0.3));
-    assert_eq!(state.play_state(later), "paused");
+    assert_eq!(state.play_state(later), PlayState::Paused);
 }
 
 #[test]
@@ -589,7 +596,7 @@ fn finishing_without_a_timeline_establishes_a_hold_without_finish_notification()
     let _ = state.command(AnimationCommand::Finish, now).unwrap();
     assert_eq!(state.current_seconds(now), Some(1.0));
     assert_eq!(state.start_millis(now), None);
-    assert_eq!(state.play_state(now), "paused");
+    assert_eq!(state.play_state(now), PlayState::Paused);
     assert!(!state.advance(now, AdvanceMode::Observe).iter().any(|event|
         matches!(event, AnimationEvent::Playback(notification) if notification.kind == PlaybackNotificationKind::Finish)));
     assert_eq!(state.next_deadline(now), None);

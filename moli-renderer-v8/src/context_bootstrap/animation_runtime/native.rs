@@ -285,7 +285,9 @@ pub(super) fn timeline_for_document<'s>(
     }
     let context = document.get_creation_context(scope)?;
     let scope = &mut v8::ContextScope::new(scope, context);
-    let fallback = CommonRuntimeState::from_context(context)?.animations.origin;
+    let fallback = CommonRuntimeState::from_context(context)?
+        .animation_clock
+        .origin;
     let origin = node_runtime_and_handle_from_object(scope, document)
         .ok()
         .and_then(|(runtime, handle)| {
@@ -315,7 +317,7 @@ fn object_origin<'s>(
     let base = object
         .get_creation_context(scope)
         .and_then(CommonRuntimeState::from_context)?
-        .animations
+        .animation_clock
         .origin;
     let offset = get_private_value(scope, object, slot)
         .and_then(|v| v8::Local::<v8::Number>::try_from(v).ok())
@@ -343,7 +345,7 @@ pub(super) fn animation_origin<'s>(
         animation
             .get_creation_context(scope)
             .and_then(CommonRuntimeState::from_context)
-            .map(|common| common.animations.origin)
+            .map(|common| common.animation_clock.origin)
     })
 }
 pub(super) fn timeline_document<'s>(
@@ -400,7 +402,9 @@ pub(super) fn animation_timeline<'s>(
         if let Some(origin) = origin
             && timeline_origin(scope, timeline) != Some(origin)
         {
-            let base = CommonRuntimeState::from_scope(scope)?.animations.origin;
+            let base = CommonRuntimeState::from_scope(scope)?
+                .animation_clock
+                .origin;
             DocumentTimelineWrapper::new(document, origin_offset(origin, base))
                 .bind(scope)
                 .ok()?
@@ -484,7 +488,8 @@ fn materialize_animation_wrapper<'s>(
     let finished = {
         let state = instance.borrow();
         state.playback.finish_notification_committed()
-            && state.playback.play_state(animation_time(scope)) == "finished"
+            && state.playback.play_state(animation_time(scope))
+                == moli_animation::PlayState::Finished
     };
     if finished {
         settle_finished_promise(scope, object);

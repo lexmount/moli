@@ -1,4 +1,4 @@
-use moli_animation::{AdvanceMode, AnimationCommand, AnimationState, EffectTiming};
+use moli_animation::{AdvanceMode, AnimationCommand, AnimationState, EffectTiming, PlayState};
 use std::time::{Duration, Instant};
 fn effect(now: Instant) -> AnimationState {
     AnimationState::css(
@@ -26,7 +26,7 @@ fn clearing_start_time_holds_the_previously_exposed_finished_time() {
         )
         .unwrap();
     assert_eq!(state.current_seconds(later), Some(1.0));
-    assert_eq!(state.play_state(later), "paused");
+    assert_eq!(state.play_state(later), PlayState::Paused);
     assert_eq!(state.start_millis(now), None);
 }
 #[test]
@@ -59,7 +59,7 @@ fn clearing_an_unresolved_start_mapping_keeps_time_unresolved() {
         )
         .unwrap();
     assert_eq!(state.current_seconds(now), None);
-    assert_eq!(state.play_state(now), "idle");
+    assert_eq!(state.play_state(now), PlayState::Idle);
     assert_eq!(state.next_deadline(now), None);
 }
 
