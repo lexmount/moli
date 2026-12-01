@@ -55,6 +55,7 @@ impl PageVm {
         &mut self,
         loader: &ResourceRequestClient,
     ) -> anyhow::Result<bool> {
+        self.promote_due_page_timers();
         let sources = self.page_task_executor_sources_for_test();
         let task = if let Some(task) =
             sources.take_oldest_scheduler_task_for_executor_test(|descriptor| {
@@ -65,7 +66,7 @@ impl PageVm {
             deadline,
             selection,
             ..
-        }) = self.due_page_timer_ready_descriptor(
+        }) = self.ready_page_timer_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         ) {
             crate::page_task_queue::RendererPageSchedulerTask::Timer {
@@ -263,11 +264,12 @@ impl PageVmTaskExecutorTestHarness {
             .checked_add(std::time::Duration::from_millis(3_200))
             .unwrap_or_else(std::time::Instant::now);
         for _ in 0..10_000 {
+            self.page_vm.promote_due_page_timers();
             if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
                 deadline,
                 selection,
                 ..
-            }) = self.page_vm.due_page_timer_ready_descriptor(
+            }) = self.page_vm.ready_page_timer_descriptor(
                 crate::page_task_queue::RendererPageTimerSelection::AnyReady,
             ) {
                 self.selected_task_local_set

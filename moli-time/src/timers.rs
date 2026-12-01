@@ -1,11 +1,9 @@
 use std::{
-    cell::Cell,
-    cmp::Ordering,
-    collections::{BinaryHeap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TimerId(u32);
 
 impl TimerId {
@@ -23,56 +21,27 @@ pub struct ReadyTimer<T> {
     pub id: TimerId,
     pub delay_ms: u64,
     pub payload: T,
+    deadline: Instant,
 }
 
-#[derive(Debug)]
-struct ScheduledTimer<T> {
-    id: TimerId,
-    sequence: u64,
-    run_at: Instant,
-    ready_at: Cell<Option<Instant>>,
-    delay_ms: u64,
-    payload: T,
+type QueueKey = (Instant, u64);
+
+#[derive(Clone, Copy, Debug)]
+enum TimerLocation {
+    Delayed(QueueKey),
+    Ready(QueueKey),
 }
 
-impl<T> ScheduledTimer<T> {
-    fn is_ready_at(&self, now: Instant) -> bool {
-        self.run_at <= now
-    }
-
-    fn ready_at(&self) -> Instant {
-        self.ready_at.get().unwrap_or(self.run_at)
-    }
-}
-
-impl<T> Ord for ScheduledTimer<T> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match self.run_at.cmp(&other.run_at).reverse() {
-            Ordering::Equal => self.sequence.cmp(&other.sequence).reverse(),
-            ordering => ordering,
-        }
-    }
-}
-
-impl<T> PartialOrd for ScheduledTimer<T> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<T> Eq for ScheduledTimer<T> {}
-
-impl<T> PartialEq for ScheduledTimer<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.sequence == other.sequence
-    }
-}
-
-/// Timers become runnable only at or after their stored monotonic deadline.
+/// Deadlines and admitted timers have separate queues. The owner promotes
+/// delayed timers at a task boundary, giving them their ready-queue order.
 #[derive(Debug)]
 pub struct TimerScheduler<T> {
-    pending: BinaryHeap<ScheduledTimer<T>>,
-    active: HashSet<TimerId>,
+    delayed: BTreeMap<QueueKey, ReadyTimer<T>>,
+    ready: BTreeMap<QueueKey, ReadyTimer<T>>,
+    pending: HashMap<TimerId, TimerLocation>,
+    // The owner deadline index also covers advertised timers. Promotion
+    // changes their queue position without changing their wake deadline.
+    pending_deadlines: BTreeSet<(Instant, TimerId)>,
     running: HashSet<TimerId>,
     cancelled_running: HashSet<TimerId>,
     next_id: u32,
@@ -82,8 +51,10 @@ pub struct TimerScheduler<T> {
 impl<T> Default for TimerScheduler<T> {
     fn default() -> Self {
         Self {
-            pending: BinaryHeap::new(),
-            active: HashSet::new(),
+            delayed: BTreeMap::new(),
+            ready: BTreeMap::new(),
+            pending: HashMap::new(),
+            pending_deadlines: BTreeSet::new(),
             running: HashSet::new(),
             cancelled_running: HashSet::new(),
             next_id: 1,
@@ -102,117 +73,97 @@ impl<T> TimerScheduler<T> {
     }
 
     pub fn cancel(&mut self, id: TimerId) -> bool {
-        if self.active.remove(&id) {
-            return true;
+        let timer = match self.pending.remove(&id) {
+            Some(TimerLocation::Delayed(key)) => self.delayed.remove(&key),
+            Some(TimerLocation::Ready(key)) => self.ready.remove(&key),
+            None => return self.running.contains(&id) && self.cancelled_running.insert(id),
         }
-        if self.running.contains(&id) {
-            return self.cancelled_running.insert(id);
-        }
-        false
+        .expect("the indexed timer is present");
+        self.pending_deadlines.remove(&(timer.deadline, id));
+        true
     }
 
     pub fn cancel_matching<F>(&mut self, mut predicate: F) -> usize
     where
         F: FnMut(&T) -> bool,
     {
-        let mut cancelled = 0;
-        for timer in &self.pending {
-            if self.active.contains(&timer.id) && predicate(&timer.payload) {
-                self.active.remove(&timer.id);
-                cancelled += 1;
-            }
+        let before = self.pending.len();
+        for queue in [&mut self.delayed, &mut self.ready] {
+            queue.retain(|_, timer| {
+                if predicate(&timer.payload) {
+                    self.pending.remove(&timer.id);
+                    self.pending_deadlines.remove(&(timer.deadline, timer.id));
+                    false
+                } else {
+                    true
+                }
+            });
         }
-        cancelled
+        before - self.pending.len()
     }
 
     pub fn active_payload(&self, id: TimerId) -> Option<&T> {
-        self.active
-            .contains(&id)
-            .then(|| {
-                self.pending
-                    .iter()
-                    .find(|timer| timer.id == id)
-                    .map(|timer| &timer.payload)
-            })
-            .flatten()
+        let timer = match self.pending.get(&id)? {
+            TimerLocation::Delayed(key) => self.delayed.get(key),
+            TimerLocation::Ready(key) => self.ready.get(key),
+        };
+        timer.map(|timer| &timer.payload)
     }
 
-    pub fn take_next_ready(&mut self, now: Instant) -> Option<ReadyTimer<T>> {
-        loop {
-            let timer = self.pending.peek()?;
-            if !self.active.contains(&timer.id) {
-                let _ = self.pending.pop();
-                continue;
-            }
-            if !timer.is_ready_at(now) {
-                return None;
-            }
-
-            let Some(timer) = self.pending.pop() else {
-                break None;
-            };
-            self.active.remove(&timer.id);
-            self.running.insert(timer.id);
-            return Some(ReadyTimer {
-                id: timer.id,
-                delay_ms: timer.delay_ms,
-                payload: timer.payload,
-            });
+    /// Promote all timers whose deadline has passed, in deadline order.
+    /// Already-ready timers keep the order in which they entered that queue.
+    pub fn promote_due(&mut self, now: Instant) {
+        while self
+            .delayed
+            .first_key_value()
+            .is_some_and(|(&(deadline, _), _)| deadline <= now)
+        {
+            let (_, timer) = self.delayed.pop_first().expect("the due timer is present");
+            self.enqueue_ready(timer, now);
         }
     }
 
-    pub fn take_next_ready_matching<F>(
-        &mut self,
-        now: Instant,
-        predicate: F,
-    ) -> Option<ReadyTimer<T>>
+    pub fn take_next_ready(&mut self) -> Option<ReadyTimer<T>> {
+        self.take_next_ready_matching(|_| true)
+    }
+
+    pub fn take_next_ready_matching<F>(&mut self, mut predicate: F) -> Option<ReadyTimer<T>>
     where
         F: FnMut(&T) -> bool,
     {
-        let selected = self.next_ready_matching_timer(now, predicate, false)?;
-        let selected_id = selected.id;
-        let selected_sequence = selected.sequence;
-
-        let timers = std::mem::take(&mut self.pending).into_vec();
-        let mut retained = Vec::with_capacity(timers.len().saturating_sub(1));
-        let mut selected = None;
-        for timer in timers {
-            if selected.is_none() && timer.id == selected_id && timer.sequence == selected_sequence
-            {
-                selected = Some(timer);
-                continue;
-            }
-            if self.active.contains(&timer.id) {
-                retained.push(timer);
-            }
-        }
-        self.pending = BinaryHeap::from(retained);
-
-        let timer = selected?;
-        self.active.remove(&timer.id);
+        let (&key, _) = self
+            .ready
+            .iter()
+            .find(|(_, timer)| predicate(&timer.payload))?;
+        let timer = self.ready.remove(&key)?;
+        self.pending.remove(&timer.id);
+        self.pending_deadlines.remove(&(timer.deadline, timer.id));
         self.running.insert(timer.id);
-        Some(ReadyTimer {
-            id: timer.id,
-            delay_ms: timer.delay_ms,
-            payload: timer.payload,
-        })
+        Some(timer)
     }
 
-    pub fn has_ready_matching<F>(&self, now: Instant, mut predicate: F) -> bool
+    /// The matching ready timer's deadline and ready-queue admission time.
+    pub fn peek_ready_matching<F>(&self, mut predicate: F) -> Option<(Instant, Instant)>
     where
         F: FnMut(&T) -> bool,
     {
-        self.pending.iter().any(|timer| {
-            self.active.contains(&timer.id) && timer.is_ready_at(now) && predicate(&timer.payload)
-        })
+        self.ready
+            .iter()
+            .find(|(_, timer)| predicate(&timer.payload))
+            .map(|(&(ready_at, _), timer)| (timer.deadline, ready_at))
+    }
+
+    pub fn has_ready_timer(&self) -> bool {
+        !self.ready.is_empty()
     }
 
     /// Whether a live timer matches, including timers whose deadlines are in
-    /// the future. Canceled heap entries do not keep their runtime alive.
+    /// the future.
     pub fn has_pending_matching(&self, mut predicate: impl FnMut(&T) -> bool) -> bool {
-        self.pending
-            .iter()
-            .any(|timer| self.active.contains(&timer.id) && predicate(&timer.payload))
+        self.ready
+            .values()
+            .chain(self.delayed.values())
+            .any(|timer| predicate(&timer.payload))
     }
 
     pub fn finish_running(&mut self, id: TimerId) {
@@ -235,42 +186,10 @@ impl<T> TimerScheduler<T> {
         true
     }
 
-    pub fn has_ready_timer(&self, now: Instant) -> bool {
-        self.pending
-            .iter()
-            .any(|timer| self.active.contains(&timer.id) && timer.is_ready_at(now))
-    }
-
-    pub fn next_ready_deadline_matching<F>(&self, now: Instant, predicate: F) -> Option<Instant>
-    where
-        F: FnMut(&T) -> bool,
-    {
-        self.next_ready_matching_timer(now, predicate, false)
-            .map(|timer| timer.run_at)
-    }
-
-    /// Admit due timers at the owner scheduling boundary. Delayed timers
-    /// receive their ready time here, while immediate timers already have
-    /// their posting time. Return the deadline used to claim the timer and
-    /// the ready time used to order it against other task sources.
-    pub fn promote_and_peek_ready_matching<F>(
-        &self,
-        now: Instant,
-        predicate: F,
-    ) -> Option<(Instant, Instant)>
-    where
-        F: FnMut(&T) -> bool,
-    {
-        self.next_ready_matching_timer(now, predicate, true)
-            .map(|timer| (timer.run_at, timer.ready_at()))
-    }
-
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.pending
-            .iter()
-            .filter(|timer| self.active.contains(&timer.id))
-            .map(|timer| timer.run_at)
-            .min()
+        self.pending_deadlines
+            .first()
+            .map(|&(deadline, _)| deadline)
     }
 
     pub fn ms_to_next(&self, now: Instant) -> Option<u64> {
@@ -286,67 +205,48 @@ impl<T> TimerScheduler<T> {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.active.len()
+        self.pending.len()
     }
 
     fn schedule_existing_after(&mut self, id: TimerId, payload: T, delay_ms: u64, now: Instant) {
-        let sequence = self.next_sequence;
-        self.next_sequence = self.next_sequence.saturating_add(1);
-        self.active.insert(id);
-        self.pending.push(ScheduledTimer {
+        let deadline = now + Duration::from_millis(delay_ms);
+        self.pending_deadlines.insert((deadline, id));
+        let timer = ReadyTimer {
             id,
-            sequence,
-            run_at: now + Duration::from_millis(delay_ms),
-            ready_at: Cell::new((delay_ms == 0).then_some(now)),
             delay_ms,
             payload,
-        });
+            deadline,
+        };
+        if delay_ms == 0 {
+            self.enqueue_ready(timer, now);
+        } else {
+            let key = self.next_key(deadline);
+            self.pending.insert(id, TimerLocation::Delayed(key));
+            self.delayed.insert(key, timer);
+        }
+    }
+
+    fn enqueue_ready(&mut self, timer: ReadyTimer<T>, ready_at: Instant) {
+        let key = self.next_key(ready_at);
+        self.pending.insert(timer.id, TimerLocation::Ready(key));
+        self.ready.insert(key, timer);
+    }
+
+    fn next_key(&mut self, time: Instant) -> QueueKey {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        (time, sequence)
     }
 
     fn allocate_id(&mut self) -> TimerId {
         loop {
             let id = TimerId(self.next_id.max(1));
             self.next_id = self.next_id.wrapping_add(1).max(1);
-            if !self.active.contains(&id) && !self.running.contains(&id) {
+            if !self.pending.contains_key(&id) && !self.running.contains(&id) {
                 return id;
             }
         }
     }
-
-    fn next_ready_matching_timer<F>(
-        &self,
-        now: Instant,
-        mut predicate: F,
-        promote_due: bool,
-    ) -> Option<&ScheduledTimer<T>>
-    where
-        F: FnMut(&T) -> bool,
-    {
-        let mut selected = None;
-        for timer in &self.pending {
-            if !self.active.contains(&timer.id) {
-                continue;
-            }
-            if !timer.is_ready_at(now) {
-                continue;
-            }
-            if !predicate(&timer.payload) {
-                continue;
-            }
-            if promote_due && timer.ready_at.get().is_none() {
-                timer.ready_at.set(Some(now));
-            }
-            if selected.is_none_or(|current| timer_precedes(timer, current)) {
-                selected = Some(timer);
-            }
-        }
-
-        selected
-    }
-}
-
-fn timer_precedes<T>(left: &ScheduledTimer<T>, right: &ScheduledTimer<T>) -> bool {
-    (left.ready_at(), left.run_at, left.sequence) < (right.ready_at(), right.run_at, right.sequence)
 }
 
 #[cfg(test)]
@@ -359,7 +259,7 @@ mod tests {
         let mut scheduler = TimerScheduler::default();
         let id = scheduler.schedule_after("user", 60000, now);
         scheduler.schedule_after("internal", 60000, now);
-        assert!(!scheduler.has_ready_timer(now));
+        assert!(!scheduler.has_ready_timer());
         assert!(scheduler.has_pending_matching(|kind| *kind == "user"));
         assert!(scheduler.cancel(id));
         assert!(!scheduler.has_pending_matching(|kind| *kind == "user"));
@@ -376,34 +276,32 @@ mod tests {
                 let deadline = now + Duration::from_millis(delay_ms);
 
                 for before_deadline in [now, deadline - Duration::from_nanos(1)] {
-                    assert!(!scheduler.has_ready_timer(before_deadline));
-                    assert!(!scheduler.has_ready_matching(before_deadline, |_| true));
-                    assert_eq!(
-                        scheduler.next_ready_deadline_matching(before_deadline, |_| true),
-                        None
-                    );
-                    assert!(scheduler.take_next_ready(before_deadline).is_none());
-                    assert!(
-                        scheduler
-                            .take_next_ready_matching(before_deadline, |_| true)
-                            .is_none()
-                    );
+                    scheduler.promote_due(before_deadline);
+                    assert!(!scheduler.has_ready_timer());
+                    assert_eq!(scheduler.peek_ready_matching(|_| true), None);
+                    assert!(scheduler.take_next_ready().is_none());
+                    assert!(scheduler.take_next_ready_matching(|_| true).is_none());
                     assert_eq!(scheduler.next_deadline(), Some(deadline));
                     assert!(scheduler.ms_to_next(before_deadline).unwrap() > 0);
                     assert_eq!(scheduler.pending_count(), 1);
                 }
 
-                assert!(scheduler.has_ready_timer(deadline));
-                assert!(scheduler.has_ready_matching(deadline, |_| true));
+                assert_eq!(scheduler.ms_to_next(deadline), Some(0));
+                assert!(
+                    !scheduler.has_ready_timer(),
+                    "a due timer needs owner admission"
+                );
+                scheduler.promote_due(deadline);
+                assert!(scheduler.has_ready_timer());
                 assert_eq!(
-                    scheduler.next_ready_deadline_matching(deadline, |_| true),
-                    Some(deadline)
+                    scheduler.peek_ready_matching(|_| true),
+                    Some((deadline, deadline))
                 );
                 assert_eq!(scheduler.ms_to_next(deadline), Some(0));
                 let ready = if consume_matching {
-                    scheduler.take_next_ready_matching(deadline, |_| true)
+                    scheduler.take_next_ready_matching(|_| true)
                 } else {
-                    scheduler.take_next_ready(deadline)
+                    scheduler.take_next_ready()
                 }
                 .unwrap();
                 assert_eq!(ready.id, id);
@@ -421,33 +319,52 @@ mod tests {
         let slow = scheduler.schedule_after("slow", 20, now);
         let first = scheduler.schedule_after("first", 10, now);
         let second = scheduler.schedule_after("second", 10, now);
+        scheduler.promote_due(now + Duration::from_millis(10));
 
         let ready = scheduler
-            .take_next_ready(now + Duration::from_millis(10))
+            .take_next_ready()
             .expect("first timer should be ready");
         assert_eq!(ready.id, first);
         assert_eq!(ready.payload, "first");
         scheduler.finish_running(ready.id);
 
         let ready = scheduler
-            .take_next_ready(now + Duration::from_millis(10))
+            .take_next_ready()
             .expect("second timer should be ready");
         assert_eq!(ready.id, second);
         assert_eq!(ready.payload, "second");
         scheduler.finish_running(ready.id);
 
-        assert!(
-            scheduler
-                .take_next_ready(now + Duration::from_millis(10))
-                .is_none()
-        );
+        assert!(scheduler.take_next_ready().is_none());
 
+        scheduler.promote_due(now + Duration::from_millis(20));
         let ready = scheduler
-            .take_next_ready(now + Duration::from_millis(20))
+            .take_next_ready()
             .expect("slow timer should be ready");
         assert_eq!(ready.id, slow);
         assert_eq!(ready.payload, "slow");
         scheduler.finish_running(ready.id);
+    }
+
+    #[test]
+    fn overdue_delayed_timer_joins_behind_already_admitted_zero_delay_work() {
+        let now = Instant::now();
+        let mut scheduler = TimerScheduler::default();
+        let delayed = scheduler.schedule_after("delayed", 1, now);
+        let immediate = scheduler.schedule_after("immediate", 0, now + Duration::from_millis(2));
+        let admission = now + Duration::from_millis(3);
+
+        scheduler.promote_due(admission);
+        assert_eq!(
+            scheduler.next_deadline(),
+            Some(now + Duration::from_millis(1))
+        );
+        assert_eq!(scheduler.take_next_ready().unwrap().id, immediate);
+        assert_eq!(
+            scheduler.peek_ready_matching(|_| true),
+            Some((now + Duration::from_millis(1), admission))
+        );
+        assert_eq!(scheduler.take_next_ready().unwrap().id, delayed);
     }
 
     #[test]
@@ -458,12 +375,10 @@ mod tests {
             let id = scheduler.schedule_after("long", delay_ms, now);
             let deadline = now + Duration::from_millis(delay_ms);
             assert_eq!(scheduler.next_deadline(), Some(deadline));
-            assert!(
-                scheduler
-                    .take_next_ready(deadline - Duration::from_millis(1))
-                    .is_none()
-            );
-            let ready = scheduler.take_next_ready(deadline).unwrap();
+            scheduler.promote_due(deadline - Duration::from_millis(1));
+            assert!(scheduler.take_next_ready().is_none());
+            scheduler.promote_due(deadline);
+            let ready = scheduler.take_next_ready().unwrap();
             assert_eq!(ready.id, id);
             assert_eq!(ready.delay_ms, delay_ms);
             assert!(scheduler.reschedule_running_after(id, ready.payload, delay_ms, deadline));
@@ -486,12 +401,12 @@ mod tests {
         scheduler.cancel(cancelled);
 
         let ready = scheduler
-            .take_next_ready(now)
+            .take_next_ready()
             .expect("kept timer should be ready");
         assert_eq!(ready.id, kept);
         assert_eq!(ready.payload, "kept");
         scheduler.finish_running(ready.id);
-        assert!(scheduler.take_next_ready(now).is_none());
+        assert!(scheduler.take_next_ready().is_none());
     }
 
     #[test]
@@ -501,7 +416,7 @@ mod tests {
         let interval = scheduler.schedule_after("tick", 0, now);
 
         let ready = scheduler
-            .take_next_ready(now)
+            .take_next_ready()
             .expect("interval should be ready");
         scheduler.cancel(interval);
         assert!(!scheduler.reschedule_running_after(
@@ -532,8 +447,9 @@ mod tests {
         );
         assert_eq!(scheduler.pending_count(), 1);
 
+        scheduler.promote_due(now + Duration::from_millis(12));
         let ready = scheduler
-            .take_next_ready(now + Duration::from_millis(12))
+            .take_next_ready()
             .expect("kept timer should become ready");
         assert_eq!(ready.id, kept);
         scheduler.finish_running(ready.id);
@@ -549,14 +465,14 @@ mod tests {
         scheduler.cancel(cancelled);
 
         assert_eq!(
-            scheduler.next_ready_deadline_matching(now, |payload| *payload == "selected",),
+            scheduler.peek_ready_matching(|payload| *payload == "selected"),
             None
         );
+        let deadline = now + Duration::from_millis(1);
+        scheduler.promote_due(deadline);
         assert_eq!(
-            scheduler
-                .next_ready_deadline_matching(now + Duration::from_millis(1), |payload| *payload
-                    == "selected",),
-            Some(now + Duration::from_millis(1))
+            scheduler.peek_ready_matching(|payload| *payload == "selected"),
+            Some((deadline, deadline))
         );
     }
 
@@ -567,22 +483,22 @@ mod tests {
         scheduler.schedule_after("earlier", 2, now);
         scheduler.schedule_after("selected", 1, now + Duration::from_micros(1_500));
         let before_selected = now + Duration::from_micros(2_499);
-        assert!(scheduler.has_ready_timer(before_selected));
+        scheduler.promote_due(before_selected);
+        assert!(scheduler.has_ready_timer());
         assert_eq!(
-            scheduler
-                .next_ready_deadline_matching(before_selected, |payload| *payload == "selected"),
+            scheduler.peek_ready_matching(|payload| *payload == "selected"),
             None
         );
         assert!(
             scheduler
-                .take_next_ready_matching(before_selected, |payload| *payload == "selected")
+                .take_next_ready_matching(|payload| *payload == "selected")
                 .is_none()
         );
+        let deadline = now + Duration::from_micros(2_500);
+        scheduler.promote_due(deadline);
         assert_eq!(
-            scheduler.next_ready_deadline_matching(now + Duration::from_micros(2_500), |payload| {
-                *payload == "selected"
-            },),
-            Some(now + Duration::from_micros(2_500))
+            scheduler.peek_ready_matching(|payload| *payload == "selected"),
+            Some((deadline, deadline))
         );
     }
 
@@ -609,16 +525,19 @@ mod tests {
         let mut scheduler = TimerScheduler::default();
         let id = scheduler.schedule_after("tick", 1, now);
         let first_deadline = now + Duration::from_millis(1);
-        let ready = scheduler.take_next_ready(first_deadline).unwrap();
+        scheduler.promote_due(first_deadline);
+        let ready = scheduler.take_next_ready().unwrap();
         assert!(scheduler.reschedule_running_after(id, ready.payload, 1, first_deadline));
 
         let next_deadline = first_deadline + Duration::from_millis(1);
         for before_deadline in [first_deadline, next_deadline - Duration::from_nanos(1)] {
-            assert!(!scheduler.has_ready_timer(before_deadline));
-            assert!(scheduler.take_next_ready(before_deadline).is_none());
+            scheduler.promote_due(before_deadline);
+            assert!(!scheduler.has_ready_timer());
+            assert!(scheduler.take_next_ready().is_none());
             assert_eq!(scheduler.next_deadline(), Some(next_deadline));
         }
-        let ready = scheduler.take_next_ready(next_deadline).unwrap();
+        scheduler.promote_due(next_deadline);
+        let ready = scheduler.take_next_ready().unwrap();
         assert_eq!(ready.id, id);
         assert_eq!(ready.payload, "tick");
         scheduler.finish_running(id);
@@ -633,23 +552,26 @@ mod tests {
         let selected = scheduler.schedule_after("selected", 0, now);
         let second = scheduler.schedule_after("second", 0, now);
 
-        assert!(scheduler.has_ready_matching(now, |payload| { *payload == "selected" }));
+        assert_eq!(
+            scheduler.peek_ready_matching(|payload| *payload == "selected"),
+            Some((now, now))
+        );
         let ready = scheduler
-            .take_next_ready_matching(now, |payload| *payload == "selected")
+            .take_next_ready_matching(|payload| *payload == "selected")
             .expect("selected timer should be ready");
         assert_eq!(ready.id, selected);
         assert_eq!(ready.payload, "selected");
         scheduler.finish_running(ready.id);
 
         let ready = scheduler
-            .take_next_ready(now)
+            .take_next_ready()
             .expect("first timer should remain pending");
         assert_eq!(ready.id, first);
         assert_eq!(ready.payload, "first");
         scheduler.finish_running(ready.id);
 
         let ready = scheduler
-            .take_next_ready(now)
+            .take_next_ready()
             .expect("second timer should remain pending");
         assert_eq!(ready.id, second);
         assert_eq!(ready.payload, "second");
@@ -667,14 +589,14 @@ mod tests {
         let selected = scheduler.schedule_after("selected", 0, now);
 
         let ready = scheduler
-            .take_next_ready_matching(now, |payload| *payload == "selected")
+            .take_next_ready_matching(|payload| *payload == "selected")
             .expect("selected timer should be ready after skipped timers");
         assert_eq!(ready.id, selected);
         assert_eq!(ready.payload, "selected");
         scheduler.finish_running(ready.id);
 
         let ready = scheduler
-            .take_next_ready(now)
+            .take_next_ready()
             .expect("first timer should remain first after matching drain");
         assert_eq!(ready.id, first);
         assert_eq!(ready.payload, "first");
@@ -682,7 +604,7 @@ mod tests {
 
         for skipped_id in skipped {
             let ready = scheduler
-                .take_next_ready(now)
+                .take_next_ready()
                 .expect("skipped timer should remain pending");
             assert_eq!(ready.id, skipped_id);
             assert_eq!(ready.payload, "skipped");

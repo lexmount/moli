@@ -98,7 +98,7 @@ transferred.text().then(value => events.push(value));
             deadline,
             selection,
             ..
-        }) = page.due_page_timer_ready_descriptor(
+        }) = page.ready_page_timer_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         )
         else {

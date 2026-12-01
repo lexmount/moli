@@ -3037,11 +3037,12 @@ impl PageVm {
         &mut self,
         loader: &ResourceRequestClient,
     ) -> Result<bool> {
+        self.promote_due_page_timers();
         let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
             deadline,
             selection,
             ..
-        }) = self.due_page_timer_ready_descriptor(
+        }) = self.ready_page_timer_descriptor(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         )
         else {

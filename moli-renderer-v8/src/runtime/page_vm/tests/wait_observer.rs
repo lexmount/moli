@@ -113,7 +113,7 @@ setTimeout(() => {
         )?;
 
         let deadline = match page_vm
-            .due_page_timer_ready_descriptor(
+            .ready_page_timer_descriptor(
                 crate::page_task_queue::RendererPageTimerSelection::AnyReady,
             )
             .expect("the zero-delay timer should be scheduler-visible")

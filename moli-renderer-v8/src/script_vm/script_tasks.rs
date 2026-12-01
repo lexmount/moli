@@ -57,7 +57,7 @@ impl ScriptVm {
     }
 
     /// Execute one due timer task body after the Page scheduler has validated
-    /// its observed heap-head deadline.
+    /// its observed ready-queue head.
     ///
     /// This method deliberately does not checkpoint, synchronize child
     /// records, or run runtime follow-up. The selected Page-task dispatcher
@@ -83,6 +83,7 @@ impl ScriptVm {
         &mut self,
         loader: &ResourceRequestClient,
     ) -> Result<bool> {
+        self.promote_due_timeouts(Instant::now());
         let result = self.run_next_due_timer_callback_body(
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
         )?;

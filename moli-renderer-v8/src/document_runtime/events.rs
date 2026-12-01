@@ -321,11 +321,15 @@ impl DocumentRuntime {
         self.timeouts.has_ready_timer()
     }
 
-    pub(crate) fn promote_and_peek_ready_timeout(
+    pub(crate) fn promote_due_timeouts(&mut self, now: std::time::Instant) {
+        self.timeouts.promote_due(now);
+    }
+
+    pub(crate) fn peek_ready_timeout(
         &self,
         selection: crate::page_task_queue::RendererPageTimerSelection,
     ) -> Option<(std::time::Instant, std::time::Instant)> {
-        self.timeouts.promote_and_peek_ready_timer(selection)
+        self.timeouts.peek_ready_timer(selection)
     }
 
     pub(crate) fn ms_to_next_timeout(&self) -> Option<u64> {

@@ -7,9 +7,10 @@ use crate::page_task_queue::{
 
 const ANY_READY_TIMER: RendererPageTimerSelection = RendererPageTimerSelection::AnyReady;
 
-fn due_timer_deadline(page_vm: &PageVm) -> Instant {
+fn due_timer_deadline(page_vm: &mut PageVm) -> Instant {
+    page_vm.promote_due_page_timers();
     match page_vm
-        .due_page_timer_ready_descriptor(ANY_READY_TIMER)
+        .ready_page_timer_descriptor(ANY_READY_TIMER)
         .expect("a due timer descriptor should be ready")
     {
         RendererPageReadyDescriptor::Timer { deadline, .. } => deadline,
@@ -55,7 +56,7 @@ setTimeout(() => {
 "#,
         )?;
 
-        let first_deadline = due_timer_deadline(&page_vm);
+        let first_deadline = due_timer_deadline(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, first_deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -65,7 +66,7 @@ setTimeout(() => {
             "one selected timer task must checkpoint its callback without draining the next timer"
         );
 
-        let second_deadline = due_timer_deadline(&page_vm);
+        let second_deadline = due_timer_deadline(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, second_deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -75,7 +76,7 @@ setTimeout(() => {
         );
         assert!(
             page_vm
-                .due_page_timer_ready_descriptor(ANY_READY_TIMER)
+                .ready_page_timer_descriptor(ANY_READY_TIMER)
                 .is_none(),
             "two timer tasks must consume exactly two selected turns"
         );
@@ -102,7 +103,7 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_deadline(&mut page_vm);
         let body = page_vm.apply_selected_page_timer_turn(deadline, ANY_READY_TIMER)?;
         assert_eq!(body.action, PageTimerTurnAction::Consumed { deadline });
         assert_eq!(
@@ -141,7 +142,7 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_deadline(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__timerErrorBoundary.join('|')")?,
@@ -184,7 +185,7 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_deadline(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__timerChildOrder.join('|')")?,
@@ -226,7 +227,7 @@ const interval = setInterval(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_deadline(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -320,7 +321,7 @@ async fn timer_deadline_observation_cannot_consume_a_due_timer() {
                 );
                 assert!(
                     page_vm
-                        .due_page_timer_ready_descriptor(ANY_READY_TIMER)
+                        .ready_page_timer_descriptor(ANY_READY_TIMER)
                         .is_some()
                 );
                 Ok(())
@@ -345,7 +346,7 @@ async fn timer_is_not_runnable_before_its_deadline() {
         assert!(page_vm.vm().next_timeout_deadline().is_some());
         assert!(
             page_vm
-                .due_page_timer_ready_descriptor(ANY_READY_TIMER)
+                .ready_page_timer_descriptor(ANY_READY_TIMER)
                 .is_none(),
             "a future heap entry is a deadline, not a runnable Page task"
         );
