@@ -90,6 +90,114 @@ fn animation_and_effect_wrappers_follow_the_observers_world() {
     );
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test]
+async fn animation_event_target_shares_dispatch_order_and_cancellation_across_worlds() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-contract.test/world-events",
+        "<!doctype html><div id=box data-trace=''></div>",
+        &loader,
+    );
+    vm.eval(
+        r#"
+        globalThis.animation = box.animate({opacity:[0,1]}, {duration:60000, fill:'both'});
+        animation.pause();
+        for (const type of ['probe', 'finish', 'cancel']) {
+            animation.addEventListener(type, function(event) {
+                box.dataset.trace += type + ':first:' + (this === animation && event.target === animation) + '|';
+            });
+        }
+        "#,
+    ).unwrap();
+    let isolated = vm
+        .create_isolated_world("animation-event-observer", false)
+        .unwrap();
+    vm.eval_in_isolated_context(
+        isolated,
+        r#"
+        globalThis.animation = box.getAnimations()[0];
+        for (const type of ['probe', 'finish', 'cancel']) {
+            animation.addEventListener(type, function(event) {
+                const local = this === animation && event.target === animation
+                    && event.currentTarget === animation && event.marker === undefined
+                    && event instanceof (type === 'probe' ? Event : AnimationPlaybackEvent)
+                    && event.isTrusted === (type !== 'probe');
+                box.dataset.trace += type + ':isolated:' + local + '|';
+                if (type === 'probe') event.preventDefault();
+                if (type !== 'finish') event.stopImmediatePropagation();
+            });
+        }
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval(
+            r#"
+            for (const type of ['probe', 'finish', 'cancel'])
+                animation.addEventListener(type, () => { box.dataset.trace += type + ':last|'; });
+            (() => {
+                const event = new Event('probe', {cancelable:true});
+                event.marker = 42;
+                return JSON.stringify([animation.dispatchEvent(event), event.defaultPrevented, box.dataset.trace]);
+            })()
+            "#,
+        ).unwrap(),
+        r#"[false,true,"probe:first:true|probe:isolated:true|"]"#,
+    );
+    vm.eval("box.dataset.trace = ''; animation.finish()")
+        .unwrap();
+    wait_for_css_events(
+        &mut vm,
+        &loader,
+        "box.dataset.trace",
+        "finish:first:true|finish:isolated:true|finish:last|",
+    )
+    .await;
+    vm.eval("box.dataset.trace = ''; animation.cancel()")
+        .unwrap();
+    wait_for_css_events(
+        &mut vm,
+        &loader,
+        "box.dataset.trace",
+        "cancel:first:true|cancel:isolated:true|",
+    )
+    .await;
+
+    let wrapper = vm
+        .with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+            let global = scope.get_current_context().global(scope);
+            let value = global
+                .get(scope, crate::util::v8str(scope, "animation").into())
+                .unwrap();
+            Ok(v8::Weak::new(
+                scope,
+                v8::Local::<v8::Object>::try_from(value).unwrap(),
+            ))
+        })
+        .unwrap();
+    vm.eval("animation = null").unwrap();
+    vm.eval_in_isolated_context(isolated, "animation = null")
+        .unwrap();
+    vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+        .await
+        .unwrap();
+    vm.renderer_document_isolate
+        .with_entered_renderer_document_isolate(|isolate| {
+            isolate.low_memory_notification();
+            Ok(())
+        })
+        .unwrap();
+    vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
+        assert!(
+            wrapper.to_local(scope).is_none(),
+            "the shared registry must be collectible"
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
 #[test]
 fn css_animation_timeline_none_and_unresolved_progress_do_not_use_the_document_clock() {
     let mut vm = new_parsed_test_vm(

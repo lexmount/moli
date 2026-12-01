@@ -13,6 +13,7 @@ use crate::{
     animation_bindings,
     animation_model::{Effect, KeyframeEffect},
 };
+pub(super) use native::animation_target_in_realm;
 pub(crate) use native::{dispatch_animation_playback, publish_animation_playback};
 
 const ANIMATION_READY_SLOT: &str = "__moliAnimationReady";
@@ -336,7 +337,6 @@ fn initialize_animation_object<'s>(
     } else {
         declaration.bind(scope).ok()?
     };
-    initialize_simple_event_target(scope, animation);
     set_private_value(
         scope,
         finished.get_promise(scope).into(),

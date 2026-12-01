@@ -96,6 +96,7 @@ pub(crate) fn bind_shared_target<'s>(
     set_private_value(scope, wrapper, OWNER, owner.into());
     if native::entry(scope, wrapper).is_none()
         && !crate::web_api_interfaces::AbortSignal::is_instance(scope, wrapper)
+        && !crate::web_api_interfaces::Animation::is_instance(scope, wrapper)
     {
         let context = wrapper
             .get_creation_context(scope)
@@ -136,6 +137,10 @@ pub(super) fn target_in_realm<'s>(
     }
     let target = identity.handler_owner;
     let owner = identity.listener_owner;
+    if crate::web_api_interfaces::Animation::is_instance(scope, target) {
+        return super::animation_runtime::animation_target_in_realm(scope, target, context)
+            .unwrap_or(target);
+    }
     if crate::web_api_interfaces::AbortSignal::is_instance(scope, owner) {
         return super::platform_object_worlds::in_realm(scope, owner.into(), context)
             .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
