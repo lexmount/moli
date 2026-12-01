@@ -123,6 +123,69 @@ fn animation_queries_exclude_irrelevant_effects_without_losing_css_identity() {
 }
 
 #[test]
+fn element_animation_subtree_query_uses_dom_descendants_and_composite_order() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const expect = (actual, expected, label) => {
+    if (actual.length !== expected.length || actual.some((item, i) => item !== expected[i])) {
+      throw Error(label);
+    }
+  };
+  document.head.appendChild(document.createElement('style')).textContent = '@keyframes fade {}';
+  const root = document.body.appendChild(document.createElement('div'));
+  const first = root.appendChild(document.createElement('div'));
+  const last = root.appendChild(document.createElement('div'));
+  const shadow = first.attachShadow({ mode: 'open' });
+  const shadowChild = shadow.appendChild(document.createElement('div'));
+  const shadowAnimation = shadowChild.animate(null, 100000);
+  const lastScript = last.animate(null, 100000);
+  const firstScript = first.animate(null, 100000);
+  root.style.animation = first.style.animation = 'fade 100s paused';
+  const [rootCss] = root.getAnimations();
+  const [firstCss] = first.getAnimations();
+
+  expect(root.getAnimations(null), [rootCss], 'null uses the default dictionary');
+  expect(root.getAnimations({ subtree: false }), [rootCss], 'false excludes descendants');
+  expect(root.getAnimations({ subtree: true }), [rootCss, firstCss, lastScript, firstScript],
+    'CSS order, then script creation order, within the light tree');
+  expect(shadow.getAnimations(), [shadowAnimation], 'the shadow root has its own animations');
+
+  rootCss.effect.target = last;
+  expect(root.getAnimations(), [], 'the CSS owner no longer has the effect');
+  expect(root.getAnimations({ subtree: true }), [rootCss, firstCss, lastScript, firstScript],
+    'retargeted CSS animation keeps its owning element order');
+  firstCss.effect.target = root;
+  first.style.animation = 'none';
+  expect(root.getAnimations({ subtree: true }), [rootCss, lastScript, firstScript],
+    'CSS ownership is synchronized before collecting effects');
+
+  let reads = 0;
+  let added;
+  const fromGetter = root.getAnimations({ get subtree() {
+    reads++;
+    added = root.appendChild(document.createElement('div')).animate(null, 100000);
+    return 1;
+  } });
+  expect(fromGetter, [rootCss, lastScript, firstScript, added], 'options convert before collection');
+  if (reads !== 1) throw Error('subtree property read more than once');
+  try {
+    root.getAnimations(1);
+    throw Error('non-dictionary accepted');
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  return 'passed';
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "passed");
+}
+
+#[test]
 fn css_animation_set_keyframes_respects_pending_cancellation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let opacity = vm
