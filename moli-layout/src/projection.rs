@@ -35,7 +35,9 @@ use std::{
 
 use taffy::ResolveOrZero;
 
-use crate::layout_tree::{CssSizing, CssSizingBox, FrozenInlineSvgInputs, LayoutCoordinateSpace};
+use crate::layout_tree::{
+    CssSizing, CssSizingBox, FrozenInlineSvgInputs, LayoutCoordinateSpace, LayoutScrollbarControls,
+};
 use crate::overflow::{OverflowProjection, inset_rect, offset_rect, outset_rect};
 use crate::stacking::{PaintOrderEvent, build_paint_order};
 use crate::style::ResolvedLayoutTransform;
@@ -677,13 +679,13 @@ where
     inline_box_models: Vec<LayoutFragmentBoxModel>,
     scroll_proxy_links: Vec<(N, LayoutOutputBoxId)>,
     pub(crate) scroll_extents: Vec<LayoutScrollExtent>,
+    scrollbar_controls: Vec<LayoutScrollbarControls>,
     coordinate_spaces: Vec<LayoutCoordinateSpace>,
     // Paint rounds property translation at transform boundaries. Keep these
     // mappings only when producing a paint snapshot.
     paint_spaces: Vec<PaintSpace>,
     pub(crate) clip_chain: Vec<LayoutClipNode>,
     paint_order_count: usize,
-    control_paint_orders: Vec<Option<u32>>,
     pub(crate) diagnostics: Vec<PaintDiagnostic>,
     resolved_transforms: Vec<ResolvedLayoutTransform>,
     scrollable_overflow: Vec<LayoutRect>,
@@ -724,11 +726,11 @@ where
             inline_box_models: Vec::new(),
             scroll_proxy_links,
             scroll_extents: Vec::with_capacity(count),
+            scrollbar_controls: Vec::new(),
             coordinate_spaces: Vec::new(),
             paint_spaces: Vec::new(),
             clip_chain: Vec::new(),
             paint_order_count: 0,
-            control_paint_orders: vec![None; count],
             diagnostics: Vec::new(),
             resolved_transforms: vec![ResolvedLayoutTransform::IDENTITY; count],
             scrollable_overflow: vec![LayoutRect::ZERO; count],
@@ -1025,6 +1027,24 @@ where
                         scrollbar_thickness,
                     )
                 });
+            let scrollbar_controls = if horizontal_scrollbar.is_some()
+                || vertical_scrollbar.is_some()
+                || scrollbar_corner.is_some()
+            {
+                let slot = u32::try_from(self.scrollbar_controls.len() + 1)
+                    .expect("one layout tree exceeded the scrollbar control limit");
+                self.scrollbar_controls.push(LayoutScrollbarControls {
+                    owner: LayoutOutputBoxId::from_index(index),
+                    paint_order: None,
+                    horizontal_scrollbar,
+                    vertical_scrollbar,
+                    scrollbar_corner,
+                    scrollbar_colors: self.scrollbar_colors(id),
+                });
+                NonZeroU32::new(slot)
+            } else {
+                None
+            };
             self.scroll_extents.push(LayoutScrollExtent {
                 scrollport,
                 scrollable_overflow: overflow,
@@ -1036,13 +1056,7 @@ where
                 allows_user_scroll_x: self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
                 allows_user_scroll_y: self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
                 clips_overflow: self.clips_overflow(id),
-                scrollbar_controls: crate::layout_tree::LayoutScrollbarControls {
-                    horizontal_scrollbar,
-                    vertical_scrollbar,
-                    scrollbar_corner,
-                    scrollbar_colors: self.scrollbar_colors(id),
-                }
-                .into_boxed(),
+                scrollbar_controls,
             });
         }
         self.viewport_scroll =
@@ -1320,12 +1334,9 @@ where
                 }
                 PaintOrderEvent::BoxOutline(id) => {
                     let index = self.world.boxes.index_of(id);
-                    let extent = &self.scroll_extents[index];
-                    if extent.horizontal_scrollbar.is_some()
-                        || extent.vertical_scrollbar.is_some()
-                        || extent.scrollbar_corner.is_some()
-                    {
-                        self.control_paint_orders[index] = Some(self.next_paint_order());
+                    if let Some(slot) = self.scroll_extents[index].scrollbar_controls_index() {
+                        let order = self.next_paint_order();
+                        self.scrollbar_controls[slot].paint_order = Some(order);
                     }
                 }
                 PaintOrderEvent::BoxOutsetShadow(_)
@@ -1547,17 +1558,10 @@ where
             .zip(self.principal_sources)
             .zip(self.hit_sources)
             .zip(self.scroll_extents)
-            .zip(self.control_paint_orders)
             .zip(coordinate_spaces)
             .map(
                 |(
-                    (
-                        (
-                            (((geometry, geometry_source), principal_source), hit_source),
-                            scroll_extent,
-                        ),
-                        control_paint_order,
-                    ),
+                    ((((geometry, geometry_source), principal_source), hit_source), scroll_extent),
                     coordinate_space,
                 )| {
                     let layout_box = &world.boxes[geometry.id.index()];
@@ -1597,7 +1601,6 @@ where
                         pseudo: layout_box.pseudo,
                         css_sizing,
                         resolved_grid_tracks,
-                        control_paint_order,
                     }
                 },
             )
@@ -1628,6 +1631,7 @@ where
             embedded_frames,
         );
         tree.split_inline_boxes = split_inline_boxes;
+        tree.scrollbar_controls = self.scrollbar_controls;
         tree.scroll_projection = scroll_projection;
         tree
     }

@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt::Debug, hash::Hash, mem::size_of, num::NonZe
 use crate::{
     FrozenLayoutBox, LayoutBoxGeometry, LayoutError, LayoutOutputBoxId, LayoutPoint,
     LayoutScrollExtent, LayoutScrollbarGeometry, LayoutWorld, PaintPixelGrid,
-    style::ResolvedLayoutTransform,
+    layout_tree::LayoutScrollbarControls, style::ResolvedLayoutTransform,
 };
 
 use super::{
@@ -234,6 +234,7 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
     pub(crate) fn refresh(
         &mut self,
         boxes: &mut [FrozenLayoutBox<N>],
+        scrollbar_controls: &mut [LayoutScrollbarControls],
         viewport_scroll: &mut LayoutPoint,
         scroll_offset: &impl Fn(N) -> LayoutPoint,
     ) -> Result<bool, LayoutError> {
@@ -292,7 +293,11 @@ impl<N: Copy + Debug + Eq + Hash> ScrollProjection<N> {
             }
         }
         for (id, offset) in offsets {
-            apply_scroll_offset(&mut boxes[id.index()].scroll_extent, offset);
+            apply_scroll_offset(
+                &mut boxes[id.index()].scroll_extent,
+                scrollbar_controls,
+                offset,
+            );
         }
         *viewport_scroll = new_viewport_scroll;
         Ok(true)
@@ -314,7 +319,11 @@ pub(super) fn clamp_scroll_offset(
     )
 }
 
-fn apply_scroll_offset(extent: &mut LayoutScrollExtent, offset: LayoutPoint) {
+fn apply_scroll_offset(
+    extent: &mut LayoutScrollExtent,
+    scrollbar_controls: &mut [LayoutScrollbarControls],
+    offset: LayoutPoint,
+) {
     extent.applied_offset = offset;
     let update = |bar: &mut LayoutScrollbarGeometry, value, visible, total| {
         *bar = LayoutScrollbarGeometry::new(
@@ -327,9 +336,10 @@ fn apply_scroll_offset(extent: &mut LayoutScrollExtent, offset: LayoutPoint) {
             total,
         );
     };
-    let Some(controls) = &mut extent.scrollbar_controls else {
+    let Some(index) = extent.scrollbar_controls_index() else {
         return;
     };
+    let controls = &mut scrollbar_controls[index];
     if let Some(bar) = &mut controls.horizontal_scrollbar {
         update(
             bar,

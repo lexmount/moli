@@ -437,9 +437,9 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
     );
 
     let box_id = output.source_output(1).unwrap().principal_box.unwrap();
-    let extent = output.scroll_extent(box_id).unwrap();
-    let horizontal = extent.horizontal_scrollbar.expect("horizontal control");
-    let vertical = extent.vertical_scrollbar.expect("vertical control");
+    let controls = output.scrollbar_controls(box_id).unwrap();
+    let horizontal = controls.horizontal_scrollbar.expect("horizontal control");
+    let vertical = controls.vertical_scrollbar.expect("vertical control");
     assert_rect(horizontal.frame, LayoutRect::new(0.0, 85.0, 185.0, 15.0));
     assert_rect(vertical.frame, LayoutRect::new(185.0, 0.0, 15.0, 85.0));
     assert_rect(horizontal.track, LayoutRect::new(18.0, 85.0, 149.0, 15.0));
@@ -455,7 +455,7 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
         LayoutRect::new(188.0, 18.0, 9.0, 17.0),
     );
     assert_rect(
-        extent.scrollbar_corner.expect("two-axis corner"),
+        controls.scrollbar_corner.expect("two-axis corner"),
         LayoutRect::new(185.0, 85.0, 15.0, 15.0),
     );
     let hit = output
@@ -899,9 +899,9 @@ fn auto_scrollbar_feedback_reveals_the_perpendicular_axis() {
         moli_layout::LayoutSize::new(200.0, 200.0)
     );
     let box_id = output.source_output(1).unwrap().principal_box.unwrap();
-    let extent = output.scroll_extent(box_id).unwrap();
-    assert!(extent.horizontal_scrollbar.is_some());
-    assert!(extent.vertical_scrollbar.is_some());
+    let controls = output.scrollbar_controls(box_id).unwrap();
+    assert!(controls.horizontal_scrollbar.is_some());
+    assert!(controls.vertical_scrollbar.is_some());
 }
 
 #[test]
@@ -976,9 +976,7 @@ fn hidden_scrollbar_environment_skips_feedback_and_preserves_scroll_ranges() {
     assert_eq!(extent.applied_offset, LayoutPoint::new(0.0, 60.0));
     assert_eq!(extent.maximum_offset, LayoutPoint::new(0.0, 100.0));
     assert!(extent.allows_user_scroll_y);
-    assert!(extent.horizontal_scrollbar.is_none());
-    assert!(extent.vertical_scrollbar.is_none());
-    assert!(extent.scrollbar_corner.is_none());
+    assert!(hidden.scrollbar_controls(box_id).is_none());
 }
 
 fn fixed_inline_font() -> (ResolvedLayoutStyle, DocumentLayoutServices) {
@@ -1067,10 +1065,15 @@ fn scrollbar_feedback_rebreaks_the_reused_inline_layout_at_its_final_width() {
         moli_layout::LayoutSize::new(85.0, 40.0),
     );
     let scroller_box = feedback.source_output(1).unwrap().principal_box.unwrap();
-    let extent = feedback.scroll_extent(scroller_box).unwrap();
-    assert!(extent.vertical_scrollbar.is_some());
-    assert!(extent.horizontal_scrollbar.is_none());
-    assert!(!extent.allows_user_scroll_x);
+    let controls = feedback.scrollbar_controls(scroller_box).unwrap();
+    assert!(controls.vertical_scrollbar.is_some());
+    assert!(controls.horizontal_scrollbar.is_none());
+    assert!(
+        !feedback
+            .scroll_extent(scroller_box)
+            .unwrap()
+            .allows_user_scroll_x
+    );
     let feedback_text = feedback.text_range_rects(3, 0..TEXT.encode_utf16().count());
     assert!(
         !feedback_text.is_empty(),
@@ -1319,7 +1322,11 @@ fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
             ..Style::default()
         };
         let mut style = resolved(LayoutDisplay::Block, style);
-        style.set_scrollbar_style(width, moli_layout::LayoutScrollbarGutter::Auto, None);
+        let colors = LayoutScrollbarColors::new(
+            PaintColor::new(1.0, 0.0, 0.0, 1.0),
+            PaintColor::new(0.0, 0.0, 1.0, 1.0),
+        );
+        style.set_scrollbar_style(width, LayoutScrollbarGutter::Auto, Some(colors));
         styles.0.insert(1, style);
         styles
             .0
@@ -1332,9 +1339,25 @@ fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
             moli_layout::LayoutSize::new(expected_client.0, expected_client.1)
         );
         let box_id = output.source_output(1).unwrap().principal_box.unwrap();
-        let extent = output.scroll_extent(box_id).unwrap();
-        assert_eq!(extent.horizontal_scrollbar.is_some(), has_controls);
-        assert_eq!(extent.vertical_scrollbar.is_some(), has_controls);
+        let controls = output.scrollbar_controls(box_id);
+        assert_eq!(controls.is_some(), has_controls);
+        if let Some(controls) = controls {
+            assert!(controls.horizontal_scrollbar.is_some());
+            assert!(controls.vertical_scrollbar.is_some());
+            assert_eq!(controls.scrollbar_colors, Some(colors));
+        } else {
+            styles.0.get_mut(&1).unwrap().set_scrollbar_style(
+                width,
+                LayoutScrollbarGutter::Auto,
+                None,
+            );
+            let default_colors = build(&source, &mut styles);
+            assert_eq!(
+                output.retention_metrics().estimated_geometry_bytes,
+                default_colors.retention_metrics().estimated_geometry_bytes,
+                "a custom color alone must not retain any control geometry",
+            );
+        }
     }
 }
 
@@ -1405,10 +1428,7 @@ fn hidden_scrollbar_policy_preserves_explicit_stable_gutters_without_controls() 
                 moli_layout::LayoutSize::new(400.0, 300.0)
             );
             let box_id = output.source_output(1).unwrap().principal_box.unwrap();
-            let extent = output.scroll_extent(box_id).unwrap();
-            assert!(extent.horizontal_scrollbar.is_none());
-            assert!(extent.vertical_scrollbar.is_none());
-            assert!(extent.scrollbar_corner.is_none());
+            assert!(output.scrollbar_controls(box_id).is_none());
             assert!(
                 output
                     .scrollbar_hit_test(LayoutPoint::new(190.0, 30.0))
@@ -1462,7 +1482,7 @@ fn stable_both_edges_reserves_and_offsets_both_chromium_gutters() {
 
     let scroller_id = output.source_output(1).unwrap().principal_box.unwrap();
     let vertical = output
-        .scroll_extent(scroller_id)
+        .scrollbar_controls(scroller_id)
         .unwrap()
         .vertical_scrollbar
         .expect("overflowing content keeps the end-edge control");
@@ -1598,7 +1618,12 @@ fn html_body_overflow_is_propagated_to_the_viewport_only() {
         let root_extent = output.scroll_extent(root_id).unwrap();
         assert!(root_extent.is_scroll_container);
         assert_eq!(root_extent.allows_user_scroll_y, user_scrolls);
-        assert_eq!(root_extent.vertical_scrollbar.is_some(), has_scrollbar);
+        assert_eq!(
+            output
+                .scrollbar_controls(root_id)
+                .is_some_and(|controls| controls.vertical_scrollbar.is_some()),
+            has_scrollbar
+        );
         assert!(root_extent.maximum_offset.y > 0.0);
 
         let body_id = output.source_output(1).unwrap().principal_box.unwrap();
@@ -1650,7 +1675,9 @@ fn display_contents_body_cannot_define_viewport_overflow() {
             "{display:?} body viewport user-scroll policy"
         );
         assert_eq!(
-            root_extent.vertical_scrollbar.is_some(),
+            output
+                .scrollbar_controls(root_id)
+                .is_some_and(|controls| controls.vertical_scrollbar.is_some()),
             expected_scrollbar,
             "{display:?} body viewport scrollbar policy"
         );
@@ -1775,10 +1802,8 @@ fn scrollbar_hit_test_honors_the_same_ancestor_clip_as_paint() {
     let scroller_id = output.source_output(2).unwrap().principal_box.unwrap();
     assert!(
         output
-            .scroll_extent(scroller_id)
-            .unwrap()
-            .vertical_scrollbar
-            .is_some()
+            .scrollbar_controls(scroller_id)
+            .is_some_and(|controls| controls.vertical_scrollbar.is_some())
     );
     assert_eq!(
         output.scrollbar_hit_test(LayoutPoint::new(190.0, 30.0)),

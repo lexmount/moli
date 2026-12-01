@@ -661,24 +661,27 @@ where
                 project_collapsed_table_borders(projection, id, &mut snapshot);
             }
             PaintOrderEvent::BoxOutline(id) => {
-                if id != projection.world.root || capture.paint_root_scrollbars {
-                    let scrollbar_clip = (id != projection.world.root)
-                        .then_some(
-                            projection
-                                .geometry(projection.world.boxes.index_of(id))
-                                .clip_chain,
-                        )
-                        .flatten();
+                let index = projection.world.boxes.index_of(id);
+                let geometry = projection.geometry(index);
+                let is_root = id == projection.world.root;
+                if (!is_root || capture.paint_root_scrollbars)
+                    && let Some(controls) = projection.scrollbar_controls(index)
+                    && projection.world.boxes[index].style.is_visible()
+                {
+                    let scrollbar_clip = if is_root { None } else { geometry.clip_chain };
                     active_clips.transition_to(projection, scrollbar_clip, &mut snapshot);
-                    project_scrollbars(projection, id, &mut snapshot);
+                    let space = if is_root {
+                        PaintSpace::ROOT
+                    } else {
+                        projection.paint_spaces[geometry.coordinate_space.index()]
+                    };
+                    project_scrollbars(
+                        controls,
+                        space.with_outer_transform(snapshot.viewport_to_surface),
+                        &mut snapshot,
+                    );
                 }
-                active_clips.transition_to(
-                    projection,
-                    projection
-                        .geometry(projection.world.boxes.index_of(id))
-                        .clip_chain,
-                    &mut snapshot,
-                );
+                active_clips.transition_to(projection, geometry.clip_chain, &mut snapshot);
                 project_box_outline(projection, id, &mut snapshot);
             }
             PaintOrderEvent::PopStackingContext(id) => {

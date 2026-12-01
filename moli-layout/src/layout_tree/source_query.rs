@@ -254,17 +254,16 @@ where
             // subtracts an actually-present viewport scrollbar. Stable empty
             // gutters still reduce root layout/scrollWidth, but not
             // documentElement.clientWidth/clientHeight.
+            let controls = self.scrollbar_controls(box_id);
+            let scrollbar_width = controls
+                .and_then(|controls| controls.vertical_scrollbar.as_ref())
+                .map_or(0.0, |scrollbar| scrollbar.frame.width);
+            let scrollbar_height = controls
+                .and_then(|controls| controls.horizontal_scrollbar.as_ref())
+                .map_or(0.0, |scrollbar| scrollbar.frame.height);
             let client_size = LayoutSize::new(
-                (self.viewport.css_width as f32
-                    - extent
-                        .vertical_scrollbar
-                        .map_or(0.0, |scrollbar| scrollbar.frame.width))
-                .max(0.0),
-                (self.viewport.css_height as f32
-                    - extent
-                        .horizontal_scrollbar
-                        .map_or(0.0, |scrollbar| scrollbar.frame.height))
-                .max(0.0),
+                (self.viewport.css_width as f32 - scrollbar_width).max(0.0),
+                (self.viewport.css_height as f32 - scrollbar_height).max(0.0),
             );
             (client_size, scrollport_size)
         } else {
@@ -1013,7 +1012,6 @@ mod tests {
                 pseudo: None,
                 css_sizing: None,
                 resolved_grid_tracks: None,
-                control_paint_order: None,
             }],
             vec![
                 fragment(skipped_fragment, None),

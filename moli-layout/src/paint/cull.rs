@@ -449,16 +449,24 @@ where
         bounds.include(map_snapped_rect(transform, rect, pixel_grid));
     }
 
-    let extent = projection.scroll_extent(projection.world.boxes.index_of(id));
+    let Some(controls) = projection.scrollbar_controls(projection.world.boxes.index_of(id)) else {
+        return bounds;
+    };
     let scrollbar_space = if id == projection.world.root {
         PaintSpace::ROOT
     } else {
         paint_space
     };
     for rect in [
-        extent.horizontal_scrollbar.map(|scrollbar| scrollbar.frame),
-        extent.vertical_scrollbar.map(|scrollbar| scrollbar.frame),
-        extent.scrollbar_corner,
+        controls
+            .horizontal_scrollbar
+            .as_ref()
+            .map(|scrollbar| scrollbar.frame),
+        controls
+            .vertical_scrollbar
+            .as_ref()
+            .map(|scrollbar| scrollbar.frame),
+        controls.scrollbar_corner,
     ]
     .into_iter()
     .flatten()
