@@ -1391,7 +1391,7 @@ pub(crate) fn perform_mouse_focus_default_action(
             let parent = if should_focus {
                 None
             } else {
-                flat_tree_parent(runtime, handle)
+                runtime.dom_host().flat_tree_parent(handle)
             };
             (should_focus, parent)
         };
@@ -1402,18 +1402,6 @@ pub(crate) fn perform_mouse_focus_default_action(
         candidate = parent;
     }
     update_focus(scope, runtime_ptr, None);
-}
-
-#[cfg(feature = "devtools")]
-fn flat_tree_parent(runtime: &PageScriptHost, handle: DomHandle) -> Option<DomHandle> {
-    if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
-        return Some(slot);
-    }
-    let parent = runtime.dom_host().parent_node(handle)?;
-    if runtime.dom_host().is_shadow_root(parent) {
-        return runtime.dom_host().shadow_root_host(parent);
-    }
-    Some(parent)
 }
 
 fn focus_element_with_options(
