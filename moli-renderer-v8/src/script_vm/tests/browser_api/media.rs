@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn legacy_style_media_uses_current_document_media_environment() {
+    let mut vm = new_parsed_test_vm(
+        "https://legacy-style-media.test/",
+        "<!doctype html><body></body>",
+    );
+    vm.exec(
+        "const frame = document.createElement('iframe'); document.body.append(frame);",
+        None,
+    )
+    .expect("install same-origin iframe");
+    vm.drain_pending_child_frame_work_for_test();
+
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+  const media = window.styleMedia;
+  const getter = Object.getOwnPropertyDescriptor(window, 'styleMedia').get;
+  const childMedia = getter.call(frame.contentWindow);
+  const prototype = Object.getPrototypeOf(media);
+  const typeGetter = Object.getOwnPropertyDescriptor(prototype, 'type').get;
+  const checkReceiver = (method) => {
+    try { method.call(Object.create(media)); }
+    catch (error) { return error instanceof TypeError; }
+    return false;
+  };
+  return [typeof StyleMedia, String(media), media === window.styleMedia,
+    childMedia === frame.contentWindow.styleMedia, media !== childMedia,
+    prototype !== Object.getPrototypeOf(childMedia),
+    Object.getOwnPropertyNames(prototype).join(','), media.type, childMedia.type,
+    media.matchMedium('screen and (min-width: 0px)'), media.matchMedium('print'),
+    media.matchMedium(), checkReceiver(typeGetter), checkReceiver(media.matchMedium)
+  ].join('|');
+})()"#,
+        )
+        .expect("observe StyleMedia surface and native receiver checks"),
+        "undefined|[object StyleMedia]|true|true|true|true|type,matchMedium|screen|screen|true|false|false|true|true"
+    );
+
+    vm.set_emulated_media(&crate::protocol_types::EmulatedMediaOverrides {
+        media: Some("print".to_owned()),
+        ..Default::default()
+    });
+    assert_eq!(
+        vm.eval(
+            r#"[styleMedia.type, frame.contentWindow.styleMedia.type,
+  styleMedia.matchMedium('print'), styleMedia.matchMedium('screen'),
+  matchMedia('print').matches].join('|')"#,
+        )
+        .expect("read emulated document media from both realms"),
+        "print|print|true|false|true"
+    );
+}
+
 #[tokio::test]
 async fn media_cue_state_and_list_updates_ignore_author_getters() {
     use base64::Engine;

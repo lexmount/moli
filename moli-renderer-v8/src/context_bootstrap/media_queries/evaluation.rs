@@ -131,10 +131,17 @@ pub(in crate::context_bootstrap) fn read_media_query_matches<'s>(
         .get_creation_context(scope)
         .unwrap_or_else(|| scope.get_current_context());
     let scope = &mut v8::ContextScope::new(scope, context);
-    let global = context.global(scope);
     let media = media_query_list_media_slot(scope, list).unwrap_or_default();
+    read_window_media_query_matches(scope, &media)
+}
+
+pub(super) fn read_window_media_query_matches(
+    scope: &mut v8::PinScope<'_, '_>,
+    media: &str,
+) -> Option<bool> {
+    let global = scope.get_current_context().global(scope);
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return Some(evaluate_match_media_query_list(&media, None));
+        return Some(evaluate_match_media_query_list(media, None));
     };
     let host = unsafe { &*host_ptr };
     let Some(document) = window_current_dispatch_scope(scope, global, host)
@@ -145,7 +152,7 @@ pub(in crate::context_bootstrap) fn read_media_query_matches<'s>(
     if !prepare_window_viewport_read(scope, global) {
         return None;
     }
-    Some(host.media_query_matches_for_document(document, &media))
+    Some(host.media_query_matches_for_document(document, media))
 }
 
 pub(in crate::context_bootstrap) fn media_query_listeners_changed<'s>(
