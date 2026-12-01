@@ -223,7 +223,6 @@ impl AnimationTransitionState {
         self.any_ticking_effect(|_, _| true)
     }
 
-    #[cfg(feature = "devtools")]
     pub(super) fn has_advancing_effects(
         &self,
         now: Instant,

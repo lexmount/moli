@@ -186,12 +186,25 @@ impl CallbackRegistry {
         host: &PageScriptHost,
         target: Option<WindowDocumentTaskTarget>,
     ) -> bool {
+        self.any_realtime_resize_observers(host, |entry| {
+            entry.requested && target.is_none_or(|target| entry.target == target)
+        })
+    }
+
+    pub(crate) fn has_active_realtime_resize_observers(&self, host: &PageScriptHost) -> bool {
+        self.any_realtime_resize_observers(host, |_| true)
+    }
+
+    fn any_realtime_resize_observers(
+        &self,
+        host: &PageScriptHost,
+        matches: impl Fn(&RealtimeResizeObserver) -> bool,
+    ) -> bool {
         let state = self.state.borrow();
         state.realtime_resize.as_ref().is_some_and(|entries| {
             entries.entries.iter().any(|(id, entry)| {
-                entry.requested
+                matches(entry)
                     && entry.observer.is_some()
-                    && target.is_none_or(|target| entry.target == target)
                     && host.realtime_rendering_target_is_runnable(entry.target)
                     && state
                         .bindings

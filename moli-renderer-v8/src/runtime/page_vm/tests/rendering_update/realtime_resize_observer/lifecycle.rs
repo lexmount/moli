@@ -1,6 +1,65 @@
 use super::*;
 
 #[test]
+fn realtime_resize_observer_samples_an_advancing_animation_without_raf() {
+    use std::time::Instant;
+
+    run_page_vm_large_stack_async_test("realtime-animated-resize", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = '<div id=target style="width:20px;height:30px"></div>';
+            window.widths = [];
+            window.observer = new ResizeObserver(([entry]) => widths.push(entry.contentRect.width));
+            observer.observe(target);
+        "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(widths)").unwrap(),
+            "[20]"
+        );
+
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                window.animation = target.animate({width: ['20px', '220px']}, 1000);
+                animation.startTime = document.timeline.currentTime;
+            "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(start + Duration::from_millis(500));
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut()
+                .eval(
+                    r#"JSON.stringify([
+                animation.playState, widths.some(width => width > 20 && width < 220)
+            ])"#
+                )
+                .unwrap(),
+            r#"["running",true]"#,
+        );
+        page.vm_mut().eval("observer.disconnect()").unwrap();
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+    });
+}
+
+#[test]
 fn realtime_ro_depth_loop_broadcasts_deeper_targets_and_defers_skipped_targets() {
     run_page_vm_large_stack_async_test("realtime-ro-depth", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

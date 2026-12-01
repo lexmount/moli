@@ -397,14 +397,23 @@ impl PageScriptHost {
             frame.clear_cadence();
             return;
         }
+        // A completed observer check clears its request, while its observed
+        // targets still need the geometry from subsequent animation frames.
+        let has_animation_consumer =
+            crate::observer_runtime::has_active_realtime_resize_observers(self)
+                || crate::observer_runtime::has_active_realtime_intersection_observers(self);
+        #[cfg(feature = "devtools")]
+        let has_animation_consumer =
+            has_animation_consumer || state.has_screencast_frame_subscribers();
+        #[cfg(feature = "molio")]
+        let has_animation_consumer = has_animation_consumer || frame.display_clock.is_some();
         let sample_all_intersections = frame.source_requested
             || callbacks_pending
             || resize_pending
             || environment_pending
-            || events_pending;
-        #[cfg(feature = "devtools")]
-        let sample_all_intersections =
-            sample_all_intersections || self.presentation_animation_pending(state, &frame);
+            || events_pending
+            || (has_animation_consumer
+                && self.has_advancing_viewport_animation(frame.sampled_now()));
         let pending = frame.scheduled().filter(|pending| pending.target == target);
         if sample_all_intersections
             && pending.is_some_and(|pending| pending.sample_all_intersections)
@@ -545,30 +554,19 @@ impl PageScriptHost {
         Ok(true)
     }
 
-    #[cfg(feature = "devtools")]
-    fn presentation_animation_pending(
-        &self,
-        state: &super::realtime_layout::RealtimeLayoutState,
-        frame: &RealtimeFrameState,
-    ) -> bool {
-        let has_consumer = state.has_screencast_frame_subscribers();
-        #[cfg(feature = "molio")]
-        let has_consumer = has_consumer || frame.display_clock.is_some();
-        has_consumer
-            && self.animation_transition_state().has_advancing_effects(
-                frame.sampled_now(),
-                |target| {
-                    let dom = self.dom_host();
-                    dom.is_connected(target)
-                        && matches!(
-                            self.owner_dispatch_scope_for_node(target),
-                            Some(OwnerDispatchScope::Top | OwnerDispatchScope::Child(_))
-                        )
-                        && dom
-                            .owner_document_handle(target)
-                            .is_some_and(|document| self.document_is_fully_active(document))
-                },
-            )
+    fn has_advancing_viewport_animation(&self, now: Instant) -> bool {
+        self.animation_transition_state()
+            .has_advancing_effects(now, |target| {
+                let dom = self.dom_host();
+                dom.is_connected(target)
+                    && matches!(
+                        self.owner_dispatch_scope_for_node(target),
+                        Some(OwnerDispatchScope::Top | OwnerDispatchScope::Child(_))
+                    )
+                    && dom
+                        .owner_document_handle(target)
+                        .is_some_and(|document| self.document_is_fully_active(document))
+            })
     }
 
     pub(crate) fn realtime_frame_sample_time(&self) -> Option<Instant> {
