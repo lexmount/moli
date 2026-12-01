@@ -113,8 +113,13 @@ fn input_src_getter_from_receiver<'s>(
         None => String::new(),
         // `HTMLInputElement.src` is a reflected URL attribute, so present-but-empty resolves
         // against the document URL while a missing attribute stays the empty string.
-        Some(src) if src.is_empty() => runtime.host_document().url().to_string(),
-        Some(src) => runtime.host_document().resolve_url(&src),
+        Some(src) if src.is_empty() => runtime.document_url().to_string(),
+        Some(src) => runtime
+            .document_url()
+            .join(&src)
+            .or_else(|_| url::Url::parse(&src))
+            .map(|url| url.to_string())
+            .unwrap_or(src),
     };
     let Some(value) = v8_string(scope, &value) else {
         rv.set_null();
@@ -243,7 +248,7 @@ fn input_form_action_getter_from_handle<'s>(
     let value = element_attribute(runtime, handle, "formaction")
         .filter(|value| !value.is_empty())
         .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
-        .unwrap_or_else(|| runtime.host_document().url().to_string());
+        .unwrap_or_else(|| runtime.document_url().to_string());
     if let Some(value) = v8_string(scope, &value) {
         rv.set(value.into());
     } else {

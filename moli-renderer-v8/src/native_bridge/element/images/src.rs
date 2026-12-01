@@ -509,7 +509,7 @@ fn image_selected_resource(
         .dom_host()
         .owner_document_handle(handle)
         .map(|document| runtime.document_base_url_for_handle(document))
-        .unwrap_or_else(|| runtime.host_document().url().clone());
+        .unwrap_or_else(|| runtime.document_url().clone());
     selected.url = url::Url::options()
         .base_url(Some(&base_url))
         .parse(&source)

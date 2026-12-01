@@ -54,16 +54,14 @@ impl DocumentRuntime {
                 .is_some_and(|node| node.is_element() && node.is_connected())
         });
         dom_host.set_active_element_handle(active_element);
+        let _ = dom_host.set_document_url(self.document_url().clone());
+        let _ = dom_host.set_document_ready_state(self.document_ready_state());
         self.dom_host.dom_host = dom_host;
         self.set_viewport_surface(self.configured_viewport_surface());
         self.style_source_document_sync_pending = true;
         for handle in started_scripts {
             let _ = self.dom_host.set_script_already_started(handle, true);
         }
-        let _ = self.dom_host.set_document_url(self.document.url().clone());
-        let _ = self
-            .dom_host
-            .set_document_ready_state(self.document.ready_state());
         for context in &mut self.script_context_stack {
             context.handle = context
                 .handle
@@ -796,7 +794,6 @@ impl ParserMutationEffectsOwner for DocumentRuntime {
     fn prepare_parser_mutation_effects(&mut self, effects: &DomMutationEffects) -> Self::Prepared {
         prepare_runtime_mutation_effects(
             self.dom_host(),
-            self.document.url(),
             effects,
             RuntimeMutationOptions::parser_tree_sink(),
         )

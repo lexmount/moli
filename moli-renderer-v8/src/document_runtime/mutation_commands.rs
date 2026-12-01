@@ -1835,7 +1835,6 @@ impl DocumentRuntime {
     ) -> bool {
         let mut result = apply_runtime_mutation_effects_to_dom_host(
             &mut self.mutations,
-            &self.document,
             self.script_lifecycle.scripts_mut(),
             &mut self.events,
             scope,
@@ -2066,7 +2065,6 @@ fn start_connected_child_document_script(
     };
     let (preparation, decision) = ScriptElementLoader::prepare(
         &mut runtime.dom_host,
-        &runtime.document,
         node,
         ScriptElementLoaderOptions::with_scripting_enabled(
             unsafe { &*host_ptr }.document_scripting_enabled(owner_document_handle),
@@ -2155,7 +2153,7 @@ fn execute_committed_inline_classic_script(
         .page_default_context(scope)
         .expect("top-level inline script execution requires the page main-world context");
     let scope = &mut v8::ContextScope::new(scope, default_context);
-    let script_url = runtime.document.url().clone();
+    let script_url = runtime.document_url().clone();
     let base_url = runtime
         .dom_host
         .document_base_url_for_handle(runtime.dom_host.document_handle())
@@ -2197,16 +2195,12 @@ fn execute_committed_inline_classic_script(
 
 pub(super) fn prepare_runtime_mutation_effects(
     dom_host: &DomHost,
-    document_url: &Url,
     effects: &DomMutationEffects,
     options: RuntimeMutationOptions,
 ) -> RuntimeMutationApplyResult {
     let stylesheet_owner_changes = effects.stylesheet_owners().changes().to_vec();
-    let meta_refresh_candidates = super::meta_refresh::meta_refresh_navigations_from_mutation(
-        dom_host,
-        effects,
-        document_url,
-    );
+    let meta_refresh_candidates =
+        super::meta_refresh::meta_refresh_navigations_from_mutation(dom_host, effects);
     let inline_style_attribute_csp_mutations = if options.check_inline_style_csp {
         effects
             .style()
@@ -2259,7 +2253,6 @@ pub(super) fn prepare_runtime_mutation_effects(
 
 pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     mutations: &mut MutationCoordinator,
-    document: &HostDocumentState,
     scripts: &mut HostScriptScheduler,
     events: &mut HostEventTargetRegistry,
     scope: &mut v8::PinScope<'_, '_>,
@@ -2271,7 +2264,7 @@ pub(super) fn apply_runtime_mutation_effects_to_dom_host(
     let cpu_profile_enabled = moli_trace::cpu_profile_enabled();
     let total_started = cpu_profile_enabled.then(Instant::now);
     let preparation_started = cpu_profile_enabled.then(Instant::now);
-    let mut result = prepare_runtime_mutation_effects(dom_host, document.url(), &effects, options);
+    let mut result = prepare_runtime_mutation_effects(dom_host, &effects, options);
     let preparation_us = preparation_started
         .map(|started| started.elapsed().as_micros())
         .unwrap_or_default();

@@ -9,9 +9,7 @@ use crate::{
     dom::native::{DomHost, NativeNodeId},
     frame_owner_model::MainDocumentScriptLoadDelayKind,
     {
-        host::{
-            EventTargetHandle, HostDocumentState, HostEventTargetRegistry, dispatch_host_event,
-        },
+        host::{EventTargetHandle, HostEventTargetRegistry, dispatch_host_event},
         native_bridge::PageScriptHost,
     },
 };
@@ -106,12 +104,10 @@ impl PreparedRuntimeScriptStart {
     #[cfg(test)]
     pub(crate) fn analyze(
         dom_host: &mut DomHost,
-        document: &HostDocumentState,
         node: NativeNodeId,
     ) -> PreparedRuntimeScriptStart {
         Self::analyze_with_loader_options(
             dom_host,
-            document,
             node,
             ScriptElementLoaderOptions::with_scripting_enabled(true),
         )
@@ -119,14 +115,13 @@ impl PreparedRuntimeScriptStart {
 
     fn analyze_with_loader_options(
         dom_host: &mut DomHost,
-        document: &HostDocumentState,
         node: NativeNodeId,
         options: ScriptElementLoaderOptions,
     ) -> PreparedRuntimeScriptStart {
         let PreparedScriptElementStart {
             preparation,
             decision,
-        } = ScriptElementLoader::prepare(dom_host, document, node, options);
+        } = ScriptElementLoader::prepare(dom_host, node, options);
         PreparedRuntimeScriptStart {
             node,
             preparation,
@@ -582,7 +577,6 @@ pub(crate) fn begin_prepared_document_write_script_start(
 #[cfg(test)]
 pub(crate) fn prepare_script_start(
     dom_host: &mut DomHost,
-    document: &HostDocumentState,
     scripts: &mut HostScriptScheduler,
     node: NativeNodeId,
     host_script_handle: &str,
@@ -595,7 +589,7 @@ pub(crate) fn prepare_script_start(
         node,
         ScriptHandleSource::RuntimeOwned,
     );
-    PreparedRuntimeScriptStart::analyze(dom_host, document, node).execute(
+    PreparedRuntimeScriptStart::analyze(dom_host, node).execute(
         dom_host,
         scripts,
         host_script_handle,
@@ -604,7 +598,6 @@ pub(crate) fn prepare_script_start(
 
 pub(crate) fn plan_script_start(
     dom_host: &mut DomHost,
-    document: &HostDocumentState,
     node: NativeNodeId,
     host_script_handle: &str,
     options: ScriptElementLoaderOptions,
@@ -616,7 +609,7 @@ pub(crate) fn plan_script_start(
         return None;
     }
     Some(
-        PreparedRuntimeScriptStart::analyze_with_loader_options(dom_host, document, node, options)
+        PreparedRuntimeScriptStart::analyze_with_loader_options(dom_host, node, options)
             .into_plan(host_script_handle),
     )
 }

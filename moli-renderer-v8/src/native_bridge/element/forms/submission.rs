@@ -798,7 +798,7 @@ fn top_level_form_history_mutation(
     // The Complete ready state precedes delivery of the window load event.
     let form_is_loading = form_document == runtime.document_handle()
         && runtime.current_main_document_task_owner().map_or_else(
-            || runtime.host_document().ready_state() != DocumentReadyState::Complete,
+            || runtime.document_ready_state() != DocumentReadyState::Complete,
             |owner| {
                 runtime.current_main_document_load_completion_state(owner)
                     != Some(MainDocumentLoadCompletionState::Completed)
@@ -1300,7 +1300,7 @@ fn form_owner_document_url(runtime: &PageScriptHost, form_handle: DomHandle) -> 
                 .and_then(Node::as_document)
                 .map(|document| document.url().to_string())
         })
-        .unwrap_or_else(|| runtime.host_document().url().to_string())
+        .unwrap_or_else(|| runtime.document_url().to_string())
 }
 
 fn resolve_form_submission_method(

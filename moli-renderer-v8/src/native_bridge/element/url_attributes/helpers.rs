@@ -113,17 +113,17 @@ fn url_base_for_handle(runtime: &PageScriptHost, handle: DomHandle) -> Url {
                 runtime
                     .dom_host()
                     .document_base_url()
-                    .unwrap_or_else(|| runtime.host_document().url().clone())
+                    .unwrap_or_else(|| runtime.document_url().clone())
             } else {
                 runtime
                     .dom_host()
                     .node(document_handle)
                     .and_then(Node::as_document)
                     .map(|document| document.base_url().clone())
-                    .unwrap_or_else(|| runtime.host_document().url().clone())
+                    .unwrap_or_else(|| runtime.document_url().clone())
             }
         })
-        .unwrap_or_else(|| runtime.host_document().url().clone())
+        .unwrap_or_else(|| runtime.document_url().clone())
 }
 
 fn document_handle_for_url_context(

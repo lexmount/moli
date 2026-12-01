@@ -46,11 +46,26 @@ impl DocumentResourceLoaderRegistry {
     }
 
     pub(crate) fn get(&self, owner: WindowDocumentOwner) -> Option<DocumentResourceLoader> {
+        self.with_active_loader(owner, DocumentResourceLoader::clone)
+    }
+
+    pub(crate) fn cookie_store(
+        &self,
+        owner: WindowDocumentOwner,
+    ) -> Option<moli_cookie_jar::SharedBrowserCookieStore> {
+        self.with_active_loader(owner, |loader| loader.request_client().cookie_store())
+    }
+
+    fn with_active_loader<T>(
+        &self,
+        owner: WindowDocumentOwner,
+        read: impl FnOnce(&DocumentResourceLoader) -> T,
+    ) -> Option<T> {
         self.loaders
             .borrow()
             .get(&owner)
             .filter(|loader| loader.accepts_ordinary_loads())
-            .cloned()
+            .map(read)
     }
 
     pub(crate) fn retire(&self, owner: WindowDocumentOwner) -> Option<DocumentResourceLoader> {

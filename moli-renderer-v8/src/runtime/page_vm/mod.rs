@@ -4042,7 +4042,7 @@ impl PageVm {
         let output_us = output_started
             .map(|started| started.elapsed().as_micros())
             .unwrap_or_default();
-        let final_url = self.vm().document_runtime.host_document().url().clone();
+        let final_url = self.vm().document_runtime.document_url().clone();
         let document_title = self.vm().document_runtime.dom_host().dom().document_title();
         let document_content_type = self
             .vm()

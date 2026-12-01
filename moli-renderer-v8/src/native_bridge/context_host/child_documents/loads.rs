@@ -187,7 +187,7 @@ impl PageScriptHost {
         let frame_owner_resource_timing =
             self.pending_frame_owner_resource_timing(handle, &target_url, initiator);
         let initiator_url = self.document_url_for_child_context(handle);
-        let browser_context = self.host_document().cookie_browser_context();
+        let browser_context = self.cookie_browser_context();
         self.pending_child_document_navigations.insert(
             load_id,
             PendingChildDocumentNavigation {

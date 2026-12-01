@@ -174,7 +174,7 @@ impl PageScriptHost {
     pub(crate) fn font_readiness_environment_ready(&self, document: DomHandle) -> bool {
         self.dom_host()
             .document_ready_state_for_handle(document)
-            .unwrap_or_else(|| self.host_document().ready_state())
+            .unwrap_or_else(|| self.document_ready_state())
             == crate::dom::native::DocumentReadyState::Complete
     }
 

@@ -17,7 +17,7 @@ pub(super) fn text_control_text_from_html(
     let parsed =
         HtmlParser::with_scripting_enabled(runtime.node_document_scripting_enabled(target))
             .parse_fragment_without_declarative_shadow_roots(
-                runtime.host_document().url().clone(),
+                runtime.document_url().clone(),
                 "http://www.w3.org/1999/xhtml",
                 "body",
                 markup.to_owned(),

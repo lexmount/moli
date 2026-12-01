@@ -34,7 +34,7 @@ fn image_is_small_for_priority_boost(element: &crate::dom::native::Element) -> b
 }
 
 // Document lifecycle state stays owned by `DocumentRuntime`; this module groups
-// the host document state accessors, current-script/parser visibility
+// the document state accessors, current-script/parser visibility
 // bookkeeping, and pending resource-load delivery that feed DCL/load decisions.
 impl DocumentRuntime {
     pub(crate) fn bind_stylesheet_interception_context(
@@ -271,38 +271,6 @@ impl DocumentRuntime {
         !self.stylesheet_lifecycle.fetches.has_any_pending_entries()
     }
 
-    pub(crate) fn set_cookie_store(
-        &mut self,
-        cookie_store: moli_cookie_jar::SharedBrowserCookieStore,
-    ) {
-        self.document.set_cookie_store(cookie_store);
-    }
-
-    pub(crate) fn clear_cookie_store(&mut self) {
-        self.document.clear_cookie_store();
-    }
-
-    pub(crate) fn apply_document_cookie_facade_overrides(
-        &mut self,
-        overrides: &moli_cookie_jar::BrowserCookieFacadeOverrides,
-    ) {
-        self.document.apply_cookie_facade_overrides(overrides);
-    }
-
-    pub(crate) fn clear_document_cookie_facade_overrides(&mut self) {
-        self.document.clear_cookie_facade_overrides();
-    }
-
-    pub(crate) fn document_cookie_telemetry_snapshot(
-        &self,
-    ) -> crate::DocumentCookieFacadeTelemetrySnapshot {
-        self.document.document_cookie_telemetry_snapshot()
-    }
-
-    pub(crate) fn document_cookie_owner_snapshot(&self) -> crate::DocumentCookieOwnerSnapshot {
-        self.document.document_cookie_owner_snapshot()
-    }
-
     pub(crate) fn open_document(&mut self) {
         // Production main-frame runtimes finish this transition with
         // `commit_main_document_open`. Rotating first invalidates parser work
@@ -320,7 +288,6 @@ impl DocumentRuntime {
         self.dom_host.set_active_element_handle(None);
         self.dom_host
             .set_html_quirks_mode_for_parser(html5ever::tree_builder::QuirksMode::NoQuirks);
-        self.document.open_document();
         self.prepare_top_level_meta_refresh_for_document_open();
         self.reset_document_owned_stylesheet_lifecycle();
         self.reset_main_parser_continuation_for_document_replacement();
@@ -348,6 +315,11 @@ impl DocumentRuntime {
         self.reset_meta_content_security_policy_processing_for_document(self.document_handle());
         self.document_input_stream_opened = true;
         self.set_document_ready_state(DocumentReadyState::Loading);
+        self.root_document_parser = Some(DocumentParserSession::start_open_live_document(
+            self.document_url().clone(),
+            self.document_handle(),
+            self.document_scripting_enabled(),
+        ));
     }
 
     fn reset_document_owned_stylesheet_lifecycle(&mut self) {
@@ -447,7 +419,8 @@ impl DocumentRuntime {
     /// document runtime owns only the input stream and parser-script source
     /// facts that can block it.
     pub(crate) fn document_replacement_parser_is_blocked(&self) -> bool {
-        self.document.replace_on_close() || self.has_pending_document_write_parser_blocking_work()
+        self.document_write_stream_is_open()
+            || self.has_pending_document_write_parser_blocking_work()
     }
 
     pub(crate) fn document_input_stream_opened(&self) -> bool {
@@ -455,7 +428,15 @@ impl DocumentRuntime {
     }
 
     pub(crate) fn document_url(&self) -> &Url {
-        self.document.url()
+        self.dom_host
+            .document_url()
+            .expect("a DocumentRuntime requires a main Document")
+    }
+
+    pub(crate) fn document_ready_state(&self) -> DocumentReadyState {
+        self.dom_host
+            .document_ready_state()
+            .expect("a DocumentRuntime requires a main Document")
     }
 
     pub(crate) fn claim_main_image_priority_boost(&mut self, handle: DomHandle) -> bool {
@@ -481,23 +462,13 @@ impl DocumentRuntime {
     ) -> Option<(Option<DomHandle>, Option<DomHandle>)> {
         let document_handle = self.dom_host.document_handle();
         let previous_target = self.dom_host.document_target_element(document_handle);
-        self.document.set_url(url.clone());
         let changed = self.dom_host.set_document_url(url);
         let next_target = self.dom_host.document_target_element(document_handle);
         (changed && previous_target != next_target).then_some((previous_target, next_target))
     }
 
     pub(crate) fn set_document_ready_state(&mut self, state: DocumentReadyState) {
-        self.document.set_ready_state(state);
         let _ = self.dom_host.set_document_ready_state(state);
-    }
-
-    pub(crate) fn host_document(&self) -> &HostDocumentState {
-        &self.document
-    }
-
-    pub(crate) fn host_document_mut(&mut self) -> &mut HostDocumentState {
-        &mut self.document
     }
 
     fn current_script_context(&self) -> Option<&CurrentScriptContext> {
@@ -647,7 +618,7 @@ mod tests {
     use crate::{
         dom::{
             NodeId,
-            native::{DocumentReadyState, NativeDom, Node},
+            native::{NativeDom, Node},
         },
         parser::HtmlParser,
         {
@@ -867,16 +838,9 @@ mod tests {
         assert!(!runtime.document_replacement_parser_is_blocked());
         runtime.open_document();
         assert!(runtime.document_replacement_parser_is_blocked());
-        assert!(runtime.host_document_mut().close_live_document_stream());
+        let parser = runtime.root_document_parser.as_mut().unwrap();
+        parser.request_close();
         assert!(!runtime.document_replacement_parser_is_blocked());
-
-        runtime.set_document_ready_state(DocumentReadyState::Complete);
-        assert!(!runtime.host_document_mut().close_live_document_stream());
-        assert_eq!(
-            runtime.host_document().ready_state(),
-            DocumentReadyState::Complete,
-            "repeated document.close must not rewind an already closed input stream"
-        );
     }
 
     #[test]

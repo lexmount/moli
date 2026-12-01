@@ -748,7 +748,6 @@ impl PageScriptHost {
                 runtime.has_main_document_runtime_route(),
                 "document.open() must replace every main Document task capability"
             );
-            runtime.start_root_document_parser_stream();
         }
         self.dom_agent_state
             .reset_for_document_replacement(transition.current_owner().document_id);

@@ -1,7 +1,6 @@
 use crate::{
     dom::native::{DomHost, NativeNodeId, Node},
     {
-        host::HostDocumentState,
         planning::{PreparedScript, ScriptFetchMetadata, ScriptSource},
         types::{
             ScriptElementClassificationInput, ScriptKind, ScriptMode,
@@ -31,7 +30,6 @@ impl RuntimeScriptPreparationContext {
 
     pub(crate) fn capture(
         dom_host: &DomHost,
-        document: &HostDocumentState,
         node: NativeNodeId,
     ) -> RuntimeScriptPreparationContext {
         let script_element = dom_host.node(node).and_then(Node::as_element);
@@ -40,8 +38,10 @@ impl RuntimeScriptPreparationContext {
             script_element.is_some_and(|element| element.script_parser_inserted_for_prepare());
         let owner_document = dom_host.owner_document_handle(node);
         let document_url = owner_document
-            .and_then(|document| dom_host.document_url_for_handle(document).cloned())
-            .unwrap_or_else(|| document.url().clone());
+            .and_then(|document| dom_host.document_url_for_handle(document))
+            .or_else(|| dom_host.document_url())
+            .expect("script preparation requires a main Document")
+            .clone();
         let base_url = owner_document
             .and_then(|document| dom_host.document_base_url_for_handle(document))
             .unwrap_or_else(|| document_url.clone());
@@ -160,11 +160,10 @@ fn script_source_attribute(dom_host: &DomHost, node: NativeNodeId) -> Option<Str
 impl ScriptElementLoader {
     pub(crate) fn prepare(
         dom_host: &mut DomHost,
-        document: &HostDocumentState,
         node: NativeNodeId,
         options: ScriptElementLoaderOptions,
     ) -> PreparedScriptElementStart {
-        let preparation = RuntimeScriptPreparationContext::capture(dom_host, document, node);
+        let preparation = RuntimeScriptPreparationContext::capture(dom_host, node);
         let decision = reject_unresolvable_external_script_src(
             &preparation.base_url,
             decide_runtime_script_start(dom_host, node, options),

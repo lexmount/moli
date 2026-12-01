@@ -1996,9 +1996,7 @@ fn pending_cross_document_navigation_cancels_queued_dcl_before_dispatch() {
                 Ok::<_, anyhow::Error>((
                     page_vm
                         .vm()
-                        .document_runtime
-                        .host_document()
-                        .ready_state()
+                        .document_runtime.document_ready_state()
                         .to_owned(),
                     page_vm.drain_document_lifecycle_events(),
                 ))
@@ -4484,7 +4482,7 @@ fn domcontentloaded_stage_does_not_wait_for_media_response() {
             Ok(result) => result.expect("DOMContentLoaded lifecycle should run"),
             Err(_) => panic!(
                 "DOMContentLoaded waited for media: ready_state={}, dcl_dispatched={}, pending_load_delays={}",
-                page_vm.vm().document_runtime.host_document().ready_state(),
+                page_vm.vm().document_runtime.document_ready_state(),
                 page_vm
                     .vm()
                     .document_runtime

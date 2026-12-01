@@ -94,7 +94,7 @@ impl PageExtensionHost for AcePageTaskHost<'_> {
     fn loading(&self) -> PageLoadingFacts {
         let vm = self.page.vm();
         PageLoadingFacts {
-            ready_state: vm.document_runtime.host_document().ready_state(),
+            ready_state: vm.document_runtime.document_ready_state(),
             dom_content_loaded: vm.document_runtime.dom_content_loaded_dispatched(),
             pending_network: vm.pending_subresource_request_count() > 0,
             pending_scripts: vm
