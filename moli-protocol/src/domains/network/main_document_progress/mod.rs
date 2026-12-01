@@ -940,7 +940,11 @@ impl MainDocumentBodyProgressSource {
         MainDocumentProgressGate::from_queue(queue).with_streaming_body(
             StreamingMainDocumentProgress {
                 capture,
-                state: state.clone(),
+                owner: state.owner.clone(),
+                frame_id: state.frame_id.clone(),
+                loader_id: state.loader_id.clone(),
+                session_id: state.session_id.clone(),
+                request_id: state.request_id.clone(),
                 final_url,
                 response_headers,
                 response_from_cache,
@@ -1029,7 +1033,11 @@ pub(crate) type StreamingMainDocumentCapture =
 
 pub(super) struct StreamingMainDocumentProgress {
     capture: StreamingMainDocumentCapture,
-    state: NavigationDispatchState,
+    owner: CommandOwnerScope,
+    frame_id: String,
+    loader_id: String,
+    session_id: Option<String>,
+    request_id: Option<String>,
     final_url: Url,
     response_headers: Vec<(String, Vec<u8>)>,
     response_from_cache: bool,
@@ -1048,11 +1056,17 @@ impl StreamingMainDocumentProgress {
         body: CapturedBody,
     ) -> Option<MainDocumentNavigationProgressEvent> {
         let encoded_data_length = body.len();
-        record_completed_main_document_response_body(conn, &self.state, self.synthetic, &body);
+        record_completed_main_document_response_body(
+            conn,
+            self.session_id.as_deref(),
+            self.request_id.as_deref(),
+            self.synthetic,
+            &body,
+        );
         conn.record_main_document_resource_body_for_owner(
-            &self.state.owner,
-            self.state.frame_id,
-            self.state.loader_id,
+            &self.owner,
+            self.frame_id,
+            self.loader_id,
             self.final_url,
             self.response_headers,
             self.response_from_cache,
@@ -2522,14 +2536,15 @@ pub(crate) fn record_failed_main_document_response_body(
 
 pub(crate) fn record_completed_main_document_response_body(
     conn: &mut CdpConnection,
-    state: &NavigationDispatchState,
+    session_id: Option<&str>,
+    request_id: Option<&str>,
     synthetic: bool,
     response_body: &CapturedBody,
 ) {
-    let network_enabled = main_document_network_observed(conn, state.session_id.as_deref());
-    let session_ids = main_document_network_event_session_ids(conn, state.session_id.as_deref());
+    let network_enabled = main_document_network_observed(conn, session_id);
+    let session_ids = main_document_network_event_session_ids(conn, session_id);
     let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        state.session_id.as_deref(),
+        session_id,
         crate::automation::DevToolsNetworkDataType::Response,
         response_body.len(),
     );
@@ -2538,21 +2553,21 @@ pub(crate) fn record_completed_main_document_response_body(
     );
     if network_enabled
         && !synthetic
-        && let Some(request_id) = state.request_id.clone()
+        && let Some(request_id) = request_id
     {
         conn.record_collected_network_data_body(
-            request_id,
+            request_id.to_owned(),
             crate::automation::DevToolsNetworkDataType::Response,
             response_body.clone(),
             collector_ids.iter().cloned(),
             collection_was_gated,
         );
     }
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(state.session_id.as_deref()) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(session_id) {
         let _ = record_main_document_response_body_for_network(
             runtime_slot,
             network_enabled,
-            state.request_id.clone(),
+            request_id.map(str::to_owned),
             &session_ids,
             collector_ids,
             collection_was_gated,

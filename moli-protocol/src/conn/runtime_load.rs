@@ -3867,65 +3867,75 @@ mod tests {
 
     #[tokio::test]
     async fn streaming_body_failure_preserves_source_for_renderer_and_navigation() {
-        let (chunks_tx, chunks_rx) = tokio::sync::mpsc::unbounded_channel();
-        chunks_tx.send(b"partial body".to_vec()).unwrap();
-        drop(chunks_tx);
-        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
-        finish_tx
-            .send(Err(anyhow::Error::new(std::io::Error::new(
-                std::io::ErrorKind::ConnectionReset,
-                "typed body transport failure",
-            ))
-            .context("transport completion failed")))
-            .unwrap();
-        let response = moli_fetch::StreamingRawResponse::new(
-            url::Url::parse("https://example.test/document").unwrap(),
-            200,
-            Vec::new(),
-            None,
-            Vec::new(),
-            false,
-            Vec::new(),
-            chunks_rx,
-            moli_fetch::FetchCancelHandle::new(),
-            finish_rx,
-        );
-        let (body_tx, mut body_rx) = tokio::sync::mpsc::channel(1);
-        let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
-        let task = super::spawn_streaming_body_capture(
-            response,
-            None,
-            body_tx,
-            completion_tx,
-            super::StreamingMainDocumentCapture::default(),
-        );
-        assert_eq!(body_rx.recv().await.unwrap(), b"partial body");
-        assert!(body_rx.recv().await.is_none());
-        let navigation_error = super::ResponseCommitBodyCapture {
-            task,
-            captured_body: None,
-            streaming_body: None,
-        }
-        .resolve()
-        .await
-        .expect_err("partial response must fail navigation capture");
-        let renderer_error = completion_rx
+        for error_kind in [
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::UnexpectedEof,
+        ] {
+            let (chunks_tx, chunks_rx) = tokio::sync::mpsc::unbounded_channel();
+            chunks_tx.send(b"partial body".to_vec()).unwrap();
+            drop(chunks_tx);
+            let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
+            finish_tx
+                .send(Err(anyhow::Error::new(std::io::Error::new(
+                    error_kind,
+                    "typed body transport failure",
+                ))
+                .context("transport completion failed")))
+                .unwrap();
+            let response = moli_fetch::StreamingRawResponse::new(
+                url::Url::parse("https://example.test/document").unwrap(),
+                200,
+                Vec::new(),
+                None,
+                Vec::new(),
+                false,
+                Vec::new(),
+                chunks_rx,
+                moli_fetch::FetchCancelHandle::new(),
+                finish_rx,
+            );
+            let (body_tx, mut body_rx) = tokio::sync::mpsc::channel(1);
+            let (completion_tx, completion_rx) = tokio::sync::oneshot::channel();
+            let streaming_body = super::StreamingMainDocumentCapture::default();
+            let task = super::spawn_streaming_body_capture(
+                response,
+                None,
+                body_tx,
+                completion_tx,
+                streaming_body.clone(),
+            );
+            assert_eq!(body_rx.recv().await.unwrap(), b"partial body");
+            assert!(body_rx.recv().await.is_none());
+            let navigation_error = super::ResponseCommitBodyCapture {
+                task,
+                captured_body: None,
+                streaming_body: None,
+            }
+            .resolve()
             .await
-            .unwrap()
-            .expect_err("renderer must receive the transport failure");
-        for error in [&navigation_error, &renderer_error] {
-            let cause = error
-                .root_cause()
-                .downcast_ref::<std::io::Error>()
-                .expect("shared body failure must retain the typed I/O cause");
-            assert_eq!(cause.kind(), std::io::ErrorKind::ConnectionReset);
-            assert!(format!("{error:#}").contains("transport completion failed"));
-            assert!(format!("{error:#}").contains("failed to read page body from stream"));
+            .expect_err("partial response must fail navigation capture");
+            let renderer_error = completion_rx
+                .await
+                .unwrap()
+                .expect_err("renderer must receive the transport failure");
+            assert!(
+                streaming_body.lock().is_none(),
+                "truncated input never publishes a completed body"
+            );
+            for error in [&navigation_error, &renderer_error] {
+                let cause = error
+                    .root_cause()
+                    .downcast_ref::<std::io::Error>()
+                    .expect("shared body failure must retain the typed I/O cause");
+                assert_eq!(cause.kind(), error_kind);
+                assert!(format!("{error:#}").contains("transport completion failed"));
+                assert!(format!("{error:#}").contains("failed to read page body from stream"));
+            }
+            assert!(std::ptr::eq(
+                navigation_error.root_cause(),
+                renderer_error.root_cause()
+            ));
         }
-        assert!(std::ptr::eq(
-            navigation_error.root_cause(),
-            renderer_error.root_cause()
-        ));
     }
 
     #[tokio::test]
