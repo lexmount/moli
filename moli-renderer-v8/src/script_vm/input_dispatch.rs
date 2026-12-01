@@ -1875,6 +1875,12 @@ impl ScriptVm {
             if let Some((event, input_document)) = pointer_event
                 && input_document.contains(runtime(), pointer_dispatch_handle)
             {
+                if (pointer_event_name == Some("pointerdown") && pointer.pointer_type == "mouse")
+                    || (pointer_event_name == Some("pointerup") && pointer.pointer_type != "mouse")
+                {
+                    unsafe { &mut *runtime_ptr }
+                        .notify_close_watcher_input_activation(pointer_dispatch_handle);
+                }
                 let dispatched =
                     dispatch_public_event(scope, runtime_ptr, pointer_dispatch_handle, event);
                 if event_name == "mousedown" && !dispatched.allows_default() {
@@ -1934,6 +1940,10 @@ impl ScriptVm {
                     )
                 };
                 if let Some(event) = event {
+                    if event_name == "mousedown" && pointer_event_name != Some("pointerdown") {
+                        unsafe { &mut *runtime_ptr }
+                            .notify_close_watcher_input_activation(mouse_dispatch_handle);
+                    }
                     #[cfg(feature = "molio")]
                     if event_name == "mousedown" {
                         // The element can disappear or later moves can reach another
@@ -2618,6 +2628,10 @@ impl ScriptVm {
                         sampled.as_deref(),
                     );
                     if input_document.contains(runtime(), pointer_handle) {
+                        if event_name_for_pointer == "pointerup" {
+                            unsafe { &mut *runtime_ptr }
+                                .notify_close_watcher_input_activation(pointer_handle);
+                        }
                         let dispatched =
                             dispatch_public_event(scope, runtime_ptr, pointer_handle, event);
                         if event_name == "touchstart"
@@ -2977,12 +2991,32 @@ impl ScriptVm {
             ) else {
                 return Ok(input_dispatch_outcome(false));
             };
+            let close_request_context = if event_name == "keydown" {
+                let host = unsafe { &mut *runtime_ptr };
+                if key_lower == "escape" {
+                    host.owner_dispatch_scope_for_node(handle)
+                        .and_then(|target| {
+                            let owner = host.current_window_execution_context_owner(target)?;
+                            host.window_execution_context(scope, owner, target)
+                                .map(|(_, context)| context)
+                        })
+                } else {
+                    host.notify_close_watcher_input_activation(handle);
+                    None
+                }
+            } else {
+                None
+            };
             let dispatched = dispatch_public_event(scope, runtime_ptr, handle, event);
             if !dispatched.allows_default() {
                 if event_name == "keydown" && !should_insert_text {
                     canceled_raw_keydown.set(true);
                 }
                 return Ok(input_dispatch_outcome(false));
+            }
+
+            if let Some(context) = close_request_context {
+                crate::context_bootstrap::process_close_watchers(scope, context);
             }
 
             // Combined keydown/text input includes a cancelable keypress before
