@@ -43,6 +43,7 @@ impl CallbackRegistrationId {
 pub(crate) enum CallbackRegistrationKind {
     ResizeObserver,
     PerformanceObserver,
+    ReportingObserver,
 }
 
 /// V8-traced callback and conversion-time context anchors, temporarily read
@@ -189,7 +190,7 @@ struct CallbackRegistryState {
     realtime_resize: Option<Box<realtime_resize::RealtimeResizeObservers>>,
 }
 
-/// A weak identity table plus the explicitly active PerformanceObserver roots.
+/// A weak identity table plus roots for registered observers.
 /// Callback values remain V8-traced. Native finalizers use a weak reference to
 /// this table, avoiding raw host pointers and independent callback GC roots.
 #[derive(Default)]
@@ -348,18 +349,14 @@ impl CallbackRegistry {
         .map(|execution| execution.with_resource_initiator(initiator))
     }
 
-    pub(crate) fn activate_performance_observer(
+    pub(crate) fn activate_observer(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         id: CallbackRegistrationId,
         observer: v8::Local<'_, v8::Object>,
+        kind: CallbackRegistrationKind,
     ) -> bool {
-        if !self.is_current(
-            scope,
-            id,
-            observer,
-            CallbackRegistrationKind::PerformanceObserver,
-        ) {
+        if !self.is_current(scope, id, observer, kind) {
             return false;
         }
         let root = Rc::new(v8::Global::new(scope, observer));
@@ -375,32 +372,39 @@ impl CallbackRegistry {
         true
     }
 
-    pub(crate) fn deactivate_performance_observer(
+    pub(crate) fn deactivate_observer(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
         id: CallbackRegistrationId,
         observer: v8::Local<'_, v8::Object>,
+        kind: CallbackRegistrationKind,
     ) {
-        if self
-            .lookup(
-                scope,
-                id,
-                observer,
-                CallbackRegistrationKind::PerformanceObserver,
-            )
-            .is_some()
-        {
+        if self.lookup(scope, id, observer, kind).is_some() {
             let retired = self.state.borrow_mut().active.shift_remove(&id);
             drop(retired);
         }
     }
 
-    pub(crate) fn active_performance_observers<'s>(
+    pub(crate) fn active_observers<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         timeline_context: v8::Local<'s, v8::Context>,
+        kind: CallbackRegistrationKind,
     ) -> Vec<v8::Local<'s, v8::Object>> {
-        let roots: Vec<_> = self.state.borrow().active.values().map(Rc::clone).collect();
+        let roots: Vec<_> = {
+            let state = self.state.borrow();
+            state
+                .active
+                .iter()
+                .filter(|(id, _)| {
+                    state
+                        .bindings
+                        .get(id)
+                        .is_some_and(|binding| binding.kind == kind)
+                })
+                .map(|(_, root)| Rc::clone(root))
+                .collect()
+        };
         roots
             .iter()
             .map(|root| v8::Local::new(scope, root.as_ref()))

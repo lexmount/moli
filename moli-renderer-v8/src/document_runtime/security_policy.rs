@@ -2489,11 +2489,21 @@ pub(crate) fn create_content_security_policy_violation_event<'s>(
     target: v8::Local<'s, v8::Value>,
     violation: &DocumentContentSecurityPolicyViolation,
 ) -> anyhow::Result<v8::Local<'s, v8::Object>> {
-    let event = create_security_policy_violation_event(
-        scope,
-        &ContentSecurityPolicyViolationEventFields::from(violation),
-    )
-    .ok_or_else(|| anyhow::anyhow!("failed to create CSP violation event"))?;
+    let fields = ContentSecurityPolicyViolationEventFields::from(violation);
+    let event = create_security_policy_violation_event(scope, &fields)
+        .ok_or_else(|| anyhow::anyhow!("failed to create CSP violation event"))?;
+    if let Ok(target) = v8::Local::<v8::Object>::try_from(current_target)
+        && let Some(context) = target.get_creation_context(scope)
+        // A lightweight popup can share the opener's Context before
+        // promotion. Its reports must not enter the opener's buffer.
+        && (!crate::context_bootstrap::is_window_receiver(scope, target)
+            || target.strict_equals(context.global(scope).into()))
+    {
+        let scope = &mut v8::ContextScope::new(scope, context);
+        crate::content_security_policy::notify_content_security_policy_reporting_observers(
+            scope, &fields,
+        );
+    }
     let _ = crate::context_bootstrap::event_backing(scope, event).set(
         scope,
         v8str(scope, "target").into(),
