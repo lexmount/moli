@@ -20,7 +20,7 @@ use anyhow::{bail, ensure};
 use parley::{
     BreakReason, InlineBox, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle,
 };
-use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size};
+use taffy::{CoreStyle, MaybeResolve as _, Point, ResolveOrZero, Size, WritingMode};
 
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
@@ -684,7 +684,8 @@ impl InlineFormattingContext {
             {
                 bail!("glyph_inputs");
             }
-            bounds_changed |= TextInk::from_brush(original) != TextInk::from_brush(&current);
+            bounds_changed |= TextInk::from_brush(self.fragments.vertical, original)
+                != TextInk::from_brush(self.fragments.vertical, &current);
             let updates = brushes.get_or_insert_with(|| {
                 self.repaint_brushes.as_deref().unwrap_or_default().to_vec()
             });
@@ -698,8 +699,12 @@ impl InlineFormattingContext {
         if self.line_clamp.is_some()
             && let Some(next) = replacements.get(&self.root_style)
         {
-            bounds_changed |= TextInk::from_brush(&root.parley_text_style().brush)
-                != TextInk::from_brush(&next.parley_text_style().brush);
+            bounds_changed |=
+                TextInk::from_brush(self.fragments.vertical, &root.parley_text_style().brush)
+                    != TextInk::from_brush(
+                        self.fragments.vertical,
+                        &next.parley_text_style().brush,
+                    );
         }
         if bounds_changed
             && self
@@ -741,7 +746,12 @@ impl InlineFormattingContext {
             .styles()
             .iter()
             .enumerate()
-            .map(|(slot, style)| TextInk::from_brush(self.paint_brush(slot, &style.brush)))
+            .map(|(slot, style)| {
+                TextInk::from_brush(
+                    self.fragments.vertical,
+                    self.paint_brush(slot, &style.brush),
+                )
+            })
             .collect::<Vec<_>>();
         for (index, line) in layout.lines().take(visible).enumerate() {
             let mut bounds = InlinePaintBounds::Empty;
@@ -764,6 +774,7 @@ impl InlineFormattingContext {
         }
         finish_line_paint_bounds(
             &mut self.fragments.lines,
+            self.fragments.vertical,
             visible,
             self.line_clamp.as_deref(),
             layout,
@@ -865,7 +876,7 @@ pub(crate) struct VerticalInlineCoordinates {
 }
 
 impl VerticalInlineCoordinates {
-    pub(crate) fn new(writing_mode: taffy::WritingMode, width: f32) -> Self {
+    pub(crate) fn new(writing_mode: WritingMode, width: f32) -> Self {
         if writing_mode.is_block_flow_reversed() {
             Self {
                 block_start: width,
@@ -890,13 +901,15 @@ impl VerticalInlineCoordinates {
         PaintRect::new(x, logical.x, logical.height, logical.width)
     }
 
-    pub(crate) fn transform(self) -> crate::LayoutTransform2D {
+    /// Map line-relative decoration coordinates about the resolved baseline.
+    /// Line-under is physically left in both upright vertical writing modes.
+    pub(crate) fn line_transform(self, block_baseline: f32) -> crate::LayoutTransform2D {
         crate::LayoutTransform2D::new([
             0.0,
             1.0,
-            f64::from(self.block_direction),
+            -1.0,
             0.0,
-            f64::from(self.block_start),
+            f64::from(self.block_position(block_baseline)),
             0.0,
         ])
     }
@@ -1190,7 +1203,7 @@ pub(crate) fn build_inline_fragments(
     let style_paint_outsets = layout
         .styles()
         .iter()
-        .map(|style| TextInk::from_brush(&style.brush))
+        .map(|style| TextInk::from_brush(vertical, &style.brush))
         .collect::<Vec<_>>();
 
     for (line_index, line) in layout.lines().enumerate() {
@@ -1320,6 +1333,7 @@ pub(crate) fn build_inline_fragments(
 
     finish_line_paint_bounds(
         &mut fragments.lines,
+        vertical,
         context.visible_lines(layout.len()),
         context.line_clamp.as_deref(),
         layout,
@@ -1394,6 +1408,7 @@ pub(crate) fn build_inline_fragments(
 
 fn finish_line_paint_bounds(
     lines: &mut [InlineLineFragment],
+    coordinates: Option<VerticalInlineCoordinates>,
     visible_lines: usize,
     clamp: Option<&InlineLineClamp>,
     layout: &Layout<TextBrush>,
@@ -1408,12 +1423,16 @@ fn finish_line_paint_bounds(
         && let Some(style) = marker.styles().first()
     {
         let rect = PaintRect::new(origin.x, origin.y, marker.width(), marker.height());
-        if let Some(outsets) = text_style_paint_outsets(root_brush.unwrap_or(&style.brush)) {
+        if let Some(outsets) =
+            text_style_paint_outsets(coordinates, root_brush.unwrap_or(&style.brush))
+        {
             let guard = marker
                 .get(0)
                 .and_then(|line| line.runs().next())
                 .map_or(1.0, |run| glyph_paint_guard(run.font_size()));
-            line.paint_bounds.include(outsets.outset(rect, guard));
+            line.paint_bounds.include(
+                outsets.outset(coordinates.map_or(rect, |coords| coords.rect(rect)), guard),
+            );
         } else {
             line.paint_bounds = InlinePaintBounds::Unbounded;
         }
@@ -1428,11 +1447,11 @@ enum TextInk {
 }
 
 impl TextInk {
-    fn from_brush(brush: &TextBrush) -> Self {
+    fn from_brush(coordinates: Option<VerticalInlineCoordinates>, brush: &TextBrush) -> Self {
         if !brush.paint {
             return Self::Hidden;
         }
-        text_style_paint_outsets(brush).map_or(Self::Unbounded, Self::Bounded)
+        text_style_paint_outsets(coordinates, brush).map_or(Self::Unbounded, Self::Bounded)
     }
 
     fn include(self, bounds: &mut InlinePaintBounds, rect: PaintRect, guard: f32) {
@@ -1475,7 +1494,10 @@ fn decoration_outset(offset: f32, thickness: f32) -> f32 {
     offset.abs() + thickness.max(0.0) * 3.0 + 1.0
 }
 
-fn text_style_paint_outsets(brush: &TextBrush) -> Option<TextPaintOutsets> {
+fn text_style_paint_outsets(
+    coordinates: Option<VerticalInlineCoordinates>,
+    brush: &TextBrush,
+) -> Option<TextPaintOutsets> {
     let mut outsets = TextPaintOutsets::default();
     if let Some(stroke) = &brush.stroke {
         if !stroke.width().is_finite() {
@@ -1520,8 +1542,13 @@ fn text_style_paint_outsets(brush: &TextBrush) -> Option<TextPaintOutsets> {
             decoration.underline_offset.unwrap_or_default(),
             decoration.thickness.unwrap_or(1.0),
         );
-        outsets.top = outsets.top.max(displaced);
-        outsets.bottom = outsets.bottom.max(displaced);
+        if coordinates.is_some() {
+            outsets.left = outsets.left.max(displaced);
+            outsets.right = outsets.right.max(displaced);
+        } else {
+            outsets.top = outsets.top.max(displaced);
+            outsets.bottom = outsets.bottom.max(displaced);
+        }
     }
     Some(outsets)
 }
@@ -1736,7 +1763,7 @@ pub(crate) fn measure_inline_lines(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
-    central_baseline: bool,
+    writing_mode: WritingMode,
 ) -> InlineLineMetrics {
     resolve_inline_lines(
         context,
@@ -1744,7 +1771,7 @@ pub(crate) fn measure_inline_lines(
         atomic_baseline_ascents,
         structural_edge_contributions,
         float_line_clearances,
-        central_baseline,
+        writing_mode,
         None,
     )
 }
@@ -1755,7 +1782,7 @@ pub(crate) fn build_inline_line_placements(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
-    central_baseline: bool,
+    writing_mode: WritingMode,
 ) -> (Vec<InlineLinePlacement>, InlineLineMetrics) {
     let mut placements = Vec::with_capacity(layout.lines().len());
     let metrics = resolve_inline_lines(
@@ -1764,7 +1791,7 @@ pub(crate) fn build_inline_line_placements(
         atomic_baseline_ascents,
         structural_edge_contributions,
         float_line_clearances,
-        central_baseline,
+        writing_mode,
         Some(&mut placements),
     );
     (placements, metrics)
@@ -1776,7 +1803,7 @@ fn resolve_inline_lines(
     atomic_baseline_ascents: &[Option<f32>],
     structural_edge_contributions: &[InlineEdgeContribution],
     float_line_clearances: &[f32],
-    central_baseline: bool,
+    writing_mode: WritingMode,
     mut placements: Option<&mut Vec<InlineLinePlacement>>,
 ) -> InlineLineMetrics {
     let mut result = InlineLineMetrics::default();
@@ -1789,6 +1816,11 @@ fn resolve_inline_lines(
             .iter()
             .any(|object| object.role == InlineObjectRole::OutOfFlow);
     let rtl = layout.is_rtl();
+    let central_baseline = !writing_mode.is_horizontal();
+    // Align in line-over to line-under coordinates. In vertical-lr this
+    // direction opposes block progression, so reflect each column's contents
+    // within its block bounds when placing them.
+    let reverse_line_axis = writing_mode == WritingMode::VerticalLr;
     let parent_strut = context
         .parent_strut
         .map(|strut| strut.for_baseline(central_baseline));
@@ -2191,7 +2223,13 @@ fn resolve_inline_lines(
                 .unwrap_or(0.0);
             preceding_adjustment += (clearance - raw_top - preceding_adjustment).max(0.0);
         }
-        let root_baseline = raw_top + preceding_adjustment - bounds.top;
+        let block_start = raw_top + preceding_adjustment;
+        let root_baseline = block_start
+            + if reverse_line_axis {
+                bounds.bottom
+            } else {
+                -bounds.top
+            };
 
         if !phantom && line_index < visible_lines {
             result.has_non_phantom_line = true;
@@ -2199,7 +2237,7 @@ fn resolve_inline_lines(
             result.last_baseline = Some(root_baseline);
         }
         if line_index + 1 == visible_lines && visible_lines < layout.len() {
-            result.clamped_block_size = Some(raw_top + preceding_adjustment + line_height);
+            result.clamped_block_size = Some(block_start + line_height);
         }
 
         // Intrinsic and flex/grid probes need only the resolved line height
@@ -2215,11 +2253,13 @@ fn resolve_inline_lines(
             let item_offsets = geometries
                 .iter()
                 .map(|geometry| {
-                    let desired_top = root_baseline
-                        + anchor_global_offset(geometry.anchor, &states)
-                        + geometry.relative_offset
-                        + geometry.bounds.top;
-                    desired_top - geometry.initial_top
+                    let anchor = anchor_global_offset(geometry.anchor, &states);
+                    let block_start = if reverse_line_axis {
+                        root_baseline - anchor - geometry.relative_offset - geometry.bounds.bottom
+                    } else {
+                        root_baseline + anchor + geometry.relative_offset + geometry.bounds.top
+                    };
+                    block_start - geometry.initial_top
                 })
                 .collect::<Vec<_>>();
             let glyph_offsets = geometries
@@ -2238,7 +2278,17 @@ fn resolve_inline_lines(
                 .iter()
                 .filter_map(|state| {
                     let strut = state.strut?;
-                    let baseline = root_baseline + state.alignment.global_offset;
+                    let (baseline, extent_before_baseline) = if reverse_line_axis {
+                        (
+                            root_baseline - state.alignment.global_offset,
+                            strut.text_descent,
+                        )
+                    } else {
+                        (
+                            root_baseline + state.alignment.global_offset,
+                            strut.text_ascent,
+                        )
+                    };
                     // An empty closing fragment has no font box only when
                     // its whole quirks line has no resolved vertical metrics.
                     // Content with zero height still retains the font box.
@@ -2249,7 +2299,7 @@ fn resolve_inline_lines(
                         (baseline, 0.0)
                     } else {
                         (
-                            baseline - strut.text_ascent,
+                            baseline - extent_before_baseline,
                             (strut.text_ascent + strut.text_descent).max(0.0),
                         )
                     };
@@ -2264,7 +2314,7 @@ fn resolve_inline_lines(
                 line_index,
                 rect: PaintRect::new(
                     metrics.inline_min_coord + metrics.offset,
-                    raw_top + preceding_adjustment,
+                    block_start,
                     metrics.advance,
                     line_height,
                 ),
@@ -4609,9 +4659,16 @@ mod tests {
             line_placements: Vec::new(),
             fragments: InlineFragments::default(),
         };
-        let summary = measure_inline_lines(&context, &layout, &[], &[], &[], false);
-        let (placements, materialized_summary) =
-            build_inline_line_placements(&context, &layout, &[], &[], &[], false);
+        let summary =
+            measure_inline_lines(&context, &layout, &[], &[], &[], WritingMode::HorizontalTb);
+        let (placements, materialized_summary) = build_inline_line_placements(
+            &context,
+            &layout,
+            &[],
+            &[],
+            &[],
+            WritingMode::HorizontalTb,
+        );
 
         assert_eq!(summary, materialized_summary);
         assert_eq!(placements.len(), layout.lines().len());
