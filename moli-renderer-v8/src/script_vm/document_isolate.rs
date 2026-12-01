@@ -28,13 +28,17 @@ use crate::{
     },
     resource_owner::ResourceOwnerId,
     runtime::RendererPageContextCancelSender,
+    script_streaming::{ClassicScriptStream, ClassicScriptStreamTask},
     v8_platform::{V8ForegroundTaskWake, V8PlatformIsolateRegistration},
 };
 use anyhow::{Result, anyhow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -821,6 +825,49 @@ impl RendererIsolateHandle {
         })
     }
 
+    pub(super) fn admit_classic_script_streams(
+        &self,
+        streams: &mut Vec<std::sync::Weak<ClassicScriptStream>>,
+    ) {
+        let mut holder = self.inner.borrow_mut();
+        let RendererIsolateHolder {
+            isolate,
+            script_streams,
+            ..
+        } = &mut *holder;
+        with_entered_owned_isolate(isolate, |isolate| {
+            script_streams.retain(|task| !task.abandoned_and_finished());
+            // The scanner queues candidates in document order so the first
+            // parser blockers get available compiler slots ahead of later ones.
+            streams.retain(|stream| {
+                let Some(stream) = stream.upgrade() else {
+                    return false;
+                };
+                if let Some(task) = ClassicScriptStreamTask::try_start(isolate, &stream) {
+                    script_streams.push(task);
+                    false
+                } else {
+                    stream.can_start()
+                }
+            });
+        });
+    }
+
+    pub(super) fn take_ready_classic_script_stream(
+        &self,
+        stream: &Arc<ClassicScriptStream>,
+    ) -> Option<v8::script_compiler::StreamingScript> {
+        let mut holder = self.inner.borrow_mut();
+        // Fall back to synchronous compilation at the existing execution
+        // boundary if V8 is still parsing the streamed source.
+        let ready = holder
+            .script_streams
+            .iter()
+            .position(|task| task.matches(stream) && task.is_finished());
+        stream.cancel();
+        holder.script_streams.swap_remove(ready?).join()
+    }
+
     pub(super) fn with_renderer_document_isolate_mut<T>(
         &self,
         op: impl FnOnce(&mut v8::OwnedIsolate) -> T,
@@ -942,6 +989,7 @@ fn isolate_memory_usage(isolate: &mut v8::Isolate) -> usize {
 /// Owns the renderer isolate and the resources retired with that isolate.
 pub(super) struct RendererIsolateHolder {
     deferred_context_host_releases: RendererDeferredContextHostReleaseQueue,
+    script_streams: Vec<ClassicScriptStreamTask>,
     // Unregister before destroying the Inspector backend so owner shutdown
     // never observes a target whose isolate has already been disposed.
     _devtools_target_shutdown_registration: Option<RendererDevToolsTargetShutdownRegistration>,
@@ -1067,6 +1115,7 @@ impl RendererIsolateHolder {
         Ok((
             Self {
                 deferred_context_host_releases: RendererDeferredContextHostReleaseQueue::default(),
+                script_streams: Vec::new(),
                 _devtools_target_shutdown_registration: devtools_target_shutdown_registration,
                 inspector_backend: Some(inspector_backend),
                 bootstrap: isolate_bootstrap,
@@ -1094,6 +1143,17 @@ impl RendererIsolateHolder {
 
 impl Drop for RendererIsolateHolder {
     fn drop(&mut self) {
+        for task in &self.script_streams {
+            task.cancel();
+        }
+        let tasks = std::mem::take(&mut self.script_streams);
+        if !tasks.is_empty() {
+            with_entered_owned_isolate(&mut self.isolate, |_| {
+                for task in tasks {
+                    drop(task.join());
+                }
+            });
+        }
         self.unregister_platform();
         // Fields drop in declaration order after this method. Enter now so the
         // inspector and bootstrap globals are released in their owning
@@ -1210,6 +1270,33 @@ mod tests {
         }
         assert_eq!(pressure.next_deadline(), at(32));
         assert!(pressure.sample_when_due(at(32), || 26 * MIB));
+    }
+
+    #[tokio::test]
+    async fn isolate_teardown_cancels_unfinished_classic_script_stream() {
+        use super::{
+            ClassicScriptStream, ClassicScriptStreamTask, RendererIsolateHolder,
+            V8ForegroundTaskWake, with_entered_owned_isolate,
+        };
+
+        crate::ensure_v8_for_test();
+        let (wake, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (mut holder, bindings) =
+            RendererIsolateHolder::new_holder(V8ForegroundTaskWake::worker(wake), None).unwrap();
+        let stream = ClassicScriptStream::try_new().unwrap();
+        let task = with_entered_owned_isolate(&mut holder.isolate, |isolate| {
+            ClassicScriptStreamTask::try_start(isolate, &stream)
+        })
+        .unwrap();
+        assert!(!task.is_finished(), "the response body is still open");
+        holder.script_streams.push(task);
+        drop(bindings);
+        drop(holder);
+        stream.input().finish();
+        assert!(
+            !stream.input().is_complete(0),
+            "teardown cancelled the input"
+        );
     }
 
     struct ContextSlotDropCounter(Rc<Cell<usize>>);

@@ -490,7 +490,16 @@ impl ResourceRequestClient {
 
     pub(crate) async fn fetch_cacheable_script_text_stream(
         &self,
+        request: Request,
+    ) -> Result<Response> {
+        self.fetch_cacheable_script_text_stream_observing(request, None)
+            .await
+    }
+
+    pub(crate) async fn fetch_cacheable_script_text_stream_observing(
+        &self,
         mut request: Request,
+        stream: Option<&v8::script_compiler::ScriptStreamInput>,
     ) -> Result<Response> {
         request
             .browser_request_metadata
@@ -513,7 +522,11 @@ impl ResourceRequestClient {
                 );
             }
             let result = self
-                .fetch_text_stream_with_cancel_after_policy(request, FetchCancelHandle::new())
+                .fetch_text_stream_with_cancel_after_policy_observing(
+                    request,
+                    FetchCancelHandle::new(),
+                    stream,
+                )
                 .await;
             if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
                 let status = result.as_ref().ok().map(|response| response.status);
@@ -594,7 +607,11 @@ impl ResourceRequestClient {
         }
         let cache_request = request.clone();
         let result = self
-            .fetch_text_stream_with_cancel_after_policy(request, FetchCancelHandle::new())
+            .fetch_text_stream_with_cancel_after_policy_observing(
+                request,
+                FetchCancelHandle::new(),
+                stream,
+            )
             .await
             .map_err(|error| format!("{error:#}"));
         if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
@@ -848,6 +865,16 @@ impl ResourceRequestClient {
         request: Request,
         cancel_handle: FetchCancelHandle,
     ) -> Result<Response> {
+        self.fetch_text_stream_with_cancel_after_policy_observing(request, cancel_handle, None)
+            .await
+    }
+
+    async fn fetch_text_stream_with_cancel_after_policy_observing(
+        &self,
+        request: Request,
+        cancel_handle: FetchCancelHandle,
+        stream: Option<&v8::script_compiler::ScriptStreamInput>,
+    ) -> Result<Response> {
         if request.url.scheme() != "file"
             && (request.auth_requires_buffered_transport()
                 || !request.transport_follows_redirects())
@@ -867,7 +894,17 @@ impl ResourceRequestClient {
         let response = self
             .fetch_raw_stream_with_cancel_after_policy(request, cancel_handle)
             .await?;
-        collect_streaming_raw_response_as_text(response).await
+        if let Some(input) = stream {
+            let result = response
+                .into_lossy_materialized_text_response_observing(|chunk| input.push(chunk))
+                .await;
+            if result.is_ok() {
+                input.finish();
+            }
+            result
+        } else {
+            collect_streaming_raw_response_as_text(response).await
+        }
     }
 
     fn fetch_text_callback_with_cancel_after_policy<F>(

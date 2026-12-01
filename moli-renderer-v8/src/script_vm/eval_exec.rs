@@ -1,8 +1,9 @@
-use std::pin::pin;
+use std::{pin::pin, sync::Arc};
 
 use anyhow::{Result, anyhow};
 use tracing::debug;
 use url::Url;
+use v8::script_compiler::StreamingScript;
 
 use super::ScriptVm;
 use super::native_module::RuntimeModuleScriptGraphStart;
@@ -15,6 +16,7 @@ use crate::exception_reporting::{
 };
 use crate::network::ResourceRequestClient;
 use crate::script_provenance::CompiledStringProvenance;
+use crate::script_streaming::ClassicScriptStream;
 use crate::style_engine::StyleInvalidationTurnExitBoundary;
 use crate::util::{
     context_host_ptr_from_global_bridge, create_script_origin_with_base_url_and_nonce,
@@ -73,6 +75,7 @@ struct MainFrameScriptJob<'a> {
     line_offset: i32,
     script_nonce: Option<&'a str>,
     drain_microtasks: bool,
+    stream: Option<Arc<ClassicScriptStream>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +185,7 @@ pub(crate) fn execute_source_text_on_current_stack(
         drain_microtasks,
         UncaughtScriptReportTarget::CurrentWindow,
         SourceTextScriptCompletionMode::Ignore,
+        None,
     )
     .map(|_| ())
     .map_err(RawScriptExecutionError::into_anyhow)
@@ -197,6 +201,7 @@ fn execute_source_text_on_current_stack_with_completion(
     drain_microtasks: bool,
     report_target: UncaughtScriptReportTarget,
     completion_mode: SourceTextScriptCompletionMode,
+    streamed: Option<StreamingScript>,
 ) -> RawScriptExecutionResult<SourceTextScriptCompletion> {
     let try_catch = std::pin::pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
@@ -216,7 +221,24 @@ fn execute_source_text_on_current_stack_with_completion(
             script_nonce,
         )
     });
-    let script = v8::Script::compile(&scope, source, origin.as_ref()).ok_or_else(|| {
+    if streamed.is_some()
+        && moli_trace::cdp_nav_timing_enabled()
+        && let Some(provenance) = provenance
+    {
+        tracing::info!(
+            target: "moli_cdp_nav_timing",
+            url = %provenance.source_url(),
+            stage = "renderer_streamed_classic_script_compile",
+        );
+    }
+    let compiled = if let (Some(streamed), Some(origin)) = (streamed, origin.as_ref()) {
+        // The document preload matched the exact validated UTF-8 source.
+        // Only the originating isolate can take back its finished task.
+        unsafe { streamed.compile(&scope, source, origin) }
+    } else {
+        v8::Script::compile(&scope, source, origin.as_ref())
+    };
+    let script = compiled.ok_or_else(|| {
         let exception = scope.exception();
         let message = scope.message();
         let stack_trace = scope.stack_trace();
@@ -363,6 +385,7 @@ impl ScriptVm {
             line_offset: 0,
             script_nonce: None,
             drain_microtasks: true,
+            stream: None,
         };
         let pending = self
             .execute_main_frame_script_job_without_turn_drain(job)
@@ -396,6 +419,7 @@ impl ScriptVm {
             line_offset,
             script_nonce,
             drain_microtasks,
+            stream: None,
         };
         self.execute_main_frame_script_job_without_turn_drain(job)
             .map(|result| {
@@ -423,6 +447,7 @@ impl ScriptVm {
             job.script_nonce,
             job.drain_microtasks,
             UncaughtScriptReportTarget::LogOnly,
+            job.stream,
         )
     }
 
@@ -433,6 +458,7 @@ impl ScriptVm {
         line_offset: i32,
         script_nonce: Option<&str>,
         drain_microtasks: bool,
+        stream: Option<Arc<ClassicScriptStream>>,
     ) -> std::result::Result<(), RawScriptExecutionError> {
         self.execute_main_frame_script_job_without_turn_drain(MainFrameScriptJob {
             source,
@@ -440,6 +466,7 @@ impl ScriptVm {
             line_offset,
             script_nonce,
             drain_microtasks,
+            stream,
         })
         .into_inner_for_enclosing_script_turn()
     }
@@ -463,6 +490,7 @@ impl ScriptVm {
                 None,
                 drain_microtasks,
                 UncaughtScriptReportTarget::LogOnly,
+                None,
             )
             .map(|result| result.map_err(RawScriptExecutionError::into_anyhow));
         if sync_child_records {
@@ -483,6 +511,7 @@ impl ScriptVm {
         script_nonce: Option<&str>,
         drain_microtasks: bool,
         report_target: UncaughtScriptReportTarget,
+        stream: Option<Arc<ClassicScriptStream>>,
     ) -> PendingScriptTurn<RawScriptExecutionResult<()>> {
         self.execute_source_text_in_context_ptr_without_turn_drain(
             context_ptr,
@@ -493,6 +522,7 @@ impl ScriptVm {
             drain_microtasks,
             report_target,
             SourceTextScriptCompletionMode::Ignore,
+            stream,
         )
         .map(|result| result.map(|_completion| ()))
     }
@@ -525,6 +555,7 @@ impl ScriptVm {
                 drain_microtasks,
                 UncaughtScriptReportTarget::CurrentWindow,
                 completion_mode,
+                None,
             )
             .map(|result| result.map_err(RawScriptExecutionError::into_anyhow));
         if sync_child_records {
@@ -567,6 +598,7 @@ impl ScriptVm {
             false,
             UncaughtScriptReportTarget::CurrentWindow,
             completion_mode,
+            None,
         )
         .map(|result| result.map_err(RawScriptExecutionError::into_anyhow))
         .into_inner_for_enclosing_script_turn()
@@ -582,7 +614,12 @@ impl ScriptVm {
         drain_microtasks: bool,
         report_target: UncaughtScriptReportTarget,
         completion_mode: SourceTextScriptCompletionMode,
+        stream: Option<Arc<ClassicScriptStream>>,
     ) -> PendingScriptTurn<RawScriptExecutionResult<SourceTextScriptCompletion>> {
+        let streamed = stream.as_ref().and_then(|stream| {
+            self.renderer_document_isolate
+                .take_ready_classic_script_stream(stream)
+        });
         let source = source.to_owned();
         let script_nonce = script_nonce.map(str::to_owned);
         PendingScriptTurn::new(
@@ -603,6 +640,7 @@ impl ScriptVm {
                         drain_microtasks,
                         report_target,
                         completion_mode,
+                        streamed,
                     )
                 }),
         )
@@ -766,6 +804,7 @@ impl ScriptVm {
                         true,
                         UncaughtScriptReportTarget::CurrentWindow,
                         SourceTextScriptCompletionMode::ValueTypeAware,
+                        None,
                     )
                     .map(Some)
                 }),

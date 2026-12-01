@@ -28,6 +28,7 @@ pub(super) fn document_script_source_load_port(
             document_character_set,
             None,
             owner_wake.clone(),
+            None,
         )
     })
 }

@@ -42,6 +42,10 @@ Moli extensions:
   `std::span` ABI boundary from the local C++ extension.
 - `src/cpu_profiler_ext.cc` and `src/cpu_profiler.rs` expose the sampling
   profiler used by Moli diagnostics.
+- `src/script_stream_ext.cc` and `src/script_compiler_streaming.rs` expose the
+  classic-script streaming parser. The bridge matches the prebuilt Chromium
+  libc++ calling convention for the `StreamedSource` constructor's owned
+  pointer. Recheck the constructor symbol and ABI on V8 upgrades.
 
 Version-specific corrections:
 - `src/function.rs` declares `v8::Function::GetName()` as returning `Value`,

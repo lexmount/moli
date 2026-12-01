@@ -379,15 +379,7 @@ impl ResponseBody {
                 response.finish().await?;
                 Ok(bytes)
             }
-            Self::StreamingBytes(response) => {
-                let mut response = *response;
-                let mut bytes = Vec::new();
-                while let Some(chunk) = response.next_chunk().await {
-                    bytes.extend_from_slice(&chunk);
-                }
-                response.finish().await?;
-                Ok(bytes)
-            }
+            Self::StreamingBytes(response) => response.collect_bytes(|_| {}).await,
         }
     }
 

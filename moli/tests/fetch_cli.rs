@@ -65,6 +65,8 @@ mod readiness;
 mod realtime;
 #[path = "fetch_cli/redirect_chain.rs"]
 mod redirect_chain;
+#[path = "fetch_cli/script_streaming.rs"]
+mod script_streaming;
 #[path = "fetch_cli/subprocess.rs"]
 mod subprocess;
 #[path = "fetch_cli/timing.rs"]

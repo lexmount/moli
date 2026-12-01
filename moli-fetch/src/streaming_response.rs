@@ -402,6 +402,27 @@ impl StreamingRawResponse {
             .await
             .map(|response| response.with_network_request_extra_info(network_request_extra_info))
     }
+    /// Materializes the text response while observing its exact body bytes in order.
+    pub async fn into_lossy_materialized_text_response_observing(
+        self,
+        observe: impl FnMut(&[u8]),
+    ) -> Result<Response> {
+        let head = self.head();
+        let network_request_extra_info = self.network_request_extra_info.clone();
+        let bytes = self.collect_bytes(observe).await?;
+        Ok(Response::from_head_and_lossy_body_bytes(head, bytes)
+            .with_network_request_extra_info(network_request_extra_info))
+    }
+
+    pub(crate) async fn collect_bytes(mut self, mut observe: impl FnMut(&[u8])) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = self.next_chunk().await {
+            observe(&chunk);
+            bytes.extend_from_slice(&chunk);
+        }
+        self.finish().await?;
+        Ok(bytes)
+    }
 }
 
 impl Drop for StreamingRawResponse {

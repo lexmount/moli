@@ -316,6 +316,7 @@ impl PageScriptHost {
                     client_id,
                     document_url,
                     None,
+                    None,
                 )
                 .await;
             let _ = completion_tx.send_child_classic_script(ChildClassicScriptLoadCompletion {
@@ -731,6 +732,7 @@ impl PageScriptHost {
                     client_id,
                     document_url,
                     resource_load,
+                    None,
                 )
                 .await;
             let _ = completion_tx.send_child_classic_script(ChildClassicScriptLoadCompletion {

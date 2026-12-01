@@ -14,6 +14,7 @@ fn execute_with_source(vm: &mut ScriptVm, source: &str, url: &Url, base: &Url) {
         0,
         None,
         true,
+        None,
     )
     .map_err(|error| error.into_anyhow())
     .expect("classic script should execute");
