@@ -1,7 +1,7 @@
 use super::*;
-use moli_webapi::animation::{KeyframeEffectChangeHook, effect_timing::EffectTiming};
-
-const ANIMATION_SLOT: &str = "__moliKeyframeEffectAnimation";
+use moli_webapi::animation::{
+    KEYFRAME_EFFECT_ANIMATION_SLOT, KeyframeEffectChangeHook, effect_timing::EffectTiming,
+};
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::AnimationEffect, enumerable)]
@@ -65,7 +65,7 @@ pub(super) fn associated_animation<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     effect: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let animation = get_private_object(scope, effect, ANIMATION_SLOT)?;
+    let animation = get_private_object(scope, effect, KEYFRAME_EFFECT_ANIMATION_SLOT)?;
     css_registry::synchronize_animation(scope, animation);
     Some(animation)
 }
@@ -96,17 +96,22 @@ pub(super) fn attach<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) {
     if scope.get_slot::<KeyframeEffectChangeHook>().is_none() {
-        scope.set_slot(KeyframeEffectChangeHook(keyframes_changed));
+        scope.set_slot(KeyframeEffectChangeHook(effect_style_changed));
     }
-    if let Some(previous) = get_private_object(scope, effect, ANIMATION_SLOT)
+    if let Some(previous) = get_private_object(scope, effect, KEYFRAME_EFFECT_ANIMATION_SLOT)
         && !previous.strict_equals(animation.into())
     {
         set_animation_effect_value(scope, previous, None);
     }
-    set_private_value(scope, effect, ANIMATION_SLOT, animation.into());
+    set_private_value(
+        scope,
+        effect,
+        KEYFRAME_EFFECT_ANIMATION_SLOT,
+        animation.into(),
+    );
 }
 
-fn keyframes_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {
+fn effect_style_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {
     let Some(animation) = associated_animation(scope, effect) else {
         return;
     };
@@ -114,10 +119,11 @@ fn keyframes_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s,
         return;
     }
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
-        if matches!(
-            animation_play_state(scope, animation).as_str(),
-            "running" | "paused"
-        ) || has_script_animation_effect(scope, animation)
+        if has_script_keyframes(scope, effect)
+            && (matches!(
+                animation_play_state(scope, animation).as_str(),
+                "running" | "paused"
+            ) || has_script_animation_effect(scope, animation))
         {
             element_registry::register(scope, animation);
         }
@@ -128,5 +134,10 @@ fn keyframes_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s,
 }
 
 pub(super) fn detach<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {
-    set_private_value(scope, effect, ANIMATION_SLOT, v8::null(scope).into());
+    set_private_value(
+        scope,
+        effect,
+        KEYFRAME_EFFECT_ANIMATION_SLOT,
+        v8::null(scope).into(),
+    );
 }
