@@ -1,8 +1,5 @@
-use super::*;
-use crate::{
-    animation_model::{Easing, Effect},
-    webidl,
-};
+use super::throw_type_error;
+use crate::{animation_model::Easing, webidl};
 use moli_animation::{CssTime, EffectDuration, FillMode};
 
 #[derive(Default, webidl::WebIdlDictionary)]
@@ -21,6 +18,17 @@ struct TimingOptions {
     iteration_start: Option<f64>,
     #[webidl(converter = "raw")]
     iterations: Option<webidl::UnrestrictedDouble>,
+}
+
+pub(super) struct TimingPatch {
+    pub(super) delay: Option<CssTime>,
+    pub(super) direction: Option<String>,
+    pub(super) duration: Option<EffectDuration>,
+    pub(super) easing: Option<Easing>,
+    pub(super) end_delay: Option<CssTime>,
+    pub(super) fill: Option<FillMode>,
+    pub(super) iteration_start: Option<f64>,
+    pub(super) iterations: Option<f64>,
 }
 
 struct TimingDuration(EffectDuration);
@@ -58,11 +66,10 @@ impl<'s> webidl::WebIdlConverter<'s> for TimingDuration {
     }
 }
 
-pub(super) fn initialize_timing<'s>(
+pub(super) fn constructor_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-    effect: &Effect,
-) -> Option<()> {
+) -> Option<TimingPatch> {
     let context = webidl::Context::argument("KeyframeEffect", 3);
     let options = if value.is_object() || value.is_null_or_undefined() {
         webidl::convert::<webidl::Dictionary<TimingOptions>>(scope, value, context)
@@ -75,28 +82,26 @@ pub(super) fn initialize_timing<'s>(
                 ..Default::default()
             })
     };
-    apply_timing(scope, effect, options)
+    validate_options(scope, options)
 }
 
-pub(super) fn update_timing<'s>(
+pub(super) fn update_options<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     value: v8::Local<'s, v8::Value>,
-    effect: &Effect,
-) -> Option<()> {
+) -> Option<TimingPatch> {
     let options = webidl::convert::<webidl::Dictionary<TimingOptions>>(
         scope,
         value,
         webidl::Context::argument("updateTiming", 1),
     )
     .map(|dictionary| dictionary.0);
-    apply_timing(scope, effect, options)
+    validate_options(scope, options)
 }
 
-fn apply_timing(
+fn validate_options(
     scope: &mut v8::PinScope<'_, '_>,
-    effect: &Effect,
     options: Result<TimingOptions, webidl::WebIdlError>,
-) -> Option<()> {
+) -> Option<TimingPatch> {
     let options = match options {
         Ok(options) => options,
         Err(error) => {
@@ -138,44 +143,16 @@ fn apply_timing(
         throw_type_error(scope, "Invalid effect timing keyword");
         return None;
     }
-    // Timing dictionary getters can move the effect. Read its owner after
-    // conversions and validation, before modifying the effect's timing.
-    let animation = effect.borrow().animation();
-    if let Some(animation) = animation {
-        animation
-            .borrow_mut()
-            .playback
-            .preserve_current_time_on_timing_change(super::operations::animation_time(scope));
-    }
-    let mut effect = effect.borrow_mut();
-    if let Some(v) = options.delay {
-        effect.timing_overrides.delay = true;
-        effect.timing.delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
-    }
-    if let Some(v) = options.duration {
-        effect.timing_overrides.duration = true;
-        effect.timing.duration = v.0;
-    }
-    if let Some(v) = options.iterations {
-        effect.timing_overrides.iterations = true;
-        effect.timing.iterations = v.0;
-    }
-    if let Some(v) = options.end_delay {
-        effect.timing.end_delay = CssTime::from_seconds(v / 1000.0).unwrap_or_default();
-    }
-    if let Some(v) = options.iteration_start {
-        effect.timing.iteration_start = v;
-    }
-    if let Some(v) = options.direction {
-        effect.timing_overrides.direction = true;
-        effect.timing.direction = v;
-    }
-    if let Some(v) = options.fill {
-        effect.timing_overrides.fill = true;
-        effect.timing.fill = FillMode::parse(&v);
-    }
-    if let Some(v) = easing {
-        effect.easing = v;
-    }
-    Some(())
+    let to_css_time =
+        |milliseconds| CssTime::from_seconds(milliseconds / 1000.0).unwrap_or_default();
+    Some(TimingPatch {
+        delay: options.delay.map(to_css_time),
+        direction: options.direction,
+        duration: options.duration.map(|duration| duration.0),
+        easing,
+        end_delay: options.end_delay.map(to_css_time),
+        fill: options.fill.as_deref().map(FillMode::parse),
+        iteration_start: options.iteration_start,
+        iterations: options.iterations.map(|iterations| iterations.0),
+    })
 }
