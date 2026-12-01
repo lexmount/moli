@@ -391,6 +391,32 @@ async fn css_animation_events_follow_cancellation_and_effect_removal() {
     );
 }
 
+#[test]
+fn css_animation_timeline_follows_style_until_assigned_by_script() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let checks = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '@keyframes fade {}';
+  const item = document.body.appendChild(document.createElement('div'));
+  item.style.animation = 'fade 100s';
+  const animation = item.getAnimations()[0];
+  item.style.animationTimeline = 'none';
+  const usesNoTimeline = animation.timeline === null;
+  item.style.animationTimeline = 'auto';
+  const usesDocumentTimeline = animation.timeline === document.timeline;
+  animation.timeline = document.timeline;
+  item.style.animationTimeline = 'none';
+  return usesNoTimeline && usesDocumentTimeline && animation.timeline === document.timeline;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(checks, "true");
+}
+
 #[tokio::test]
 async fn css_animation_timeline_changes_refresh_animation_events() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
