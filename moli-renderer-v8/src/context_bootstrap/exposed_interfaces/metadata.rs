@@ -92,6 +92,7 @@ pub(in crate::context_bootstrap) const WORKER_SHARED_INTERFACE_NAMES: &[&str] = 
     "Headers",
     "Request",
     "CSPViolationReportBody",
+    "PermissionsPolicyViolationReportBody",
     "Response",
     "NavigationPreloadManager",
     "PushManager",
@@ -461,8 +462,8 @@ impl ExposedInterfaceMetadata {
     }
 
     pub(super) fn is_supported_by(self, profile: TemplateBuildProfile) -> bool {
-        let worker_report_intrinsic = profile != TemplateBuildProfile::Window
-            && self.name == "CSPViolationReportBody";
+        let worker_report_intrinsic =
+            profile != TemplateBuildProfile::Window && self.name == "CSPViolationReportBody";
         (self.exposure.contains(profile.realm_kind()) || worker_report_intrinsic)
             && profile.supports_name(self.name)
     }
@@ -569,7 +570,9 @@ pub(super) fn installation_for_spec(spec: ConstructorSpec) -> GlobalInstallation
 
 fn exposure_for_name(name: &str) -> ExposureSet {
     match name {
-        "CSPViolationReportBody" => ExposureSet::WINDOW_ONLY,
+        "CSPViolationReportBody" | "PermissionsPolicyViolationReportBody" => {
+            ExposureSet::WINDOW_ONLY
+        }
         "ServiceWorkerContainer" | "ServiceWorker" => ExposureSet::ALL_REALMS,
         "FileSystemSyncAccessHandle"
         | "RTCRtpScriptTransformer"

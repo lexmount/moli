@@ -15,8 +15,7 @@ pub(in crate::context_bootstrap) use console::*;
 pub(crate) use console::{
     console_arg_remote_object_json, console_label_arguments, current_console_stack,
     forward_native_console_arguments, initialize_console_namespace,
-    install_console_message_buffers_for_context,
-    install_registered_window_console_memory,
+    install_console_message_buffers_for_context, install_registered_window_console_memory,
     snapshot_console_message_details_for_current_context,
     snapshot_console_messages_for_current_context,
 };
