@@ -149,31 +149,28 @@ pub(super) fn read_live_style_property<'s>(
             runtime, handle, mode, property, context,
         ));
     }
+    if !runtime.css_animation_samples_are_current(handle) {
+        let metadata =
+            ComputedStyleRead::new_with_context(runtime, handle, context).active_css_animations();
+        // A style read can discover new CSS animations or cancel animations
+        // whose rules have stopped matching since the last observation.
+        let target = if metadata.is_empty() {
+            runtime.native_bridge().cached_handle_wrapper(scope, handle)
+        } else {
+            unsafe { &mut *runtime_ptr }
+                .native_bridge_mut()
+                .wrap_handle(scope, runtime_ptr, handle)
+        };
+        if let Some(target) = target
+            && let Some(animation) =
+                crate::context_bootstrap::synchronize_css_animations(scope, target, &metadata)
+                    .first()
+        {
+            crate::context_bootstrap::request_css_animation_sample(scope, *animation);
+        }
+    }
     let script_samples =
         crate::context_bootstrap::script_animation_samples_for_node(scope, runtime_ptr, handle);
-    let runtime = unsafe { &*runtime_ptr };
-    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    if runtime.css_animation_samples_are_current(handle) {
-        return Some(read.property_with_script_animations(property, &script_samples));
-    }
-    let metadata = read.active_css_animations();
-    drop(read);
-    // The first style read can instantiate CSS animations before any
-    // listener or call to getAnimations has observed the element. A cached
-    // wrapper can also hold animations that the current style has canceled.
-    let target = if metadata.is_empty() {
-        runtime.native_bridge().cached_handle_wrapper(scope, handle)
-    } else {
-        unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .wrap_handle(scope, runtime_ptr, handle)
-    };
-    if let Some(target) = target
-        && let Some(animation) =
-            crate::context_bootstrap::synchronize_css_animations(scope, target, &metadata).first()
-    {
-        crate::context_bootstrap::request_css_animation_sample(scope, *animation);
-    }
     let runtime = unsafe { &*runtime_ptr };
     Some(
         ComputedStyleRead::new_with_context(runtime, handle, context)

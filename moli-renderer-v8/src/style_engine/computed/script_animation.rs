@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{cmp::Ordering, collections::HashMap};
 
 use moli_selector::StyloElement;
 use moli_webapi::animation::{KeyframeEffectStyle, StyleKeyframe};
@@ -21,7 +21,25 @@ use style::{
 };
 use style_traits::ParsingMode;
 
+use super::{DomHandle, DomHost};
+
+#[derive(Clone, Copy)]
+pub(crate) struct CssAnimationPosition {
+    pub owner: DomHandle,
+    pub index: usize,
+}
+
+impl CssAnimationPosition {
+    pub(crate) fn compare(self, other: Self, host: &DomHost) -> Ordering {
+        if self.owner == other.owner {
+            return self.index.cmp(&other.index);
+        }
+        host.compare_handles_in_shadow_including_tree_order(self.owner, other.owner)
+    }
+}
+
 pub(crate) struct ScriptAnimationSample {
+    pub css_position: Option<CssAnimationPosition>,
     pub progress: f64,
     pub iteration: f64,
     pub effect: KeyframeEffectStyle,

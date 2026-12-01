@@ -17,10 +17,11 @@ use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
-use crate::native_bridge::node_runtime_and_handle_from_object;
+use crate::document_runtime::DomHandle;
+use crate::native_bridge::{PageScriptHost, node_runtime_and_handle_from_object};
 use crate::style_engine::{
-    CssAnimationMetadata, CssAnimationPhase, CssAnimationSample, CssAnimationTiming,
-    ScriptAnimationSample,
+    CssAnimationMetadata, CssAnimationPhase, CssAnimationPosition, CssAnimationSample,
+    CssAnimationTiming, ScriptAnimationSample,
 };
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
@@ -43,6 +44,9 @@ const ANIMATION_HOLD_TIME_SLOT: &str = "__moliAnimationHoldTime";
 const ANIMATION_PLAYBACK_RATE_SLOT: &str = "__moliAnimationPlaybackRate";
 const CSS_ANIMATION_TARGET_SLOT: &str = "__moliCssAnimationTarget";
 const CSS_ANIMATION_NAME_SLOT: &str = "__moliCssAnimationName";
+const CSS_ANIMATION_INDEX_SLOT: &str = "__moliCssAnimationIndex";
+const CSS_ANIMATION_EFFECT_OVERRIDDEN_SLOT: &str = "__moliCssAnimationEffectOverridden";
+const CSS_KEYFRAME_EFFECT_SOURCE_SLOT: &str = "__moliCssKeyframeEffectSource";
 const CSS_ANIMATION_DELAY_SLOT: &str = "__moliCssAnimationDelay";
 const CSS_ANIMATION_ITERATION_DURATION_SLOT: &str = "__moliCssAnimationIterationDuration";
 const CSS_ANIMATION_ACTIVE_DURATION_SLOT: &str = "__moliCssAnimationActiveDuration";
@@ -581,6 +585,9 @@ fn new_css_animation<'s>(
     initialize_animation_object(scope, animation, effect.into(), timeline);
     effect_timing::attach(scope, effect, animation);
     set_private_value(scope, animation, CSS_ANIMATION_TARGET_SLOT, target.into());
+    let order = animation_creation_order(scope, animation);
+    let source = v8::Number::new(scope, order as f64).into();
+    set_private_value(scope, effect, CSS_KEYFRAME_EFFECT_SOURCE_SLOT, source);
     if scope.get_slot::<AnimationStyleUpdateHook>().is_none() {
         scope.set_slot(AnimationStyleUpdateHook(
             css_registry::synchronize_animation,
@@ -992,33 +999,111 @@ pub(crate) fn request_css_animation_sample<'s>(
 
 pub(crate) fn script_animation_samples_for_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    host_ptr: *mut crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
+    host_ptr: *mut PageScriptHost,
+    handle: DomHandle,
 ) -> Vec<ScriptAnimationSample> {
-    element_registry::for_node(scope, host_ptr, handle)
+    let mut animations = element_registry::for_node(scope, host_ptr, handle);
+    let mut reconciled = false;
+    for &animation in &animations {
+        if let Some((owner, owner_host, owner_handle)) = css_animation_owner(scope, animation)
+            && (owner_host != host_ptr || owner_handle != handle)
+            && !unsafe { &*owner_host }.css_animation_samples_are_current(owner_handle)
+        {
+            if let Some(first) = css_animations_for_element(scope, owner).first() {
+                request_css_animation_sample(scope, *first);
+            }
+            reconciled = true;
+        }
+    }
+    if reconciled {
+        animations = element_registry::for_node(scope, host_ptr, handle);
+    }
+    let mut samples: Vec<_> = animations
         .into_iter()
         .filter_map(|animation| {
             let (effect, iteration, progress) = script_animation_progress(scope, animation)?;
             let effect = keyframe_effect_style(scope, effect)?;
             Some(ScriptAnimationSample {
+                css_position: css_animation_position(scope, animation, host_ptr),
                 progress,
                 iteration,
                 effect,
             })
         })
-        .collect()
+        .collect();
+    samples.sort_by(|left, right| {
+        compare_css_animation_positions(left.css_position, right.css_position, unsafe {
+            &*host_ptr
+        })
+    });
+    samples
+}
+
+fn css_animation_owner<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<(v8::Local<'s, v8::Object>, *mut PageScriptHost, DomHandle)> {
+    let owner = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT)?;
+    let (host, handle) = node_runtime_and_handle_from_object(scope, owner).ok()?;
+    Some((owner, host, handle))
+}
+
+fn css_animation_position<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    host: *mut PageScriptHost,
+) -> Option<CssAnimationPosition> {
+    let (_, owner_host, owner) = css_animation_owner(scope, animation)?;
+    (owner_host == host).then(|| CssAnimationPosition {
+        owner,
+        index: css_animation_index(scope, animation),
+    })
+}
+
+fn compare_css_animation_positions(
+    left: Option<CssAnimationPosition>,
+    right: Option<CssAnimationPosition>,
+    host: &PageScriptHost,
+) -> std::cmp::Ordering {
+    match (left, right) {
+        (Some(left), Some(right)) => left.compare(right, host.dom_host()),
+        _ => left.is_none().cmp(&right.is_none()),
+    }
+}
+
+fn css_animation_index<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> usize {
+    private_number(scope, animation, CSS_ANIMATION_INDEX_SLOT).unwrap_or_default() as usize
+}
+
+fn has_script_keyframes<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)
+        .is_some_and(|frames| frames.is_array())
+}
+
+fn script_keyframe_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
+    (get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
+        || has_script_keyframes(scope, effect))
+    .then_some(effect)
 }
 
 fn script_animation_progress<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<(v8::Local<'s, v8::Object>, f64, f64)> {
-    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some()
-        || replacement::is_removed(scope, animation)
-    {
+    if replacement::is_removed(scope, animation) {
         return None;
     }
-    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
+    let effect = script_keyframe_effect(scope, animation)?;
     let local_time = read_animation_current_time(scope, animation)?;
     let backwards = animation_playback_rate(scope, animation) < 0.0;
     let (iteration, progress) = EffectTiming::read(scope, effect).sample(local_time, backwards)?;
@@ -1043,16 +1128,27 @@ fn css_animation_style_sample<'s>(
     let current_time = effect.and(current_time);
     let (timing, script_timing) = css_animation_effect_timing(scope, animation, effect)?;
     let backwards = animation_playback_rate(scope, animation) < 0.0;
-    let effect_progress =
-        script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)));
+    let animation_order = animation_creation_order(scope, animation);
+    // The CSS owner still supplies events after script changes its effect.
+    // Only the effect created for this animation can use its stylesheet keyframes.
+    let uses_stylesheet_keyframes = effect.is_some_and(|effect| {
+        !has_script_keyframes(scope, effect)
+            && private_number(scope, effect, CSS_KEYFRAME_EFFECT_SOURCE_SLOT)
+                == Some(animation_order as f64)
+    });
+    let effect_progress = if uses_stylesheet_keyframes {
+        script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)))
+    } else {
+        Some(None)
+    };
     let current_time = current_time.map(|time| time / 1000.0);
     let phase = current_time.map_or(CssAnimationPhase::Idle, |time| {
         timing.phase(time, backwards)
     });
-    let animation_order = animation_creation_order(scope, animation);
     Some(CssAnimationSample {
         animation_order,
         name,
+        index: css_animation_index(scope, animation),
         current_time,
         phase,
         effect_progress,
@@ -1091,7 +1187,11 @@ fn update_css_animation_timing<'s>(
 ) {
     let old = css_animation_timing(scope, animation);
     let timing = metadata.timing;
-    if let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) {
+    let index = v8::Number::new(scope, metadata.index as f64).into();
+    set_private_value(scope, animation, CSS_ANIMATION_INDEX_SLOT, index);
+    if !css_animation_effect_overridden(scope, animation)
+        && let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
+    {
         css_effect_timing(metadata).synchronize_css(scope, effect);
     }
     if old == Some(timing) {
@@ -1159,7 +1259,10 @@ fn css_animation_effect_timing<'s>(
 ) -> Option<(CssAnimationTiming, Option<EffectTiming>)> {
     let mut timing = css_animation_timing(scope, animation)?;
     let effect = effect
-        .filter(|effect| EffectTiming::uses_script_timing(scope, *effect))
+        .filter(|effect| {
+            css_animation_effect_overridden(scope, animation)
+                || EffectTiming::uses_script_timing(scope, *effect)
+        })
         .map(|effect| EffectTiming::read(scope, effect));
     if let Some(effect) = &effect {
         timing.delay = effect.delay() / 1000.0;
@@ -1168,6 +1271,14 @@ fn css_animation_effect_timing<'s>(
         timing.active_duration = effect.active_duration() / 1000.0;
     }
     Some((timing, effect))
+}
+
+fn css_animation_effect_overridden<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> bool {
+    get_private_value(scope, animation, CSS_ANIMATION_EFFECT_OVERRIDDEN_SLOT)
+        .is_some_and(|value| value.is_true())
 }
 
 pub(crate) fn css_animation_event_timing<'s>(
@@ -1630,6 +1741,15 @@ fn set_animation_effect_value<'s>(
     }
     let value = effect.map_or_else(|| v8::null(scope).into(), Into::into);
     set_private_value(scope, animation, ANIMATION_EFFECT_SLOT, value);
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
+        let overridden = v8::Boolean::new(scope, true).into();
+        set_private_value(
+            scope,
+            animation,
+            CSS_ANIMATION_EFFECT_OVERRIDDEN_SLOT,
+            overridden,
+        );
+    }
     if pending {
         element_registry::set_pending_membership(scope, animation, true);
     }

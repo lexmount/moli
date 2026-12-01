@@ -80,6 +80,30 @@ fn css_animation_interfaces_keep_identity_and_match_duplicate_names_from_the_end
 }
 
 #[test]
+fn css_animation_set_keyframes_respects_pending_cancellation() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let opacity = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '@keyframes fade { from { opacity: 0; } to { opacity: 1; } }';
+  const item = document.body.appendChild(document.createElement('div'));
+  item.style.animation = 'fade 100s linear paused';
+  const animation = item.getAnimations()[0];
+  const effect = animation.effect;
+  animation.currentTime = 50000;
+  item.style.animationName = 'none';
+  effect.setKeyframes({ opacity: [0.4, 0.4] });
+  return getComputedStyle(item).opacity;
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(opacity, "1");
+}
+
+#[test]
 fn css_animation_interfaces_resolve_shadow_keyframes_without_document_name_leaks() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     assert_eq!(vm.eval(r#"

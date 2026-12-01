@@ -107,7 +107,22 @@ pub(super) fn attach<'s>(
 }
 
 fn keyframes_changed<'s>(scope: &mut v8::PinScope<'s, '_>, effect: v8::Local<'s, v8::Object>) {
-    if let Some(animation) = get_private_object(scope, effect, ANIMATION_SLOT) {
+    let Some(animation) = associated_animation(scope, effect) else {
+        return;
+    };
+    if get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) != Some(effect) {
+        return;
+    }
+    if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_some() {
+        if matches!(
+            animation_play_state(scope, animation).as_str(),
+            "running" | "paused"
+        ) || has_script_animation_effect(scope, animation)
+        {
+            element_registry::register(scope, animation);
+        }
+        request_css_animation_sample(scope, animation);
+    } else {
         replacement::track(scope, animation);
     }
 }
