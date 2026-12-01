@@ -303,11 +303,28 @@ pub(crate) fn queue_media_load_if_source_or_loading_change(
             target_pointer_width = "64"
         ))]
         runtime.reset_video_playback(scope, target);
-        let _ = runtime.cancel_pending_media_load_sequence(target);
-        let _ = runtime.set_media_ready_state(target, 0);
-        let _ = runtime.set_media_network_state(target, 0);
+        reset_media_load_state(runtime, target);
     }
     queue_media_load_if_needed(scope, runtime_ptr, target);
+}
+
+pub(super) fn reset_media_load_state(
+    runtime: &mut PageScriptHost,
+    handle: crate::document_runtime::DomHandle,
+) -> bool {
+    let _ = runtime.cancel_pending_media_load_sequence(handle);
+    let error_changed = runtime.set_media_error_code(handle, None);
+    let paused_changed = runtime.set_media_paused(handle, true);
+    let time_changed = runtime.set_media_current_time(handle, 0.0);
+    let seeking_changed = runtime.set_media_seeking(handle, false);
+    let ready_changed = runtime.set_media_ready_state(handle, 0);
+    let network_changed = runtime.set_media_network_state(handle, 0);
+    error_changed
+        || paused_changed
+        || time_changed
+        || seeking_changed
+        || ready_changed
+        || network_changed
 }
 
 pub(crate) fn queue_revealed_lazy_media_loads(

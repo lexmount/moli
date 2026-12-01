@@ -579,6 +579,57 @@ media.src = canplaythroughVideoFixture;
     .expect("load sequence replacement cancels only the old terminal event");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn replacing_media_src_resets_playback_before_the_new_canplay() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://media-src-replacement.test/")?,
+        );
+        page.vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Mock);
+        install_canplaythrough_video_fixture(&mut page)?;
+        page.vm_mut().eval(
+            r#"
+globalThis.media = document.createElement('video');
+document.body.append(media);
+media.src = canplaythroughVideoFixture;
+"#,
+        )?;
+        run_video_load_turns(&mut page, &loader, 5).await?;
+
+        for replace_src in [
+            "media.src = media.getAttribute('src')",
+            "media.setAttribute('src', canplaythroughVideoFixture + '#replacement')",
+        ] {
+            assert_eq!(
+                page.vm_mut()
+                    .eval("media.play(); !media.paused && media.matches(':playing')")?,
+                "true",
+            );
+            page.vm_mut().eval(replace_src)?;
+            assert_eq!(
+                page.vm_mut()
+                    .eval("media.paused && media.matches(':paused')")?,
+                "true",
+                "{replace_src} should stop playback immediately",
+            );
+            run_video_load_turns(&mut page, &loader, 5).await?;
+            assert_eq!(
+                page.vm_mut()
+                    .eval("media.paused && media.matches(':paused')")?,
+                "true",
+                "the new resource should stay paused without autoplay",
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("media source changes should reset playback");
+}
+
 fn install_canplaythrough_video_fixture(page: &mut PageVm) -> anyhow::Result<()> {
     use base64::Engine as _;
 
