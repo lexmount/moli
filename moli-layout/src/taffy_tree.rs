@@ -2717,7 +2717,11 @@ where
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        if self.table_cell_percentage_height == Some((owner, false))
+        if self.boxes[owner].kind == LayoutBoxKind::AnonymousBlock {
+            // Skip the anonymous wrapper when resolving percentage heights.
+            // Its parent supplies the containing block's content-box height.
+            child_inputs.parent_size.height = inputs.parent_size.height;
+        } else if self.table_cell_percentage_height == Some((owner, false))
             || (inputs.known_dimensions.height.is_some()
                 && !inputs.known_dimensions_are_definite.height)
         {
