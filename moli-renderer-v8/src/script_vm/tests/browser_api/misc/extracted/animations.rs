@@ -454,6 +454,35 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 }
 
 #[test]
+fn animation_timeline_setter_keeps_its_previous_value_on_conversion_failure() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-timeline-assignment.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const animation = new Animation();
+            const timeline = document.timeline;
+            let rejected = false;
+            try {
+                animation.timeline = {};
+            } catch (error) {
+                rejected = error instanceof TypeError;
+            }
+            const retained = animation.timeline === timeline;
+            animation.timeline = null;
+            const cleared = animation.timeline === null;
+            animation.timeline = timeline;
+            JSON.stringify([rejected, retained, cleared, animation.timeline === timeline]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true]",
+    );
+}
+
+#[test]
 fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
     for url in [
         "https://interface-exposure.test/",

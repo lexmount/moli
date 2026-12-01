@@ -539,7 +539,27 @@ fn animation_timeline_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_animation_timeline_value(scope, args.this(), args.get(0));
+    let value = args.get(0);
+    let timeline = if value.is_null_or_undefined() {
+        v8::null(scope).into()
+    } else {
+        match webidl::convert_with_options::<webidl::InterfaceObject>(
+            scope,
+            value,
+            webidl::Context::member("Animation", "timeline"),
+            &webidl::InterfaceOptions {
+                name: "AnimationTimeline",
+                brand_check: web_api_interfaces::AnimationTimeline::is_instance,
+            },
+        ) {
+            Ok(timeline) => timeline.0.into(),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
+    };
+    set_private_value(scope, args.this(), ANIMATION_TIMELINE_SLOT, timeline);
     rv.set_undefined();
 }
 
@@ -559,17 +579,4 @@ fn animation_onfinish_setter<'s>(
         args.get(0),
     );
     rv.set_undefined();
-}
-
-fn set_animation_timeline_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let value = if value.is_null_or_undefined() {
-        v8::null(scope).into()
-    } else {
-        value
-    };
-    set_private_value(scope, animation, ANIMATION_TIMELINE_SLOT, value);
 }
