@@ -5,7 +5,9 @@ use crate::{
         Animation, AnimationInstance, AnimationKind, Effect, PlaybackEvent, PlaybackEventKind,
     },
     common_runtime::CommonRuntimeState,
+    context_bootstrap::shared_event_targets,
     native_bridge::PageScriptHost,
+    util::new_null_prototype_object,
 };
 use std::time::Instant;
 
@@ -177,7 +179,7 @@ pub(super) fn script_instance<'s>(
         state.execution_owner = unsafe { &*host }.current_window_document_task_target(scope);
     }
     let instance = state.shared();
-    animation_bindings::bind_animation(scope, animation, instance.clone());
+    bind_animation_wrapper(scope, animation, &instance);
     set_effect_association(
         scope,
         animation,
@@ -424,7 +426,47 @@ pub(super) fn wrapper<'s>(
     instance: &Animation,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let realm = target.get_creation_context(scope)?;
-    let scope = &mut v8::ContextScope::new(scope, realm);
+    materialize_animation_wrapper(&mut v8::ContextScope::new(scope, realm), instance)
+}
+
+/// The listener registry lives in V8 so callbacks and their wrappers can
+/// form collectible cycles. The native binding retains only weak views.
+fn bind_animation_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    instance: &Animation,
+) {
+    let owner = match animation_wrappers(scope, instance).first() {
+        Some(wrapper) => shared_event_targets::shared_target_owner(scope, *wrapper),
+        None => new_null_prototype_object(scope),
+    };
+    shared_event_targets::bind_shared_target(scope, object, owner);
+    initialize_simple_event_target(scope, object);
+    animation_bindings::bind_animation(scope, object, instance.clone());
+}
+
+pub(in crate::context_bootstrap) fn animation_target_in_realm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    context: v8::Local<'s, v8::Context>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let realm = object.get_creation_context(scope)?;
+    if crate::native_bridge::contexts_share_wrapper_world(realm, context) {
+        return Some(object);
+    }
+    let common = CommonRuntimeState::from_context(realm)?;
+    let observer = CommonRuntimeState::from_context(context)?;
+    if !std::rc::Rc::ptr_eq(&common, &observer) {
+        return None;
+    }
+    let instance = animation_bindings::instance(scope, object)?;
+    materialize_animation_wrapper(&mut v8::ContextScope::new(scope, context), &instance)
+}
+
+fn materialize_animation_wrapper<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    instance: &Animation,
+) -> Option<v8::Local<'s, v8::Object>> {
     let common = CommonRuntimeState::from_scope(scope)?;
     if let Some(object) = common.animations.wrapper(scope, instance) {
         return Some(object);
@@ -436,9 +478,11 @@ pub(super) fn wrapper<'s>(
     };
     let timeline = v8::null(scope).into();
     let object = initialize_animation_object(scope, receiver, timeline)?;
-    animation_bindings::bind_animation(scope, object, instance.clone());
+    bind_animation_wrapper(scope, object, instance);
     animation_effect_wrapper(scope, object);
-    element_registry::register(scope, object);
+    if !can_release_wrapper(instance, animation_time(scope)) {
+        element_registry::register(scope, object);
+    }
     sync_finished_promise(scope, object, instance);
     let finished = {
         let state = instance.borrow();
@@ -642,29 +686,17 @@ pub(crate) fn dispatch_animation_playback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     playback: &PlaybackEvent,
 ) {
-    let current = scope.get_current_context();
-    for object in animation_wrappers(scope, &playback.animation) {
-        let Some(realm) = object.get_creation_context(scope) else {
-            continue;
-        };
-        if CommonRuntimeState::from_context(realm).is_none() {
-            continue;
-        }
-        let context = if crate::native_bridge::contexts_share_wrapper_world(current, realm) {
-            current
-        } else {
-            realm
-        };
-        let scope = &mut v8::ContextScope::new(scope, context);
-        dispatch_playback_event_for_wrapper(scope, playback, object);
-    }
-}
-
-fn dispatch_playback_event_for_wrapper<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    playback: &PlaybackEvent,
-    object: v8::Local<'s, v8::Object>,
-) {
+    let Some(object) = animation_wrappers(scope, &playback.animation)
+        .into_iter()
+        .find(|object| {
+            object
+                .get_creation_context(scope)
+                .and_then(CommonRuntimeState::from_context)
+                .is_some()
+        })
+    else {
+        return;
+    };
     let kind = match playback.kind {
         PlaybackEventKind::Finish => "finish",
         PlaybackEventKind::Cancel => "cancel",
@@ -681,7 +713,9 @@ fn dispatch_playback_event_for_wrapper<'s>(
         crate::context_bootstrap::dispatch_simple_event_target_event(scope, object, kind, event);
     }
     if kind == "finish" && can_release_wrapper(&playback.animation, animation_time(scope)) {
-        element_registry::unregister(scope, object);
+        for wrapper in animation_wrappers(scope, &playback.animation) {
+            element_registry::unregister(scope, wrapper);
+        }
     }
 }
 
