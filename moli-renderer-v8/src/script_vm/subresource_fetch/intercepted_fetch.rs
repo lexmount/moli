@@ -15,9 +15,7 @@ impl ScriptVm {
     pub(crate) fn start_parser_script_source_fetch_interception(
         &mut self,
         script: crate::planning::PreparedScript,
-        request_client: ResourceRequestClient,
-        task_runner: crate::network::RendererResourceTaskRunner,
-        browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+        document_loader: &crate::network::context::DocumentResourceLoader,
         document_character_set: Option<String>,
     ) -> crate::planning::SharedScriptSourceLoad {
         // Main-parser source completion is routed by the exact parser
@@ -27,6 +25,15 @@ impl ScriptVm {
         // protocol snapshot to rediscover.
         let (load, completer) =
             crate::planning::SharedScriptSourceLoad::pending_with_owner_wake(None);
+        let browser_context_runtime = self._context_host.borrow().browser_context_runtime();
+        let request_origin = document_loader.fetch_context().request_origin();
+        let (request_headers, request_cookie_report) = document_loader
+            .request_client()
+            .prepare_subresource_request_observation(crate::planning::external_script_request(
+                &script,
+                &request_origin,
+                None,
+            ));
         let (info, continuation) = browser_context_runtime.prepare_detached_parser_script_fetch(
             PendingSubresourceFetchInfo {
                 internal_id: 0,
@@ -36,19 +43,16 @@ impl ScriptVm {
                 url: script.url.clone(),
                 websocket_socket_id: None,
                 method: "GET".to_owned(),
-                request_headers: Default::default(),
+                request_headers,
                 request_body: None,
                 request_body_bytes: None,
                 resource_type: SubresourceResourceType::Script,
-                request_cookie_report: None,
+                request_cookie_report,
             },
             script,
-            self.current_main_document_resource_loader()
-                .expect("parser interception requires its Document authority")
-                .fetch_context()
-                .request_origin(),
-            request_client,
-            task_runner,
+            request_origin,
+            document_loader.request_client().clone(),
+            document_loader.task_runner(),
             document_character_set,
             completer,
         );

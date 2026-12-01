@@ -163,23 +163,20 @@ fn spawn_parser_blocking_script_source_load(
 ) -> crate::planning::SharedScriptSourceLoad {
     let request_resource_type = moli_fetch::RequestResourceType::ParserBlockingScript;
     let resource_loader = page_vm.main_document_resource_loader();
-    let resource_task_runner = resource_loader.task_runner();
-    let loader = resource_loader.request_client().clone();
     if page_vm
         .vm()
         .should_intercept_parser_script_source_fetch(&script)
     {
-        let browser_context_runtime = page_vm.runtime_hooks.browser_context_runtime.clone();
         return page_vm
             .vm_mut()
             .start_parser_script_source_fetch_interception(
                 script,
-                loader,
-                resource_task_runner,
-                browser_context_runtime,
+                &resource_loader,
                 Some(document_character_set),
             );
     }
+    let resource_task_runner = resource_loader.task_runner();
+    let loader = resource_loader.request_client().clone();
     let Some((browser_context_runtime, client_id)) = page_vm
         .vm()
         .service_worker_subresource_fetch_context(&script.url)

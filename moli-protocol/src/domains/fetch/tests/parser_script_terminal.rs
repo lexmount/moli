@@ -219,3 +219,209 @@ async fn disabling_fetch_finishes_the_paused_parser_script_network_request() {
 async fn same_url_parser_scripts_finish_distinct_paused_network_requests() {
     intercepted_parser_script_has_one_network_terminal("Fetch.fulfillRequest", false, 2).await;
 }
+
+async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(pattern: Value) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let script_hits = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let record_script_hits = script_hits.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/page",
+                    get(|| async {
+                        (
+                            [
+                                ("content-type", "text/html"),
+                                ("set-cookie", "source=parser; Path=/scripts/fulfill.js; HttpOnly"),
+                            ],
+                            r#"<!doctype html>
+                            <script>
+                                globalThis.order = [];
+                                document.addEventListener('DOMContentLoaded', () => order.push('dom'));
+                            </script>
+                            <script defer src='/scripts/continue.js'></script>
+                            <script defer src='/scripts/fulfill.js'></script>
+                            <script defer src='/scripts/reject.js'></script>
+                            <script>order.push('parser')</script>"#,
+                        )
+                    }),
+                )
+                .route(
+                    "/scripts/{script}",
+                    get(move |axum::extract::Path(script): axum::extract::Path<String>| async move {
+                        record_script_hits.lock().push(script);
+                        (
+                            [("content-type", "text/javascript"), ("cache-control", "no-store")],
+                            "order.push('origin');",
+                        )
+                    }),
+                ),
+        )
+        .await
+        .unwrap();
+    });
+
+    let intercepts_document = pattern.get("resourceType").is_none();
+    let page_url = format!("http://{addr}/page");
+    let mut ctx = TestContext::new();
+    ctx.enable_background_navigation_scheduler_for_test();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context());
+    });
+    ctx.process_async(json!({"id": 1, "sessionId": "SID-1", "method": "Network.enable"}))
+        .await;
+    ctx.expect_result(1, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 2, "sessionId": "SID-1", "method": "Fetch.enable",
+        "params": {"patterns": [pattern]},
+    }))
+    .await;
+    ctx.expect_result(2, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 3, "sessionId": "SID-1", "method": "Page.navigate", "params": {"url": page_url},
+    }))
+    .await;
+    if intercepts_document {
+        let paused = wait_for_request_pause(&mut ctx, &page_url).await;
+        ctx.process_async(json!({
+            "id": 4, "sessionId": "SID-1", "method": "Fetch.continueRequest",
+            "params": {"requestId": paused["params"]["requestId"]},
+        }))
+        .await;
+        ctx.expect_result(4, json!({}), Some("SID-1"));
+    }
+
+    let mut requests = Vec::new();
+    // Resolve the later scripts first. Their decisions must not depend on the
+    // first script running, and their results must not change execution order.
+    for (id, path, action) in [
+        (5, "reject.js", "Fetch.failRequest"),
+        (6, "fulfill.js", "Fetch.fulfillRequest"),
+        (7, "continue.js", "Fetch.continueRequest"),
+    ] {
+        let url = format!("http://{addr}/scripts/{path}");
+        let paused = wait_for_request_pause(&mut ctx, &url).await;
+        assert_eq!(paused["params"]["resourceType"], "Script");
+        let request = network_request_announced_before_fetch_pause(&ctx, &paused, Some("Script"));
+        assert_eq!(request["params"]["initiator"]["type"], "parser");
+        assert!(
+            script_hits.lock().is_empty(),
+            "origin contacted before approving {url}"
+        );
+        let mut params = json!({"requestId": paused["params"]["requestId"]});
+        match action {
+            "Fetch.failRequest" => params["errorReason"] = json!("BlockedByClient"),
+            "Fetch.fulfillRequest" => {
+                assert_eq!(
+                    paused["params"]["request"]["headers"]["Cookie"],
+                    "source=parser"
+                );
+                params["responseCode"] = json!(200);
+                params["responseHeaders"] = json!([
+                    {"name": "Content-Type", "value": "text/javascript"},
+                ]);
+                params["body"] = json!(STANDARD.encode("order.push('fulfilled');"));
+            }
+            _ => {}
+        }
+        ctx.process_async(
+            json!({"id": id, "sessionId": "SID-1", "method": action, "params": params}),
+        )
+        .await;
+        ctx.expect_result(id, json!({}), Some("SID-1"));
+        let network_id = paused["params"]["networkId"].clone();
+        let terminal = if action == "Fetch.failRequest" {
+            "Network.loadingFailed"
+        } else {
+            "Network.loadingFinished"
+        };
+        wait_until_scheduler_message(&mut ctx, terminal, |message| {
+            message["method"] == terminal && message["params"]["requestId"] == network_id
+        })
+        .await;
+        requests.push((url, network_id, terminal));
+    }
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+
+    assert_eq!(*script_hits.lock(), ["continue.js"]);
+    for (url, network_id, terminal) in requests {
+        assert_eq!(
+            ctx.sent
+                .iter()
+                .filter(|message| {
+                    message["method"] == "Network.requestWillBeSent"
+                        && message["params"]["request"]["url"] == url
+                })
+                .count(),
+            1,
+            "one Network request for {url}"
+        );
+        let terminals = ctx
+            .sent
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message["method"].as_str(),
+                    Some("Network.loadingFinished" | "Network.loadingFailed")
+                ) && message["params"]["requestId"] == network_id
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(terminals.len(), 1, "one terminal for {url}");
+        if terminal == "Network.loadingFailed" {
+            assert_eq!(
+                terminals[0]["params"]["errorText"],
+                "net::ERR_BLOCKED_BY_CLIENT"
+            );
+        }
+    }
+    ctx.process_async(json!({
+        "id": 8, "sessionId": "SID-1", "method": "Runtime.evaluate",
+        "params": {"expression": "order", "returnByValue": true},
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 8)["result"]["result"]["value"],
+        json!(["parser", "origin", "fulfilled", "dom"])
+    );
+    server.abort();
+}
+
+async fn wait_for_request_pause(ctx: &mut TestContext, url: &str) -> Value {
+    let is_pause = |message: &Value| {
+        message["method"] == "Fetch.requestPaused" && message["params"]["request"]["url"] == url
+    };
+    wait_until_scheduler_message(ctx, "Fetch pause or completed navigation", |message| {
+        is_pause(message) || message["method"] == "Page.frameStoppedLoading"
+    })
+    .await;
+    ctx.sent
+        .iter()
+        .find(|message| is_pause(message))
+        .cloned()
+        .unwrap_or_else(|| panic!("navigation completed without a Fetch pause for {url}"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_scripts_wait_for_default_fetch_pattern_approval() {
+    tokio::task::LocalSet::new()
+        .run_until(
+            intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+                json!({"urlPattern": "*", "requestStage": "Request"}),
+            ),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_scripts_wait_for_script_fetch_pattern_approval() {
+    tokio::task::LocalSet::new()
+        .run_until(
+            intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+                json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
+            ),
+        )
+        .await;
+}

@@ -159,7 +159,7 @@ pub(crate) fn detached_parser_script_fetch_pause_prepared_outputs_for_renderer_r
             child_document: None,
             native_network: false,
             observe_network: true,
-            request_initiator_type: SubresourceRequestInitiatorType::Script,
+            request_initiator_type: SubresourceRequestInitiatorType::Parser,
             redirect: None,
         }],
     )
