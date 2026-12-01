@@ -46,6 +46,7 @@ const ANIMATION_ONREMOVE_SLOT: &str = "__moliAnimationOnremove";
 pub const ANIMATION_FINISH_TOKEN_SLOT: &str = "__moliAnimationFinishToken";
 
 pub const KEYFRAME_EFFECT_TARGET_SLOT: &str = "__moliKeyframeEffectTarget";
+pub const KEYFRAME_EFFECT_PSEUDO_ELEMENT_SLOT: &str = "__moliKeyframeEffectPseudoElement";
 
 pub const KEYFRAME_EFFECT_KEYFRAMES_SLOT: &str = "__moliKeyframeEffectKeyframes";
 pub const KEYFRAME_EFFECT_END_TIME_SLOT: &str = "__moliKeyframeEffectEndTime";
@@ -84,16 +85,15 @@ enum IterationCompositeOperation {
 
 #[derive(Default, webidl::WebIdlDictionary)]
 #[webidl(prefix = "KeyframeEffectOptions")]
-struct KeyframeCompositeOptions {
+struct KeyframeEffectOptions {
+    #[webidl(inherit)]
+    timing: TimingMembers,
     #[webidl(converter = "enum")]
     composite: Option<CompositeOperation>,
     #[webidl(name = "iterationComposite", converter = "enum")]
     iteration_composite: Option<IterationCompositeOperation>,
-}
-
-struct KeyframeEffectOptions {
-    timing: TimingMembers,
-    compositing: KeyframeCompositeOptions,
+    #[webidl(name = "pseudoElement", nullable, converter = "dom_string")]
+    pseudo_element: Option<String>,
 }
 
 impl KeyframeEffectOptions {
@@ -102,14 +102,12 @@ impl KeyframeEffectOptions {
         options: v8::Local<'s, v8::Value>,
         context: webidl::Context,
     ) -> Result<Self, webidl::WebIdlError> {
-        let timing = TimingMembers::from_keyframe_options(scope, options, context)?;
-        let compositing = match v8::Local::<v8::Object>::try_from(options) {
-            Ok(object) => webidl::parse_dictionary_object(scope, object)?,
-            Err(_) => KeyframeCompositeOptions::default(),
-        };
+        if let Ok(object) = v8::Local::<v8::Object>::try_from(options) {
+            return webidl::parse_dictionary_object(scope, object);
+        }
         Ok(Self {
-            timing,
-            compositing,
+            timing: TimingMembers::from_keyframe_options(scope, options, context)?,
+            ..Self::default()
         })
     }
 
@@ -120,12 +118,18 @@ impl KeyframeEffectOptions {
         keyframes: v8::Local<'s, v8::Value>,
         context: webidl::Context,
     ) -> Result<(KeyframeEffectObjectDeclaration<'s>, EffectTiming), webidl::WebIdlError> {
+        let pseudo_element = parse_animation_pseudo_element(
+            scope,
+            self.pseudo_element.as_deref(),
+            webidl::Context::member("KeyframeEffectOptions", "pseudoElement"),
+        )?;
         let timing = EffectTiming::from_members(self.timing)?;
         let keyframes = keyframes::parse(scope, keyframes, context)?;
-        let composite = self.compositing.composite.unwrap_or_default();
-        let iteration_composite = self.compositing.iteration_composite.unwrap_or_default();
+        let composite = self.composite.unwrap_or_default();
+        let iteration_composite = self.iteration_composite.unwrap_or_default();
         let declaration = KeyframeEffectObjectDeclaration::new(
             target,
+            pseudo_element,
             keyframes.into(),
             v8str(scope, composite.snapshot_token()),
             v8str(scope, iteration_composite.snapshot_token()),
@@ -244,6 +248,8 @@ struct AnimationObjectDeclaration<'s> {
 struct KeyframeEffectObjectDeclaration<'s> {
     #[webapi(slot = KEYFRAME_EFFECT_TARGET_SLOT)]
     target: v8::Local<'s, v8::Value>,
+    #[webapi(slot = KEYFRAME_EFFECT_PSEUDO_ELEMENT_SLOT)]
+    pseudo_element: v8::Local<'s, v8::Value>,
     #[webapi(slot = KEYFRAME_EFFECT_KEYFRAMES_SLOT)]
     keyframes: v8::Local<'s, v8::Value>,
     #[webapi(slot = KEYFRAME_EFFECT_COMPOSITE_SLOT)]
@@ -459,6 +465,7 @@ fn construct_keyframe_effect<'s>(
             read_effect_keyframes(scope, source).map_or_else(|| v8::null(scope).into(), Into::into);
         let declaration = KeyframeEffectObjectDeclaration::new(
             animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT),
+            keyframe_effect_pseudo_element(scope, source),
             frames,
             read_composite_mode(scope, source, KEYFRAME_EFFECT_COMPOSITE_SLOT),
             read_composite_mode(scope, source, KEYFRAME_EFFECT_ITERATION_COMPOSITE_SLOT),
@@ -511,9 +518,15 @@ pub fn new_keyframe_effect_object<'s>(
     keyframes: v8::Local<'s, v8::Value>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let replace = v8str(scope, "replace");
-    let effect = KeyframeEffectObjectDeclaration::new(target, keyframes, replace, replace)
-        .bind(scope)
-        .ok()?;
+    let effect = KeyframeEffectObjectDeclaration::new(
+        target,
+        v8::null(scope).into(),
+        keyframes,
+        replace,
+        replace,
+    )
+    .bind(scope)
+    .ok()?;
     EffectTiming::default().store(scope, effect);
     Some(effect)
 }
@@ -654,8 +667,8 @@ pub fn keyframe_effect_style<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     effect: v8::Local<'s, v8::Object>,
 ) -> Option<KeyframeEffectStyle> {
-    let frames = get_private_value(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)?;
-    let frames = v8::Local::<v8::Array>::try_from(frames).ok()?;
+    let frames = stored_effect_keyframes(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)
+        .or_else(|| stored_effect_keyframes(scope, effect, KEYFRAME_EFFECT_CSS_KEYFRAMES_SLOT))?;
     let composite = read_composite_mode(scope, effect, KEYFRAME_EFFECT_COMPOSITE_SLOT);
     let composite = style_composition(&composite.to_rust_string_lossy(scope))
         .unwrap_or(AnimationComposition::Replace);
@@ -669,6 +682,43 @@ pub fn keyframe_effect_style<'s>(
         keyframes,
         accumulate_iterations: iteration_composite.to_rust_string_lossy(scope) == "accumulate",
     })
+}
+
+pub fn parse_animation_pseudo_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    selector: Option<&str>,
+    context: webidl::Context,
+) -> Result<v8::Local<'s, v8::Value>, webidl::WebIdlError> {
+    let Some(selector) = selector else {
+        return Ok(v8::null(scope).into());
+    };
+    let url =
+        style::stylesheets::UrlExtraData::from(url::Url::parse("about:blank").expect("static URL"));
+    if let Ok(selectors) =
+        style::selector_parser::SelectorParser::parse_author_origin_no_namespace(selector, &url)
+        && let [selector] = selectors.slice()
+        // Stylo stores the implicit originating-element combinator as well.
+        && selector.iter_raw_match_order().len() == 2
+        && let Some(pseudo) = selector.pseudo_element()
+    {
+        let selector = cssparser::ToCss::to_css_string(pseudo);
+        return v8::String::new(scope, &selector)
+            .map(Into::into)
+            .ok_or_else(|| webidl::WebIdlError::cannot_convert(context, "CSSOMString"));
+    }
+    moli_v8_util::throw_dom_exception(
+        scope,
+        "SyntaxError",
+        "The pseudo-element selector is invalid.",
+    );
+    Err(webidl::WebIdlError::pending_exception(context))
+}
+
+pub fn keyframe_effect_pseudo_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    effect: v8::Local<'s, v8::Object>,
+) -> v8::Local<'s, v8::Value> {
+    animation_slot_value(scope, effect, KEYFRAME_EFFECT_PSEUDO_ELEMENT_SLOT)
 }
 
 fn style_composition(token: &str) -> Option<AnimationComposition> {

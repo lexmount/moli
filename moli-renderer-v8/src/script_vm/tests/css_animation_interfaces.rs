@@ -186,6 +186,59 @@ fn element_animation_subtree_query_uses_dom_descendants_and_composite_order() {
 }
 
 #[test]
+fn scripted_pseudo_element_animations_keep_separate_effect_targets() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let observations = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = `
+    .target { margin-left: 3px; }
+    .target::before { margin-left: 6px; }
+    .target::after { margin-left: 9px !important; }
+  `;
+  const target = document.body.appendChild(document.createElement('div'));
+  target.className = 'target';
+  const element = target.animate(null, 100000);
+  const effect = new KeyframeEffect(target, { marginLeft: ['0px', '100px'] },
+                                    { duration: 100000, pseudoElement: ':BEFORE' });
+  const copy = new KeyframeEffect(effect);
+  const animation = new Animation(copy, document.timeline);
+  animation.play();
+  animation.currentTime = 50000;
+
+  const before = getComputedStyle(target, '::before');
+  const first = [
+    effect.pseudoElement, copy.pseudoElement, copy.target === target,
+    before.marginLeft, getComputedStyle(target).marginLeft,
+    target.getAnimations().map(anim => anim === element),
+    target.getAnimations({ pseudoElement: ':before' })[0] === animation,
+    target.getAnimations({ subtree: true })[1] === animation
+  ];
+  let invalid;
+  try { copy.pseudoElement = 'div::after'; } catch (error) { invalid = error.name; }
+  const afterInvalid = copy.pseudoElement;
+  copy.pseudoElement = '::AFTER';
+  const second = [
+    invalid, afterInvalid, before.marginLeft,
+    getComputedStyle(target, '::after').marginLeft,
+    target.getAnimations({ pseudoElement: '::before' }).length,
+    target.getAnimations({ pseudoElement: '::after', subtree: true })[0] === animation
+  ];
+  copy.pseudoElement = null;
+  return JSON.stringify([first, second, getComputedStyle(target).marginLeft]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        observations,
+        r#"[["::before","::before",true,"50px","3px",[true],true,true],["SyntaxError","::before","6px","9px",0,true],"50px"]"#
+    );
+}
+
+#[test]
 fn css_animation_set_keyframes_respects_pending_cancellation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let opacity = vm

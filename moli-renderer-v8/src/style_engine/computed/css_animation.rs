@@ -15,6 +15,7 @@ use style::{
         },
     },
     rule_tree::{CascadeLevel, CascadeOrigin},
+    selector_parser::PseudoElement,
     servo_arc::Arc as ServoArc,
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{UrlExtraData, container_rule::ContainerSizeQuery, layer_rule::LayerOrder},
@@ -35,6 +36,15 @@ use super::{
     script_animation::apply_script_animations, with_resolution_context,
 };
 
+pub(crate) enum AnimationStyleTarget<'a> {
+    Element(&'a StyloComputedStyleSnapshot),
+    PseudoElement {
+        style: &'a StyloComputedStyleSnapshot,
+        pseudo: &'a PseudoElement,
+        originating_style: &'a ComputedValues,
+    },
+}
+
 impl MoliStyleEngine {
     /// Sample keyframes against the same DOM and cascade as the observed style.
     /// Keyframe values see the latest sibling order even when the base style is retained.
@@ -42,15 +52,24 @@ impl MoliStyleEngine {
         &self,
         host: &DomHost,
         handle: DomHandle,
-        style: &StyloComputedStyleSnapshot,
+        target: AnimationStyleTarget<'_>,
         property: &str,
         css_samples: &[CssAnimationSample],
         script_samples: &[ScriptAnimationSample],
     ) -> Option<String> {
+        let (style, pseudo) = match target {
+            AnimationStyleTarget::Element(style) => (style, None),
+            AnimationStyleTarget::PseudoElement {
+                style,
+                pseudo,
+                originating_style,
+            } => (style, Some((pseudo, originating_style))),
+        };
         let base = &style.primary;
         let ui = base.get_ui();
-        let has_css_animations =
-            ui.specifies_animations() && !base.get_box().clone_display().is_none();
+        let has_css_animations = pseudo.is_none()
+            && ui.specifies_animations()
+            && !base.get_box().clone_display().is_none();
         if !has_css_animations && script_samples.is_empty() {
             return None;
         }
@@ -146,7 +165,7 @@ impl MoliStyleEngine {
                                     );
                                     batch.animations.clear();
                                     apply_script_animations(
-                                        context, element, base, url, &script_samples[..before], &mut sampled,
+                                        context, element, base, None, url, &script_samples[..before], &mut sampled,
                                     );
                                     script_samples = &script_samples[before..];
                                 }
@@ -161,7 +180,10 @@ impl MoliStyleEngine {
                         }
                     }
                     if let Some(url) = url && !script_samples.is_empty() {
-                        apply_script_animations(context, element, base, &url, script_samples, &mut sampled);
+                        apply_script_animations(
+                            context, element, base, pseudo.map(|(_, parent)| parent),
+                            &url, script_samples, &mut sampled,
+                        );
                     }
                     if !sampled.keys().any(|id| {
                         let id = id.as_borrowed();
@@ -185,13 +207,19 @@ impl MoliStyleEngine {
                         &shared.guards,
                         &mut false,
                     )?);
-                    let mut resolver = StyleResolverForElement::new(
-                        element,
-                        context,
-                        RuleInclusion::All,
-                        PseudoElementResolution::IfApplicable,
-                    );
-                    let computed = resolver.cascade_style_and_visited_with_default_parents(inputs).0;
+                    let computed = if let Some((pseudo, originating_style)) = pseudo {
+                        shared.stylist.compute_pseudo_element_style_with_inputs(
+                            inputs, pseudo, &shared.guards, Some(originating_style), Some(element),
+                        )
+                    } else {
+                        let mut resolver = StyleResolverForElement::new(
+                            element,
+                            context,
+                            RuleInclusion::All,
+                            PseudoElementResolution::IfApplicable,
+                        );
+                        resolver.cascade_style_and_visited_with_default_parents(inputs).0
+                    };
                     if is_text_size_adjust
                         && let Some(value) = computed_text_size_adjust(context, element, &computed)
                     {

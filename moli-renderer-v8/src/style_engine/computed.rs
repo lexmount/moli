@@ -1,4 +1,5 @@
 mod css_animation;
+pub(crate) use css_animation::AnimationStyleTarget;
 mod css_keyframes;
 mod script_animation;
 pub(crate) use script_animation::{CssAnimationPosition, ScriptAnimationSample};
@@ -1338,7 +1339,9 @@ fn style_resolution_base_url(
         .unwrap_or_else(|| document_url.clone())
 }
 
-fn stylo_pseudo_element_for_computed_style(pseudo_element: &str) -> Option<PseudoElement> {
+pub(crate) fn stylo_pseudo_element_for_computed_style(
+    pseudo_element: &str,
+) -> Option<PseudoElement> {
     match pseudo_element {
         "before" => Some(PseudoElement::Before),
         "after" => Some(PseudoElement::After),
