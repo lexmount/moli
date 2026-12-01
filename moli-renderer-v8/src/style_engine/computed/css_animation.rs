@@ -155,7 +155,7 @@ impl MoliStyleEngine {
                             apply_sample_times(&mut animations, css_samples, Some(&mut indices));
                             let mut batch = ElementAnimationSet::default();
                             for (animation, index) in animations.animations.into_iter().zip(indices) {
-                                let position = CssAnimationPosition { owner: handle, index };
+                                let position = CssAnimationPosition { owner: handle, pseudo_element: None, index };
                                 let before = script_samples.partition_point(|sample| {
                                     sample.css_position.is_some_and(|script| script.compare(position, host).is_lt())
                                 });
@@ -287,6 +287,7 @@ fn style_with_composition_overrides(
     let count = ui.animation_name_count();
     let mut overrides = samples
         .iter()
+        .filter(|sample| sample.pseudo_element.is_none())
         .filter_map(|sample| Some((sample.index, sample.effect_composition?)))
         .filter(|(index, _)| *index < count);
     let (first_index, first_composition) = overrides.next()?;
@@ -310,7 +311,10 @@ fn apply_sample_times(
     mut indices: Option<&mut [usize]>,
 ) {
     let mut by_name = HashMap::<&str, Vec<&CssAnimationSample>>::new();
-    for sample in samples {
+    for sample in samples
+        .iter()
+        .filter(|sample| sample.pseudo_element.is_none())
+    {
         by_name.entry(&sample.name).or_default().push(sample);
     }
     for (index, animation) in animations.animations.iter_mut().enumerate().rev() {

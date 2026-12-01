@@ -40,6 +40,7 @@ pub fn initialize_css_animation_event<'s>(
     state: v8::Local<'s, v8::Object>,
     animation: v8::Local<'s, v8::Object>,
     name: v8::Local<'s, v8::String>,
+    pseudo_element: v8::Local<'s, v8::String>,
     elapsed_time: f64,
 ) -> Option<()> {
     AnimationEventInit {
@@ -47,7 +48,7 @@ pub fn initialize_css_animation_event<'s>(
         animation: Some(animation),
         animation_name: name,
         elapsed_time,
-        pseudo_element: v8str(scope, ""),
+        pseudo_element,
     }
     .initialize_own_snapshot(scope, state)?;
     web_api_interfaces::AnimationEvent::DESCRIPTOR
