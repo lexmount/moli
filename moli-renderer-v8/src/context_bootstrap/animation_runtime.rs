@@ -8,9 +8,10 @@ pub(super) use moli_webapi::animation::{
     initialize_animation_object, require_animation_receiver,
 };
 use moli_webapi::animation::{
-    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, KeyframeAnimationOptions,
-    animation_creation_order, animation_timeline_getter, convert_animation_timeline,
-    effect_timing::EffectTiming, keyframe_effect_style, set_animation_timeline_value,
+    ANIMATION_PENDING_TASK_SLOT, AnimationPromise, AnimationStyleUpdateHook,
+    KeyframeAnimationOptions, animation_creation_order, animation_timeline_getter,
+    convert_animation_timeline, effect_timing::EffectTiming, keyframe_effect_style,
+    set_animation_timeline_value,
 };
 use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -96,8 +97,6 @@ struct AnimationPrototypeMethodsDeclaration {
 struct CssAnimationObjectDeclaration<'s> {
     #[webapi(slot = CSS_ANIMATION_NAME_SLOT)]
     name: v8::Local<'s, v8::String>,
-    #[webapi(slot = CSS_ANIMATION_TARGET_SLOT)]
-    target: v8::Local<'s, v8::Object>,
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -275,7 +274,9 @@ pub(super) fn animation_effect_setter<'s>(
             return;
         }
     };
-    set_animation_effect_value(scope, args.this(), effect);
+    let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
+    set_animation_effect_value(scope, animation, effect);
     rv.set_undefined();
 }
 
@@ -287,6 +288,7 @@ pub(super) fn animation_start_time_setter<'s>(
     if !require_animation_receiver(scope, args.this(), "startTime setter") {
         return;
     }
+    css_registry::synchronize_animation(scope, args.this());
     set_animation_start_time_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
@@ -296,7 +298,9 @@ pub(super) fn animation_play_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    animation_play(scope, args.this());
+    let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
+    animation_play(scope, animation);
     rv.set_undefined();
 }
 
@@ -306,6 +310,7 @@ pub(super) fn animation_pause_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
         || playback::pending_task(scope, animation).is_some()
     {
@@ -327,6 +332,19 @@ pub(super) fn animation_cancel_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
+    let reset_ready = cancel_animation(scope, animation);
+    request_css_animation_sample(scope, animation);
+    if reset_ready {
+        AnimationPromise::Ready.resolve(scope, animation);
+    }
+    rv.set_undefined();
+}
+
+fn cancel_animation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> bool {
     let state = animation_play_state(scope, animation);
     if get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none() {
         clear_animation_effect_style(scope, animation);
@@ -340,11 +358,7 @@ pub(super) fn animation_cancel_callback<'s>(
     }
     set_animation_play_state(scope, animation, "idle");
     bump_animation_finish_token(scope, animation);
-    request_css_animation_sample(scope, animation);
-    if reset_ready {
-        AnimationPromise::Ready.resolve(scope, animation);
-    }
-    rv.set_undefined();
+    reset_ready
 }
 
 pub(super) fn animation_finish_callback<'s>(
@@ -353,6 +367,7 @@ pub(super) fn animation_finish_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
     let rate = playback::effective_rate(scope, animation);
     let Some(limit) = animation_finish_boundary(scope, animation, rate) else {
         moli_v8_util::throw_dom_exception(
@@ -374,6 +389,7 @@ pub(super) fn animation_reverse_callback<'s>(
 ) {
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
+    css_registry::synchronize_animation(scope, animation);
     playback::reverse(scope, animation);
 }
 
@@ -562,9 +578,7 @@ fn new_css_animation<'s>(
     timeline_time: Option<f64>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = v8_string(scope, &metadata.name)?;
-    let animation = CssAnimationObjectDeclaration::new(name, target)
-        .bind(scope)
-        .ok()?;
+    let animation = CssAnimationObjectDeclaration::new(name).bind(scope).ok()?;
     let effect = moli_webapi::animation::new_keyframe_effect_object(
         scope,
         target.into(),
@@ -572,6 +586,12 @@ fn new_css_animation<'s>(
     )?;
     initialize_animation_object(scope, animation, effect.into(), timeline);
     effect_timing::attach(scope, effect, animation);
+    set_private_value(scope, animation, CSS_ANIMATION_TARGET_SLOT, target.into());
+    if scope.get_slot::<AnimationStyleUpdateHook>().is_none() {
+        scope.set_slot(AnimationStyleUpdateHook(
+            css_registry::synchronize_animation,
+        ));
+    }
     css_effect_timing(metadata).initialize_css(scope, effect);
     update_css_animation_timing(scope, animation, metadata, timeline_time);
     Some(animation)
@@ -743,6 +763,7 @@ fn animation_timeline_setter<'s>(
             return;
         }
     };
+    css_registry::synchronize_animation(scope, animation);
     let old_document = animation_playback_document(scope, animation);
     let previous_time = read_animation_current_time(scope, animation);
     if !set_animation_timeline_value(scope, animation, timeline) {
@@ -776,7 +797,9 @@ fn animation_current_time_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    match read_animation_current_time(scope, args.this()) {
+    let animation = args.this();
+    css_registry::synchronize_animation(scope, animation);
+    match read_animation_current_time(scope, animation) {
         Some(time) => rv.set_double(time),
         None => rv.set_null(),
     }
@@ -810,6 +833,7 @@ fn animation_playback_rate_setter<'s>(
     };
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
+    css_registry::synchronize_animation(scope, animation);
     set_animation_playback_rate(scope, animation, rate);
 }
 
@@ -831,6 +855,7 @@ fn animation_update_playback_rate_callback<'s>(
     };
     let animation = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("generated Animation receiver validation");
+    css_registry::synchronize_animation(scope, animation);
     playback::update_rate(scope, animation, rate);
 }
 
@@ -867,6 +892,7 @@ fn animation_current_time_setter<'s>(
     let animation = args.this();
     let value = args.get(0);
     if value.is_null_or_undefined() {
+        css_registry::synchronize_animation(scope, animation);
         if read_animation_current_time(scope, animation).is_some() {
             throw_type_error(
                 scope,
@@ -878,6 +904,7 @@ fn animation_current_time_setter<'s>(
     let Some(time) = convert_animation_time(scope, value, "currentTime") else {
         return;
     };
+    css_registry::synchronize_animation(scope, animation);
     seek_animation_clock(scope, animation, time);
     let seek_time =
         if playback::pending_task(scope, animation) == Some(playback::PendingTask::Pause) {
@@ -1088,7 +1115,11 @@ fn update_css_animation_timing<'s>(
     }
     let paused = v8::Boolean::new(scope, timing.paused).into();
     set_private_value(scope, animation, CSS_ANIMATION_PAUSED_SLOT, paused);
-    if old.is_none_or(|old| old.paused != timing.paused) {
+    // A style change can pause or resume an existing animation, but only
+    // script can restart it after cancel().
+    if old.is_none_or(|old| {
+        old.paused != timing.paused && animation_play_state(scope, animation) != "idle"
+    }) {
         let time = read_animation_current_time(scope, animation).unwrap_or_default();
         if !timing.paused
             && let Some(now) = timeline_time

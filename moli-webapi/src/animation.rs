@@ -57,6 +57,11 @@ pub struct KeyframeEffectChangeHook(
     pub for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>),
 );
 
+#[derive(Clone, Copy)]
+pub struct AnimationStyleUpdateHook(
+    pub for<'s> fn(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Object>),
+);
+
 #[derive(Default, webidl::WebIdlEnum)]
 #[webidl(rename_all = "kebab-case")]
 enum CompositeOperation {
@@ -699,12 +704,24 @@ pub fn require_animation_receiver<'s>(
     false
 }
 
+fn animation_with_current_style<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> v8::Local<'s, v8::Object> {
+    let animation = args.this();
+    if let Some(hook) = scope.get_slot::<AnimationStyleUpdateHook>().copied() {
+        (hook.0)(scope, animation);
+    }
+    animation
+}
+
 fn animation_play_state_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(animation_play_state_value(scope, args.this()));
+    let animation = animation_with_current_style(scope, &args);
+    rv.set(animation_play_state_value(scope, animation));
 }
 
 fn animation_pending_getter<'s>(
@@ -712,7 +729,7 @@ fn animation_pending_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let animation = args.this();
+    let animation = animation_with_current_style(scope, &args);
     rv.set_bool(
         get_private_value(scope, animation, ANIMATION_PENDING_TASK_SLOT)
             .is_some_and(|value| !value.is_null_or_undefined()),
@@ -724,7 +741,7 @@ fn animation_ready_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let animation = args.this();
+    let animation = animation_with_current_style(scope, &args);
     if let Some(resolver) = AnimationPromise::Ready.resolver(scope, animation) {
         rv.set(resolver.get_promise(scope).into());
     }
@@ -735,7 +752,7 @@ fn animation_finished_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let animation = args.this();
+    let animation = animation_with_current_style(scope, &args);
     if let Some(resolver) = AnimationPromise::Finished.resolver(scope, animation) {
         rv.set(resolver.get_promise(scope).into());
     }
@@ -746,9 +763,10 @@ pub fn animation_effect_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let animation = animation_with_current_style(scope, &args);
     rv.set(animation_slot_value(
         scope,
-        args.this(),
+        animation,
         ANIMATION_EFFECT_SLOT,
     ));
 }
@@ -758,9 +776,10 @@ pub fn animation_timeline_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let animation = animation_with_current_style(scope, &args);
     rv.set(animation_slot_value(
         scope,
-        args.this(),
+        animation,
         ANIMATION_TIMELINE_SLOT,
     ));
 }
@@ -813,12 +832,10 @@ pub fn animation_start_time_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "startTime getter") {
-        return;
-    }
+    let animation = animation_with_current_style(scope, &args);
     rv.set(animation_slot_value(
         scope,
-        args.this(),
+        animation,
         ANIMATION_START_TIME_SLOT,
     ));
 }
