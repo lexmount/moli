@@ -339,9 +339,6 @@ pub(super) fn animation_origin<'s>(
 ) -> Option<Instant> {
     let instance = instance_for_css_read(scope, animation)?;
     let instance = instance.borrow();
-    if instance.uses_css_timeline_binding() {
-        return instance.timeline_origin;
-    }
     instance.timeline_origin.or_else(|| {
         animation
             .get_creation_context(scope)
