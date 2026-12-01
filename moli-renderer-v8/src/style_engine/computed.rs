@@ -29,7 +29,9 @@ use style::{
     values::{
         AtomIdent, resolved,
         specified::{
-            animation::{AnimationDirection, AnimationFillMode, AnimationPlayState},
+            animation::{
+                AnimationComposition, AnimationDirection, AnimationFillMode, AnimationPlayState,
+            },
             box_::{ContentVisibility, Display, DisplayInside, DisplayOutside},
             text::TextTransformCase,
         },
@@ -83,6 +85,7 @@ pub(crate) struct CssAnimationMetadata {
     pub(crate) iterations: f64,
     pub(crate) fill: AnimationFillMode,
     pub(crate) direction: AnimationDirection,
+    pub(crate) composition: AnimationComposition,
 }
 
 pub(crate) struct CssAnimationSample {
@@ -92,8 +95,9 @@ pub(crate) struct CssAnimationSample {
     pub(crate) current_time: Option<f64>,
     pub(crate) phase: CssAnimationPhase,
     // Script timing supplies progress directly. An unresolved progress
-    // means that the effect does not contribute to the style sample.
+    // suppresses sampling the stylesheet keyframes.
     pub(crate) effect_progress: Option<Option<f64>>,
+    pub(crate) effect_composition: Option<AnimationComposition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +192,7 @@ impl MoliStyleEngine {
                             iterations,
                             fill: ui.animation_fill_mode_mod(index),
                             direction: ui.animation_direction_mod(index),
+                            composition: ui.animation_composition_mod(index),
                             timing: CssAnimationTiming {
                                 delay: f64::from(ui.animation_delay_mod(index).seconds()),
                                 end_delay: 0.0,

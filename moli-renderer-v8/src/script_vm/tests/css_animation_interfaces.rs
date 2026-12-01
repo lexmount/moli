@@ -392,6 +392,36 @@ async fn css_animation_events_follow_cancellation_and_effect_removal() {
 }
 
 #[test]
+fn css_animation_composition_tracks_style_and_script_on_the_original_effect() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let values = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.head.appendChild(document.createElement('style'));
+  style.textContent = '@keyframes shift { from, to { left: 50px; } }';
+  const item = document.body.appendChild(document.createElement('div'));
+  item.style.cssText = 'animation: shift 100s paused; animation-composition: add; left: 10px';
+  const animation = item.getAnimations()[0];
+  const effect = animation.effect;
+  animation.currentTime = 50000;
+  const read = () => [effect.composite, getComputedStyle(item).left].join(' ');
+  const results = [read()];
+  effect.composite = 'replace';
+  results.push(read());
+  item.style.animationDuration = '200s';
+  results.push(read());
+  item.style.animationComposition = 'accumulate';
+  results.push(read());
+  return results.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(values, "add 60px|replace 50px|replace 50px|accumulate 60px");
+}
+
+#[test]
 fn css_animation_timeline_follows_style_until_assigned_by_script() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let checks = vm
