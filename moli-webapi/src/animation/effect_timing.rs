@@ -47,6 +47,13 @@ enum FillMode {
     Both,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EffectPhase {
+    Before,
+    Active,
+    After,
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, WebIdlEnum)]
 #[webidl(rename_all = "kebab-case")]
 enum PlaybackDirection {
@@ -479,6 +486,34 @@ impl EffectTiming {
         (self.delay + self.active_duration() + self.end_delay).max(0.0)
     }
 
+    fn phase(&self, local_time: f64, backwards: bool) -> EffectPhase {
+        let end_time = self.end_time();
+        let start = self.delay.clamp(0.0, end_time);
+        let end = (self.delay + self.active_duration()).clamp(0.0, end_time);
+        if local_time < start || (backwards && local_time == start) {
+            EffectPhase::Before
+        } else if local_time > end || (!backwards && local_time == end) {
+            EffectPhase::After
+        } else {
+            EffectPhase::Active
+        }
+    }
+
+    fn applies_in_phase(&self, phase: EffectPhase) -> bool {
+        match phase {
+            EffectPhase::Before => matches!(self.fill, FillMode::Backwards | FillMode::Both),
+            EffectPhase::Active => true,
+            EffectPhase::After => matches!(self.fill, FillMode::Forwards | FillMode::Both),
+        }
+    }
+
+    pub fn is_current_or_in_effect(&self, local_time: f64, playback_rate: f64) -> bool {
+        let phase = self.phase(local_time, playback_rate < 0.0);
+        self.applies_in_phase(phase)
+            || (phase == EffectPhase::Before && playback_rate > 0.0)
+            || (phase == EffectPhase::After && playback_rate < 0.0)
+    }
+
     pub fn progress(&self, local_time: f64, backwards: bool) -> Option<f64> {
         self.sample(local_time, backwards)
             .map(|(_, progress)| progress)
@@ -486,25 +521,18 @@ impl EffectTiming {
 
     /// Returns the current iteration and transformed progress when the effect applies.
     pub fn sample(&self, local_time: f64, backwards: bool) -> Option<(f64, f64)> {
+        let phase = self.phase(local_time, backwards);
+        if !self.applies_in_phase(phase) {
+            return None;
+        }
         let active_duration = self.active_duration();
-        let end_time = self.end_time();
-        let start = self.delay.clamp(0.0, end_time);
-        let end = (self.delay + active_duration).clamp(0.0, end_time);
-        let before = local_time < start || (backwards && local_time == start);
-        let after = !before && (local_time > end || (!backwards && local_time == end));
+        let before = phase == EffectPhase::Before;
+        let after = phase == EffectPhase::After;
         let time = local_time - self.delay;
-        let active_time = if before {
-            if !matches!(self.fill, FillMode::Backwards | FillMode::Both) {
-                return None;
-            }
-            time.max(0.0)
-        } else if after {
-            if !matches!(self.fill, FillMode::Forwards | FillMode::Both) {
-                return None;
-            }
-            time.clamp(0.0, active_duration)
-        } else {
-            time
+        let active_time = match phase {
+            EffectPhase::Before => time.max(0.0),
+            EffectPhase::Active => time,
+            EffectPhase::After => time.clamp(0.0, active_duration),
         };
         let duration = self.duration();
         let overall = if duration == 0.0 {
