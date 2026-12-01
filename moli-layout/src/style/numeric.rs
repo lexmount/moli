@@ -13,6 +13,7 @@ use taffy::{
 };
 
 use super::{taffy_max_size_dimension, taffy_size_dimension};
+use crate::inline::ComparisonLengths;
 
 const INITIAL_STYLE: Style<Atom> = Style::DEFAULT;
 
@@ -63,6 +64,7 @@ pub(super) struct BoxAdjustments {
 /// also owns any calc() expressions borrowed by the numeric algorithms.
 #[derive(Clone)]
 pub(crate) struct NumericStyle {
+    comparison_lengths: std::cell::OnceCell<ComparisonLengths>,
     source: StyleSource,
     overrides: Option<Rc<BoxOverrides>>,
     pub(super) adjustments: BoxAdjustments,
@@ -88,6 +90,7 @@ impl NumericStyle {
         Self {
             source: StyleSource::Computed(computed),
             overrides: None,
+            comparison_lengths: std::cell::OnceCell::new(),
             adjustments: BoxAdjustments {
                 position,
                 overflow,
@@ -104,6 +107,7 @@ impl NumericStyle {
         Self {
             source: StyleSource::Initial(inherited),
             overrides: None,
+            comparison_lengths: std::cell::OnceCell::new(),
             adjustments: BoxAdjustments::initial(display, is_table),
         }
     }
@@ -121,6 +125,7 @@ impl NumericStyle {
         Self {
             source: StyleSource::Explicit(Rc::new(style)),
             overrides: None,
+            comparison_lengths: std::cell::OnceCell::new(),
             adjustments,
         }
     }
@@ -147,7 +152,14 @@ impl NumericStyle {
         }
     }
 
+    pub(crate) fn comparison_lengths(&self) -> ComparisonLengths {
+        *self
+            .comparison_lengths
+            .get_or_init(|| ComparisonLengths::for_style(&self.view()))
+    }
+
     fn overrides_mut(&mut self) -> &mut BoxOverrides {
+        self.comparison_lengths.take();
         Rc::make_mut(self.overrides.get_or_insert_with(Rc::default))
     }
 

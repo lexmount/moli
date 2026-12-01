@@ -2431,8 +2431,6 @@ where
         block_context: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         let scrollbar_insets = self.get_scrollbar_insets(id.to_taffy());
-        let numeric = self.boxes[id].style.numeric.clone();
-        let style = numeric.view();
         let writing_mode = self.boxes[id].style.writing_mode();
         let resolved_aspect_ratio = self.boxes[id].resolved_aspect_ratio();
         let is_floated = box_is_effectively_floated(self, id);
@@ -2464,6 +2462,12 @@ where
                 display.is_flex_container() || display.is_grid_container()
             }),
         });
+        if numeric_inputs.is_some() {
+            // Populate the facts on the owning style before cloning it for the leaf.
+            self.boxes[id].style.numeric.comparison_lengths();
+        }
+        let numeric = self.boxes[id].style.numeric.clone();
+        let style = numeric.view();
         let measurement_inputs = numeric_inputs
             .filter(|_| inputs.run_mode == RunMode::ComputeSize)
             .map(|numeric| InlineMeasurementInputs {
