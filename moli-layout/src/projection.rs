@@ -1036,10 +1036,13 @@ where
                 allows_user_scroll_x: self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
                 allows_user_scroll_y: self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
                 clips_overflow: self.clips_overflow(id),
-                horizontal_scrollbar,
-                vertical_scrollbar,
-                scrollbar_corner,
-                scrollbar_colors: self.scrollbar_colors(id),
+                scrollbar_controls: crate::layout_tree::LayoutScrollbarControls {
+                    horizontal_scrollbar,
+                    vertical_scrollbar,
+                    scrollbar_corner,
+                    scrollbar_colors: self.scrollbar_colors(id),
+                }
+                .into_boxed(),
             });
         }
         self.viewport_scroll =
@@ -1816,10 +1819,7 @@ mod dependency_tests {
                 allows_user_scroll_x: false,
                 allows_user_scroll_y: false,
                 clips_overflow: false,
-                horizontal_scrollbar: None,
-                vertical_scrollbar: None,
-                scrollbar_corner: None,
-                scrollbar_colors: None,
+                scrollbar_controls: None,
             })
             .collect();
         projection.build_coordinate_spaces(false, false).unwrap();

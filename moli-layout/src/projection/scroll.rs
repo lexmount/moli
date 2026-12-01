@@ -327,7 +327,10 @@ fn apply_scroll_offset(extent: &mut LayoutScrollExtent, offset: LayoutPoint) {
             total,
         );
     };
-    if let Some(bar) = &mut extent.horizontal_scrollbar {
+    let Some(controls) = &mut extent.scrollbar_controls else {
+        return;
+    };
+    if let Some(bar) = &mut controls.horizontal_scrollbar {
         update(
             bar,
             offset.x,
@@ -335,7 +338,7 @@ fn apply_scroll_offset(extent: &mut LayoutScrollExtent, offset: LayoutPoint) {
             extent.scroll_size.width,
         );
     }
-    if let Some(bar) = &mut extent.vertical_scrollbar {
+    if let Some(bar) = &mut controls.vertical_scrollbar {
         update(
             bar,
             offset.y,

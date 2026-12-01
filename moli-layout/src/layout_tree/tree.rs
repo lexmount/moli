@@ -472,9 +472,17 @@ where
                         });
                 numeric_bytes.saturating_add(line_name_bytes)
             });
+            let scrollbar_bytes = layout_box
+                .scroll_extent
+                .scrollbar_controls
+                .as_ref()
+                .map_or(0, |_| {
+                    std::mem::size_of::<super::model::LayoutScrollbarControls>()
+                });
             bytes
                 .saturating_add(fragment_bytes)
                 .saturating_add(grid_bytes)
+                .saturating_add(scrollbar_bytes)
         });
         let own_estimated_geometry_bytes = std::mem::size_of::<Self>()
             .saturating_add(allocation::<FrozenLayoutBox<N>>(self.boxes.capacity()))
