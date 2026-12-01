@@ -106,9 +106,6 @@ pub(super) fn animation_effect_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "effect setter") {
-        return;
-    }
     set_animation_effect_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }

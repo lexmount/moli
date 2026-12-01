@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn animation_accessors_reject_incompatible_receivers() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-receiver.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const rejects = call => {
+                try { call(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            };
+            const members = ['playState', 'pending', 'ready', 'finished', 'effect', 'timeline'];
+            members.every(name => {
+                const {get, set} = Object.getOwnPropertyDescriptor(Animation.prototype, name);
+                return rejects(() => get.call({})) && (!set || rejects(() => set.call({}, null)));
+            });
+            "#,
+        )
+        .unwrap(),
+        "true",
+    );
+}
+
+#[test]
 fn element_animation_dispatches_finish_to_event_target_listeners() {
     let mut vm = new_parsed_test_vm(
         "https://animation-finish-event.test/",

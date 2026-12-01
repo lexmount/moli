@@ -367,20 +367,14 @@ fn animation_play_state_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "playState getter") {
-        return;
-    }
     rv.set(animation_play_state_value(scope, args.this()));
 }
 
 fn animation_pending_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "pending getter") {
-        return;
-    }
     rv.set(animation_pending_value(scope));
 }
 
@@ -389,9 +383,6 @@ fn animation_ready_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "ready getter") {
-        return;
-    }
     rv.set(animation_ready_value(scope, args.this()));
 }
 
@@ -400,9 +391,6 @@ fn animation_finished_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "finished getter") {
-        return;
-    }
     rv.set(animation_finished_value(scope, args.this()));
 }
 
@@ -411,9 +399,6 @@ pub fn animation_effect_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "effect getter") {
-        return;
-    }
     rv.set(animation_slot_value(
         scope,
         args.this(),
@@ -426,9 +411,6 @@ fn animation_timeline_getter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "timeline getter") {
-        return;
-    }
     rv.set(animation_slot_value(
         scope,
         args.this(),
@@ -557,9 +539,6 @@ fn animation_timeline_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !require_animation_receiver(scope, args.this(), "timeline setter") {
-        return;
-    }
     set_animation_timeline_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
