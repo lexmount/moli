@@ -22,8 +22,8 @@ use moli_webidl as webidl;
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{PageScriptHost, node_runtime_and_handle_from_object};
 use crate::style_engine::{
-    CssAnimationMetadata, CssAnimationPhase, CssAnimationPosition, CssAnimationSample,
-    CssAnimationTiming, ScriptAnimationSample,
+    CssAnimationMetadata, CssAnimationPhase, CssAnimationPosition, CssAnimationPseudoElement,
+    CssAnimationSample, CssAnimationTiming, ScriptAnimationSample,
 };
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
@@ -45,6 +45,7 @@ const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
 const ANIMATION_HOLD_TIME_SLOT: &str = "__moliAnimationHoldTime";
 const ANIMATION_PLAYBACK_RATE_SLOT: &str = "__moliAnimationPlaybackRate";
 const CSS_ANIMATION_TARGET_SLOT: &str = "__moliCssAnimationTarget";
+const CSS_ANIMATION_PSEUDO_ELEMENT_SLOT: &str = "__moliCssAnimationPseudoElement";
 const CSS_ANIMATION_NAME_SLOT: &str = "__moliCssAnimationName";
 const CSS_ANIMATION_INDEX_SLOT: &str = "__moliCssAnimationIndex";
 const CSS_ANIMATION_EFFECT_OVERRIDDEN_SLOT: &str = "__moliCssAnimationEffectOverridden";
@@ -682,10 +683,14 @@ pub(crate) fn construct_css_animation_event<'s>(
         CSS_ANIMATION_NAME_SLOT,
     )?)
     .ok()?;
+    let selector = css_animation_pseudo_element(scope, animation)
+        .map_or("", CssAnimationPseudoElement::selector);
+    let pseudo = v8str(scope, selector);
     super::events::construct_css_animation_event(
         scope,
         animation,
         name,
+        pseudo,
         event.name,
         event.elapsed_time,
     )
@@ -700,9 +705,19 @@ fn new_css_animation<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     let name = v8_string(scope, &metadata.name)?;
     let animation = CssAnimationObjectDeclaration::new(name).bind(scope).ok()?;
+    let pseudo = metadata.pseudo_element();
+    let pseudo_selector = match pseudo {
+        Some(pseudo) => {
+            let index = v8::Integer::new_from_unsigned(scope, pseudo as u32).into();
+            set_private_value(scope, animation, CSS_ANIMATION_PSEUDO_ELEMENT_SLOT, index);
+            v8str(scope, pseudo.selector()).into()
+        }
+        None => v8::null(scope).into(),
+    };
     let effect = moli_webapi::animation::new_keyframe_effect_object(
         scope,
         target.into(),
+        pseudo_selector,
         v8::null(scope).into(),
     )?;
     if let Some(frames) = keyframes {
@@ -721,6 +736,9 @@ fn new_css_animation<'s>(
     }
     css_effect_timing(metadata).initialize_css(scope, effect);
     update_css_animation_timing(scope, animation, metadata);
+    if pseudo.is_some() {
+        element_registry::register(scope, animation);
+    }
     Some(animation)
 }
 
@@ -1218,6 +1236,7 @@ fn css_animation_position<'s>(
     let (_, owner_host, owner) = css_animation_owner(scope, animation)?;
     (owner_host == host).then(|| CssAnimationPosition {
         owner,
+        pseudo_element: css_animation_pseudo_element(scope, animation),
         index: css_animation_index(scope, animation),
     })
 }
@@ -1238,6 +1257,14 @@ fn css_animation_index<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) -> usize {
     private_number(scope, animation, CSS_ANIMATION_INDEX_SLOT).unwrap_or_default() as usize
+}
+
+fn css_animation_pseudo_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+) -> Option<CssAnimationPseudoElement> {
+    let index = get_private_value(scope, animation, CSS_ANIMATION_PSEUDO_ELEMENT_SLOT)?;
+    CssAnimationPseudoElement::from_index(v8::Local::<v8::Uint32>::try_from(index).ok()?.value())
 }
 
 fn has_script_keyframes<'s>(
@@ -1263,10 +1290,22 @@ fn script_keyframe_effect<'s>(
     animation: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
     let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
-    (get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT).is_none()
-        || has_script_keyframes(scope, effect)
-        || !keyframe_effect_pseudo_element(scope, effect).is_null())
+    (!effect_targets_stylesheet_element(scope, animation, effect)
+        || has_script_keyframes(scope, effect))
     .then_some(effect)
+}
+
+fn effect_targets_stylesheet_element<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    animation: v8::Local<'s, v8::Object>,
+    effect: v8::Local<'s, v8::Object>,
+) -> bool {
+    let Some(owner) = get_private_object(scope, animation, CSS_ANIMATION_TARGET_SLOT) else {
+        return false;
+    };
+    css_animation_pseudo_element(scope, animation).is_none()
+        && keyframe_effect_pseudo_element(scope, effect).is_null()
+        && get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) == Some(owner)
 }
 
 fn script_animation_progress<'s>(
@@ -1306,7 +1345,7 @@ fn css_animation_style_sample<'s>(
     // Only the effect created for this animation can use its stylesheet keyframes.
     let uses_stylesheet_keyframes = effect.is_some_and(|effect| {
         uses_stylesheet_keyframes(scope, effect, animation_order)
-            && keyframe_effect_pseudo_element(scope, effect).is_null()
+            && effect_targets_stylesheet_element(scope, animation, effect)
     });
     let effect_progress = if uses_stylesheet_keyframes {
         script_timing.map(|timing| current_time.and_then(|time| timing.progress(time, backwards)))
@@ -1324,6 +1363,7 @@ fn css_animation_style_sample<'s>(
         animation_order,
         name,
         index: css_animation_index(scope, animation),
+        pseudo_element: css_animation_pseudo_element(scope, animation),
         current_time,
         phase,
         effect_progress,

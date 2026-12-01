@@ -21,18 +21,19 @@ use style::{
 };
 use style_traits::ParsingMode;
 
-use super::{DomHandle, DomHost};
+use super::{CssAnimationPseudoElement, DomHandle, DomHost};
 
 #[derive(Clone, Copy)]
 pub(crate) struct CssAnimationPosition {
     pub owner: DomHandle,
+    pub pseudo_element: Option<CssAnimationPseudoElement>,
     pub index: usize,
 }
 
 impl CssAnimationPosition {
     pub(crate) fn compare(self, other: Self, host: &DomHost) -> Ordering {
         if self.owner == other.owner {
-            return self.index.cmp(&other.index);
+            return (self.pseudo_element, self.index).cmp(&(other.pseudo_element, other.index));
         }
         host.compare_handles_in_shadow_including_tree_order(self.owner, other.owner)
     }

@@ -1876,26 +1876,24 @@ impl PageScriptHost {
     pub(crate) fn css_animations_from_current_observation(
         &self,
         handle: DomHandle,
-        style: &style::servo_arc::Arc<style::properties::ComputedValues>,
+        style: &crate::style_engine::StyloComputedStyleSnapshot,
+        marker: Option<&style::servo_arc::Arc<style::properties::ComputedValues>>,
     ) -> Vec<crate::style_engine::CssAnimationMetadata> {
-        self.style_engine
-            .css_animations_from_current_observation(self.dom_host(), handle, style)
+        self.style_engine.css_animations_from_current_observation(
+            self.dom_host(),
+            handle,
+            style,
+            marker,
+        )
     }
 
     pub(crate) fn css_keyframes_from_current_observation(
         &self,
         handle: DomHandle,
-        style: &style::servo_arc::Arc<style::properties::ComputedValues>,
-        index: usize,
-        name: &str,
+        animation: &crate::style_engine::CssAnimationMetadata,
     ) -> Option<Vec<moli_webapi::animation::CssKeyframe>> {
-        self.style_engine.css_keyframes_from_current_observation(
-            self.dom_host(),
-            handle,
-            style,
-            index,
-            name,
-        )
+        self.style_engine
+            .css_keyframes_from_current_observation(self.dom_host(), handle, animation)
     }
 
     pub(crate) fn animated_property_from_current_observation(

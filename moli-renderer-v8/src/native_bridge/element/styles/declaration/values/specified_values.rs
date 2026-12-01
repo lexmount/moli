@@ -18,19 +18,35 @@ impl ComputedStyleRead<'_> {
     pub(in crate::native_bridge::element) fn active_css_animations(
         &self,
     ) -> Vec<crate::style_engine::CssAnimationMetadata> {
-        let Some(style) = self.computed_values() else {
+        let Some(style) = self.stylo_style.as_ref() else {
             return Vec::new();
         };
-        if !style.get_ui().specifies_animations()
-            || style.clone_display().is_none()
-            || self
+        if style.has_display_none() {
+            return Vec::new();
+        }
+        let primary = style.computed_values();
+        let marker = if primary.clone_display().is_list_item() {
+            self.pseudo_computed_values("marker").filter(|marker| {
+                marker.get_ui().specifies_animations()
+                    && crate::style_engine::marker_style_decision(&primary, marker)
+                        != crate::style_engine::MarkerStyleDecision::Suppressed
+            })
+        } else {
+            None
+        };
+        let animations = self.runtime.css_animations_from_current_observation(
+            self.handle,
+            style,
+            marker.as_ref(),
+        );
+        if !animations.is_empty()
+            && self
                 .observation_inputs
                 .has_display_none_ancestor(self.handle)
         {
             return Vec::new();
         }
-        self.runtime
-            .css_animations_from_current_observation(self.handle, &style)
+        animations
     }
 }
 

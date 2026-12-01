@@ -139,25 +139,6 @@ pub(super) fn read_live_style_property<'s>(
 ) -> Option<String> {
     let runtime = unsafe { &*runtime_ptr };
     let context = live_style_read_context(scope, style, runtime, handle, mode, Some(property))?;
-    if let Some(pseudo) = style_object_pseudo_element(scope, style, mode) {
-        let samples = crate::style_engine::stylo_pseudo_element_for_computed_style(&pseudo)
-            .map_or_else(Vec::new, |pseudo| {
-                crate::context_bootstrap::script_animation_samples_for_node(
-                    scope,
-                    runtime_ptr,
-                    handle,
-                    Some(&pseudo),
-                )
-            });
-        return Some(style_property_value_for_pseudo_with_context(
-            unsafe { &*runtime_ptr },
-            handle,
-            &pseudo,
-            property,
-            context,
-            &samples,
-        ));
-    }
     if mode != StyleMode::Computed {
         return Some(style_property_value_with_context(
             runtime, handle, mode, property, context,
@@ -182,6 +163,25 @@ pub(super) fn read_live_style_property<'s>(
         {
             crate::context_bootstrap::request_css_animation_sample(scope, *animation);
         }
+    }
+    if let Some(pseudo) = style_object_pseudo_element(scope, style, mode) {
+        let samples = crate::style_engine::stylo_pseudo_element_for_computed_style(&pseudo)
+            .map_or_else(Vec::new, |pseudo| {
+                crate::context_bootstrap::script_animation_samples_for_node(
+                    scope,
+                    runtime_ptr,
+                    handle,
+                    Some(&pseudo),
+                )
+            });
+        return Some(style_property_value_for_pseudo_with_context(
+            unsafe { &*runtime_ptr },
+            handle,
+            &pseudo,
+            property,
+            context,
+            &samples,
+        ));
     }
     let script_samples = crate::context_bootstrap::script_animation_samples_for_node(
         scope,

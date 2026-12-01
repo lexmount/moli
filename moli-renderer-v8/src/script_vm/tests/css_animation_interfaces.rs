@@ -239,6 +239,61 @@ fn scripted_pseudo_element_animations_keep_separate_effect_targets() {
 }
 
 #[test]
+fn stylesheet_pseudo_animations_keep_identity_and_samples_per_owning_pseudo() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
+    let observations = vm
+        .eval(
+            r#"
+(() => {
+  document.head.appendChild(document.createElement('style')).textContent = `
+    @keyframes move {
+      from { margin-left: 0px; }
+      to { margin-left: 100px; }
+    }
+    #target { display: list-item; animation: move 100s linear paused; }
+    #target::marker, #target::before, #target::after {
+      content: "";
+      animation: move 100s linear paused;
+    }
+    #target.hide::before { content: none; }
+  `;
+  const target = document.body.appendChild(document.createElement('div'));
+  target.id = 'target';
+  const read = () => target.getAnimations({ subtree: true });
+  const initial = read();
+  const [element, marker, before, after] = initial;
+  const selectors = initial.map(animation => animation.effect.pseudoElement);
+  const unique = new Set(initial).size;
+  before.currentTime = 50000;
+  element.currentTime = 75000;
+  after.currentTime = 25000;
+  const samples = [
+    getComputedStyle(target).marginLeft,
+    getComputedStyle(target, '::before').marginLeft,
+    getComputedStyle(target, '::after').marginLeft,
+  ];
+  target.className = 'hide';
+  const hidden = read();
+  const canceled = before.playState;
+  target.className = '';
+  const restored = read();
+  return JSON.stringify([
+    selectors, unique, samples,
+    hidden.length === 3 && hidden[0] === element && hidden[1] === marker && hidden[2] === after,
+    canceled, restored[2] !== before && restored[2].effect.pseudoElement === '::before',
+    restored[0] === element && restored[1] === marker && restored[3] === after,
+  ]);
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        observations,
+        r#"[[null,"::marker","::before","::after"],4,["75px","50px","25px"],true,"idle",true,true]"#
+    );
+}
+
+#[test]
 fn css_animation_set_keyframes_respects_pending_cancellation() {
     let mut vm = new_storage_page_task_executor_test_vm("https://css-animation.test/");
     let opacity = vm
