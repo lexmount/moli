@@ -778,14 +778,14 @@ impl ResolvedLayoutStyle {
             use style::computed_values::_webkit_box_orient::T as BoxOrient;
 
             numeric.adjustments.display = TaffyDisplay::Flex;
-            numeric.adjustments.flex_direction = Some(match computed.clone__webkit_box_orient() {
+            numeric.set_flex_direction(match computed.clone__webkit_box_orient() {
                 BoxOrient::Vertical | BoxOrient::BlockAxis => taffy::FlexDirection::Column,
                 BoxOrient::Horizontal | BoxOrient::InlineAxis => taffy::FlexDirection::Row,
             });
         }
         // Taffy's leaf algorithm transfers aspect ratios before a replaced
         // measure callback runs, so normalize degenerate ratios here.
-        numeric.adjustments.aspect_ratio = preferred_aspect_ratio.numeric_ratio();
+        numeric.set_aspect_ratio(preferred_aspect_ratio.numeric_ratio());
         numeric.adjustments.is_table =
             matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable);
         let sticky_inset = stylo_taffy::convert::inset_rect(&computed);
@@ -1007,7 +1007,7 @@ impl ResolvedLayoutStyle {
 
     /// Sets float/clear for deterministic BFC and IFC tests.
     pub fn with_float(mut self, float: taffy::Float, clear: taffy::Clear) -> Self {
-        self.numeric.adjustments.float_clear = Some((float, clear));
+        self.numeric.set_float_clear(float, clear);
         self.out_of_flow = float != taffy::Float::None;
         self
     }
@@ -1744,9 +1744,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_root_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x = taffy::Overflow::Hidden;
-        self.numeric.adjustments.overflow.y = taffy::Overflow::Hidden;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Hidden,
+            y: taffy::Overflow::Hidden,
+        });
     }
 
     /// Removes the numeric effect of overflow transferred from the defining
@@ -1754,9 +1755,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_defining_body_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x = taffy::Overflow::Visible;
-        self.numeric.adjustments.overflow.y = taffy::Overflow::Visible;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Visible,
+            y: taffy::Overflow::Visible,
+        });
     }
 
     pub(crate) fn prepare_scrollbar_layout(&mut self, is_root: bool, scrollbars_hidden: bool) {
@@ -1767,23 +1769,23 @@ impl ResolvedLayoutStyle {
         // Moli resolves CSS scrollbar policy to physical edge insets through
         // `LayoutPartialTree::get_scrollbar_insets`. Keep Taffy's legacy
         // scalar disabled so no algorithm reserves the same gutter twice.
-        self.numeric.adjustments.scrollbar_width = 0.0;
-        self.numeric.adjustments.overflow.x =
-            self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root);
-        self.numeric.adjustments.overflow.y =
-            self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root);
+        let mut overflow = taffy::Point {
+            x: self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root),
+            y: self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root),
+        };
         if !is_root
             && self.scrollbar_gutter != LayoutScrollbarGutter::Auto
             && self.scrollbar_width != LayoutScrollbarWidth::None
         {
             if self.uses_horizontal_writing_mode() && self.overflow_y.creates_scroll_container() {
-                self.numeric.adjustments.overflow.y = taffy::Overflow::Scroll;
+                overflow.y = taffy::Overflow::Scroll;
             } else if !self.uses_horizontal_writing_mode()
                 && self.overflow_x.creates_scroll_container()
             {
-                self.numeric.adjustments.overflow.x = taffy::Overflow::Scroll;
+                overflow.x = taffy::Overflow::Scroll;
             }
         }
+        self.numeric.set_numeric_overflow(overflow);
     }
 
     fn initial_taffy_overflow(&self, axis: LayoutScrollbarAxis, is_root: bool) -> taffy::Overflow {
@@ -2192,7 +2194,8 @@ impl ResolvedLayoutStyle {
                 | LayoutDisplay::Inline
                 | LayoutDisplay::InlineBlock
         ) {
-            self.numeric.adjustments.align_content = Some(taffy::AlignContent::SAFE_CENTER);
+            self.numeric
+                .set_align_content(taffy::AlignContent::SAFE_CENTER);
         }
     }
 }

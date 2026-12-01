@@ -34,6 +34,9 @@ struct BoxOverrides {
     padding: Option<Rect<LengthPercentage>>,
     table_cell_tracks: Option<[(i16, u16); 2]>,
     border: Option<Rect<LengthPercentage>>,
+    flex_direction: Option<FlexDirection>,
+    float_clear: Option<(Float, Clear)>,
+    align_content: Option<AlignContent>,
 }
 
 #[derive(Clone)]
@@ -45,15 +48,12 @@ enum StyleSource {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct BoxAdjustments {
+    ignore_scrollbar_width: bool,
     pub(super) clear_insets: bool,
     pub(super) display: Display,
     pub(super) overflow: Point<Overflow>,
     pub(super) position: Position,
-    pub(super) aspect_ratio: Option<f32>,
-    pub(super) flex_direction: Option<FlexDirection>,
-    pub(super) float_clear: Option<(Float, Clear)>,
-    pub(super) align_content: Option<AlignContent>,
-    pub(super) scrollbar_width: f32,
+    aspect_ratio: f32,
     pub(super) is_table: bool,
     pub(super) is_replaced: bool,
     pub(super) is_compressible_replaced: bool,
@@ -112,8 +112,7 @@ impl NumericStyle {
         let adjustments = BoxAdjustments {
             overflow: style.overflow,
             position: style.position,
-            aspect_ratio: style.aspect_ratio,
-            scrollbar_width: style.scrollbar_width,
+            aspect_ratio: style.aspect_ratio.unwrap_or(0.0),
             is_replaced: style.item_is_replaced,
             is_compressible_replaced: style.item_is_compressible_replaced,
             ..BoxAdjustments::initial(style.display, style.item_is_table)
@@ -194,16 +193,35 @@ impl NumericStyle {
         self.overrides_mut().padding = Some(padding);
     }
 
+    pub(super) fn set_flex_direction(&mut self, direction: FlexDirection) {
+        self.overrides_mut().flex_direction = Some(direction);
+    }
+
+    pub(super) fn set_float_clear(&mut self, float: Float, clear: Clear) {
+        self.overrides_mut().float_clear = Some((float, clear));
+    }
+
+    pub(super) fn set_aspect_ratio(&mut self, ratio: Option<f32>) {
+        self.adjustments.aspect_ratio = ratio.unwrap_or(0.0);
+    }
+
     pub(crate) fn set_align_content(&mut self, align_content: AlignContent) {
-        self.adjustments.align_content = Some(align_content);
+        self.overrides_mut().align_content = Some(align_content);
     }
 
     pub(crate) fn suppress_aspect_ratio(&mut self) {
-        self.adjustments.aspect_ratio = None;
+        self.adjustments.aspect_ratio = 0.0;
     }
 
     pub(crate) fn set_border(&mut self, border: Rect<LengthPercentage>) {
         self.overrides_mut().border = Some(border);
+    }
+
+    pub(super) fn set_numeric_overflow(&mut self, overflow: Point<Overflow>) {
+        self.adjustments.overflow = overflow;
+        if self.view().scrollbar_width().to_bits() != 0 {
+            self.adjustments.ignore_scrollbar_width = true;
+        }
     }
 
     pub(super) fn zero_box(&mut self) {
@@ -213,7 +231,7 @@ impl NumericStyle {
         overrides.max_size = Some(Size::ZERO.map(taffy::style_helpers::length));
         overrides.padding = Some(Rect::ZERO.map(taffy::style_helpers::length));
         overrides.border = Some(Rect::ZERO.map(taffy::style_helpers::length));
-        self.adjustments.aspect_ratio = None;
+        self.adjustments.aspect_ratio = 0.0;
     }
 
     /// Retained measurement entries are scoped to their immutable CSS input
@@ -236,13 +254,10 @@ impl BoxAdjustments {
             display,
             is_table,
             clear_insets: false,
+            ignore_scrollbar_width: false,
             overflow: INITIAL_STYLE.overflow,
             position: INITIAL_STYLE.position,
-            aspect_ratio: INITIAL_STYLE.aspect_ratio,
-            flex_direction: None,
-            float_clear: None,
-            align_content: None,
-            scrollbar_width: INITIAL_STYLE.scrollbar_width,
+            aspect_ratio: 0.0,
             is_replaced: false,
             is_compressible_replaced: false,
         }
@@ -282,7 +297,7 @@ impl<'a> LayoutStyleView<'a> {
     }
 
     pub(crate) fn align_content(&self) -> AlignContent {
-        self.adjustments
+        self.overrides
             .and_then(|style| style.align_content)
             .unwrap_or_else(|| {
                 self.css().map_or(fallback!(self, align_content), |style| {
@@ -428,10 +443,14 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn scrollbar_width(&self) -> f32 {
-        self.adjustments
-            .map_or(fallback!(self, scrollbar_width), |style| {
-                style.scrollbar_width
-            })
+        if self
+            .adjustments
+            .is_some_and(|adjustments| adjustments.ignore_scrollbar_width)
+        {
+            0.0
+        } else {
+            fallback!(self, scrollbar_width)
+        }
     }
 
     fn contain(&self) -> Contain {
@@ -509,7 +528,9 @@ impl CoreStyle for LayoutStyleView<'_> {
 
     fn aspect_ratio(&self) -> Option<f32> {
         self.adjustments
-            .map_or(fallback!(self, aspect_ratio), |style| style.aspect_ratio)
+            .map_or(fallback!(self, aspect_ratio), |style| {
+                (style.aspect_ratio > 0.0).then_some(style.aspect_ratio)
+            })
     }
 
     fn margin(&self) -> Rect<LengthPercentageAuto> {
@@ -603,7 +624,7 @@ impl BlockItemStyle for LayoutStyleView<'_> {
     }
 
     fn float(&self) -> Float {
-        self.adjustments
+        self.overrides
             .and_then(|style| style.float_clear)
             .map_or_else(
                 || {
@@ -616,7 +637,7 @@ impl BlockItemStyle for LayoutStyleView<'_> {
     }
 
     fn clear(&self) -> Clear {
-        self.adjustments
+        self.overrides
             .and_then(|style| style.float_clear)
             .map_or_else(
                 || {
@@ -631,7 +652,7 @@ impl BlockItemStyle for LayoutStyleView<'_> {
 
 impl FlexboxContainerStyle for LayoutStyleView<'_> {
     fn flex_direction(&self) -> FlexDirection {
-        self.adjustments
+        self.overrides
             .and_then(|style| style.flex_direction)
             .unwrap_or_else(|| {
                 self.css().map_or(fallback!(self, flex_direction), |style| {
