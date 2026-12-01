@@ -36,12 +36,16 @@ pub(super) fn synchronize<'s>(
     if previous.is_empty() && metadata.is_empty() {
         return previous;
     }
-    let timeline = if metadata.is_empty() {
-        None
-    } else {
+    let document_timeline = if metadata
+        .iter()
+        .any(|metadata| metadata.uses_document_timeline)
+    {
         timeline::element_timeline(scope, target)
+    } else {
+        None
     };
-    let timeline = timeline.map_or_else(|| v8::null(scope).into(), Into::into);
+    let no_timeline = v8::null(scope).into();
+    let document_timeline = document_timeline.map_or(no_timeline, Into::into);
     let mut indices_by_name: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, animation) in previous.iter().enumerate() {
         if let Some(name) = get_private_value(scope, *animation, CSS_ANIMATION_NAME_SLOT) {
@@ -56,11 +60,26 @@ pub(super) fn synchronize<'s>(
     // CSS Animations matches duplicate names from the end of both lists.
     // Reordering or inserting a name must preserve existing animation identity.
     for metadata in metadata.iter().rev() {
+        let timeline = if metadata.uses_document_timeline {
+            document_timeline
+        } else {
+            no_timeline
+        };
         let existing = indices_by_name.get_mut(&metadata.name).and_then(Vec::pop);
         if let Some(index) = existing {
             retained[index] = true;
-            update_css_animation_timing(scope, previous[index], metadata);
-            animations.push(previous[index]);
+            let animation = previous[index];
+            let timeline_changed =
+                !get_private_value(scope, animation, CSS_ANIMATION_TIMELINE_OVERRIDE_SLOT)
+                    .is_some_and(|value| value.is_true())
+                    && !get_private_value(scope, animation, ANIMATION_TIMELINE_SLOT)
+                        .is_some_and(|value| value.strict_equals(timeline))
+                    && update_animation_timeline(scope, animation, timeline);
+            update_css_animation_timing(scope, animation, metadata);
+            if timeline_changed {
+                playback::schedule_if_needed(scope, animation);
+            }
+            animations.push(animation);
         } else if let Some(animation) = new_css_animation(scope, target, metadata, timeline) {
             animations.push(animation);
         }

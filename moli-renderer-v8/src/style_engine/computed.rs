@@ -78,6 +78,7 @@ pub(crate) fn take_style_resolution_context_count_for_test() -> usize {
 pub(crate) struct CssAnimationMetadata {
     pub(crate) name: String,
     pub(crate) index: usize,
+    pub(crate) uses_document_timeline: bool,
     pub(crate) timing: CssAnimationTiming,
     pub(crate) iterations: f64,
     pub(crate) fill: AnimationFillMode,
@@ -183,6 +184,7 @@ impl MoliStyleEngine {
                         Some(CssAnimationMetadata {
                             name: name.to_string(),
                             index,
+                            uses_document_timeline: ui.animation_timeline_mod(index).is_auto(),
                             iterations,
                             fill: ui.animation_fill_mode_mod(index),
                             direction: ui.animation_direction_mod(index),
