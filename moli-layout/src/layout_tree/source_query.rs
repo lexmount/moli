@@ -971,10 +971,7 @@ mod tests {
             allows_user_scroll_x: false,
             allows_user_scroll_y: false,
             clips_overflow: false,
-            horizontal_scrollbar: None,
-            vertical_scrollbar: None,
-            scrollbar_corner: None,
-            scrollbar_colors: None,
+            scrollbar_controls: None,
         };
         FrozenLayoutTree::new(
             0_u8,

@@ -419,12 +419,40 @@ pub struct LayoutScrollExtent {
     pub allows_user_scroll_x: bool,
     pub allows_user_scroll_y: bool,
     pub clips_overflow: bool,
+    pub(crate) scrollbar_controls: Option<Box<LayoutScrollbarControls>>,
+}
+
+impl std::ops::Deref for LayoutScrollExtent {
+    type Target = LayoutScrollbarControls;
+
+    fn deref(&self) -> &Self::Target {
+        self.scrollbar_controls
+            .as_deref()
+            .unwrap_or(&LayoutScrollbarControls::EMPTY)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutScrollbarControls {
     /// Classic scrollbar controls. Geometry is canonical and consumed by both
     /// paint and input hit testing.
     pub horizontal_scrollbar: Option<crate::LayoutScrollbarGeometry>,
     pub vertical_scrollbar: Option<crate::LayoutScrollbarGeometry>,
     pub scrollbar_corner: Option<LayoutRect>,
     pub scrollbar_colors: Option<crate::LayoutScrollbarColors>,
+}
+
+impl LayoutScrollbarControls {
+    const EMPTY: Self = Self {
+        horizontal_scrollbar: None,
+        vertical_scrollbar: None,
+        scrollbar_corner: None,
+        scrollbar_colors: None,
+    };
+
+    pub(crate) fn into_boxed(self) -> Option<Box<Self>> {
+        (self != Self::EMPTY).then(|| Box::new(self))
+    }
 }
 
 /// Geometry retained for one tree-local box.
