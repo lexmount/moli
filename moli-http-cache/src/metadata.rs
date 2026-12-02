@@ -137,7 +137,7 @@ pub(crate) fn touch_metadata_last_used_if_body_matches(
     entry_dir: &Path,
     expected_body_file: &str,
     last_used_at_unix_ms: u64,
-) -> Result<()> {
+) -> Result<u64> {
     let mut metadata =
         read_metadata_file(&entry_dir.join(META_FILE)).map_err(|error| match error {
             ReadMetadataError::Missing => anyhow!("HTTP cache metadata disappeared before touch"),
@@ -147,10 +147,13 @@ pub(crate) fn touch_metadata_last_used_if_body_matches(
             ReadMetadataError::Io => anyhow!("failed to read HTTP cache metadata before touch"),
         })?;
     if metadata.body_file != expected_body_file {
-        return Ok(());
+        return Ok(0);
     }
+    let previous_digits = metadata.last_used_at_unix_ms.checked_ilog10().unwrap_or(0);
+    let new_digits = last_used_at_unix_ms.checked_ilog10().unwrap_or(0);
     metadata.last_used_at_unix_ms = last_used_at_unix_ms;
-    write_metadata_file(entry_dir, &metadata)
+    write_metadata_file(entry_dir, &metadata)?;
+    Ok(u64::from(new_digits.saturating_sub(previous_digits)))
 }
 
 pub(crate) fn read_published_body_file(entry_dir: &Path) -> Option<String> {

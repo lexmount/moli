@@ -7,19 +7,18 @@ use std::{
 use anyhow::Result;
 
 use crate::{
-    eviction::prune_cache_to_max_bytes,
-    metadata::{HttpCacheEntryMetadata, read_published_body_file, write_metadata_file},
+    metadata::{HttpCacheEntryMetadata, META_FILE, read_published_body_file, write_metadata_file},
+    store::{HttpCacheStore, file_size},
 };
 
 /// Streaming writer for one cache entry body.
 #[derive(Debug)]
 pub struct HttpCacheBodyWriter {
+    pub(crate) store: HttpCacheStore,
     pub(crate) entry_dir: PathBuf,
-    pub(crate) root: PathBuf,
     pub(crate) body_path: PathBuf,
     pub(crate) body_name: String,
     pub(crate) file: Option<File>,
-    pub(crate) max_bytes: Option<u64>,
     pub(crate) body_bytes_written: u64,
     pub(crate) finished: bool,
 }
@@ -40,7 +39,7 @@ impl HttpCacheBodyWriter {
     }
 
     fn body_write_would_exceed_store_limit(&self, next_bytes: usize) -> bool {
-        self.max_bytes.is_some_and(|max_bytes| {
+        self.store.max_bytes().is_some_and(|max_bytes| {
             self.body_bytes_written.saturating_add(next_bytes as u64) > max_bytes
         })
     }
@@ -76,8 +75,11 @@ impl HttpCacheBodyWriter {
             previous_body_name.as_deref(),
             &self.body_name,
         );
-        if let Some(max_bytes) = self.max_bytes {
-            prune_cache_to_max_bytes(&self.root, max_bytes, &self.entry_dir);
+        if self.store.max_bytes().is_some() {
+            let bytes = self
+                .body_bytes_written
+                .saturating_add(file_size(&self.entry_dir.join(META_FILE)));
+            self.store.account_write(&self.entry_dir, bytes);
         }
 
         self.finished = true;
@@ -87,10 +89,19 @@ impl HttpCacheBodyWriter {
 
 impl Drop for HttpCacheBodyWriter {
     fn drop(&mut self) {
+        let mut usage = self.store.lock_usage();
         if !self.finished {
             let _ = self.file.take();
             let _ = fs::remove_file(&self.body_path);
             let _ = fs::remove_dir(&self.entry_dir);
+        }
+        if let Some(usage) = usage.as_mut()
+            && let Some(writers) = usage.active_writers.get_mut(&self.entry_dir)
+        {
+            *writers -= 1;
+            if *writers == 0 {
+                usage.active_writers.remove(&self.entry_dir);
+            }
         }
     }
 }

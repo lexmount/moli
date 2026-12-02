@@ -7,6 +7,7 @@ use std::{
 use cidr::AnyIpCidr;
 use moli_browser_profile::{BrowserIdentityProfile, DEFAULT_ACCEPT_LANGUAGE};
 use moli_curl::{CurlTlsConfig, NetworkAddressPolicy};
+use moli_http_cache::HttpCacheStore;
 use moli_url_policy::LocalFilePolicy;
 
 use crate::{Request, WebBotAuthSigner};
@@ -41,7 +42,7 @@ pub struct FetchConfig {
     web_security_disabled: bool,
     http_proxy: Option<String>,
     http_no_proxy: Option<String>,
-    http_cache_dir: Option<String>,
+    http_cache: Option<HttpCacheStore>,
     http_cache_max_bytes: Option<u64>,
     http_host_resolve: Vec<String>,
     proxy_bearer_token: Option<String>,
@@ -346,10 +347,19 @@ impl FetchConfig {
     }
 
     pub fn set_http_cache_dir(&mut self, http_cache_dir: Option<String>) {
-        self.http_cache_dir = http_cache_dir;
+        if self.http_cache_dir() != http_cache_dir.as_deref() {
+            self.http_cache = http_cache_dir
+                .map(|dir| HttpCacheStore::with_max_bytes(dir, self.http_cache_max_bytes));
+        }
     }
 
     pub fn set_http_cache_max_bytes(&mut self, http_cache_max_bytes: Option<u64>) {
+        if self.http_cache_max_bytes != http_cache_max_bytes {
+            self.http_cache = self
+                .http_cache
+                .as_ref()
+                .map(|store| HttpCacheStore::with_max_bytes(store.root(), http_cache_max_bytes));
+        }
         self.http_cache_max_bytes = http_cache_max_bytes;
     }
 
@@ -375,7 +385,12 @@ impl FetchConfig {
     }
 
     pub fn http_cache_dir(&self) -> Option<&str> {
-        self.http_cache_dir.as_deref()
+        self.http_cache_store()
+            .and_then(|store| store.root().to_str())
+    }
+
+    pub(crate) fn http_cache_store(&self) -> Option<&HttpCacheStore> {
+        self.http_cache.as_ref()
     }
 
     pub fn http_cache_max_bytes(&self) -> Option<u64> {
@@ -456,7 +471,7 @@ impl Default for FetchConfig {
             web_security_disabled: false,
             http_proxy: None,
             http_no_proxy: None,
-            http_cache_dir: None,
+            http_cache: None,
             http_cache_max_bytes: Some(100 * 1024 * 1024),
             http_host_resolve: Vec::new(),
             proxy_bearer_token: None,

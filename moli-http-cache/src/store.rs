@@ -1,13 +1,16 @@
 use std::{
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{self, BufReader},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 #[cfg(test)]
 use std::io::Read;
 
 use anyhow::{Context, Result, anyhow};
+use parking_lot::{Mutex, MutexGuard};
 use url::Url;
 
 use crate::{
@@ -94,15 +97,27 @@ impl HttpCachedEntryReader {
 pub struct HttpCacheStore {
     root: PathBuf,
     max_bytes: Option<u64>,
+    usage: Option<Arc<Mutex<CacheUsage>>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CacheUsage {
+    bytes: Option<u64>,
+    pub(crate) active_writers: HashMap<PathBuf, usize>,
+    #[cfg(test)]
+    pub(crate) write_scans: usize,
+}
+
+impl PartialEq for HttpCacheStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.root == other.root && self.max_bytes == other.max_bytes
+    }
 }
 
 impl HttpCacheStore {
     /// Creates a store rooted at `root`.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            max_bytes: None,
-        }
+        Self::with_max_bytes(root, None)
     }
 
     /// Creates a store with a maximum on-disk size.
@@ -110,7 +125,43 @@ impl HttpCacheStore {
         Self {
             root: root.into(),
             max_bytes,
+            usage: max_bytes.map(|_| Arc::default()),
         }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn max_bytes(&self) -> Option<u64> {
+        self.max_bytes
+    }
+
+    pub(crate) fn lock_usage(&self) -> Option<MutexGuard<'_, CacheUsage>> {
+        self.usage.as_ref().map(|usage| usage.lock())
+    }
+
+    pub(crate) fn account_write(&self, entry_dir: &Path, bytes: u64) {
+        let (Some(max_bytes), Some(mut usage)) = (self.max_bytes, self.lock_usage()) else {
+            return;
+        };
+        // Charge the whole write. Replaced and deleted files are reclaimed from
+        // the estimate by the next scan, including out-of-band deletions.
+        let estimated_bytes = usage.bytes.map(|used| used.saturating_add(bytes));
+        if estimated_bytes.is_some_and(|used| used <= max_bytes) {
+            usage.bytes = estimated_bytes;
+            return;
+        }
+        // Leave room for subsequent writes when eviction is needed. A cache
+        // near its limit would otherwise need a directory scan after every entry.
+        #[cfg(test)]
+        {
+            usage.write_scans += 1;
+        }
+        usage.bytes =
+            prune_cache_to_max_bytes(&self.root, max_bytes, max_bytes - max_bytes / 8, |path| {
+                path == entry_dir || usage.active_writers.contains_key(path)
+            });
     }
 
     /// Returns the stable cache key used for a request URL.
@@ -175,7 +226,15 @@ impl HttpCacheStore {
         let Some(entry_dir) = self.try_entry_dir(key) else {
             return Ok(());
         };
-        touch_metadata_last_used_if_body_matches(&entry_dir, &metadata.body_file, unix_now_ms())
+        let growth = touch_metadata_last_used_if_body_matches(
+            &entry_dir,
+            &metadata.body_file,
+            unix_now_ms(),
+        )?;
+        if growth != 0 {
+            self.account_write(&entry_dir, growth);
+        }
+        Ok(())
     }
 
     /// Replaces metadata for a loaded entry only if it still points at the same body file.
@@ -207,7 +266,16 @@ impl HttpCacheStore {
         if current.body_file != metadata.body_file {
             return Ok(());
         }
-        write_metadata_file(&entry_dir, metadata)
+        let meta_path = entry_dir.join(META_FILE);
+        let previous_bytes = self.max_bytes.map(|_| file_size(&meta_path));
+        write_metadata_file(&entry_dir, metadata)?;
+        if let Some(previous_bytes) = previous_bytes {
+            let growth = file_size(&meta_path).saturating_sub(previous_bytes);
+            if growth != 0 {
+                self.account_write(&entry_dir, growth);
+            }
+        }
+        Ok(())
     }
 
     /// Removes one cache entry directory if `key` maps to a valid cache path.
@@ -336,9 +404,10 @@ impl HttpCacheStore {
 
     /// Best-effort trim of existing entries to the configured cache size.
     pub fn trim_to_max_bytes(&self) {
-        if let Some(max_bytes) = self.max_bytes {
-            let no_protected_entry = self.root.join(".no-protected-entry");
-            prune_cache_to_max_bytes(&self.root, max_bytes, &no_protected_entry);
+        if let (Some(max_bytes), Some(mut usage)) = (self.max_bytes, self.lock_usage()) {
+            usage.bytes = prune_cache_to_max_bytes(&self.root, max_bytes, max_bytes, |path| {
+                usage.active_writers.contains_key(path)
+            });
         }
     }
 
@@ -347,6 +416,7 @@ impl HttpCacheStore {
         let entry_dir = self
             .try_entry_dir(key)
             .ok_or_else(|| anyhow!("invalid HTTP cache key `{key}`; keys must be lowercase hex"))?;
+        let mut usage = self.lock_usage();
         fs::create_dir_all(&entry_dir).with_context(|| {
             anyhow!(
                 "failed to create HTTP cache entry directory `{}`",
@@ -368,13 +438,15 @@ impl HttpCacheStore {
                 )
             })?;
 
+        if let Some(usage) = usage.as_mut() {
+            *usage.active_writers.entry(entry_dir.clone()).or_default() += 1;
+        }
         Ok(HttpCacheBodyWriter {
+            store: self.clone(),
             entry_dir,
-            root: self.root.clone(),
             body_path,
             body_name,
             file: Some(file),
-            max_bytes: self.max_bytes,
             body_bytes_written: 0,
             finished: false,
         })
@@ -476,6 +548,10 @@ fn cache_key_from_entry_dir(entry_dir: &Path) -> Option<String> {
     let file_name = entry_dir.file_name()?.to_str()?;
     let key = file_name.strip_suffix(".entry")?;
     safe_entry_key(key).then(|| key.to_owned())
+}
+
+pub(crate) fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
 pub(super) fn directory_size(path: &Path) -> u64 {

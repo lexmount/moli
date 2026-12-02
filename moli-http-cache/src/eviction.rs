@@ -13,22 +13,29 @@ struct CacheEntryForEviction {
     protected: bool,
 }
 
-pub(crate) fn prune_cache_to_max_bytes(root: &Path, max_bytes: u64, protected_entry_dir: &Path) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
+pub(crate) fn prune_cache_to_max_bytes(
+    root: &Path,
+    max_bytes: u64,
+    trim_target_bytes: u64,
+    is_protected: impl Fn(&Path) -> bool,
+) -> Option<u64> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(0),
+        Err(_) => return None,
     };
     let mut cache_entries = entries
         .flatten()
-        .filter_map(|entry| cache_entry_for_eviction(entry.path(), protected_entry_dir))
+        .filter_map(|entry| cache_entry_for_eviction(entry.path(), &is_protected))
         .collect::<Vec<_>>();
     let mut total_size = cache_entries.iter().map(|entry| entry.size).sum::<u64>();
     if total_size <= max_bytes {
-        return;
+        return Some(total_size);
     }
 
     cache_entries.sort_by_key(|entry| (entry.protected, entry.last_used_at_unix_ms));
     for entry in cache_entries {
-        if total_size <= max_bytes {
+        if total_size <= trim_target_bytes {
             break;
         }
         if entry.protected {
@@ -38,11 +45,12 @@ pub(crate) fn prune_cache_to_max_bytes(root: &Path, max_bytes: u64, protected_en
             total_size = total_size.saturating_sub(entry.size);
         }
     }
+    Some(total_size)
 }
 
 fn cache_entry_for_eviction(
     entry_dir: PathBuf,
-    protected_entry_dir: &Path,
+    is_protected: &impl Fn(&Path) -> bool,
 ) -> Option<CacheEntryForEviction> {
     if !entry_dir.is_dir()
         || !entry_dir
@@ -58,7 +66,7 @@ fn cache_entry_for_eviction(
         .map(|metadata| metadata.last_used_at_unix_ms)
         .unwrap_or(0);
     Some(CacheEntryForEviction {
-        protected: entry_dir.as_path() == protected_entry_dir,
+        protected: is_protected(&entry_dir),
         entry_dir,
         last_used_at_unix_ms,
         size,
