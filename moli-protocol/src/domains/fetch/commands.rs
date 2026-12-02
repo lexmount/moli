@@ -300,7 +300,12 @@ fn start_devtools_continue_intercepted_request_command(
             });
         let intercept_response = command.intercept_response || configured_response_stage;
         if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
-            if !continuation.continue_request(parsed_url) {
+            if !continuation.continue_request(moli_fetch::RequestOverrides {
+                url: parsed_url,
+                method,
+                body: post_data,
+                headers,
+            }) {
                 return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
                     -32000,
                     "RequestNotFound",

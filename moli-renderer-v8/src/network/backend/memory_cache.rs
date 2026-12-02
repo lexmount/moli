@@ -55,6 +55,7 @@ pub(in crate::network) struct ScriptTextCacheKey {
     storage_access_status: String,
     integrity: Option<String>,
     request_headers: Vec<(String, String)>,
+    redirect_headers: Option<Vec<(String, String)>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -704,6 +705,11 @@ pub(in crate::network) fn script_text_cache_key(request: &Request) -> ScriptText
             .subresource_request_metadata()
             .and_then(|metadata| metadata.integrity.clone()),
         request_headers: request.request_headers.to_byte_strings(),
+        // A CDP override can make the first hop identical to a persistent
+        // header list while restoring different headers on a redirect.
+        redirect_headers: request
+            .redirect_headers()
+            .map(moli_fetch::RequestHeaders::to_byte_strings),
     }
 }
 

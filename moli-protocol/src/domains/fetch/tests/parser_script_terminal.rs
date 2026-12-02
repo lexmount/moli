@@ -1,4 +1,5 @@
 use super::*;
+use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 mod http_errors;
@@ -220,7 +221,18 @@ async fn same_url_parser_scripts_finish_distinct_paused_network_requests() {
     intercepted_parser_script_has_one_network_terminal("Fetch.fulfillRequest", false, 2).await;
 }
 
-async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(pattern: Value) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeferredScriptContinue {
+    Plain,
+    Override,
+    OverrideThenDisable,
+}
+
+async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+    pattern: Value,
+    continuation: DeferredScriptContinue,
+) {
+    const UPLOAD: &[u8] = &[0, 0x80, 0xff];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let script_hits = Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -251,13 +263,36 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
                 )
                 .route(
                     "/scripts/{script}",
-                    get(move |axum::extract::Path(script): axum::extract::Path<String>| async move {
-                        record_script_hits.lock().push(script);
-                        (
-                            [("content-type", "text/javascript"), ("cache-control", "no-store")],
-                            "order.push('origin');",
-                        )
-                    }),
+                    any(
+                        move |axum::extract::Path(script): axum::extract::Path<String>,
+                              method: Method,
+                              headers: HeaderMap,
+                              body: Bytes| async move {
+                            let redirects = script == "overridden.js";
+                            record_script_hits.lock().push((
+                                script,
+                                method,
+                                headers.get("x-parser-probe").cloned(),
+                                body,
+                            ));
+                            if redirects {
+                                (
+                                    StatusCode::TEMPORARY_REDIRECT,
+                                    [("location", "/scripts/redirected.js")],
+                                )
+                                    .into_response()
+                            } else {
+                                (
+                                    [
+                                        ("content-type", "text/javascript"),
+                                        ("cache-control", "no-store"),
+                                    ],
+                                    "order.push('origin');",
+                                )
+                                    .into_response()
+                            }
+                        },
+                    ),
                 ),
         )
         .await
@@ -269,7 +304,11 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
     let mut ctx = TestContext::new();
     ctx.enable_background_navigation_scheduler_for_test();
     ctx.with_fixture(|conn| {
-        conn.install_browser_context_fixture_for_test(attached_browser_context());
+        let mut browser_context = attached_browser_context();
+        if continuation == DeferredScriptContinue::OverrideThenDisable {
+            assert!(browser_context.assign_attached_session_to_target("TID-1", "SID-2".into()));
+        }
+        conn.install_browser_context_fixture_for_test(browser_context);
     });
     ctx.process_async(json!({"id": 1, "sessionId": "SID-1", "method": "Network.enable"}))
         .await;
@@ -280,6 +319,14 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
     }))
     .await;
     ctx.expect_result(2, json!({}), Some("SID-1"));
+    if continuation == DeferredScriptContinue::OverrideThenDisable {
+        ctx.process_async(json!({
+            "id": 9, "sessionId": "SID-2", "method": "Fetch.enable",
+            "params": {"patterns": [{"resourceType": "Script", "urlPattern": "*/scripts/continue.js"}]},
+        }))
+        .await;
+        ctx.expect_result(9, json!({}), Some("SID-2"));
+    }
     ctx.process_async(json!({
         "id": 3, "sessionId": "SID-1", "method": "Page.navigate", "params": {"url": page_url},
     }))
@@ -325,6 +372,12 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
                 ]);
                 params["body"] = json!(STANDARD.encode("order.push('fulfilled');"));
             }
+            "Fetch.continueRequest" if continuation != DeferredScriptContinue::Plain => {
+                params["url"] = json!(format!("http://{addr}/scripts/overridden.js"));
+                params["method"] = json!("POST");
+                params["postData"] = json!(STANDARD.encode(UPLOAD));
+                params["headers"] = json!([{"name": "X-Parser-Probe", "value": "current-request"}]);
+            }
             _ => {}
         }
         ctx.process_async(
@@ -333,6 +386,18 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
         .await;
         ctx.expect_result(id, json!({}), Some("SID-1"));
         let network_id = paused["params"]["networkId"].clone();
+        if action == "Fetch.continueRequest"
+            && continuation == DeferredScriptContinue::OverrideThenDisable
+        {
+            let rewritten_url = params["url"].as_str().unwrap();
+            let second_pause = wait_for_request_pause(&mut ctx, rewritten_url).await;
+            assert_eq!(second_pause["sessionId"], "SID-2");
+            assert_eq!(second_pause["params"]["networkId"], network_id);
+            assert!(script_hits.lock().is_empty());
+            ctx.process_async(json!({"id": 10, "sessionId": "SID-2", "method": "Fetch.disable"}))
+                .await;
+            ctx.expect_result(10, json!({}), Some("SID-2"));
+        }
         let terminal = if action == "Fetch.failRequest" {
             "Network.loadingFailed"
         } else {
@@ -346,7 +411,31 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(patte
     }
     wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
 
-    assert_eq!(*script_hits.lock(), ["continue.js"]);
+    if continuation != DeferredScriptContinue::Plain {
+        assert_eq!(
+            *script_hits.lock(),
+            [
+                (
+                    "overridden.js".to_owned(),
+                    Method::POST,
+                    Some("current-request".parse().unwrap()),
+                    Bytes::from_static(UPLOAD),
+                ),
+                (
+                    "redirected.js".to_owned(),
+                    Method::POST,
+                    None,
+                    Bytes::from_static(UPLOAD),
+                ),
+            ],
+            "the CDP header override applies only to the initial request"
+        );
+    } else {
+        assert_eq!(
+            *script_hits.lock(),
+            [("continue.js".to_owned(), Method::GET, None, Bytes::new())]
+        );
+    }
     for (url, network_id, terminal) in requests {
         assert_eq!(
             ctx.sent
@@ -410,6 +499,7 @@ async fn deferred_scripts_wait_for_default_fetch_pattern_approval() {
         .run_until(
             intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
                 json!({"urlPattern": "*", "requestStage": "Request"}),
+                DeferredScriptContinue::Plain,
             ),
         )
         .await;
@@ -421,6 +511,31 @@ async fn deferred_scripts_wait_for_script_fetch_pattern_approval() {
         .run_until(
             intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
                 json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
+                DeferredScriptContinue::Plain,
+            ),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deferred_script_continue_request_applies_overrides() {
+    tokio::task::LocalSet::new()
+        .run_until(
+            intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+                json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
+                DeferredScriptContinue::Override,
+            ),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabling_last_fetch_session_keeps_deferred_script_request_overrides() {
+    tokio::task::LocalSet::new()
+        .run_until(
+            intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+                json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
+                DeferredScriptContinue::OverrideThenDisable,
             ),
         )
         .await;
