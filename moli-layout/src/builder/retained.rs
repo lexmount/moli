@@ -2,8 +2,7 @@ use super::*;
 use crate::taffy_tree::{
     NumericTree,
     relayout_scope::{
-        BoundarySnapshot, RelayoutRejection, RelayoutScope, reusable_positioned_box, scope_members,
-        validate_scope_member,
+        BoundarySnapshot, RelayoutRejection, RelayoutScope, scope_members, validate_scope_member,
     },
 };
 use crate::{LayoutNamespace, LayoutSourceChange};
@@ -13,7 +12,7 @@ mod tests;
 
 fn can_refresh_style(style: &ResolvedLayoutStyle) -> bool {
     style.uses_horizontal_writing_mode()
-        && !style.is_out_of_flow()
+        && (!style.is_out_of_flow() || style.is_absolute_positioned())
         && !style.is_floated()
         && style
             .stylo_computed_values()
@@ -65,6 +64,7 @@ pub(crate) fn can_retain_root<N: Copy + std::fmt::Debug + Eq + std::hash::Hash>(
 ) -> bool {
     let root = &world.boxes[world.root];
     root.source.is_some()
+        && !root.style.is_out_of_flow()
         && !matches!(
             root.style.display(),
             LayoutDisplay::None | LayoutDisplay::Contents
@@ -99,7 +99,6 @@ struct RestyledChildren {
 }
 
 struct RetainedBoxes<N> {
-    relayout_scope: bool,
     sources: HashMap<N, LayoutBoxId>,
     display_contents: HashMap<N, Vec<LayoutBoxId>>,
     css_image_sources: HashSet<N>,
@@ -375,7 +374,6 @@ where
     ));
     let previous_images = std::mem::take(&mut world.css_image_references);
     let mut retained = RetainedBoxes {
-        relayout_scope: true,
         sources: std::mem::take(&mut world.source_mapping),
         display_contents: std::mem::take(&mut world.display_contents_mapping),
         css_image_sources: previous_images.iter().map(|image| image.source).collect(),
@@ -515,7 +513,6 @@ where
     }
     let dirty = changes.and_then(|changes| DirtyBoxPaths::collect(source, world, changes));
     let mut retained = RetainedBoxes {
-        relayout_scope: false,
         sources: std::mem::take(&mut world.source_mapping),
         display_contents: std::mem::take(&mut world.display_contents_mapping),
         css_image_sources: world
@@ -753,10 +750,7 @@ where
                 let was_split = retained.split_inline_sources.contains(&child);
                 // Incomplete change tracking sends split streams through
                 // full construction to avoid revalidating every descendant.
-                if (!was_split || dirty.is_some())
-                    && (can_refresh_box(old)
-                        || (retained.relayout_scope && reusable_positioned_box(old)))
-                {
+                if (!was_split || dirty.is_some()) && can_refresh_box(old) {
                     // A previously split inline contributes more than its
                     // principal box, even when its source is clean.
                     if !was_split && dirty.is_some_and(|dirty| !dirty.paths.contains(&child)) {
@@ -936,7 +930,9 @@ where
         let (style, before, after) = styles.into_parts();
         let display = style.display();
         let previous_display = old.style.display();
+        // Entering or leaving flow requires the parent to normalize its child stream.
         if !can_refresh_style(&style)
+            || old.style.is_out_of_flow() != style.is_out_of_flow()
             || ((display != previous_display || before.is_some() || after.is_some())
                 && !(has_independent_child_stream(previous_display)
                     && has_independent_child_stream(display)))
