@@ -28,6 +28,8 @@ impl DocumentRuntime {
             subtree_plan: self.insertion_subtree_plan(roots),
             image_relevant_mutation_plan: Default::default(),
             option_selectedness_before_insert: None,
+            option_owner_selections: Vec::new(),
+            cleared_select_before_insert: None,
             post_connection_steps: Vec::new(),
         };
         if !plan.subtree_plan.details.is_empty() {

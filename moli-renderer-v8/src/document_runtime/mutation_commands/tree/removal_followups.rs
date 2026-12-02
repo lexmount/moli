@@ -26,10 +26,10 @@ impl DocumentRuntime {
             host_ptr,
             &removal_plan.form_state.option_selectedness,
         );
-        self.queue_selectedcontent_updates_after_tree_removal(
+        self.queue_selectedcontent_updates_after_option_owner_change(
             scope,
             host_ptr,
-            &removal_plan.form_state.selected_option_owners,
+            &removal_plan.form_state.option_owner_selections,
         );
         self.dispatch_tree_removal_pre_reaction_followups_after_change(
             scope,

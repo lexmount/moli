@@ -7,7 +7,7 @@ pub(super) struct FormInsertionSnapshot {
     parser_controls: Vec<DomHandle>,
     external_controls: Vec<DomHandle>,
     checked_radios: Vec<(DomHandle, Option<DomHandle>)>,
-    selected_options: Vec<(DomHandle, Option<DomHandle>)>,
+    pub(super) options: Vec<(DomHandle, Option<DomHandle>, bool)>,
 }
 
 impl DomHost {
@@ -92,10 +92,12 @@ impl DomHost {
                 }
                 if element.is_html_form() {
                     forms.push(handle);
-                } else if element.is_html_option() && element.selected() {
-                    snapshot
-                        .selected_options
-                        .push((handle, self.option_nearest_ancestor_select(handle)));
+                } else if element.is_html_option() {
+                    snapshot.options.push((
+                        handle,
+                        self.option_nearest_ancestor_select(handle),
+                        element.selected(),
+                    ));
                 } else if element.is_html_input()
                     && element.input_type() == InputType::Radio
                     && element.checked()
@@ -135,7 +137,7 @@ impl DomHost {
                 self.clear_parser_associated_form_owner(control);
             }
         }
-        self.normalize_selected_options_after_owner_select_changes(&snapshot.selected_options);
+        self.normalize_selected_options_after_owner_select_changes(&snapshot.options);
         self.normalize_checked_radio_groups_after_form_owner_changes(&snapshot.checked_radios);
     }
 
