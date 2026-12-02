@@ -1,0 +1,4 @@
+conformance-checkers/html-svg/struct-dom-01-b-isvalid.html
+conformance-checkers/html-svg/struct-svg-02-f-isvalid.html
+html/semantics/scripting-1/the-script-element/execution-timing/102.html
+service-workers/service-worker/fetch-event-is-reload-iframe-navigation-manual.https.html

@@ -64,7 +64,6 @@ IndexedDB/idb-explicit-commit-throw.any.js?moli-wpt-any=window
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb-explicit-commit.any.js?moli-wpt-any=window
 IndexedDB/idb-partitioned-basic.sub.html
-IndexedDB/idb-partitioned-coverage.sub.html
 IndexedDB/idb-partitioned-persistence.sub.html
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=dedicatedworker
 IndexedDB/idb_binary_key_conversion.any.js?moli-wpt-any=window
@@ -500,6 +499,11 @@ captured-mouse-events/captured-mouse-event-constructor-inherited.html
 captured-mouse-events/captured-mouse-event-constructor.html
 clear-site-data/navigation-insecure.html
 clear-site-data/resource.html
+clear-site-data/set-cookie-after-clear-all.https.html
+clear-site-data/set-cookie-after-clear-cookies.https.html
+clear-site-data/set-cookie-before-clear-all.https.html
+clear-site-data/set-cookie-before-clear-cookies.https.html
+client-hints/service-workers/new-request.https.html
 clipboard-apis/clipboard-events-synthetic.html
 clipboard-apis/data-transfer-file-list-change-reference-updates.html
 clipboard-apis/dataTransfer-clearData.html
@@ -611,6 +615,7 @@ content-security-policy/media-src/media-src-blocked-blob-url.html
 content-security-policy/media-src/media-src-blocked-data-url.html
 content-security-policy/meta/meta-img-src.html
 content-security-policy/meta/meta-modified.html
+content-security-policy/navigation/javascript-url-navigation-evaluated-to-string-inherits-csp.html
 content-security-policy/navigation/to-javascript-parent-initiated-check-csp-order.html
 content-security-policy/navigation/to-javascript-parent-initiated-child-csp.html
 content-security-policy/navigation/to-javascript-url-frame-src.html
@@ -2548,6 +2553,7 @@ css/css-grid/grid-items/grid-item-containing-block-004.html
 css/css-grid/grid-items/grid-item-dynamic-min-contribution-001.html
 css/css-grid/grid-items/grid-item-flex-container-001.html
 css/css-grid/grid-items/grid-item-minmax-img-001.html
+css/css-grid/grid-items/grid-item-minmax-img-002.html
 css/css-grid/grid-items/grid-item-overflow-auto-max-height-percentage.html
 css/css-grid/grid-items/grid-item-percentage-sizes-001.html
 css/css-grid/grid-items/grid-item-percentage-sizes-002.html
@@ -3124,7 +3130,6 @@ css/css-sizing/abspos-auto-sizing-fit-content-percentage-006.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-007.html
 css/css-sizing/abspos-auto-sizing-fit-content-percentage-008.html
 css/css-sizing/abspos-intrinsic-height-inset-percentage-child.html
-css/css-sizing/aspect-ratio-affects-container-width-when-height-changes.html
 css/css-sizing/aspect-ratio-percentage-height.html
 css/css-sizing/aspect-ratio/abspos-001.html
 css/css-sizing/aspect-ratio/abspos-002.html
@@ -3909,8 +3914,6 @@ css/cssom-view/parsing/scroll-behavior-valid.html
 css/cssom-view/position-sticky-root-scroller-with-scroll-behavior.html
 css/cssom-view/pt-to-px-width.html
 css/cssom-view/range-bounding-client-rect-with-display-contents.html
-css/cssom-view/resize-event-on-initial-layout-001.html
-css/cssom-view/resize-event-on-initial-layout-002.html
 css/cssom-view/screenLeftTop.html
 css/cssom-view/scroll-back-to-initial-position.html
 css/cssom-view/scroll-behavior-smooth-after-hiding-iframe.html
@@ -4326,6 +4329,7 @@ css/selectors/is-where-shadow.html
 css/selectors/last-child.html
 css/selectors/last-of-type.html
 css/selectors/link-sharing-crash.html
+css/selectors/media/media-playback-state-timing.html
 css/selectors/media/media-playback-state.html
 css/selectors/media/media-playing-paused-style-invalidation.html
 css/selectors/missing-right-token.html
@@ -4587,7 +4591,6 @@ dom/events/EventListener-handleEvent.html
 dom/events/EventListenerOptions-capture.html
 dom/events/EventTarget-add-listener-platform-object.html
 dom/events/EventTarget-dispatchEvent-returnvalue.html
-dom/events/EventTarget-dispatchEvent.html
 dom/events/EventTarget-this-of-listener.html
 dom/events/KeyEvent-initKeyEvent.html
 dom/events/event-disabled-dynamic.html
@@ -4744,9 +4747,6 @@ dom/nodes/Node-removeChild.html
 dom/nodes/Node-replaceChild.html
 dom/nodes/Node-textContent.html
 dom/nodes/NodeList-Iterable.html
-dom/nodes/NodeList-static-length-getter-tampered-1.html
-dom/nodes/NodeList-static-length-getter-tampered-2.html
-dom/nodes/NodeList-static-length-getter-tampered-3.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-1.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-2.html
 dom/nodes/NodeList-static-length-getter-tampered-indexOf-3.html
@@ -6353,12 +6353,16 @@ fetch/api/crashtests/body-window-destroy.html
 fetch/api/crashtests/request.html
 fetch/api/policies/csp-blocked-worker.html
 fetch/api/policies/csp-blocked.html
+fetch/api/policies/referrer-no-referrer-service-worker.https.html
 fetch/api/policies/referrer-no-referrer-worker.html
 fetch/api/policies/referrer-no-referrer.html
+fetch/api/policies/referrer-origin-service-worker.https.html
+fetch/api/policies/referrer-origin-when-cross-origin-service-worker.https.html
 fetch/api/policies/referrer-origin-when-cross-origin-worker.html
 fetch/api/policies/referrer-origin-when-cross-origin.html
 fetch/api/policies/referrer-origin-worker.html
 fetch/api/policies/referrer-origin.html
+fetch/api/policies/referrer-unsafe-url-service-worker.https.html
 fetch/api/policies/referrer-unsafe-url-worker.html
 fetch/api/policies/referrer-unsafe-url.html
 fetch/api/request/multi-globals/url-parsing.html
@@ -8407,10 +8411,12 @@ html/webappapis/scripting/processing-model-2/runtime-error-same-origin-with-hash
 html/webappapis/scripting/processing-model-2/runtime-error-same-origin.html
 html/webappapis/scripting/processing-model-2/runtime-error.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-event-constructor.html
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-event-during-parse.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-attached-in-event.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-iframe.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events-onerror.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.dedicatedworker.html
+html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.serviceworker.https.html
 html/webappapis/scripting/processing-model-2/unhandled-promise-rejections/promise-rejection-events.sharedworker.html
 html/webappapis/scripting/processing-model-2/window-onerror-parse-error.html
 html/webappapis/scripting/processing-model-2/window-onerror-runtime-error-throw.html
@@ -8488,6 +8494,9 @@ inert/nested-inert-unfocusable.html
 infrastructure/assumptions/cookie.html
 infrastructure/assumptions/document-fonts-ready.html
 infrastructure/assumptions/html-elements.html
+infrastructure/channels/test_call.html
+infrastructure/channels/test_postMessage.html
+infrastructure/channels/test_serialize.html
 infrastructure/crashtests/example.html
 infrastructure/testharness/full.stop/full-stop.html
 js/behaviours/SetPrototypeOf-window.html
@@ -8920,6 +8929,7 @@ navigation-timing/nav2-test-navigation-type-backforward.html
 navigation-timing/nav2-test-navigation-type-navigate.html
 navigation-timing/nav2-test-redirect-none.html
 navigation-timing/nav2-test-unique-nav-instances.html
+navigation-timing/navigation-type-post-backforward.html
 navigation-timing/po-navigation.html
 navigation-timing/prefetch-transfer-size-executor.html
 navigation-timing/prefetch-transfer-size-iframe.html
@@ -9074,6 +9084,8 @@ resource-timing/nested-context-navigations-object.html
 resource-timing/queue-entry-regardless-buffer-size.html
 resource-timing/resource-ignore-data-url.html
 resource-timing/resource-timing-failed-fetch.html
+resource-timing/resource_connection_reuse_mixed_content.html
+resource-timing/resource_connection_reuse_mixed_content_redirect.html
 resource-timing/resource_dedicated_worker.html
 resource-timing/resource_subframe_self_navigation.html
 resource-timing/script-rt-entries.html
@@ -9192,6 +9204,8 @@ selection/type.html
 service-workers/cache-storage/cache-api-nested-worker.https.html
 service-workers/cache-storage/credentials.https.html
 service-workers/service-worker/Service-Worker-Allowed-header.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/close.https.html
+service-workers/service-worker/ServiceWorkerGlobalScope/extendable-message-event-constructor.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/isSecureContext.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/message-event-ports.https.html
 service-workers/service-worker/ServiceWorkerGlobalScope/postmessage.https.html
@@ -9205,7 +9219,6 @@ service-workers/service-worker/claim-shared-worker-fetch.https.html
 service-workers/service-worker/claim-worker-fetch.https.html
 service-workers/service-worker/client-id.https.html
 service-workers/service-worker/client-url-of-blob-url-worker.https.html
-service-workers/service-worker/clients-get-cross-origin.https.html
 service-workers/service-worker/clients-matchall-blob-url-worker.https.html
 service-workers/service-worker/controller-on-disconnect.https.html
 service-workers/service-worker/controller-on-load.https.html
@@ -9217,6 +9230,7 @@ service-workers/service-worker/extendable-event-async-waituntil.https.html
 service-workers/service-worker/extendable-event-waituntil.https.html
 service-workers/service-worker/fetch-cors-exposed-header-names.https.html
 service-workers/service-worker/fetch-error.https.html
+service-workers/service-worker/fetch-event-add-async.https.html
 service-workers/service-worker/fetch-event-after-navigation-within-page.https.html
 service-workers/service-worker/fetch-event-async-respond-with.https.html
 service-workers/service-worker/fetch-event-handled.https.html
@@ -9232,17 +9246,20 @@ service-workers/service-worker/fetch-event-respond-with-response-body-with-inval
 service-workers/service-worker/fetch-event-respond-with-stops-propagation.https.html
 service-workers/service-worker/fetch-event-throws-after-respond-with.https.html
 service-workers/service-worker/fetch-request-no-freshness-headers.https.html
-service-workers/service-worker/fetch-request-redirect.https.html
 service-workers/service-worker/fetch-request-xhr.https.html
 service-workers/service-worker/fetch-response-xhr.https.html
 service-workers/service-worker/getregistration.https.html
+service-workers/service-worker/getregistrations.https.html
+service-workers/service-worker/http-to-https-redirect-and-register.https.html
 service-workers/service-worker/immutable-prototype-serviceworker.https.html
 service-workers/service-worker/import-scripts-data-url.https.html
 service-workers/service-worker/import-scripts-mime-types.https.html
+service-workers/service-worker/import-scripts-redirect.https.html
 service-workers/service-worker/indexeddb.https.html
 service-workers/service-worker/install-event-type.https.html
 service-workers/service-worker/installing.https.html
 service-workers/service-worker/intercepted-referrer.https.html
+service-workers/service-worker/interface-requirements-sw.https.html
 service-workers/service-worker/invalid-blobtype.https.html
 service-workers/service-worker/invalid-header.https.html
 service-workers/service-worker/iso-latin1-header.https.html
@@ -9252,6 +9269,8 @@ service-workers/service-worker/navigation-preload/empty-preload-response-body.ht
 service-workers/service-worker/navigation-preload/get-state.https.html
 service-workers/service-worker/navigation-preload/navigationPreload.https.html
 service-workers/service-worker/navigation-preload/samesite-iframe.https.html
+service-workers/service-worker/navigation-redirect-to-http.https.html
+service-workers/service-worker/nested-blob-url-workers.https.html
 service-workers/service-worker/onactivate-script-error.https.html
 service-workers/service-worker/oninstall-script-error.https.html
 service-workers/service-worker/opaque-response-preloaded.https.html
@@ -9259,6 +9278,7 @@ service-workers/service-worker/postmessage-blob-url.https.html
 service-workers/service-worker/postmessage-from-waiting-serviceworker.https.html
 service-workers/service-worker/postmessage-msgport-to-client.https.html
 service-workers/service-worker/postmessage-to-client.https.html
+service-workers/service-worker/postmessage.https.html
 service-workers/service-worker/referer.https.html
 service-workers/service-worker/register-closed-window.https.html
 service-workers/service-worker/register-default-scope.https.html
@@ -9269,16 +9289,23 @@ service-workers/service-worker/registration-end-to-end.https.html
 service-workers/service-worker/registration-events.https.html
 service-workers/service-worker/registration-iframe.https.html
 service-workers/service-worker/registration-schedule-job.https.html
+service-workers/service-worker/registration-scope-module-static-import.https.html
+service-workers/service-worker/registration-service-worker-attributes.https.html
 service-workers/service-worker/rejections.https.html
 service-workers/service-worker/request-end-to-end.https.html
 service-workers/service-worker/respond-with-body-accessed-response.https.html
 service-workers/service-worker/serviceworker-message-event-historical.https.html
 service-workers/service-worker/serviceworkerobject-scripturl.https.html
+service-workers/service-worker/skip-waiting-without-client.https.html
+service-workers/service-worker/skip-waiting-without-using-registration.https.html
 service-workers/service-worker/state.https.html
+service-workers/service-worker/static-router-invalid-rules.https.html
 service-workers/service-worker/uncontrolled-page.https.html
 service-workers/service-worker/unregister-controller.https.html
 service-workers/service-worker/unregister.https.html
+service-workers/service-worker/update-not-allowed.https.html
 service-workers/service-worker/update-result.https.html
+service-workers/service-worker/waiting.https.html
 service-workers/service-worker/websocket-in-service-worker.https.html
 service-workers/service-worker/websocket.https.html
 service-workers/service-worker/webvtt-cross-origin.https.html
@@ -9660,6 +9687,7 @@ svg/interact/scripted/async-04.html
 svg/interact/scripted/defer-02.html
 svg/interact/scripted/module-02.html
 svg/linking/scripted/a.rel-noopener-policy.html
+svg/linking/scripted/a.rel-noreferrer-policy.html
 svg/linking/scripted/href-script-element-markup.html
 svg/linking/scripted/xlink-href-compat.html
 svg/path/parsing/arc-commands.html
@@ -9868,11 +9896,7 @@ trusted-types/should-sink-type-mismatch-violation-be-blocked-by-csp-003.html
 trusted-types/trusted-types-duplicate-names-list-report-only.html
 trusted-types/trusted-types-eval-reporting-no-unsafe-eval.html
 trusted-types/trusted-types-eval-reporting-report-only.html
-trusted-types/trusted-types-navigation.html?01-05
-trusted-types/trusted-types-navigation.html?11-15
 trusted-types/trusted-types-navigation.html?16-20
-trusted-types/trusted-types-navigation.html?21-25
-trusted-types/trusted-types-navigation.html?36-last
 trusted-types/trusted-types-reporting-for-DOMParser-parseFromString.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-DedicatedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-DedicatedWorker-eval.html
@@ -9904,6 +9928,7 @@ trusted-types/trusted-types-reporting-for-SharedWorker-function-constructor.html
 trusted-types/trusted-types-reporting-for-SharedWorker-importScripts.html
 trusted-types/trusted-types-reporting-for-SharedWorker-setTimeout-setInterval.html
 trusted-types/trusted-types-reporting-for-Window-DedicatedWorker-constructor.html
+trusted-types/trusted-types-reporting-for-Window-ServiceWorkerContainer-register.https.html
 trusted-types/trusted-types-reporting-for-Window-SharedWorker-constructor.html
 trusted-types/trusted-types-reporting-for-Window-eval.html
 trusted-types/trusted-types-reporting-for-Window-function-constructor.html
@@ -10349,6 +10374,7 @@ webstorage/event_session_window_open_scope.html
 webstorage/event_setattribute.html
 webstorage/localstorage-about-blank-3P-iframe-opens-3P-window.partitioned.html
 webstorage/localstorage-share-data-unrelated-origins.html
+webusb/usb.serviceworker.https.html
 webxr/historical.html
 workers/SharedWorker-constructor.html
 workers/SharedWorker-detach-frame-in-error-event.html
@@ -10399,6 +10425,7 @@ workers/WorkerLocation_search_nonexist.htm
 workers/WorkerNavigator_appName.htm
 workers/WorkerNavigator_appVersion.htm
 workers/WorkerNavigator_onLine.htm
+workers/WorkerNavigator_platform.htm
 workers/WorkerNavigator_userAgent.htm
 workers/WorkerNavigator_userAgentData.http.html
 workers/WorkerPerformanceNow.html
