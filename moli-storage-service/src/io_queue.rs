@@ -232,19 +232,46 @@ impl StorageIoQueue {
         Operation: FnOnce() -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
-        let job = move || {
-            let result = catch_unwind(AssertUnwindSafe(operation))
-                .map_err(|_| StorageServiceTaskError::Panicked);
-            completion(result);
-        };
-        self.dispatch_job(Box::new(job))
+        self.dispatch_job(|| storage_io_job(operation, completion))
     }
 
-    fn dispatch_job(&self, job: StorageIoJob) -> Result<(), StorageServiceDispatchError> {
+    pub(crate) fn dispatch_sequenced<T, Operation, Completion>(
+        &self,
+        sequence: &StorageIoSequence,
+        operation: Operation,
+        completion: Completion,
+    ) -> Result<(), StorageServiceDispatchError>
+    where
+        T: Send + 'static,
+        Operation: FnOnce() -> T + Send + 'static,
+        Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+    {
+        self.dispatch_job(|| {
+            let reservation = sequence.reserve();
+            storage_io_job(
+                move || {
+                    let _turn = reservation.enter();
+                    operation()
+                },
+                completion,
+            )
+        })
+    }
+
+    fn dispatch_job(
+        &self,
+        prepare: impl FnOnce() -> StorageIoJob,
+    ) -> Result<(), StorageServiceDispatchError> {
         let sender = self.sender()?;
-        sender
-            .send(job)
-            .map_err(|_| StorageServiceDispatchError::QueueClosed)
+        // Reserve the sequence ticket and enqueue under one submission lock.
+        // Otherwise concurrent callers can enqueue ticket N+1 before N and
+        // strand the only queue worker waiting for work behind itself.
+        let submission = self.state.lock();
+        let result = sender.send(prepare());
+        // A rejected job can drop leases which submit cleanup to this queue.
+        // Release the lock before dropping any of the job's captured values.
+        drop(submission);
+        result.map_err(|_| StorageServiceDispatchError::QueueClosed)
     }
 
     fn sender(&self) -> Result<mpsc::Sender<StorageIoJob>, StorageServiceDispatchError> {
@@ -262,6 +289,22 @@ impl StorageIoQueue {
         state.sender = Some(sender.clone());
         Ok(sender)
     }
+}
+
+fn storage_io_job<T, Operation, Completion>(
+    operation: Operation,
+    completion: Completion,
+) -> StorageIoJob
+where
+    T: Send + 'static,
+    Operation: FnOnce() -> T + Send + 'static,
+    Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
+{
+    Box::new(move || {
+        let result = catch_unwind(AssertUnwindSafe(operation))
+            .map_err(|_| StorageServiceTaskError::Panicked);
+        completion(result);
+    })
 }
 
 fn run_storage_io_queue(receiver: mpsc::Receiver<StorageIoJob>) {
@@ -287,6 +330,96 @@ mod tests {
         let queue = StorageIoQueue::default();
         queue.drain().unwrap();
         assert!(queue.state.lock().sender.is_none());
+    }
+
+    #[test]
+    fn sequenced_submission_cannot_overtake_a_reserved_job_before_enqueue() {
+        let queue = StorageIoQueue::default();
+        let sequence = StorageIoSequence::default();
+        let (reserved, reservation_ready) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let first = {
+            let queue = queue.clone();
+            let sequence = sequence.clone();
+            let completed_tx = completed_tx.clone();
+            thread::spawn(move || {
+                queue
+                    .dispatch_job(|| {
+                        let reservation = sequence.reserve();
+                        reserved.send(()).unwrap();
+                        receive(&resume);
+                        storage_io_job(
+                            move || {
+                                let _turn = reservation.enter();
+                                "first"
+                            },
+                            move |result| completed_tx.send(result).unwrap(),
+                        )
+                    })
+                    .unwrap();
+            })
+        };
+        receive(&reservation_ready);
+        let (attempting_tx, attempting_rx) = mpsc::channel();
+        let (submitted_tx, submitted_rx) = mpsc::channel();
+        let second = {
+            let queue = queue.clone();
+            thread::spawn(move || {
+                attempting_tx.send(()).unwrap();
+                queue
+                    .dispatch_sequenced(
+                        &sequence,
+                        || "second",
+                        move |result| completed_tx.send(result).unwrap(),
+                    )
+                    .unwrap();
+                submitted_tx.send(()).unwrap();
+            })
+        };
+        receive(&attempting_rx);
+        let premature_submission = submitted_rx.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        assert!(
+            matches!(premature_submission, Err(mpsc::RecvTimeoutError::Timeout)),
+            "a later job must not be queued ahead of an already reserved ticket"
+        );
+        assert_eq!(receive(&completed_rx).unwrap(), "first");
+        assert_eq!(receive(&completed_rx).unwrap(), "second");
+        queue.drain().unwrap();
+    }
+
+    #[test]
+    fn rejected_sequenced_job_can_submit_cleanup_and_cancels_its_ticket() {
+        struct Cleanup(StorageIoQueue);
+
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                assert!(matches!(
+                    self.0.dispatch(|| (), |_| {}),
+                    Err(StorageServiceDispatchError::QueueClosed)
+                ));
+            }
+        }
+
+        let queue = StorageIoQueue::default();
+        let (sender, receiver) = mpsc::channel();
+        drop(receiver);
+        queue.state.lock().sender = Some(sender);
+        let (done, completed) = mpsc::channel();
+        let submitter = thread::spawn(move || {
+            let sequence = StorageIoSequence::default();
+            let cleanup = Cleanup(queue.clone());
+            assert!(matches!(
+                queue.dispatch_sequenced(&sequence, move || drop(cleanup), |_| {}),
+                Err(StorageServiceDispatchError::QueueClosed)
+            ));
+            sequence.run(|| done.send(()).unwrap());
+        });
+        receive(&completed);
+        submitter.join().unwrap();
     }
 
     #[test]

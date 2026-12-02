@@ -59,6 +59,8 @@ mod idle;
 mod layout_regressions;
 #[path = "fetch_cli/markdown.rs"]
 mod markdown;
+#[path = "fetch_cli/opfs_workers.rs"]
+mod opfs_workers;
 #[path = "fetch_cli/readiness.rs"]
 mod readiness;
 #[path = "fetch_cli/realtime.rs"]

@@ -142,14 +142,8 @@ impl StorageService {
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
         let opfs = self.opfs.clone();
-        let reservation = self.io_sequence.reserve();
-        self.io_queue.dispatch(
-            move || {
-                let _turn = reservation.enter();
-                operation(&opfs)
-            },
-            completion,
-        )
+        self.io_queue
+            .dispatch_sequenced(&self.io_sequence, move || operation(&opfs), completion)
     }
 
     /// Exclusively reserve one bucket's aggregate quota commit window.
@@ -228,11 +222,10 @@ impl StorageService {
         let opfs = self.opfs.clone();
         let quota_coordinator = self.quota_coordinator.clone();
         if let Some(quota) = quota_coordinator.try_reserve(&locator) {
-            let reservation = self.io_sequence.reserve();
-            return self.io_queue.dispatch(
+            return self.io_queue.dispatch_sequenced(
+                &self.io_sequence,
                 move || {
                     let _quota = quota;
-                    let _turn = reservation.enter();
                     operation(&opfs)
                 },
                 completion,
@@ -397,7 +390,11 @@ impl StorageBucketLocator {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, thread, time::Duration};
+    use std::{
+        sync::{Arc, Barrier, mpsc},
+        thread,
+        time::Duration,
+    };
 
     use super::{
         EntryKind, OpfsError, OpfsPath, StorageBucketId, StorageBucketLocator,
@@ -768,6 +765,61 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
         synchronous_thread.join().unwrap();
+    }
+
+    #[test]
+    fn concurrent_opfs_submissions_and_quota_commits_finish_before_drain() {
+        const PRODUCERS: usize = 4;
+        const SUBMISSIONS: usize = 128;
+        let service = StorageService::in_memory();
+        let start = Arc::new(Barrier::new(PRODUCERS));
+        let (completed_tx, completed_rx) = mpsc::channel();
+        let producers: Vec<_> = (0..PRODUCERS)
+            .map(|producer| {
+                let service = service.clone();
+                let start = start.clone();
+                let completed_tx = completed_tx.clone();
+                thread::spawn(move || {
+                    for submission in 0..SUBMISSIONS {
+                        start.wait();
+                        let completed_tx = completed_tx.clone();
+                        let operation = move |_: &super::Opfs| (producer, submission);
+                        let completion = move |result| completed_tx.send(result).unwrap();
+                        if producer % 2 == 0 {
+                            service.dispatch_opfs(operation, completion).unwrap();
+                        } else {
+                            // Separate buckets keep quota acquisition uncontended
+                            // while sharing the partition's OPFS sequence.
+                            let locator = StorageBucketLocator::named(
+                                "storage-key:v1;origin=https://concurrent-opfs.test",
+                                StorageBucketId::new(
+                                    (producer * SUBMISSIONS + submission + 1) as u64,
+                                )
+                                .unwrap(),
+                            );
+                            service
+                                .dispatch_opfs_quota_commit(locator, operation, completion)
+                                .unwrap();
+                        }
+                    }
+                })
+            })
+            .collect();
+        drop(completed_tx);
+        for producer in producers {
+            producer.join().unwrap();
+        }
+        let mut completed = std::collections::BTreeSet::new();
+        for _ in 0..PRODUCERS * SUBMISSIONS {
+            completed.insert(
+                completed_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .expect("concurrent OPFS submissions must not deadlock the storage worker")
+                    .unwrap(),
+            );
+        }
+        assert_eq!(completed.len(), PRODUCERS * SUBMISSIONS);
+        service.drain_io().unwrap();
     }
 
     #[test]
