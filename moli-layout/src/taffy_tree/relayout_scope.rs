@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
-    AlignItemsKeyword, CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, OofItemStyle, Point, SizingMode, SizingPurpose,
+    AlignItemsKeyword, CoreStyle, ExpandedDimension, LayoutInput, LayoutOutput, LayoutPartialTree,
+    OofItemStyle, Point, SizingMode, SizingPurpose,
 };
 
 use crate::{
@@ -134,8 +134,6 @@ impl ScopeAttempt {
     }
 }
 
-type PlaceholderLayouts = HashMap<(LayoutBoxId, LayoutBoxId), (Layout, Layout)>;
-
 #[derive(Debug)]
 pub(crate) struct RelayoutScope<N> {
     pub(crate) root: LayoutBoxId,
@@ -143,7 +141,7 @@ pub(crate) struct RelayoutScope<N> {
     snapshot: BoundarySnapshot<N>,
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
-    placeholders: PlaceholderLayouts,
+    had_static_positions: bool,
 }
 
 #[inline]
@@ -396,24 +394,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             validate_scope_member(&world.boxes[id])?;
         }
         validate_numeric_dependencies(world, root, &members)?;
-        let mut placeholders = HashMap::new();
-        for source in &tree.positioned_static_sources {
-            match *source {
+        if tree
+            .positioned_static_sources
+            .iter()
+            .any(|source| match *source {
                 PositionedStaticSource::BlockPlaceholder {
-                    child,
-                    placeholder,
-                    container,
-                } if !members.contains(&child) && !members.contains(&container) => {
-                    let item = &world.boxes[placeholder];
-                    placeholders.insert(
-                        (child, container),
-                        (item.unrounded_layout, item.final_layout),
-                    );
+                    child, container, ..
                 }
-                PositionedStaticSource::FlexContainer { child, container }
-                    if !members.contains(&child) && !members.contains(&container) => {}
-                _ => return Err(RelayoutRejection::OpenDependencies),
-            }
+                | PositionedStaticSource::FlexContainer { child, container } => {
+                    members.contains(&child) || members.contains(&container)
+                }
+            })
+        {
+            return Err(RelayoutRejection::OpenDependencies);
         }
         Ok(Self {
             root,
@@ -421,7 +414,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             snapshot: snapshot.clone(),
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
-            placeholders,
+            had_static_positions: !tree.positioned_static_sources.is_empty(),
         })
     }
 
@@ -433,20 +426,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let members = &self.members;
         let profile = moli_trace::cpu_profile_enabled();
         let graph_started = profile.then(Instant::now);
-        let accepted_tree = world
+        let graph_rebuilt = !world
             .numeric_tree
             .as_ref()
-            .filter(|tree| tree.covers(world.boxes.len()));
-        let graph_rebuilt = accepted_tree.is_none();
-        let retained_overflow = accepted_tree.is_some_and(|tree| tree.overflow.is_some());
+            .is_some_and(|tree| tree.covers(world.boxes.len()));
         if graph_rebuilt {
+            if self.had_static_positions {
+                return Ok(ScopeAttempt::retry_fresh(
+                    RelayoutRejection::IncompatibleStructure,
+                ));
+            }
             let tree = rebuild_numeric_tree(world, false)?;
-            let compatible = restore_outside_static_positions(
-                world,
-                &tree.positioned_static_sources,
-                members,
-                self.placeholders,
-            ) && tree.table_roots.is_empty();
+            let compatible =
+                tree.positioned_static_sources.is_empty() && tree.table_roots.is_empty();
             world.numeric_tree = Some(tree);
             if !compatible {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -492,7 +484,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             // its members. Floats share block placement state outside the
             // numeric cache key. Vertical block positions have already been
             // converted to physical coordinates by the previous document pass.
-            let can_reuse_outside = retained_overflow
+            // A document retry recomputes block static-position probes.
+            let can_reuse_outside = !graph_rebuilt
+                && world.numeric_tree.as_ref().is_some_and(|tree| {
+                    tree.overflow.is_some()
+                        && tree.positioned_static_placeholders().next().is_none()
+                })
                 && !world.boxes.values().any(|item| {
                     item.style.is_floated() || !item.style.uses_horizontal_writing_mode()
                 });
@@ -542,35 +539,6 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             graph_rebuilt,
         })
     }
-}
-
-fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
-    world: &mut LayoutWorld<N>,
-    sources: &[PositionedStaticSource],
-    members: &HashSet<LayoutBoxId>,
-    mut placeholders: PlaceholderLayouts,
-) -> bool {
-    let mut compatible = true;
-    for source in sources {
-        match *source {
-            PositionedStaticSource::BlockPlaceholder {
-                child,
-                placeholder,
-                container,
-            } => {
-                if let Some((unrounded, final_layout)) = placeholders.remove(&(child, container)) {
-                    world.boxes[placeholder].unrounded_layout = unrounded;
-                    world.boxes[placeholder].final_layout = final_layout;
-                } else {
-                    compatible = false;
-                }
-            }
-            PositionedStaticSource::FlexContainer { child, container } => {
-                compatible &= !members.contains(&child) && !members.contains(&container);
-            }
-        }
-    }
-    compatible && placeholders.is_empty()
 }
 
 fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: LayoutBoxId) {

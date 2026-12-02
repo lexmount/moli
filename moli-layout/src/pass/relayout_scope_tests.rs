@@ -967,6 +967,53 @@ fn rejected_trial_with_unchanged_topology_keeps_outside_caches() {
 }
 
 #[test]
+fn outside_static_positions_only_force_document_layout_after_topology_changes() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.get_mut(&0).unwrap().push(14);
+    before.children.insert(14, vec![15]);
+    before.children.insert(15, vec![17, 16]);
+    before.set_size(14, 100.0, 60.0);
+    before.styles.get_mut(&14).unwrap().1.position = Position::Relative;
+    before.set_size(15, 100.0, 60.0);
+    before.set_size(17, 100.0, 15.0);
+    before.set_size(16, 20.0, 10.0);
+    before.styles.get_mut(&16).unwrap().1.position = Position::Absolute;
+
+    let mut initial = before.cold(&mut services, request);
+    let outside = initial.box_model_for_source(16).unwrap();
+    let mut resized = before.clone();
+    resized.set_size(4, 40.0, 20.0);
+    let mut updated = relayout(
+        &before,
+        &resized,
+        &mut initial,
+        &[LayoutSourceChange::ElementStyle(4)],
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(3),
+    );
+    assert!(updated.metrics.retained_numeric_tree);
+    assert_eq!(updated.box_model_for_source(16), Some(outside));
+
+    let mut added = resized.clone();
+    added.children.get_mut(&3).unwrap().push(5);
+    added.set_size(5, 40.0, 20.0);
+    let updated = relayout(
+        &resized,
+        &added,
+        &mut updated,
+        &[LayoutSourceChange::Node(3)],
+        request,
+        &mut services,
+        ExpectedLayout::SubtreeFallback(3),
+    );
+    assert!(!updated.metrics.reused_overflow_projection);
+    assert_eq!(updated.box_model_for_source(16), Some(outside));
+}
+
+#[test]
 fn flow_root_checks_parent_viewport_fonts_and_overlay_scrollbars() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();

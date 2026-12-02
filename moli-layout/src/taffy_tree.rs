@@ -55,6 +55,15 @@ impl NumericTree {
     pub(crate) fn covers(&self, box_count: usize) -> bool {
         self.box_count == box_count
     }
+
+    pub(crate) fn positioned_static_placeholders(&self) -> impl Iterator<Item = LayoutBoxId> + '_ {
+        self.positioned_static_sources
+            .iter()
+            .filter_map(|source| match *source {
+                PositionedStaticSource::BlockPlaceholder { placeholder, .. } => Some(placeholder),
+                PositionedStaticSource::FlexContainer { .. } => None,
+            })
+    }
 }
 
 /// Numeric cache policy for layout from the viewport root.
