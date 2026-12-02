@@ -11,6 +11,7 @@ use super::layout_snapshot::PublishedFrameGeometry;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
+    layout_renderer::FrozenContainerSizes,
     script_vm::web_fonts::{
         DocumentWebFontCompletion, DocumentWebFontState, PreparedStylesheetResourceLoad,
     },
@@ -216,6 +217,13 @@ impl DocumentLayoutState {
         self.latest_layout.get_for_root(root)
     }
 
+    pub(super) fn frozen_container_sizes(
+        &self,
+        document: DomHandle,
+    ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
+        self.latest_layout.container_sizes(document)
+    }
+
     pub(super) fn append_svg_geometry(
         &mut self,
         root: DomHandle,
@@ -235,6 +243,7 @@ impl DocumentLayoutState {
         tree: FrozenLayoutTree<DomHandle>,
         retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
         retain_paint: bool,
+        container_sizes: FrozenContainerSizes,
         #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
         self.retained_layout = retained;
@@ -244,6 +253,7 @@ impl DocumentLayoutState {
         self.latest_layout.publish(
             document,
             tree,
+            container_sizes,
             #[cfg(feature = "devtools")]
             frame_geometry,
         );

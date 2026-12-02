@@ -46,6 +46,7 @@ mod dependencies;
 pub(crate) struct AnimationStyleContext<'a> {
     pub(crate) parent: Option<&'a Arc<ComputedValues>>,
     pub(crate) device: Option<&'a Device>,
+    pub(crate) container_sizes: Option<Rc<moli_selector::QueryContainerSizes>>,
 }
 
 pub(crate) fn sampled_root_font_basis_changed(
@@ -385,6 +386,9 @@ impl MoliStyleEngine {
         }
         let world = self.world_for_document(document);
         self.dom_adapter.with_bound_host(host, |adapter| {
+            if let Some(sizes) = inputs.container_sizes {
+                adapter.use_frozen_container_sizes(document, sizes);
+            }
             world.document_state.with_retained_style_system(|retained| {
                 let _thread = super::computed::StyloLayoutThreadStateGuard::enter();
                 let stylist = &retained.stylist;
@@ -449,7 +453,11 @@ impl MoliStyleEngine {
                     builder,
                     stylist.quirks_mode(),
                     &mut conditions,
-                    ContainerSizeQuery::none(),
+                    ContainerSizeQuery::for_option_element(
+                        element,
+                        parent.map(|style| &**style),
+                        base.pseudo().is_some(),
+                    ),
                     element_context,
                     &mut trees,
                 );
@@ -539,6 +547,8 @@ impl MoliStyleEngine {
                 }
                 // Recompute dependent values and repeat style adjustment from
                 // the authored declarations. Keep the canonical rule node intact.
+                let container_units =
+                    context.builder.flags.get() & ComputedValueFlags::USES_CONTAINER_UNITS;
                 drop(context);
                 let guard = adapter.shared_lock().read();
                 let guards = StylesheetGuards::same(&guard);
@@ -569,7 +579,7 @@ impl MoliStyleEngine {
                             .unwrap_or(rules),
                     );
                 }
-                let sampled_style = stylist.cascade_style_and_visited_with_device(
+                let mut sampled_style = stylist.cascade_style_and_visited_with_device(
                     device,
                     adapter.element(host, handle),
                     base.pseudo().as_ref(),
@@ -583,6 +593,13 @@ impl MoliStyleEngine {
                     &mut conditions,
                     &mut trees,
                 );
+                // Interpolated declarations contain absolute lengths. Keep
+                // the dependency on the container size used for those values.
+                if !sampled_style.flags.contains(container_units) {
+                    Arc::make_mut(&mut sampled_style)
+                        .flags
+                        .insert(container_units);
+                }
                 // Observations run serially on the Document owner. Temporary
                 // animation rule nodes enter Stylo's free list when the sample
                 // is dropped; periodically collect them even without a new

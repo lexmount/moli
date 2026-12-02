@@ -315,7 +315,7 @@ fn reconcile_css_element(
     let handle = style.handle_for_animation();
     let rendered = style.css_lifecycle_is_rendered();
     let state = runtime.animation_service();
-    let samples = sampling::sample_animation_values(runtime, handle, now);
+    let samples = sampling::sample_before_reconciliation(runtime, handle, now);
     let before = state.css(owner).and_then(|document| {
         let before = document.before_styles.get(&handle)?;
         let style_changed = !style.style_snapshot().is_some_and(|current| {

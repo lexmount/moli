@@ -20,7 +20,7 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, layout_viewport_for_surface},
+    layout_renderer::{FrozenContainerSizes, LayoutPassFeedback, layout_viewport_for_surface},
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -634,6 +634,7 @@ impl PageScriptHost {
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
         retain_paint: bool,
+        container_sizes: FrozenContainerSizes,
     ) {
         if let Some(state) = &self.realtime_layout_state {
             state.clear_publication();
@@ -710,6 +711,7 @@ impl PageScriptHost {
                 tree,
                 retained,
                 retain_paint,
+                container_sizes,
                 #[cfg(feature = "devtools")]
                 frames.geometry,
             );

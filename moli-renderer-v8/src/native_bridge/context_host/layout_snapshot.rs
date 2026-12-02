@@ -4,9 +4,13 @@ use moli_layout::{
     FrozenLayoutTree, LayoutError, LayoutPoint, LayoutTreeRetentionMetrics, ScrollProjectionRefresh,
 };
 #[cfg(feature = "devtools")]
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
+use std::rc::Rc;
 
-use crate::{document_runtime::DomHandle, layout_renderer::SvgGeometry};
+use crate::{
+    document_runtime::DomHandle,
+    layout_renderer::{FrozenContainerSizes, SvgGeometry},
+};
 
 #[cfg(feature = "devtools")]
 use super::{PageScriptHost, WindowDocumentTaskTarget};
@@ -59,6 +63,7 @@ struct LatestFrozenLayout {
     document: DomHandle,
     tree: Box<FrozenLayoutTree<DomHandle>>,
     retention: Option<LayoutTreeRetentionMetrics>,
+    container_sizes: FrozenContainerSizes,
     #[cfg(feature = "devtools")]
     frame_geometry: Rc<PublishedFrameGeometry>,
 }
@@ -86,6 +91,17 @@ impl LatestLayoutTreeCache {
 
     pub(super) fn get_for_root(&self, root: DomHandle) -> Option<&FrozenLayoutTree<DomHandle>> {
         self.latest.as_ref()?.tree.tree_for_root(root)
+    }
+
+    pub(super) fn container_sizes(
+        &self,
+        document: DomHandle,
+    ) -> Option<Rc<moli_selector::QueryContainerSizes>> {
+        self.latest
+            .as_ref()?
+            .container_sizes
+            .get(&document)
+            .cloned()
     }
 
     pub(super) fn append_svg_geometry(
@@ -120,12 +136,14 @@ impl LatestLayoutTreeCache {
         &mut self,
         document: DomHandle,
         tree: FrozenLayoutTree<DomHandle>,
+        container_sizes: FrozenContainerSizes,
         #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
         self.latest = Some(LatestFrozenLayout {
             document,
             tree: Box::new(tree),
             retention: None,
+            container_sizes,
             #[cfg(feature = "devtools")]
             frame_geometry: Rc::new(frame_geometry),
         });

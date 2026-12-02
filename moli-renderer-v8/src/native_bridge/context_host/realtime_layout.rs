@@ -234,7 +234,12 @@ impl PageScriptHost {
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
-                self.publish_layout_pass_for_document(document, pass, false);
+                let container_sizes = if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+                    feedback.freeze_container_sizes()
+                } else {
+                    Default::default()
+                };
+                self.publish_layout_pass_for_document(document, pass, false, container_sizes);
             }
             LayoutPublication::CurrentScreen {
                 document,
@@ -262,6 +267,7 @@ impl PageScriptHost {
                     document,
                     pass,
                     retain_paint && state.has_screen_paint_consumers(),
+                    Default::default(),
                 );
                 state.css_images_need_preparation.set(!images.is_empty());
                 *state.css_images.borrow_mut() = images.into();
