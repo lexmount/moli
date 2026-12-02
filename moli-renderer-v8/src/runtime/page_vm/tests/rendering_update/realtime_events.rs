@@ -221,6 +221,55 @@ fn realtime_document_open_finishes_the_playback_batch_before_raf() {
 }
 
 #[test]
+fn realtime_document_open_during_ready_resolution_keeps_the_notification_batch() {
+    run_page_vm_large_stack_async_test("realtime-playback-ready-document-open", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-ready-document-open").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.events = [];
+                let readyCount = 0;
+                let opened = false;
+                const motions = [0, 1].map(() => new Animation(new KeyframeEffect(null, [], 1000)));
+                for (const motion of motions) {
+                    motion.play();
+                    motion.ready.then(() => { readyCount++; });
+                }
+                for (const motion of motions) {
+                    Object.defineProperty(motion, 'then', {
+                        get() {
+                            if (!opened) {
+                                opened = true;
+                                events.push(['open', readyCount]);
+                                document.open();
+                                document.write('<!doctype html><body>replacement</body>');
+                                document.close();
+                                requestAnimationFrame(() => {
+                                    events.push(['raf', readyCount, motions.map(a => a.pending)]);
+                                });
+                            }
+                            return undefined;
+                        }
+                    });
+                }
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[["open",0],["raf",2,[false,false]]]"#
+        );
+    });
+}
+
+#[test]
 fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
     use std::time::Instant;
 

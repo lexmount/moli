@@ -204,24 +204,10 @@ pub(super) fn dispatch_lifecycle_events(
     queue_animation_updates(runtime, owner, updates);
     let notifications = runtime.animation_service().begin_collecting_events(owner);
     let published = !notifications.is_empty();
-    let mut notifications = notifications.into_iter();
-    while let Some((animation, notification)) = notifications.next() {
-        let Some(target) = current_lifecycle_target(scope, runtime_ptr, document_handle) else {
-            break;
-        };
-        if target.owner() != owner {
-            let mut updates = AnimationUpdates {
-                notifications: std::iter::once((animation, notification))
-                    .chain(notifications)
-                    .collect(),
-                ..Default::default()
-            };
-            updates.retain_after_document_open();
-            if !updates.is_empty() {
-                let runtime = unsafe { &*runtime_ptr };
-                queue_animation_updates(runtime, target.owner(), updates);
-                runtime.queue_animation_timeline_tick_for_owner(target);
-            }
+    // Resolving a Promise can synchronously open the same Document. Keep its
+    // current batch and let publication validate each playback generation.
+    for (animation, notification) in notifications {
+        if current_lifecycle_target(scope, runtime_ptr, document_handle).is_none() {
             break;
         }
         crate::context_bootstrap::publish_animation_playback(
