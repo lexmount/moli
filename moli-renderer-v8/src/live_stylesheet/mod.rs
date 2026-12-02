@@ -257,6 +257,9 @@ impl NativeStylesheetRule {
                 }
                 serialize_page_rule_css_text(&selector, &block)
             }
+            Self::Css(CssRule::CustomMedia(rule)) => {
+                moli_css_parse::CssCustomMediaRuleView::from_rule(rule, &guard).css_text()
+            }
             Self::Css(rule) => rule.to_css_string(&guard),
             Self::Keyframe(rule) => rule.read_with(&guard).to_css_string(&guard),
         }
@@ -518,6 +521,16 @@ impl StylesheetRuleWrapperBinding {
 
     pub(crate) fn condition_rule_read(&self) -> Option<LiveStylesheetConditionRuleRead> {
         self.rule.condition_rule_read(&self.shared_lock)
+    }
+
+    pub(crate) fn custom_media_rule_view(&self) -> Option<moli_css_parse::CssCustomMediaRuleView> {
+        let NativeStylesheetRule::Css(CssRule::CustomMedia(rule)) = &self.rule else {
+            return None;
+        };
+        let guard = self.shared_lock.read();
+        Some(moli_css_parse::CssCustomMediaRuleView::from_rule(
+            rule, &guard,
+        ))
     }
 
     pub(crate) fn layer_rule_read(&self) -> Option<LiveStylesheetLayerRuleRead> {

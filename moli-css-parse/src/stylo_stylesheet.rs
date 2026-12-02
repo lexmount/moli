@@ -15,7 +15,8 @@ use style::{
     font_face::FontFaceRule,
     parser::{Parse, ParserContext},
     properties::{PropertyDeclarationBlock, parse_property_declaration_list},
-    stylesheets::{CssRuleType, Namespaces, Origin, PageSelectors, UrlExtraData},
+    shared_lock::ToCssWithGuard,
+    stylesheets::{CssRule, CssRuleType, Namespaces, Origin, PageSelectors, UrlExtraData},
 };
 use style_traits::{CssStringWriter, ParsingMode};
 
@@ -272,7 +273,20 @@ pub fn parse_property_rule_view_with_stylo(css_text: &str) -> Option<CssProperty
 }
 
 pub fn native_stylesheet_css_text_with_stylo(stylesheet: &CssNativeStylesheet) -> String {
-    style::moli_rule_tree::stylesheet_rule_tree_css_text(stylesheet)
+    let guard = stylesheet.shared_lock.read();
+    stylesheet
+        .contents
+        .read_with(&guard)
+        .rules(&guard)
+        .iter()
+        .map(|rule| match rule {
+            CssRule::CustomMedia(rule) => {
+                crate::CssCustomMediaRuleView::from_rule(rule, &guard).css_text()
+            }
+            _ => rule.to_css_string(&guard),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn refresh_native_stylesheet_namespaces_after_cssom_mutation(stylesheet: &CssNativeStylesheet) {
@@ -283,7 +297,11 @@ pub fn css_rule_snapshot_from_native_with_stylo(
     rule: &style::stylesheets::CssRule,
     guard: &style::shared_lock::SharedRwLockReadGuard,
 ) -> CssRuleSnapshot {
-    style::moli_rule_tree::stylesheet_rule_view_from_native(rule, guard)
+    let mut snapshot = style::moli_rule_tree::stylesheet_rule_view_from_native(rule, guard);
+    if let CssRule::CustomMedia(rule) = rule {
+        snapshot.css_text = crate::CssCustomMediaRuleView::from_rule(rule, guard).css_text();
+    }
+    snapshot
 }
 
 pub fn keyframe_rule_snapshot_from_native_with_stylo(

@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn custom_media_rule_query_mutations_update_the_cascade_and_survive_detachment() {
+    let mut vm = new_storage_html_test_vm("https://custom-media-cssom.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('@custom-media --feature not all; @media (--feature) { body { --matched: yes; } }');
+  document.adoptedStyleSheets = [sheet];
+  const rule = sheet.cssRules[0];
+  const list = rule.query;
+  const computed = () => getComputedStyle(document.body).getPropertyValue('--matched');
+  const before = computed();
+
+  list.mediaText = 'all';
+  const after = computed();
+  const serialized = rule.cssText;
+  const copy = new CSSStyleSheet();
+  copy.replaceSync(Array.from(sheet.cssRules, rule => rule.cssText).join('\n'));
+
+  sheet.deleteRule(0);
+  const removed = computed();
+  const detached = rule.cssText;
+  list.mediaText = 'print';
+  return [
+    rule instanceof CSSCustomMediaRule,
+    rule instanceof CSSRule,
+    rule.name,
+    list instanceof MediaList,
+    rule.query === list,
+    before,
+    after,
+    serialized,
+    copy.cssRules.length,
+    removed,
+    detached === serialized,
+    rule.cssText,
+    new CSSStyleSheet({media: list}).media.mediaText,
+  ].join('|');
+})()
+"#,
+        )
+        .expect("custom media rule mutations should evaluate");
+    assert_eq!(
+        result,
+        "true|true|--feature|true|true||yes|@custom-media --feature all;|2||true|@custom-media --feature print;|print"
+    );
+}
+
+#[test]
 fn css_rule_family_exposes_cssom_rule_branding_and_style_rule_surface() {
     let mut vm = new_storage_test_vm("https://css-rule-family.test/");
 

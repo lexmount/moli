@@ -82,6 +82,9 @@ pub(crate) fn media_list_native_text<'s>(
             .filter(|view| view.rule_type == CssRuleType::Media)
             .map(|view| view.condition_text)
             .unwrap_or_default(),
+        CSS_MEDIA_LIST_OWNER_CUSTOM_MEDIA_RULE => custom_media_rule_view(scope, owner)
+            .map(|view| view.query.as_css_text().to_owned())
+            .unwrap_or_default(),
         _ => String::new(),
     }
 }
@@ -126,6 +129,9 @@ pub(crate) fn sync_media_list_owner_rule<'s>(
     match private_string(scope, list, CSS_MEDIA_LIST_OWNER_KIND_SLOT).as_str() {
         CSS_MEDIA_LIST_OWNER_IMPORT_RULE => sync_import_rule_media_text(scope, owner, &media_text),
         CSS_MEDIA_LIST_OWNER_STYLE_SHEET => sync_style_sheet_media_text(scope, owner, &media_text),
+        CSS_MEDIA_LIST_OWNER_CUSTOM_MEDIA_RULE => {
+            sync_custom_media_rule_query(scope, owner, list, &media_text);
+        }
         _ => sync_media_rule_media_text(scope, owner, &media_text),
     }
 }

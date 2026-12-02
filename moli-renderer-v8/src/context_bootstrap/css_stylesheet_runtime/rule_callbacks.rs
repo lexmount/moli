@@ -37,6 +37,7 @@ pub(crate) fn css_at_rule_stylo_rule_type(kind: CssAtRuleKind) -> CssRuleType {
     match kind {
         CssAtRuleKind::Import => CssRuleType::Import,
         CssAtRuleKind::Media => CssRuleType::Media,
+        CssAtRuleKind::CustomMedia => CssRuleType::CustomMedia,
         CssAtRuleKind::FontFace => CssRuleType::FontFace,
         CssAtRuleKind::FontFeatureValues => CssRuleType::FontFeatureValues,
         CssAtRuleKind::Keyframes => CssRuleType::Keyframes,
@@ -59,6 +60,7 @@ pub(crate) fn css_at_rule_kind_for_stylo_rule_type(
     match rule_type {
         CssRuleType::Import => Some(CssAtRuleKind::Import),
         CssRuleType::Media => Some(CssAtRuleKind::Media),
+        CssRuleType::CustomMedia => Some(CssAtRuleKind::CustomMedia),
         CssRuleType::FontFace => Some(CssAtRuleKind::FontFace),
         CssRuleType::FontFeatureValues => Some(CssAtRuleKind::FontFeatureValues),
         CssRuleType::Keyframes => Some(CssAtRuleKind::Keyframes),
@@ -608,6 +610,7 @@ pub(crate) fn css_at_rule_prototype_name_for_stylo_rule_type(
     match rule_type {
         CssRuleType::Import => "CSSImportRule",
         CssRuleType::Media => "CSSMediaRule",
+        CssRuleType::CustomMedia => "CSSCustomMediaRule",
         CssRuleType::FontFace => "CSSFontFaceRule",
         CssRuleType::FontFeatureValues => "CSSFontFeatureValuesRule",
         CssRuleType::FontPaletteValues => "CSSFontPaletteValuesRule",
@@ -631,6 +634,7 @@ pub(crate) fn css_at_rule_prototype_name(kind: CssAtRuleKind) -> &'static str {
         CssAtRuleKind::Layer => "CSSLayerStatementRule",
         CssAtRuleKind::Import => "CSSImportRule",
         CssAtRuleKind::Media => "CSSMediaRule",
+        CssAtRuleKind::CustomMedia => "CSSCustomMediaRule",
         CssAtRuleKind::Scope => "CSSScopeRule",
         CssAtRuleKind::FontFace => "CSSFontFaceRule",
         CssAtRuleKind::FontFeatureValues => "CSSFontFeatureValuesRule",
@@ -655,6 +659,7 @@ pub(crate) fn css_at_rule_keyword(kind: CssAtRuleKind) -> &'static str {
         CssAtRuleKind::Layer => "layer",
         CssAtRuleKind::Import => "import",
         CssAtRuleKind::Media => "media",
+        CssAtRuleKind::CustomMedia => "custom-media",
         CssAtRuleKind::Scope => "scope",
         CssAtRuleKind::FontFace => "font-face",
         CssAtRuleKind::FontFeatureValues => "font-feature-values",

@@ -401,6 +401,42 @@ impl LiveStylesheet {
         Ok(())
     }
 
+    pub(crate) fn set_custom_media_rule_query(
+        &self,
+        rule_path: &[usize],
+        media_text: &str,
+    ) -> bool {
+        use style::stylesheets::CustomMediaCondition;
+
+        let media_list_at_path = || {
+            let NativeStylesheetRule::Css(CssRule::CustomMedia(rule)) =
+                self.native_rule_at_path(rule_path)?
+            else {
+                return None;
+            };
+            match &rule.condition {
+                CustomMediaCondition::MediaList(list) => Some(list.clone()),
+                _ => None,
+            }
+        };
+        if media_list_at_path().is_none() {
+            return false;
+        }
+        let media = crate::style_engine::media_list::parse_media_query_list_with_context(
+            media_text,
+            self.base_url(),
+            self.quirks_mode,
+        );
+        self.ensure_owned_contents_for_mutation();
+        let Some(list) = media_list_at_path() else {
+            return false;
+        };
+        *list.write_with(&mut self.stylesheet.shared_lock.write()) = media;
+        // A definition can affect any @media rule which refers to it.
+        self.note_contents_mutation();
+        true
+    }
+
     pub(crate) fn set_import_rule_media(
         &self,
         rule_path: &[usize],

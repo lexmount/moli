@@ -1,5 +1,6 @@
 mod constructor;
 mod counter_style_rule;
+mod custom_media_rule;
 mod detached_mutations;
 mod detached_snapshot;
 mod font_palette_values;
@@ -21,6 +22,9 @@ mod types;
 // Re-export everything from submodules so siblings can cross-reference via `use super::*`
 pub(crate) use constructor::*;
 pub(crate) use counter_style_rule::CssCounterStyleRulePrototypeDeclaration;
+use custom_media_rule::{
+    CssCustomMediaRulePrototypeDeclaration, custom_media_rule_view, sync_custom_media_rule_query,
+};
 pub(crate) use detached_mutations::*;
 pub(crate) use detached_snapshot::*;
 pub(crate) use grouping_rule::*;
