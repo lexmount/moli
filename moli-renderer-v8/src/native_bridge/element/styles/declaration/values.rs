@@ -338,21 +338,36 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     fn property_in_prepared_scope(&self, property: &str) -> String {
-        let (measured, style) = self.cssom_sample();
+        let (measured, style) = self.cssom_sample(None);
         measured
             .as_ref()
             .unwrap_or(self)
             .serialize_property(property, style.as_ref())
     }
 
-    fn cssom_sample(&self) -> (Option<Self>, Option<StyloComputedStyleSnapshot>) {
-        let style = self.value_style_for(self.handle);
-        if style
-            .as_ref()
-            .is_some_and(|style| self.sample_uses_container_units(style))
-            && let Some(read) = self.read_after_measuring_containers()
+    fn cssom_sample(
+        &self,
+        pseudo_element: Option<&str>,
+    ) -> (Option<Self>, Option<StyloComputedStyleSnapshot>) {
+        let sample = |read: &Self| match pseudo_element {
+            Some(pseudo) => read
+                .pseudo_computed_values(pseudo)
+                .map(StyloComputedStyleSnapshot::from_primary),
+            None => read.value_style_for(read.handle),
+        };
+        let style = sample(self);
+        // A pseudo can resolve container units from a custom property or
+        // inherit an already computed length from the primary animation.
+        if style.as_ref().is_some_and(|style| {
+            self.sample_uses_container_units(style)
+                || (pseudo_element.is_some()
+                    && self
+                        .value_style_for(self.handle)
+                        .as_ref()
+                        .is_some_and(|primary| self.sample_uses_container_units(primary)))
+        }) && let Some(read) = self.read_after_measuring_containers()
         {
-            let style = read.value_style_for(self.handle);
+            let style = sample(&read);
             return (Some(read), style);
         }
         (None, style)
@@ -433,16 +448,9 @@ impl<'a> ComputedStyleRead<'a> {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
         };
-        // The pseudo can inherit a value that the primary effect computes
-        // from container units. Prepare that sample for this public read.
-        let (measured, _) = self.cssom_sample();
-        measured
-            .as_ref()
-            .unwrap_or(self)
-            .pseudo_computed_values(pseudo_element)
-            .and_then(|style| {
-                StyloComputedStyleSnapshot::from_primary(style).resolved_property_value(&property)
-            })
+        self.cssom_sample(Some(pseudo_element))
+            .1
+            .and_then(|style| style.resolved_property_value(&property))
             .unwrap_or_default()
     }
 
@@ -454,14 +462,14 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
-        self.cssom_sample()
+        self.cssom_sample(None)
             .1
             .map_or_else(Vec::new, |style| style.custom_property_names())
     }
 
     #[cfg(feature = "devtools")]
     pub(in crate::native_bridge::element::styles) fn properties(&self) -> Vec<(String, String)> {
-        let (measured, style) = self.cssom_sample();
+        let (measured, style) = self.cssom_sample(None);
         let read = measured.as_ref().unwrap_or(self);
         let custom_names = style
             .as_ref()

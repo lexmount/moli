@@ -96,6 +96,28 @@ fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
 }
 
 #[test]
+fn lazy_pseudo_resolves_container_units_from_an_animated_custom_property() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><style>
+                #container { container-type: inline-size; width: 200px; }
+                #target::before { content: ''; font-size: var(--s, 16px); }
+            </style><div id="container"><div id="target"></div></div>"#,
+            r#"
+            const motion = target.animate({ '--s': ['0cqw', '20cqw'] }, 1000);
+            motion.pause();
+            motion.currentTime = 750;
+            const pseudo = getComputedStyle(target, '::before');
+            const cold = pseudo.fontSize;
+            target.getBoundingClientRect();
+            JSON.stringify([cold, pseudo.fontSize])
+            "#
+        ),
+        r#"["40px","40px"]"#
+    );
+}
+
+#[test]
 fn cssom_serializes_sampled_text_decoration_and_lists_live_custom_properties() {
     assert_eq!(
         sample(
