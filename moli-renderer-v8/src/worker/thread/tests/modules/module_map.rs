@@ -110,8 +110,19 @@ async fn worker_module_map_compiled_root_still_waits_for_shared_evaluation() {
     assert_eq!(recv_post_json(&mut handle).await, r#""evaluating""#);
     handle.post_message(serialize_test_string("join"));
     assert_eq!(recv_post_json(&mut handle).await, r#""joined""#);
-    // A separate message runs after the import queue has drained, so an early
-    // resolution cannot hide behind the acknowledgement's microtask ordering.
+    // A parent message can now overtake an import task. Observe both imports
+    // actually waiting for the shared evaluation before probing resolutions.
+    timeout(TIMEOUT, async {
+        loop {
+            let diagnostics = handle.module_runtime_diagnostics().await;
+            if diagnostics.queued_imports == 0 && diagnostics.pending_evaluations == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both imports must join the pending shared evaluation");
     handle.post_message(serialize_test_string("probe"));
     assert_eq!(recv_post_json(&mut handle).await, r#"["pending",0]"#);
     handle.post_message(serialize_test_string("release"));

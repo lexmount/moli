@@ -1034,6 +1034,26 @@ pub(super) fn worker_has_runnable_dynamic_module_imports(scope: &mut v8::PinScop
         .is_some_and(|imports| !imports.borrow().pending_imports.is_empty())
 }
 
+#[cfg(test)]
+pub(super) fn worker_module_runtime_diagnostics(
+    scope: &mut v8::PinScope<'_, '_>,
+) -> super::handle::WorkerModuleRuntimeDiagnostics {
+    let context = scope.get_current_context();
+    let (queued_imports, pending_evaluations) = context
+        .get_slot::<RefCell<WorkerDynamicModuleResolver>>()
+        .map(|imports| {
+            let imports = imports.borrow();
+            (imports.pending_imports.len(), imports.evaluations.len())
+        })
+        .unwrap_or_default();
+    super::handle::WorkerModuleRuntimeDiagnostics {
+        queued_imports,
+        pending_evaluations,
+        pending: worker_has_pending_dynamic_module_imports(scope),
+        runnable: worker_has_runnable_dynamic_module_imports(scope),
+    }
+}
+
 pub(super) fn retire_worker_module_runtime(context: v8::Local<'_, v8::Context>) {
     if let Some(work) = context.get_slot::<RefCell<WorkerModuleTrees>>() {
         let mut work = work.borrow_mut();
