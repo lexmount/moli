@@ -4150,7 +4150,7 @@ async fn handle_post_parse_lifecycle_advance_returns_completion_without_running_
                 .handle_post_parse_lifecycle_advance_on_named_owner_lane(
                     PageVmInitStage::DomContentLoaded,
                     PostParseLifecycleAdvance::Complete(
-                        PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded"),
+                        PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded,
                     ),
                 )
                 .await
@@ -4160,9 +4160,9 @@ async fn handle_post_parse_lifecycle_advance_returns_completion_without_running_
 
     assert!(matches!(
         disposition,
-        PostParseLifecycleLoopAdvance::Complete(PostParseLifecycleCompletionAction::ReturnAtStage(
-            "DOMContentLoaded"
-        ))
+        PostParseLifecycleLoopAdvance::Complete(
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
+        )
     ));
 }
 
@@ -4277,7 +4277,7 @@ fn drive_post_parse_lifecycle_loop_returns_at_domcontentloaded_before_trailing_t
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ));
         assert!(
             trailing_task_remained,
@@ -4334,7 +4334,7 @@ fn drive_post_parse_lifecycle_loop_returns_at_domcontentloaded_before_listener_w
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ));
     });
 }
@@ -4399,7 +4399,7 @@ fn lifecycle_callback_enters_v8_from_fresh_owner_local_task_on_default_stack() {
 
             assert!(matches!(
                 completion,
-                PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+                PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
             ));
             assert_eq!(log, "dcl|change:push:#from-dcl|after:#from-dcl");
         }));
@@ -4464,7 +4464,7 @@ fn drive_post_parse_lifecycle_loop_does_not_wait_for_child_frame_load_at_domcont
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ));
 
         server.abort();
@@ -4544,7 +4544,7 @@ fn domcontentloaded_stage_does_not_wait_for_media_response() {
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ));
         server.abort();
     });

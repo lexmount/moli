@@ -3430,8 +3430,8 @@ impl PageVm {
         }
     }
 
-    async fn finish_post_parse_lifecycle_completion_on_named_owner_lane(
-        &mut self,
+    fn finish_post_parse_lifecycle_completion_on_named_owner_lane(
+        &self,
         stage: PageVmInitStage,
         started: Instant,
         completion_action: PostParseLifecycleCompletionAction,
@@ -3463,11 +3463,11 @@ impl PageVm {
         match completion_action {
             #[cfg(test)]
             PostParseLifecycleCompletionAction::TriggeredNavigation => {}
-            PostParseLifecycleCompletionAction::ReturnAtStage(reached_stage) => {
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded => {
                 tracing::debug!(
                     phase = "stage done",
                     stage = ?stage,
-                    reached_stage,
+                    reached_stage = "DOMContentLoaded",
                     elapsed_ms = started.elapsed().as_millis(),
                     "returning at lifecycle stage"
                 );
@@ -4935,8 +4935,7 @@ impl PageVm {
             stage,
             started,
             completion_action,
-        )
-        .await?;
+        )?;
         if triggered_navigation || self.vm().has_pending_location_navigation() {
             return Ok(PageVmNavigationTurnOutcome::TriggeredNavigation);
         }
