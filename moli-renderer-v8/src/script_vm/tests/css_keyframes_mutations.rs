@@ -78,12 +78,16 @@ fn css_keyframes_mutations_invalid_input_preserves_native_cascade_and_rule_ident
     assert_eq!(vm.eval(r#"
 (() => {
   for(let index=0;index<20;index++) {
-    let error;try{frame.keyText='body';}catch(caught){error=caught;}
-    if(!(error instanceof DOMException) || error.name!=='SyntaxError')throw Error('invalid selector');
-    if(keyframes.appendRule('body {}')!==undefined)throw Error('invalid append');
+    for (const selector of ['body', '0%, body', 'to, body']) {
+      let error;
+      try { frame.keyText = selector; } catch (caught) { error = caught; }
+      if (!(error instanceof DOMException) || error.name !== 'SyntaxError') throw Error('invalid selector');
+      if (keyframes.appendRule(`${selector} { opacity: 0 }`) !== undefined) throw Error('invalid append');
+    }
   }
   return frame.keyText==='0%' && keyframes.length===2 && keyframes[0]===frame &&
-    keyframes.cssRules===rules && frame.style===declaration && keyframes.cssText===cssBefore;
+    keyframes.cssRules===rules && frame.style===declaration && keyframes.cssText===cssBefore &&
+    keyframes.findRule('0%') === frame && keyframes.findRule('100%') === keyframes[1];
 })()
 "#).unwrap(), "true");
     let metrics = crate::live_stylesheet::live_stylesheet_mutation_metrics_for_test();

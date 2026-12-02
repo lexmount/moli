@@ -137,6 +137,15 @@
       } finally { await context.close(); }
     }
   
+  await check('borrowed AudioBuffer methods copy across realms', () => {
+    const child = document.getElementById('child').contentWindow;
+    const buffer = new child.AudioBuffer({numberOfChannels: 1, length: 3, sampleRate: 8000});
+    AudioBuffer.prototype.copyToChannel.call(buffer, new Float32Array([0.25, 0.5]), 0, 1);
+    const destination = new child.Float32Array(2);
+    AudioBuffer.prototype.copyFromChannel.call(buffer, destination, 0, 1);
+    assert(equal(destination, [0.25, 0.5]), 'copy into the peer realm view');
+    assert(equal(buffer.getChannelData(0), [0, 0.25, 0.5]), 'stored values are visible in the owner realm');
+  });
   globalThis.__nodeReplacementResults = {rows, passed: rows.filter(row => row.pass).length, total: rows.length, failures: rows.filter(row => !row.pass)};
   return rows.every(row => row.pass);
 })()

@@ -96,6 +96,7 @@ COMMON_ECHO_PATH = "/common/echo.py"
 COMMON_SLOW_PATH = "/common/slow.py"
 CLEAR_SITE_DATA_ECHO_PATH = "/clear-site-data/support/echo-clear-site-data.py"
 CLEAR_SITE_DATA_CONTROLLED_PATH = "/clear-site-data/support/controlled-endpoint.py"
+CLEAR_SITE_DATA_COOKIE_PATH = "/clear-site-data/support/clear-site-data-cookie.py"
 CLEAR_SITE_DATA_ECHO_BODY = b"""<!doctype html>
 <title>Clear-Site-Data</title>
 <script src="test_utils.sub.js"></script>
@@ -2827,6 +2828,25 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 headers=[("Content-Type", "text/html"), ("Clear-Site-Data", value)],
             )
 
+        def _serve_clear_site_data_cookie(self, query: str) -> None:
+            params = parse_qs(query, keep_blank_values=True, encoding="latin-1")
+            if "location" not in params:
+                self.send_error(500)
+                return
+            target = params.get("target", ["*"])[0]
+            value = f'"{target}"'
+            if not _valid_static_response_header("Clear-Site-Data", value):
+                self.send_error(400)
+                return
+            clear = ("Clear-Site-Data", value)
+            cookie = ("Set-Cookie", "testSetWithClear=true")
+            ordered = (clear, cookie) if params["location"][0] == "after" else (cookie, clear)
+            self._send_python_handler_response(
+                CLEAR_SITE_DATA_COOKIE_PATH, query,
+                b'<script>window.opener.postMessage(document.cookie, "*");</script>',
+                headers=[("Content-Type", "text/html"), *ordered],
+            )
+
         def _serve_response(self, *, emit_body: bool) -> None:
             if self._serve_remote_context_resource():
                 return
@@ -2861,6 +2881,9 @@ requestExecutor("{executor_uuid}", {start_on_js});
                 return
             if path == CLEAR_SITE_DATA_ECHO_PATH:
                 self._serve_clear_site_data_echo(parsed.query)
+                return
+            if path == CLEAR_SITE_DATA_COOKIE_PATH:
+                self._serve_clear_site_data_cookie(parsed.query)
                 return
             if path == EVENTSOURCE_MESSAGE_PATH:
                 params = parse_qs(parsed.query, keep_blank_values=True, encoding="latin-1")

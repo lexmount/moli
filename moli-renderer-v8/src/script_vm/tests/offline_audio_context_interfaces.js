@@ -153,6 +153,15 @@
       });
     }
   
+  await check('borrowed rendering keeps the buffer in the context realm', async () => {
+    const child = document.getElementById('child').contentWindow;
+    const context = new child.OfflineAudioContext(1, 16, 48000);
+    const promise = OfflineAudioContext.prototype.startRendering.call(context);
+    assert(promise instanceof Promise, 'promise belongs to the method realm');
+    const buffer = await promise;
+    assert(buffer instanceof child.AudioBuffer && buffer.length === 16, 'buffer belongs to the context realm');
+    assert(buffer.getChannelData(0).every(value => value === 0), 'empty graph renders silence');
+  });
   globalThis.__nodeReplacementResults = {total: rows.length, passed: rows.filter(row => row.pass).length, failures: rows.filter(row => !row.pass), rows};
   return rows.every(row => row.pass);
 })()

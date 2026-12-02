@@ -96,7 +96,12 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
             }
         }
         gate.await.unwrap();
-        let script = "globalThis.preloadCountInFirstScript = performance.getEntriesByName(new URL('/preload.css',location.href).href).length;";
+        let script = r#"
+            const preloadUrl = new URL('/preload.css', location.href).href;
+            globalThis.preloadInitiatorsInFirstScript = JSON.stringify(
+              performance.getEntriesByName(preloadUrl).map(entry => entry.initiatorType)
+            );
+        "#;
         blocked_script.unwrap().write_all(format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{script}", script.len(),
         ).as_bytes()).await.unwrap();
@@ -192,14 +197,13 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
     .await
     .expect("releasing the script and the stream must finish the real Document");
     assert_eq!(
-        evaluate_lazy_test(&page, "preloadCountInFirstScript").await,
-        1
+        evaluate_lazy_test(&page, "preloadInitiatorsInFirstScript").await,
+        r#"["link"]"#
     );
     let expression = format!(
         "JSON.stringify(performance.getEntriesByName({}).map(entry => entry.initiatorType))",
         serde_json::to_string(resource_url.as_str()).unwrap(),
     );
-    assert_eq!(evaluate_lazy_test(&page, &expression).await, r#"["link"]"#);
     assert_eq!(evaluate_lazy_test(&page, &expression).await, r#"["link"]"#);
     assert_main_world_count(&page, 1).await;
     server.await.unwrap();
