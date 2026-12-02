@@ -488,22 +488,15 @@ pub(crate) fn prepare_navigation_redirect(
         .expect("followed redirect");
     // Publish the completed hop while this workflow still owns it. The next
     // request can be cancelled or fulfilled without an HTTP exchange.
-    let progress = network::fetch_navigation_network_progress(
+    let mut events = Vec::new();
+    network::emit_completed_fetch_navigation_hop_background_events(
         conn,
+        &mut events,
         &pending.navigation,
         pending.request_cookie_report.as_ref(),
-        true,
-    );
-    let mut events = Vec::new();
-    progress.emit_response_extra_info_before_pause(
-        &mut events,
-        redirect.request_cookie_report.as_ref(),
         previous_redirects,
-        redirect.status,
-        &redirect.headers,
-        &redirect.cookie_set_reports,
+        redirect,
         &completed_observations,
-        completed_observations.has_response_observation_for_redirect_hop(previous_redirects.len()),
     );
     pending.navigation.requested_url = hop.url.clone();
     pending.navigation.request_method = hop.method.clone();
