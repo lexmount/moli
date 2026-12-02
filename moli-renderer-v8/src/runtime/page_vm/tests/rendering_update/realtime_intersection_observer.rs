@@ -123,6 +123,192 @@ fn realtime_io_composes_the_child_viewport_and_the_parent_clip() {
     });
 }
 
+fn install_clipped_frame(page: &mut PageVm, style: &str) {
+    page.vm_mut()
+        .eval(&format!(
+            r#"document.body.innerHTML = `<div style="position:absolute;left:40px;top:20px;
+                width:100px;height:100px;overflow:hidden">
+                <iframe id=frame style="display:block;width:100px;height:100px;border:0;
+                    transform-origin:0 0;{style}"></iframe></div>`;"#
+        ))
+        .unwrap();
+    materialize_child_realm_through_page_turn_for_test(page, "frame").unwrap();
+}
+
+fn observe_frame_targets(page: &mut PageVm, target_document: &str) {
+    page.vm_mut()
+        .eval(&format!(
+            r#"
+            window.entries = {{}};
+            const rect = r => [r.x, r.y, r.width, r.height].map(n => +n.toFixed(3));
+            window.observer = new IntersectionObserver(records => {{
+                for (const e of records) {{
+                    entries[e.target.id] = [e.isIntersecting, +e.intersectionRatio.toFixed(3),
+                        rect(e.boundingClientRect), rect(e.intersectionRect)];
+                }}
+            }});
+            for (const target of {target_document}.querySelectorAll('div[id]')) observer.observe(target);
+            "#
+        ))
+        .unwrap();
+}
+
+#[test]
+fn realtime_io_clips_a_rotated_iframe_in_the_parent_viewport() {
+    run_page_vm_large_stack_async_test("realtime-io-rotated-frame", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        install_clipped_frame(&mut page, "transform:rotate(45deg)");
+        page.vm_mut()
+            .eval(
+                r#"frame.contentDocument.body.innerHTML = `
+                    <div id=outside style="position:absolute;left:10px;top:50px;width:10px;height:10px"></div>
+                    <div id=inside style="position:absolute;left:50px;top:10px;width:10px;height:10px"></div>
+                    <div id=partial style="position:absolute;left:25px;top:35px;width:20px;height:20px"></div>`;"#,
+            )
+            .unwrap();
+        observe_frame_targets(&mut page, "frame.contentDocument");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([entries.outside, entries.inside, entries.partial])")
+                .unwrap(),
+            "[[false,0,[10,50,10,10],[0,0,0,0]],[true,1,[50,10,10,10],[45,5,20,20]],[true,1,[25,35,20,20],[30,25,25,25]]]"
+        );
+
+        page.vm_mut().eval("frame.style.transform='none'").unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(entries.outside)")
+                .unwrap(),
+            "[true,1,[10,50,10,10],[10,50,10,10]]"
+        );
+    });
+}
+
+#[test]
+fn realtime_io_clips_a_skewed_iframe_before_mapping_the_intersection_back() {
+    run_page_vm_large_stack_async_test("realtime-io-skewed-frame", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        // An exact unit shear maps an x coordinate to x + y.
+        install_clipped_frame(&mut page, "transform:matrix(1,0,1,1,0,0)");
+        page.vm_mut()
+            .eval(
+                r#"frame.contentDocument.body.innerHTML = `
+                    <div id=outside style="position:absolute;left:80px;top:35px;width:10px;height:10px"></div>
+                    <div id=partial style="position:absolute;left:70px;top:20px;width:20px;height:20px"></div>
+                    <div id=edge style="position:absolute;left:70px;top:30px;width:10px;height:10px"></div>
+                    <div id=point style="position:absolute;left:20px;top:20px;width:0;height:0"></div>`;"#,
+            )
+            .unwrap();
+        observe_frame_targets(&mut page, "frame.contentDocument");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([entries.outside, entries.partial, entries.edge, entries.point])")
+                .unwrap(),
+            "[[false,0,[80,35,10,10],[0,0,0,0]],[true,1,[70,20,20,20],[50,20,30,20]],[true,1,[70,30,10,10],[60,30,10,10]],[true,1,[20,20,0,0],[20,20,0,0]]]"
+        );
+    });
+}
+
+#[test]
+fn realtime_io_clips_at_both_transformed_frame_boundaries_and_tracks_scroll() {
+    run_page_vm_large_stack_async_test("realtime-io-nested-frame-clip", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        install_clipped_frame(&mut page, "transform:matrix(2,0,0,1,-20,5)");
+        page.vm_mut()
+            .eval(
+                r#"
+            const outer = frame.contentDocument;
+            outer.body.innerHTML = `<div id=scrollport style="position:absolute;left:10px;top:10px;
+                    width:60px;height:60px;overflow:hidden">
+                <iframe id=leaf style="display:block;width:80px;height:80px;border:0;
+                    transform-origin:0 0;transform:matrix(1,0,1,1,0,0)"></iframe>
+                <div style="width:180px;height:1px"></div></div>`;
+            window.scrollport = outer.getElementById('scrollport');
+            window.leaf = outer.getElementById('leaf');
+            void leaf.contentWindow.Function;
+        "#,
+            )
+            .unwrap();
+        run_expected_pending_child_realm_materialization_turn(&mut page, "nested frame").unwrap();
+        page.vm_mut().eval(r#"
+            leaf.contentDocument.body.innerHTML = `
+                <div id=partial style="position:absolute;left:25px;top:15px;width:20px;height:20px"></div>
+                <div id=outside style="position:absolute;left:40px;top:25px;width:10px;height:10px"></div>`;
+        "#).unwrap();
+        observe_frame_targets(&mut page, "leaf.contentDocument");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([entries.partial, entries.outside])")
+                .unwrap(),
+            "[[true,1,[25,15,20,20],[5,15,30,20]],[false,0,[40,25,10,10],[0,0,0,0]]]"
+        );
+
+        assert_eq!(
+            page.vm_mut()
+                .eval("scrollport.scrollLeft = 20; String(scrollport.scrollLeft)")
+                .unwrap(),
+            "20"
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify(entries.outside)")
+                .unwrap(),
+            "[true,1,[40,25,10,10],[30,25,15,10]]"
+        );
+
+        page.vm_mut()
+            .eval("frame.style.transform = 'matrix(2,0,0,1,80,5)'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([entries.partial[0], entries.outside[0]])")
+                .unwrap(),
+            "[false,false]"
+        );
+    });
+}
+
+#[test]
+fn realtime_io_keeps_the_child_viewport_boundary_and_inclusive_edges() {
+    run_page_vm_large_stack_async_test("realtime-io-child-viewport-clip", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        install_clipped_frame(&mut page, "width:80px;transform:translateX(-20px)");
+        page.vm_mut()
+            .eval(
+                r#"frame.contentDocument.body.innerHTML = `
+                    <div id=partial style="position:absolute;left:77px;top:5px;width:10px;height:10px"></div>
+                    <div id=edge style="position:absolute;left:80px;top:20px;width:10px;height:10px"></div>
+                    <div id=outside style="position:absolute;left:82px;top:35px;width:10px;height:10px"></div>`;"#,
+            )
+            .unwrap();
+        observe_frame_targets(&mut page, "frame.contentDocument");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([entries.partial, entries.edge, entries.outside])")
+                .unwrap(),
+            "[[true,0.3,[77,5,10,10],[77,5,3,10]],[true,0,[80,20,10,10],[80,20,0,10]],[false,0,[82,35,10,10],[0,0,0,0]]]"
+        );
+    });
+}
+
 #[test]
 fn realtime_io_delay_resumes_at_the_earliest_due_sample_without_polling() {
     run_page_vm_large_stack_async_test("realtime-io-delay", || async move {
