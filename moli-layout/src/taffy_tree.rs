@@ -57,6 +57,12 @@ impl NumericTree {
     }
 }
 
+/// Numeric cache policy for layout from the viewport root.
+pub(crate) enum DocumentLayoutMode {
+    Fresh,
+    Retained { invalidated: Vec<LayoutBoxId> },
+}
+
 pub(crate) struct PreparedWorldLayout {
     pub(crate) tree: NumericTree,
     pub(crate) reused_tree: bool,
@@ -119,30 +125,13 @@ where
         if layout_box.outside_list_marker {
             outside_list_markers.push(id);
         }
-        if !reused_tree {
-            layout_box.layout_parent = None;
-            layout_box.layout_children.clear();
-            layout_box.positioned_containing_block = None;
-        }
     }
 
     let tree = if let Some(tree) = retained_tree {
         tree
     } else {
         world.table_structures.clear();
-        world.viewport_layout.children.clear();
-        world.fixed_viewport_layout = None;
-        let (positioned_static_sources, table_roots) =
-            prepare_layout_tree(world, separate_fixed_viewport);
-        validate_numeric_depth(world)?;
-        NumericTree {
-            box_count: world.boxes.len(),
-            separate_fixed_viewport,
-            positioned_static_sources,
-            table_roots,
-            overflow: None,
-            overflow_dirty: std::collections::HashSet::new(),
-        }
+        rebuild_numeric_tree(world, separate_fixed_viewport)?
     };
     update_viewport_layout_styles(world, viewport);
     prepare_tables(world, &tree.table_roots);
@@ -195,6 +184,32 @@ pub(crate) fn reset_full_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut
             inline.content_widths = InlineContentWidthsMemo::default();
         }
     }
+}
+
+/// Reconstruct numeric links and static-position placeholders while leaving
+/// geometry and caches to the caller.
+fn rebuild_numeric_tree<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    separate_fixed_viewport: bool,
+) -> Result<NumericTree, LayoutError> {
+    for layout_box in world.boxes.values_mut() {
+        layout_box.layout_parent = None;
+        layout_box.layout_children.clear();
+        layout_box.positioned_containing_block = None;
+    }
+    world.viewport_layout.children.clear();
+    world.fixed_viewport_layout = None;
+    let (positioned_static_sources, table_roots) =
+        prepare_layout_tree(world, separate_fixed_viewport);
+    validate_numeric_depth(world)?;
+    Ok(NumericTree {
+        box_count: world.boxes.len(),
+        separate_fixed_viewport,
+        positioned_static_sources,
+        table_roots,
+        overflow: None,
+        overflow_dirty: std::collections::HashSet::new(),
+    })
 }
 
 fn validate_numeric_depth<N: Copy + Debug + Eq + Hash>(
