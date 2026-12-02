@@ -113,7 +113,6 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
     fn collect(
         source: &impl LayoutSource<NodeId = N>,
         world: &LayoutWorld<N>,
-        split_inline_sources: &HashSet<N>,
         changes: &[LayoutSourceChange<N>],
     ) -> Option<Self> {
         let mut dirty = Self {
@@ -150,18 +149,12 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
                 dirty.mark_path(source, node)?;
             }
         }
-        for node in world
-            .display_contents_mapping
-            .keys()
-            .copied()
-            .chain(
-                world
-                    .css_image_references
-                    .iter()
-                    .map(|reference| reference.source),
-            )
-            .chain(split_inline_sources.iter().copied())
-        {
+        for node in world.display_contents_mapping.keys().copied().chain(
+            world
+                .css_image_references
+                .iter()
+                .map(|reference| reference.source),
+        ) {
             dirty.mark_path(source, node)?;
         }
         Some(dirty)
@@ -415,8 +408,7 @@ where
             split_inline_sources.insert(owner);
         }
     }
-    let dirty = changes
-        .and_then(|changes| DirtyBoxPaths::collect(source, world, &split_inline_sources, changes));
+    let dirty = changes.and_then(|changes| DirtyBoxPaths::collect(source, world, changes));
     let mut retained = RetainedBoxes {
         positioned_scope: false,
         sources: std::mem::take(&mut world.source_mapping),
@@ -579,7 +571,14 @@ where
             &mut children,
         )?;
         children.extend(self.build_pseudo(world, node, LayoutPseudo::After, after)?);
-        if restyled || reattach || children != world.boxes[id].children {
+        // A split inline's principal box holds only its first run. Rebuild
+        // the complete contribution to its parent, keeping reusable source
+        // children such as the blocks promoted by the previous split.
+        if retained.split_inline_sources.contains(&node)
+            || restyled
+            || reattach
+            || children != world.boxes[id].children
+        {
             let old_children = std::mem::take(&mut world.boxes[id].children);
             let style = world.boxes[id].style.clone();
             let was_ifc = world.boxes[id].inline_formatting_context;
@@ -646,14 +645,16 @@ where
             }
             if let Some(previous) = previous {
                 let old = &world.boxes[previous];
-                // A previously split inline's boxes can extend beyond its
-                // principal subtree. Rebuild its full contribution to the
-                // parent's child stream together.
-                if (can_refresh_box(old)
-                    || (retained.positioned_scope && reusable_positioned_box(old)))
-                    && !retained.split_inline_sources.contains(&child)
+                let was_split = retained.split_inline_sources.contains(&child);
+                // Incomplete change tracking sends split streams through
+                // full construction to avoid revalidating every descendant.
+                if (!was_split || dirty.is_some())
+                    && (can_refresh_box(old)
+                        || (retained.positioned_scope && reusable_positioned_box(old)))
                 {
-                    if dirty.is_some_and(|dirty| !dirty.paths.contains(&child)) {
+                    // A previously split inline contributes more than its
+                    // principal box, even when its source is clean.
+                    if !was_split && dirty.is_some_and(|dirty| !dirty.paths.contains(&child)) {
                         if let Some(element) = old.element_semantics() {
                             self.record_viewport_body_candidate(child, element, &old.style);
                         }
@@ -690,7 +691,8 @@ where
                             .refresh_box(world, previous, child, None, dirty, retained, children)?;
                         continue;
                     }
-                    if !semantics_changed
+                    if !was_split
+                        && !semantics_changed
                         && !old.children.is_empty()
                         && let Some(styles) =
                             self.restyle_existing_container(world, previous, child)?
