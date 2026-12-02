@@ -377,6 +377,18 @@ pub(super) fn run_worker_task<'s>(
     true
 }
 
+fn run_worker_task_in_context(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    task: impl for<'s> FnOnce(&mut v8::PinScope<'s, '_>, v8::Local<'s, v8::Context>) -> bool,
+) -> bool {
+    let scope = pin!(v8::HandleScope::new(isolate));
+    let scope = &mut scope.init();
+    let ctx = v8::Local::new(scope, context);
+    let scope = &mut v8::ContextScope::new(scope, ctx);
+    run_worker_task(scope, |scope| task(scope, ctx))
+}
+
 pub(crate) fn perform_callback_cleanup_checkpoint_if_worker(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> bool {
@@ -734,13 +746,11 @@ pub(super) fn dispatch_service_worker_lifecycle_event(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     event: ServiceWorkerLifecycleEvent,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_lifecycle_event_in_context(scope, global, state, event);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_lifecycle_event_in_context(scope, global, state, event);
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_fetch_event(
@@ -750,13 +760,11 @@ pub(super) fn dispatch_service_worker_fetch_event(
     event: ServiceWorkerFetchEvent,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_fetch_event_in_context(scope, global, state, event, parent_tx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_fetch_event_in_context(scope, global, state, event, parent_tx);
+        true
+    });
 }
 
 pub(super) fn cancel_service_worker_fetch_stream(
@@ -766,12 +774,10 @@ pub(super) fn cancel_service_worker_fetch_stream(
     event_id: ServiceWorkerEventId,
     body_source_id: NetworkBodySourceId,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    cancel_service_worker_fetch_stream_in_context(scope, state, event_id, body_source_id);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        cancel_service_worker_fetch_stream_in_context(scope, state, event_id, body_source_id);
+        true
+    });
 }
 
 pub(super) fn abort_service_worker_fetch_request_signal(
@@ -781,12 +787,10 @@ pub(super) fn abort_service_worker_fetch_request_signal(
     event_id: ServiceWorkerEventId,
     reason: Option<V8StructuredClonePayload>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    abort_service_worker_fetch_request_signal_in_context(scope, state, event_id, reason);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        abort_service_worker_fetch_request_signal_in_context(scope, state, event_id, reason);
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_message_event(
@@ -795,25 +799,24 @@ pub(super) fn dispatch_service_worker_message_event(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     event: ServiceWorkerMessageEvent,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_message_event_in_context(scope, global, state, event);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_message_event_in_context(scope, global, state, event);
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_controller_change_event(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    dispatch_service_worker_controller_change(scope, crate::native_bridge::OwnerDispatchScope::Top);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        dispatch_service_worker_controller_change(
+            scope,
+            crate::native_bridge::OwnerDispatchScope::Top,
+        );
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_notification_event(
@@ -823,13 +826,13 @@ pub(super) fn dispatch_service_worker_notification_event(
     event: ServiceWorkerNotificationEvent,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_notification_event_in_context(scope, global, state, event, parent_tx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_notification_event_in_context(
+            scope, global, state, event, parent_tx,
+        );
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_push_event(
@@ -839,13 +842,11 @@ pub(super) fn dispatch_service_worker_push_event(
     event: ServiceWorkerPushEvent,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_push_event_in_context(scope, global, state, event, parent_tx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_push_event_in_context(scope, global, state, event, parent_tx);
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_sync_event(
@@ -855,13 +856,11 @@ pub(super) fn dispatch_service_worker_sync_event(
     event: ServiceWorkerSyncEvent,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_sync_event_in_context(scope, global, state, event, parent_tx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_sync_event_in_context(scope, global, state, event, parent_tx);
+        true
+    });
 }
 
 pub(super) fn dispatch_service_worker_periodic_sync_event(
@@ -871,13 +870,13 @@ pub(super) fn dispatch_service_worker_periodic_sync_event(
     event: ServiceWorkerPeriodicSyncEvent,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
-    dispatch_service_worker_periodic_sync_event_in_context(scope, global, state, event, parent_tx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
+        dispatch_service_worker_periodic_sync_event_in_context(
+            scope, global, state, event, parent_tx,
+        );
+        true
+    });
 }
 
 fn dispatch_service_worker_lifecycle_event_in_context<'s>(
@@ -2675,33 +2674,31 @@ pub(super) fn start_service_worker_navigation_preload_response(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     started: ServiceWorkerNavigationPreloadResponseStarted,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    start_service_worker_navigation_preload_response_in_context(scope, state, started);
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        start_service_worker_navigation_preload_response_in_context(scope, state, started)
+    });
 }
 
 fn start_service_worker_navigation_preload_response_in_context(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     started: ServiceWorkerNavigationPreloadResponseStarted,
-) {
+) -> bool {
     let Some(resolver) = ({
         let mut state = state.borrow_mut();
         let Some(preload) = state
             .pending_service_worker_navigation_preloads
             .get_mut(&started.event_id)
         else {
-            return;
+            return false;
         };
         if preload.owner != started.owner || preload.body_source_id.is_some() {
-            return;
+            return false;
         }
         preload.body_source_id = Some(started.body_source_id);
         preload.resolver.take()
     }) else {
-        return;
+        return false;
     };
 
     let head = moli_fetch::ResponseHead {
@@ -2732,7 +2729,7 @@ fn start_service_worker_navigation_preload_response_in_context(
     );
     let resolver = v8::Local::new(scope, resolver);
     let _ = resolver.resolve(scope, response_object.into());
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    true
 }
 
 pub(super) fn enqueue_service_worker_navigation_preload_stream_chunk(
@@ -2741,15 +2738,13 @@ pub(super) fn enqueue_service_worker_navigation_preload_stream_chunk(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     chunk: ServiceWorkerNavigationPreloadStreamChunk,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    if !service_worker_navigation_preload_chunk_matches_pending_event(state, &chunk) {
-        return;
-    }
-    enqueue_pending_network_body_chunk(scope, chunk.body_source_id, chunk.bytes);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        if !service_worker_navigation_preload_chunk_matches_pending_event(state, &chunk) {
+            return false;
+        }
+        enqueue_pending_network_body_chunk(scope, chunk.body_source_id, chunk.bytes);
+        true
+    });
 }
 
 fn service_worker_navigation_preload_chunk_matches_pending_event(
@@ -2769,34 +2764,34 @@ pub(super) fn finish_service_worker_navigation_preload_stream(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     finished: ServiceWorkerNavigationPreloadStreamFinished,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    if !service_worker_navigation_preload_finish_matches_pending_event(state, &finished) {
-        return;
-    }
-    match finished.result {
-        Ok(()) => {
-            close_pending_network_body_stream(scope, finished.body_source_id);
+    let event_id = finished.event_id;
+    if run_worker_task_in_context(isolate, context, |scope, _| {
+        if !service_worker_navigation_preload_finish_matches_pending_event(state, &finished) {
+            return false;
         }
-        Err(message) => {
-            let reason = v8_string(scope, &message)
-                .map(|message| v8::Exception::type_error(scope, message))
-                .unwrap_or_else(|| v8::undefined(scope).into());
-            error_pending_network_body_stream_with_reason(
-                scope,
-                finished.body_source_id,
-                message,
-                reason,
-            );
+        match finished.result {
+            Ok(()) => {
+                close_pending_network_body_stream(scope, finished.body_source_id);
+            }
+            Err(message) => {
+                let reason = v8_string(scope, &message)
+                    .map(|message| v8::Exception::type_error(scope, message))
+                    .unwrap_or_else(|| v8::undefined(scope).into());
+                error_pending_network_body_stream_with_reason(
+                    scope,
+                    finished.body_source_id,
+                    message,
+                    reason,
+                );
+            }
         }
+        true
+    }) {
+        state
+            .borrow_mut()
+            .pending_service_worker_navigation_preloads
+            .remove(&event_id);
     }
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    state
-        .borrow_mut()
-        .pending_service_worker_navigation_preloads
-        .remove(&finished.event_id);
 }
 
 fn service_worker_navigation_preload_finish_matches_pending_event(
@@ -2819,42 +2814,42 @@ pub(super) fn fail_service_worker_navigation_preload_response(
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     failure: ServiceWorkerNavigationPreloadFailure,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    fail_service_worker_navigation_preload_response_in_context(scope, state, failure);
+    let event_id = failure.event_id;
+    if run_worker_task_in_context(isolate, context, |scope, _| {
+        reject_service_worker_navigation_preload_response(scope, state, failure)
+    }) {
+        state
+            .borrow_mut()
+            .pending_service_worker_navigation_preloads
+            .remove(&event_id);
+    }
 }
 
-fn fail_service_worker_navigation_preload_response_in_context(
+fn reject_service_worker_navigation_preload_response(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<super::WorkerGlobalState>>,
     failure: ServiceWorkerNavigationPreloadFailure,
-) {
+) -> bool {
     let Some(resolver) = ({
         let mut state = state.borrow_mut();
         let Some(preload) = state
             .pending_service_worker_navigation_preloads
             .get_mut(&failure.event_id)
         else {
-            return;
+            return false;
         };
         if preload.owner != failure.owner {
-            return;
+            return false;
         }
         preload.resolver.take()
     }) else {
-        return;
+        return false;
     };
     let resolver = v8::Local::new(scope, resolver);
     let reason =
         crate::context_bootstrap::new_dom_exception_value(scope, &failure.message, "NetworkError");
     let _ = resolver.reject(scope, reason);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    state
-        .borrow_mut()
-        .pending_service_worker_navigation_preloads
-        .remove(&failure.event_id);
+    true
 }
 
 fn build_service_worker_respond_with_stream_chunk_callback<'s>(
@@ -3545,12 +3540,7 @@ pub(super) fn dispatch_message_event(
     context: &v8::Global<v8::Context>,
     payload: &V8StructuredClonePayload,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-
-    {
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
         let try_catch = pin!(v8::TryCatch::new(scope));
         let mut scope = try_catch.init();
         let global = ctx.global(&scope);
@@ -3572,9 +3562,8 @@ pub(super) fn dispatch_message_event(
             let ports = v8::Array::new(&scope, 0);
             dispatch_worker_global_message_event(&mut scope, global, "messageerror", data, ports);
         }
-    }
-
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        true
+    });
 }
 
 pub(super) fn dispatch_shared_worker_connect_event(
@@ -3582,27 +3571,24 @@ pub(super) fn dispatch_shared_worker_connect_event(
     context: &v8::Global<v8::Context>,
     port_id: MessagePortId,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    let global = ctx.global(scope);
+    run_worker_task_in_context(isolate, context, |scope, ctx| {
+        let global = ctx.global(scope);
 
-    let mut source = None;
-    let ports = if let Some(port) = ensure_message_port_wrapper_for_id(scope, port_id) {
-        register_shared_worker_connection_port(scope, port_id);
-        source = Some(port.into());
-        serialize_v8_array(scope, [port]).unwrap_or_else(|| v8::Array::new(scope, 1))
-    } else {
-        v8::Array::new(scope, 1)
-    };
-    let _ = ports.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
-    let data = v8str(scope, "").into();
-    let event = new_worker_message_event(scope, "connect", data, source, ports);
+        let mut source = None;
+        let ports = if let Some(port) = ensure_message_port_wrapper_for_id(scope, port_id) {
+            register_shared_worker_connection_port(scope, port_id);
+            source = Some(port.into());
+            serialize_v8_array(scope, [port]).unwrap_or_else(|| v8::Array::new(scope, 1))
+        } else {
+            v8::Array::new(scope, 1)
+        };
+        let _ = ports.set_integrity_level(scope, v8::IntegrityLevel::Frozen);
+        let data = v8str(scope, "").into();
+        let event = new_worker_message_event(scope, "connect", data, source, ports);
 
-    dispatch_worker_event(scope, global, event, "connect", false);
-
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        dispatch_worker_event(scope, global, event, "connect", false);
+        true
+    });
 }
 
 pub(super) fn dispatch_message_port_event(
@@ -3673,13 +3659,9 @@ pub(super) fn dispatch_broadcast_channel_event(
     context: &v8::Global<v8::Context>,
     channel_id: BroadcastChannelId,
 ) {
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    if crate::context_bootstrap::dispatch_broadcast_channel_events_for_channel(scope, channel_id) {
-        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    }
+    run_worker_task_in_context(isolate, context, |scope, _| {
+        crate::context_bootstrap::dispatch_broadcast_channel_events_for_channel(scope, channel_id)
+    });
 }
 
 /// Fire a timer callback.
@@ -3694,35 +3676,32 @@ pub(super) fn fire_timer_callback(
     let ctx = timer.callback.target_context(scope);
     let scope = &mut v8::ContextScope::new(scope, ctx);
 
-    let global = ctx.global(scope);
-
-    let callback_error = match timer.callback.invoke(scope, &timer.extra_args) {
-        WorkerTimerCallbackOutcome::Returned => None,
-        WorkerTimerCallbackOutcome::Threw(report) => {
+    run_worker_task(scope, |scope| {
+        if let WorkerTimerCallbackOutcome::Threw(report) =
+            timer.callback.invoke(scope, &timer.extra_args)
+        {
             trace!(
                 timer_id = timer.id,
                 message = report.summary.as_str(),
                 "timer callback error"
             );
-            Some(report)
+            let global = ctx.global(scope);
+            let exception = report
+                .exception
+                .as_ref()
+                .map(|value| v8::Local::new(scope, value));
+            dispatch_worker_exception(
+                scope,
+                global,
+                *report,
+                exception,
+                WorkerParentErrorEventKind::ErrorEvent,
+                parent_tx,
+                script_url,
+            );
         }
-    };
-    if let Some(report) = callback_error {
-        let exception = report
-            .exception
-            .as_ref()
-            .map(|value| v8::Local::new(scope, value));
-        dispatch_worker_exception(
-            scope,
-            global,
-            *report,
-            exception,
-            WorkerParentErrorEventKind::ErrorEvent,
-            parent_tx,
-            script_url,
-        );
-    }
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        true
+    });
 }
 
 /// Create a V8 ScriptOrigin for error reporting.

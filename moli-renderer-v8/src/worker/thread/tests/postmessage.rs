@@ -3274,6 +3274,38 @@ async fn worker_cleartimeout_after_timer_is_active() {
 }
 
 #[tokio::test]
+async fn worker_ready_timers_observe_microtask_cancellation_and_close() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        const order = [];
+        setTimeout(() => {
+            order.push("first");
+            queueMicrotask(() => {
+                order.push("microtask");
+                clearTimeout(cancelled);
+            });
+        }, 0);
+        const cancelled = setTimeout(() => order.push("cancelled"), 0);
+        setTimeout(() => {
+            queueMicrotask(() => postMessage(order));
+            close();
+        }, 0);
+        setTimeout(() => postMessage("after-close"), 0);
+        "#
+        .into(),
+        "test://ready-timers".into(),
+    );
+
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("ready timer task timed out")
+        .expect("worker closed before finishing the last timer's microtasks");
+    assert_eq!(expect_post_json(message), r#"["first","microtask"]"#);
+    assert!(timeout(TIMEOUT, handle.recv()).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn worker_postmessage_requires_argument() {
     ensure_v8();
     let mut handle = spawn_worker(
