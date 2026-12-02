@@ -6,8 +6,7 @@ use moli_web_mime::{
 };
 use url::Url;
 
-use crate::network::ResourceRequestClient;
-use crate::service_worker_runtime::ServiceWorkerClientId;
+use crate::network::{ResourceRequestClient, ResourceServiceWorkerContext};
 use crate::subresource_integrity::response_matches_subresource_integrity_metadata;
 use crate::types::{
     AsyncSubresourceFetchResponseFilter, SubresourceRequestInitiatorType, SubresourceResourceType,
@@ -30,15 +29,9 @@ pub(crate) use moli_stylesheet_blocking::{
 };
 
 #[derive(Clone)]
-pub(crate) struct ServiceWorkerStylesheetFetchContext {
-    pub(crate) browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
-    pub(crate) client_id: ServiceWorkerClientId,
-}
-
-#[derive(Clone)]
 pub(crate) struct RendererStylesheetFetcher {
     loader: crate::network::context::DocumentResourceLoader,
-    service_worker_context: Option<ServiceWorkerStylesheetFetchContext>,
+    service_worker_context: Option<ResourceServiceWorkerContext>,
     request_resource_type: moli_fetch::RequestResourceType,
     link_preload: bool,
     csp_context: Option<crate::content_security_policy::StylesheetFetchCspContext>,
@@ -80,7 +73,7 @@ impl RendererStylesheetFetcher {
 
     pub(crate) fn new(
         loader: crate::network::context::DocumentResourceLoader,
-        service_worker_context: Option<ServiceWorkerStylesheetFetchContext>,
+        service_worker_context: Option<ResourceServiceWorkerContext>,
     ) -> Self {
         Self {
             loader,
@@ -95,7 +88,7 @@ impl RendererStylesheetFetcher {
 
     pub(crate) fn for_speculative_preload(
         loader: crate::network::context::DocumentResourceLoader,
-        service_worker_context: Option<ServiceWorkerStylesheetFetchContext>,
+        service_worker_context: Option<ResourceServiceWorkerContext>,
         request_resource_type: moli_fetch::RequestResourceType,
         link_preload: bool,
     ) -> Self {
@@ -156,7 +149,6 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
         let request_initiator_type = self.request_initiator_type;
         let loader = self.loader.request_client().clone();
         let request_origin = self.loader.fetch_context().request_origin();
-        let resource_task_runner = self.loader.task_runner();
         let service_worker_context = self.service_worker_context.clone();
         let request_resource_type = self.request_resource_type;
         let link_preload = self.link_preload;
@@ -168,7 +160,6 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
             fetch_stylesheet_readiness_with_service_worker(
                 loader,
                 request_origin,
-                resource_task_runner,
                 document_url,
                 url,
                 options,
@@ -206,11 +197,10 @@ impl StylesheetFetcher for RendererStylesheetFetcher {
 pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
     loader: ResourceRequestClient,
     request_origin: moli_url::WebOrigin,
-    resource_task_runner: crate::network::RendererResourceTaskRunner,
     document_url: Url,
     url: Url,
     options: StylesheetFetchOptions,
-    service_worker_context: Option<ServiceWorkerStylesheetFetchContext>,
+    service_worker_context: Option<ResourceServiceWorkerContext>,
     request_resource_type: moli_fetch::RequestResourceType,
     link_preload: bool,
     csp_check: Option<crate::content_security_policy::StylesheetRequestCspCheck>,
@@ -259,20 +249,13 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
             loader.web_security_disabled(),
         )
     };
-    let service_worker =
-        service_worker_context.map(|context| crate::network::ResourceServiceWorkerContext {
-            browser_context_runtime: context.browser_context_runtime,
-            client_id: context.client_id,
-            document_url,
-            task_runner: resource_task_runner,
-        });
     let completed = loader
         .fetch_resource_text_with_service_worker(
             request,
             SubresourceResourceType::Stylesheet,
             request_initiator_type,
             None,
-            service_worker,
+            service_worker_context,
         )
         .await;
     let provenance = match completed.source {

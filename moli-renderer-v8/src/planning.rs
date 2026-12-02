@@ -9,7 +9,6 @@ use moli_web_mime::{
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
-use url::Url;
 
 use crate::{
     network::{RendererResourceTaskRunner, ResourceRequestClient},
@@ -422,12 +421,9 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
     script: &PreparedScript,
     request_origin: &moli_url::WebOrigin,
     loader: &ResourceRequestClient,
-    resource_task_runner: RendererResourceTaskRunner,
     document_character_set: Option<&str>,
     request_resource_type: Option<moli_fetch::RequestResourceType>,
-    browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
-    service_worker_client_id: crate::service_worker_runtime::ServiceWorkerClientId,
-    document_url: Url,
+    service_worker: crate::network::ResourceServiceWorkerContext,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
     if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
@@ -447,12 +443,7 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
             crate::types::SubresourceRequestInitiatorType::Script
         },
         resource_load,
-        Some(crate::network::ResourceServiceWorkerContext {
-            browser_context_runtime,
-            client_id: service_worker_client_id,
-            document_url,
-            task_runner: resource_task_runner,
-        }),
+        Some(service_worker),
     ))
     .await;
     external_script_source_load_outcome_from_resource(
@@ -532,24 +523,18 @@ pub(crate) fn spawn_service_worker_aware_external_script_source_load(
     task_runner: RendererResourceTaskRunner,
     document_character_set: Option<String>,
     request_resource_type: Option<moli_fetch::RequestResourceType>,
-    browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
-    service_worker_client_id: crate::service_worker_runtime::ServiceWorkerClientId,
-    document_url: Url,
+    service_worker: crate::network::ResourceServiceWorkerContext,
     owner_wake: Option<crate::page_task_queue::RendererOwnerWakeSender>,
 ) -> SharedScriptSourceLoad {
-    let fetch_task_runner = task_runner.clone();
     SharedScriptSourceLoad::spawn_outcome_with_owner_wake(
         async move {
             load_service_worker_aware_external_script_source_outcome(
                 &script,
                 &request_origin,
                 &loader,
-                fetch_task_runner,
                 document_character_set.as_deref(),
                 request_resource_type,
-                browser_context_runtime,
-                service_worker_client_id,
-                document_url,
+                service_worker,
                 None,
             )
             .await

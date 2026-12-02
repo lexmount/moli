@@ -16,7 +16,7 @@ use crate::document_script_scheduler::{DocumentScriptExecutionLane, PageOwnedDoc
 use crate::dom::NodeId;
 use crate::dynamic_script_owner::{
     DynamicModuleScriptContinuationWork, DynamicScriptOwnerId, DynamicScriptPageTaskClaim,
-    DynamicScriptRunnable, DynamicScriptServiceWorkerContext,
+    DynamicScriptRunnable,
 };
 use crate::frame_owner_model::{
     FrameDocumentTaskOwner, MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
@@ -140,19 +140,17 @@ impl ScriptVm {
         };
         let admission = RuntimeScriptAdmission::from_boxed_payload(Box::new(payload), binding);
         let document_character_set = self.document_runtime.document_character_set().to_owned();
+        let document_loader = self
+            .current_main_document_resource_loader()
+            .expect("dynamic script requires its Document authority");
         let service_worker_context = {
             let host = self._context_host.borrow();
-            DynamicScriptServiceWorkerContext {
-                browser_context_runtime: host.browser_context_runtime(),
-                client_id: host.service_worker_client_id_for_window_fetch(None),
-                document_url: self.document_runtime.document_url().clone(),
-            }
+            document_loader.service_worker_context(
+                host.browser_context_runtime(),
+                host.service_worker_client_id_for_window_fetch(None),
+            )
         };
-        let request_origin = self
-            .current_main_document_resource_loader()
-            .expect("dynamic script requires its Document authority")
-            .fetch_context()
-            .request_origin();
+        let request_origin = document_loader.fetch_context().request_origin();
         self.document_runtime
             .runtime_script_work_mut()
             .dynamic_scripts

@@ -235,9 +235,13 @@ resource_interception_test!(
     false
 );
 
-#[tokio::test(flavor = "multi_thread")]
-async fn service_worker_script_keeps_request_and_response_interception() {
+async fn service_worker_resource_keeps_request_and_response_interception(stylesheet: bool) {
     tokio::task::LocalSet::new().run_until(async {
+        let (resource_path, resource_type, controlled_html, network_source) = if stylesheet {
+            ("/app.css", "Stylesheet", "<!doctype html><body><link rel='stylesheet' href='/app.css'>probe</body>", "body { color: red }")
+        } else {
+            ("/app.js", "Script", "<!doctype html><script src='/app.js'></script>", "globalThis.scriptRan='network';")
+        };
         let hits = Arc::new(AtomicUsize::new(0));
         let script_hits = hits.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -245,20 +249,23 @@ async fn service_worker_script_keeps_request_and_response_interception() {
         let server = tokio::spawn(async move {
             axum::serve(listener, Router::new()
                 .route("/setup", get(|| async { ([("content-type", "text/html")], "<!doctype html>setup") }))
-                .route("/controlled", get(|| async { ([("content-type", "text/html")], "<!doctype html><script src='/app.js'></script>") }))
+                .route("/controlled", get(move || async move { ([("content-type", "text/html")], controlled_html) }))
                 .route("/worker.js", get(|| async { ([("content-type", "text/javascript")], r#"
 self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil(clients.claim()));
 self.addEventListener('fetch', event => {
-  if (new URL(event.request.url).pathname === '/app.js') {
+  const path = new URL(event.request.url).pathname;
+  if (path === '/app.js' || path === '/app.css') {
     const marker = 'worker:' + event.request.headers.get('x-resource-probe');
-    event.respondWith(new Response('globalThis.scriptRan=' + JSON.stringify(marker) + ';', {
-      headers: {'Content-Type': 'text/javascript'}
+    const css = path.endsWith('.css');
+    const body = css ? '/* ' + marker + ' */ body { color: rgb(1, 2, 3) }' : 'globalThis.scriptRan=' + JSON.stringify(marker) + ';';
+    event.respondWith(new Response(body, {
+      headers: {'Content-Type': css ? 'text/css' : 'text/javascript'}
     }));
   }
 });
 "#) }))
-                .route("/app.js", get(move || { script_hits.fetch_add(1, Ordering::SeqCst); async { ([("content-type", "text/javascript")], "globalThis.scriptRan='network';") } }))
+                .route(resource_path, get(move || { script_hits.fetch_add(1, Ordering::SeqCst); async move { ([("content-type", "text/plain")], network_source) } }))
             ).await.unwrap();
         });
         let mut ctx = TestContext::new();
@@ -274,19 +281,19 @@ self.addEventListener('fetch', event => {
         ctx.take_all();
         ctx.process_async(json!({"id":91002,"sessionId":"SID-1","method":"Network.enable"})).await;
         ctx.expect_result(91002, json!({}), Some("SID-1"));
-        ctx.process_async(json!({"id":91003,"sessionId":"SID-1","method":"Fetch.enable","params":{"patterns":[{"urlPattern":"*/app.js","resourceType":"Script"}]}})).await;
+        ctx.process_async(json!({"id":91003,"sessionId":"SID-1","method":"Fetch.enable","params":{"patterns":[{"urlPattern":format!("*{resource_path}"),"resourceType":resource_type}]}})).await;
         ctx.expect_result(91003, json!({}), Some("SID-1"));
         ctx.process_async(json!({"id":91004,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/controlled")}})).await;
-        let script_url = format!("http://{addr}/app.js");
-        let request = wait_for_request_pause(&mut ctx, &script_url).await;
+        let resource_url = format!("http://{addr}{resource_path}");
+        let request = wait_for_request_pause(&mut ctx, &resource_url).await;
         assert!(request["params"]["responseStatusCode"].is_null());
         ctx.process_async(json!({"id":91005,"sessionId":"SID-1","method":"Fetch.continueRequest","params":{
             "requestId":request["params"]["requestId"],"interceptResponse":true,
             "headers":[{"name":"X-Resource-Probe","value":"yes"}]
         }})).await;
         ctx.expect_result(91005, json!({}), Some("SID-1"));
-        let is_response = |message: &Value| message["method"] == "Fetch.requestPaused" && message["params"]["request"]["url"] == script_url && message["params"]["responseStatusCode"] == 200;
-        wait_until_scheduler_message(&mut ctx, "Service Worker script response pause", is_response).await;
+        let is_response = |message: &Value| message["method"] == "Fetch.requestPaused" && message["params"]["request"]["url"] == resource_url && message["params"]["responseStatusCode"] == 200;
+        wait_until_scheduler_message(&mut ctx, "Service Worker resource response pause", is_response).await;
         let response = ctx.sent.iter().find(|message| is_response(message)).unwrap().clone();
         assert_eq!(response["params"]["networkId"], request["params"]["networkId"]);
         ctx.process_async(json!({"id":91006,"sessionId":"SID-1","method":"Fetch.getResponseBody","params":{"requestId":response["params"]["requestId"]}})).await;
@@ -297,12 +304,22 @@ self.addEventListener('fetch', event => {
         ctx.process_async(json!({"id":91007,"sessionId":"SID-1","method":"Fetch.continueResponse","params":{"requestId":response["params"]["requestId"]}})).await;
         ctx.expect_result(91007, json!({}), Some("SID-1"));
         wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
-        ctx.process_async(json!({"id":91008,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":"scriptRan","returnByValue":true}})).await;
-        assert_eq!(take_response_by_id(&mut ctx, 91008)["result"]["result"]["value"], "worker:yes");
+        ctx.process_async(json!({"id":91008,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":if stylesheet { "getComputedStyle(document.body).color" } else { "scriptRan" },"returnByValue":true}})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 91008)["result"]["result"]["value"], if stylesheet { "rgb(1, 2, 3)" } else { "worker:yes" });
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(ctx.sent.iter().filter(|message| matches!(message["method"].as_str(),Some("Network.loadingFinished"|"Network.loadingFailed")) && message["params"]["requestId"] == request["params"]["networkId"]).count(), 1);
         server.abort();
     }).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_worker_script_keeps_request_and_response_interception() {
+    service_worker_resource_keeps_request_and_response_interception(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_worker_stylesheet_keeps_request_and_response_interception() {
+    service_worker_resource_keeps_request_and_response_interception(true).await;
 }
 
 async fn replaced_child_document_intercepts_script_and_stylesheet(via_cdp: bool) {

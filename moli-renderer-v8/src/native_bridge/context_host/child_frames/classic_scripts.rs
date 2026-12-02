@@ -302,19 +302,16 @@ impl PageScriptHost {
         let client_id = self.service_worker_client_id_for_subresource_owner(
             crate::native_bridge::context_host::OwnerDispatchScope::Child(handle),
         );
-        let document_url = network_attribution.document_url.clone();
+        let service_worker = loader.service_worker_context(browser_context_runtime, client_id);
         loader.spawn_resource_task(async move {
             let outcome =
                 crate::planning::load_service_worker_aware_external_script_source_outcome(
                     &script_for_load,
                     &task_loader.fetch_context().request_origin(),
                     task_loader.request_client(),
-                    task_loader.task_runner(),
                     Some(&document_character_set),
                     None,
-                    browser_context_runtime,
-                    client_id,
-                    document_url,
+                    service_worker,
                     None,
                 )
                 .await;
@@ -717,19 +714,16 @@ impl PageScriptHost {
         let client_id = self.service_worker_client_id_for_subresource_owner(
             crate::native_bridge::context_host::OwnerDispatchScope::Child(child_handle),
         );
-        let document_url = network_attribution.document_url.clone();
+        let service_worker = loader.service_worker_context(browser_context_runtime, client_id);
         loader.spawn_resource_task(async move {
             let outcome =
                 crate::planning::load_service_worker_aware_external_script_source_outcome(
                     &script_for_load,
                     &task_loader.fetch_context().request_origin(),
                     task_loader.request_client(),
-                    task_loader.task_runner(),
                     Some(&document_character_set),
                     None,
-                    browser_context_runtime,
-                    client_id,
-                    document_url,
+                    service_worker,
                     resource_load,
                 )
                 .await;
