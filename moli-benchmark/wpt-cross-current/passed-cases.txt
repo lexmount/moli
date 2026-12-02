@@ -4151,6 +4151,8 @@ css/geometry/historical.html
 css/geometry/spec-examples.html
 css/geometry/structured-serialization.html
 css/mediaqueries/aspect-ratio-serialization.html
+css/mediaqueries/at-custom-media-cssom.html
+css/mediaqueries/at-custom-media-parsing.html
 css/mediaqueries/duplicate-media-stylesheet-crash.html
 css/mediaqueries/dynamic-range.html
 css/mediaqueries/forced-colors.html
