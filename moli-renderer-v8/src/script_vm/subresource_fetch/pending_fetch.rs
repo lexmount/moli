@@ -36,25 +36,7 @@ pub(super) fn request_for_pending_subresource(
     request_headers: moli_fetch::RequestHeaders,
     request_body_bytes: Option<bytes::Bytes>,
 ) -> moli_fetch::Request {
-    let captured_request = pending
-        .dispatch
-        .as_ref()
-        .map(|dispatch| &dispatch.request)
-        .or_else(|| {
-            if let PendingSubresourceContinuation::ChildDocument(fetch) = &pending.continuation {
-                fetch.request()
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            pending
-                .continuation
-                .window_fetch()?
-                .intercepted_request
-                .as_deref()
-        });
-    if let Some(request) = captured_request {
+    if let Some(request) = pending.captured_request() {
         let mut request = request.clone();
         request.url = request_url.clone();
         request.method = request_method.to_owned();
@@ -170,7 +152,20 @@ pub(super) fn apply_pending_response_effects(
 }
 
 impl PendingSubresourceFetchState {
-    /// Keep protocol display fields and the captured Window request together.
+    fn captured_request(&self) -> Option<&moli_fetch::Request> {
+        self.dispatch
+            .as_ref()
+            .map(|dispatch| &dispatch.request)
+            .or_else(|| match &self.continuation {
+                PendingSubresourceContinuation::ChildDocument(fetch) => fetch.request(),
+                PendingSubresourceContinuation::Fetch(fetch) => {
+                    fetch.intercepted_request.as_deref()
+                }
+                _ => None,
+            })
+    }
+
+    /// Keep protocol display fields and the continuation's request together.
     /// Cookie observations belong to each dispatch/redirect decision.
     pub(super) fn update_request_snapshot(&mut self, request: moli_fetch::Request) {
         self.info.url = request.url.clone();
@@ -179,8 +174,14 @@ impl PendingSubresourceFetchState {
         self.info.request_body_bytes = request.body.clone();
         self.info.request_body = request.body_text().map(|text| text.into_owned());
         self.redirect_headers = request.redirect_headers().cloned();
-        if let PendingSubresourceContinuation::Fetch(fetch) = &mut self.continuation {
-            fetch.intercepted_request = Some(Box::new(request));
+        match &mut self.continuation {
+            PendingSubresourceContinuation::Fetch(fetch) => {
+                fetch.intercepted_request = Some(Box::new(request));
+            }
+            PendingSubresourceContinuation::ChildDocument(fetch) => {
+                fetch.update_intercepted_request(request, &self.info);
+            }
+            _ => {}
         }
     }
 }

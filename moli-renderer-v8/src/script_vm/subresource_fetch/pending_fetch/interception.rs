@@ -39,113 +39,46 @@ impl ScriptVm {
             body,
             headers,
         });
-        let PendingSubresourceFetchState {
-            dispatch,
-            redirect_headers,
-            request_origin,
-            info,
-            load,
-            execution_context,
-            credentials_mode,
-            request_mode,
-            network_partition_key,
-            policy_context,
-            continuation,
-            deferred_request_started,
-        } = pending;
-        let pending = match continuation {
-            PendingSubresourceContinuation::WebSocket(connection) => {
-                let request_url = info.url.clone();
-                let request_headers = info.request_headers.clone();
-                self._context_host
-                    .borrow_mut()
-                    .start_pending_websocket_connection(
-                        connection,
-                        request_url,
-                        request_headers,
-                        headers_overridden,
-                        intercept_response,
-                    )
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(AsyncSubresourceCommandExecution::without_window_realm(
-                    PendingSubresourceContinueOutcome::Started,
-                ));
-            }
-
-            PendingSubresourceContinuation::CspReport { client_id } => {
-                let request_url = info.url.clone();
-                let request_method = info.method.clone();
-                let request_body_bytes = info.request_body_bytes.clone();
-                let request_body = info.request_body.clone();
-                let request_headers = info.request_headers.clone();
-                let pending = PendingSubresourceFetchState {
-                    dispatch,
-                    redirect_headers: redirect_headers.clone(),
-                    request_origin,
-                    info,
-                    load,
-                    execution_context,
-                    credentials_mode,
-                    request_mode,
-                    network_partition_key,
-                    policy_context,
-                    continuation: PendingSubresourceContinuation::CspReport { client_id },
-                    deferred_request_started,
-                };
-                if !self._context_host.borrow().network_offline() {
-                    let maybe_pending = self.continue_csp_report_via_service_worker(
-                        pending,
-                        client_id,
-                        request_url.clone(),
-                        request_method.clone(),
-                        request_headers.clone(),
-                        request_body.clone(),
-                        request_body_bytes,
-                    )?;
-                    let Some(pending) = maybe_pending else {
-                        return Ok(AsyncSubresourceCommandExecution::without_window_realm(
-                            PendingSubresourceContinueOutcome::Started,
-                        ));
-                    };
-                    return self.continue_pending_subresource_fetch_via_loader(
-                        pending,
-                        request_url,
-                        request_method,
-                        request_headers,
-                        request_body,
-                        intercept_response,
-                        handle_auth_requests,
-                    );
-                }
-                return self.continue_pending_subresource_fetch_via_loader(
-                    pending,
-                    request_url,
-                    request_method,
-                    request_headers,
-                    request_body,
+        if let PendingSubresourceContinuation::WebSocket(connection) = pending.continuation {
+            self._context_host
+                .borrow_mut()
+                .start_pending_websocket_connection(
+                    connection,
+                    pending.info.url,
+                    pending.info.request_headers,
+                    headers_overridden,
                     intercept_response,
-                    handle_auth_requests,
-                );
-            }
-            continuation => PendingSubresourceFetchState {
-                dispatch,
-                redirect_headers: redirect_headers.clone(),
-                request_origin,
-                info,
-                load,
-                execution_context,
-                credentials_mode,
-                request_mode,
-                network_partition_key,
-                policy_context,
-                continuation,
-                deferred_request_started,
-            },
-        };
+                )
+                .map_err(|error| anyhow!(error))?;
+            return Ok(AsyncSubresourceCommandExecution::without_window_realm(
+                PendingSubresourceContinueOutcome::Started,
+            ));
+        }
+
         let request_url = pending.info.url.clone();
         let request_method = pending.info.method.clone();
         let request_body = pending.info.request_body.clone();
         let request_headers = pending.info.request_headers.clone();
+        if let PendingSubresourceContinuation::CspReport { client_id } = pending.continuation
+            && !self._context_host.borrow().network_offline()
+        {
+            let request_body_bytes = pending.info.request_body_bytes.clone();
+            let Some(continued) = self.continue_csp_report_via_service_worker(
+                pending,
+                client_id,
+                request_url.clone(),
+                request_method.clone(),
+                request_headers.clone(),
+                request_body.clone(),
+                request_body_bytes,
+            )?
+            else {
+                return Ok(AsyncSubresourceCommandExecution::without_window_realm(
+                    PendingSubresourceContinueOutcome::Started,
+                ));
+            };
+            pending = continued;
+        }
         self.continue_pending_subresource_fetch_via_loader(
             pending,
             request_url,
@@ -257,19 +190,6 @@ impl ScriptVm {
         else {
             unreachable!("child document transfer requires its navigation owner");
         };
-        fetch.apply_request_override(
-            state.pending.redirect_headers.clone(),
-            state.request_url.clone(),
-            state.request_method.clone(),
-            state.request_headers.clone(),
-            state.pending.info.request_body_bytes.clone(),
-            state
-                .pending
-                .info
-                .request_body
-                .as_deref()
-                .map(std::sync::Arc::from),
-        );
         let prepared = match auth {
             Some(auth) => fetch.set_auth(auth),
             None => Ok(()),
@@ -447,6 +367,8 @@ impl ScriptVm {
             &pending_fetch.continuation,
             PendingSubresourceContinuation::ChildDocument(_)
         ) {
+            // The child still owns the request that produced this challenge.
+            // Retry that hop with the supplied credentials.
             self.spawn_running_child_document_fetch(
                 RunningSubresourceFetchState {
                     pending: pending_fetch,
@@ -641,54 +563,27 @@ impl ScriptVm {
         internal_id: u64,
         error_text: String,
     ) -> Result<AsyncSubresourceCommandExecution<()>> {
-        let pending = self
+        let mut pending = self
             ._context_host
             .borrow_mut()
             .take_pending_subresource_fetch(internal_id)
             .ok_or_else(|| anyhow!("unknown pending subresource fetch `{internal_id}`"))?;
-        let PendingSubresourceFetchState {
-            dispatch,
-            redirect_headers: _,
-            request_origin,
-            info,
-            load,
-            execution_context,
-            credentials_mode,
-            request_mode,
-            network_partition_key,
-            policy_context,
-            continuation,
-            deferred_request_started,
-        } = pending;
-        let pending = match continuation {
-            PendingSubresourceContinuation::ChildDocument(fetch) => {
-                let mut host = self._context_host.borrow_mut();
-                host.fail_child_document_fetch(internal_id, *fetch, error_text);
-                return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
-            }
-            PendingSubresourceContinuation::WebSocket(connection) => {
-                self._context_host
-                    .borrow_mut()
-                    .fail_pending_websocket_connection(connection, error_text)
-                    .map_err(|error| anyhow!(error))?;
-                return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
-            }
-
-            continuation => PendingSubresourceFetchState {
-                dispatch,
-                redirect_headers: None,
-                request_origin,
-                info,
-                load,
-                execution_context,
-                credentials_mode,
-                request_mode,
-                network_partition_key,
-                policy_context,
-                continuation,
-                deferred_request_started,
-            },
-        };
+        if let PendingSubresourceContinuation::ChildDocument(fetch) = pending.continuation {
+            self._context_host.borrow_mut().fail_child_document_fetch(
+                internal_id,
+                *fetch,
+                error_text,
+            );
+            return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
+        }
+        if let PendingSubresourceContinuation::WebSocket(connection) = pending.continuation {
+            self._context_host
+                .borrow_mut()
+                .fail_pending_websocket_connection(connection, error_text)
+                .map_err(|error| anyhow!(error))?;
+            return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
+        }
+        pending.redirect_headers = None;
         let info = pending.info.clone();
         let activity = self.resolve_pending_subresource_fetch_body(
             pending,
@@ -720,117 +615,62 @@ impl ScriptVm {
             .ok_or_else(|| anyhow!("unknown pending subresource fetch `{internal_id}`"))?;
         if let Some(overrides) = request_overrides {
             pending.apply_request_overrides(overrides);
-            if let PendingSubresourceContinuation::ChildDocument(fetch) = &mut pending.continuation
-            {
-                fetch.apply_request_override(
-                    pending.redirect_headers.clone(),
-                    pending.info.url.clone(),
-                    pending.info.method.clone(),
-                    pending.info.request_headers.clone(),
-                    pending.info.request_body_bytes.clone(),
-                    pending
-                        .info
-                        .request_body
-                        .as_deref()
-                        .map(std::sync::Arc::from),
-                );
-            }
             pending.info.request_cookie_report = None;
         }
-        if pending.continuation.window_fetch().is_some() {
-            return self.fulfill_intercepted_window_fetch(
-                pending,
-                response_code,
-                response_headers,
-                response_body,
-            );
+        if let PendingSubresourceContinuation::WebSocket(connection) = pending.continuation {
+            let mut host = self._context_host.borrow_mut();
+            let result = if response_code == 101 {
+                host.fulfill_pending_websocket_connection(
+                    connection,
+                    pending.info.url,
+                    pending.info.request_headers,
+                    response_code,
+                    response_headers,
+                )
+            } else {
+                host.fail_pending_websocket_connection(
+                    connection,
+                    format!(
+                        "Fetch.fulfillRequest WebSocket response must use status 101, got {response_code}"
+                    ),
+                )
+            };
+            result.map_err(|error| anyhow!(error))?;
+            return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
         }
 
-        let PendingSubresourceFetchState {
-            dispatch,
-            redirect_headers: _,
-            request_origin,
-            info,
-            load,
-            execution_context,
-            credentials_mode,
-            request_mode,
-            network_partition_key,
-            policy_context,
-            continuation,
-            deferred_request_started,
-        } = pending;
-        // Request-stage fulfillment has no followed redirects yet. Reuse this
-        // complete head for validation and response materialization.
+        let window_fetch = pending.continuation.window_fetch().is_some();
+        let redirect_chain = pending
+            .captured_request()
+            .filter(|_| window_fetch)
+            .map_or_else(Vec::new, |request| request.redirect_chain().to_vec());
         let head = moli_fetch::ResponseHead {
             status_text: None,
-            final_url: info.url.clone(),
+            final_url: pending.info.url.clone(),
             status: response_code,
-            headers: response_headers.clone(),
-            request_cookie_report: info.request_cookie_report.clone(),
+            headers: response_headers,
+            request_cookie_report: pending.info.request_cookie_report.clone(),
             cookie_set_reports: Vec::new(),
-            redirected: false,
-            redirect_chain: Vec::new(),
+            redirected: !redirect_chain.is_empty(),
+            redirect_chain,
             from_cache: false,
             cache_state: Default::default(),
             negotiated_http_version: None,
         };
-        let pending = match continuation {
-            PendingSubresourceContinuation::ChildDocument(fetch) => {
-                self._context_host
-                    .borrow_mut()
-                    .fulfill_child_document_fetch(
-                        internal_id,
-                        *fetch,
-                        head,
-                        response_body.bytes().to_vec(),
-                    );
-                return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
-            }
-            PendingSubresourceContinuation::WebSocket(connection) => {
-                if response_code != 101 {
-                    self._context_host
-                        .borrow_mut()
-                        .fail_pending_websocket_connection(
-                            connection,
-                            format!(
-                                "Fetch.fulfillRequest WebSocket response must use status 101, got {response_code}"
-                            ),
-                        )
-                        .map_err(|error| anyhow!(error))?;
-                    return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
-                }
-                let request_url = info.url.clone();
-                let request_headers = info.request_headers.clone();
-                self._context_host
-                    .borrow_mut()
-                    .fulfill_pending_websocket_connection(
-                        connection,
-                        request_url,
-                        request_headers,
-                        response_code,
-                        response_headers.clone(),
-                    )
-                    .map_err(|error| anyhow!(error))?;
-                let _ = response_body;
-                return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
-            }
-
-            continuation => PendingSubresourceFetchState {
-                dispatch,
-                redirect_headers: None,
-                request_origin,
-                info,
-                load,
-                execution_context,
-                credentials_mode,
-                request_mode,
-                network_partition_key,
-                policy_context,
-                continuation,
-                deferred_request_started,
-            },
-        };
+        if let PendingSubresourceContinuation::ChildDocument(fetch) = pending.continuation {
+            self._context_host
+                .borrow_mut()
+                .fulfill_child_document_fetch(
+                    internal_id,
+                    *fetch,
+                    head,
+                    response_body.into_body_bytes(),
+                );
+            return Ok(AsyncSubresourceCommandExecution::without_window_realm(()));
+        }
+        if !window_fetch {
+            pending.redirect_headers = None;
+        }
         let info = pending.info.clone();
         let response = apply_pending_response_effects(
             &pending,
@@ -848,7 +688,7 @@ impl ScriptVm {
         });
         let activity = self.resolve_pending_subresource_fetch_body(
             pending,
-            info.url.clone(),
+            info.url,
             info.method,
             info.request_headers,
             info.request_body,
