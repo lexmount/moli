@@ -36,6 +36,7 @@ use crate::{
 };
 
 mod measurement;
+pub(crate) mod positioned_scope;
 pub(crate) use measurement::CompleteMeasureCache;
 use measurement::FullMeasurementTree;
 
@@ -354,7 +355,7 @@ where
     }
     physicalize_vertical_block_flow(world);
     finish_positioned_static_layout(world, viewport, &prepared.tree.positioned_static_sources);
-    finish_inline_positioned_layout(world, viewport);
+    finish_inline_positioned_layout(world, viewport, None);
     finish_form_control_contents(world);
     finish_outside_list_markers(world, &prepared.outside_list_markers);
     round_layout_to_css_subpixels(world, root);
@@ -1226,20 +1227,26 @@ where
 /// in the numeric tree and a flattened positioned inline is not a numeric node
 /// at all. Parley's zero-sized out-of-flow placeholder is therefore the sole
 /// owner of the static position for these cases.
-fn finish_inline_positioned_layout<N>(world: &mut LayoutWorld<N>, viewport: PaintViewport)
-where
+fn finish_inline_positioned_layout<N>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+    scope: Option<LayoutBoxId>,
+) where
     N: Copy + Debug + Eq + Hash,
 {
-    if !world
+    let mut pending = Vec::new();
+    if let Some(scope) = scope {
+        // A scoped pass retains the root's accepted placement.
+        pending.extend(world.boxes[scope].children.iter().rev().copied());
+    } else if world
         .boxes
         .values()
         .any(|layout_box| layout_box.inline_static_position.is_some())
     {
-        return;
+        pending.push(world.root);
     }
-    // Placing an out-of-flow parent may lay out its own IFC and establish
-    // the static positions of its descendants.
-    let mut pending = vec![world.root];
+    // Placing an out-of-flow parent may establish the static positions of
+    // its descendants. Visit each parent before checking its children.
     while let Some(child) = pending.pop() {
         let layout_box = &world.boxes[child];
         pending.extend(layout_box.children.iter().rev().copied());
@@ -1944,6 +1951,9 @@ where
                 // the outer numeric rectangle, so final-layout stores are also
                 // first-class overflow dependencies.
                 self.record_numeric_layout_touch(id);
+                if self.positioned_layouts.is_some() {
+                    positioned_scope::observe_positioned_layout(self, id, *inputs, &output);
+                }
             }
             self.numeric_cache_mut(id).store(inputs, output);
         }

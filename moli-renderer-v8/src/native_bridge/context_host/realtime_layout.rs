@@ -460,7 +460,7 @@ impl PageScriptHost {
     pub(crate) fn note_realtime_scroll_change(&self, target: Option<DomHandle>) {
         if let Some(state) = &self.realtime_layout_state {
             if let Some(target) = target {
-                self.dom_host().note_tracked_layout_target(target);
+                self.dom_host().note_tracked_scroll_target(target);
             }
             state.scroll_projection_dirty.set(true);
             self.invalidate_layout_projection();
@@ -476,14 +476,20 @@ impl PageScriptHost {
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
             .into_iter()
-            .map(LayoutSourceChange::Node)
+            .map(|(target, scroll_only)| {
+                if scroll_only {
+                    LayoutSourceChange::Scroll(target)
+                } else {
+                    LayoutSourceChange::Node(target)
+                }
+            })
             .collect();
         changes.extend(
             self.style_engine
                 .screen_layout_style_targets(host, document)?
                 .into_iter()
                 .map(|(target, scope)| match scope {
-                    StyleInvalidationScope::Element => LayoutSourceChange::Node(target),
+                    StyleInvalidationScope::Element => LayoutSourceChange::ElementStyle(target),
                     StyleInvalidationScope::Subtree => LayoutSourceChange::Subtree(target),
                 }),
         );

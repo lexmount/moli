@@ -155,7 +155,7 @@ pub(super) struct ShadowSlotNameIndex {
 #[derive(Debug, Clone)]
 pub(super) struct TrackedLayoutChanges {
     pub(super) document: DomHandle,
-    pub(super) targets: IndexSet<DomHandle>,
+    pub(super) targets: indexmap::IndexMap<DomHandle, bool>,
     pub(super) has_native_changes: bool,
 }
 

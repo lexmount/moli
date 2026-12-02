@@ -9,7 +9,15 @@ pub(super) struct SubtreeRemovalContext {
     pub(super) shadow_hosts: Vec<DomHandle>,
     pub(super) open_popovers: Vec<DomHandle>,
 }
+use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LayoutInputChange {
+    Native,
+    InlineStyle,
+    Scroll,
+}
 
 impl DomHost {
     pub fn create_detached_html_document(&mut self) -> DomHandle {
@@ -222,18 +230,25 @@ impl DomHost {
         *tracking = document.map(|document| {
             Box::new(TrackedLayoutChanges {
                 document,
-                targets: IndexSet::new(),
+                targets: IndexMap::new(),
                 has_native_changes: false,
             })
         });
     }
 
-    pub fn tracked_layout_targets(&self, document: DomHandle) -> Option<Vec<DomHandle>> {
+    /// Each target is paired with whether only its scroll offset changed.
+    pub fn tracked_layout_targets(&self, document: DomHandle) -> Option<Vec<(DomHandle, bool)>> {
         self.tracked_layout_changes
             .borrow()
             .as_ref()
             .filter(|tracked| tracked.document == document)
-            .map(|tracked| tracked.targets.iter().copied().collect())
+            .map(|tracked| {
+                tracked
+                    .targets
+                    .iter()
+                    .map(|(&node, &scroll)| (node, scroll))
+                    .collect()
+            })
     }
 
     pub fn tracked_layout_changes_are_inline_style_only(&self, document: DomHandle) -> bool {
@@ -247,18 +262,17 @@ impl DomHost {
             })
     }
 
-    /// A native source such as scrolling changed without a DOM mutation.
-    pub fn note_tracked_layout_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, false);
+    pub fn note_tracked_scroll_target(&self, target: DomHandle) {
+        self.note_tracked_target(target, LayoutInputChange::Scroll);
     }
 
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
-        self.note_tracked_target(target, true);
+        self.note_tracked_target(target, LayoutInputChange::InlineStyle);
     }
 
-    fn note_tracked_target(&self, target: DomHandle, inline_style: bool) {
+    fn note_tracked_target(&self, target: DomHandle, change: LayoutInputChange) {
         if let Some(document) = self.layout_document_for_mutation_target(target) {
-            self.record_tracked_layout_target(document, target, inline_style);
+            self.record_tracked_layout_target(document, target, change);
         }
     }
 
@@ -266,7 +280,7 @@ impl DomHost {
         &self,
         document: DomHandle,
         target: DomHandle,
-        inline_style: bool,
+        change: LayoutInputChange,
     ) {
         const MAX_TRACKED_LAYOUT_TARGETS: usize = 1_024;
 
@@ -274,8 +288,13 @@ impl DomHost {
         if let Some(tracked) = tracking.as_mut()
             && tracked.document == document
         {
-            tracked.targets.insert(target);
-            tracked.has_native_changes |= !inline_style;
+            let scroll_only = change == LayoutInputChange::Scroll;
+            tracked
+                .targets
+                .entry(target)
+                .and_modify(|previous_scroll_only| *previous_scroll_only &= scroll_only)
+                .or_insert(scroll_only);
+            tracked.has_native_changes |= change != LayoutInputChange::InlineStyle;
             if tracked.targets.len() > MAX_TRACKED_LAYOUT_TARGETS {
                 *tracking = None;
             }
@@ -324,12 +343,17 @@ impl DomHost {
     ) {
         let revision = self.dom_version.get().saturating_add(1);
         self.dom_version.set(revision);
+        let change = if inline_style {
+            LayoutInputChange::InlineStyle
+        } else {
+            LayoutInputChange::Native
+        };
         for handle in layout_targets {
             if let Some(document) = self.layout_document_for_mutation_target(handle) {
                 self.document_layout_versions
                     .borrow_mut()
                     .insert(document, revision);
-                self.record_tracked_layout_target(document, handle, inline_style);
+                self.record_tracked_layout_target(document, handle, change);
             }
         }
         if matches!(scope, MutationScope::QueryState) {

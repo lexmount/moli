@@ -273,7 +273,14 @@ where
     tree.frozen_inline_svg = frozen_inline_svg;
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
-        world.resolved_grid_tracks = HashMap::new();
+        if !reusable_layout
+            || world
+                .positioned_layouts
+                .as_ref()
+                .is_none_or(|layouts| layouts.is_empty())
+        {
+            world.resolved_grid_tracks = HashMap::new();
+        }
         if !reusable_layout || world.numeric_tree.is_none() {
             world.table_structures = HashMap::new();
         }
