@@ -1,8 +1,9 @@
+#[cfg(feature = "devtools")]
+use std::collections::HashMap;
 #[cfg(test)]
 use std::collections::HashSet;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
 };
 
@@ -84,14 +85,15 @@ impl PreparedLayoutPublication {
 pub(super) struct RealtimeLayoutState {
     non_dom_revision: Cell<Option<u64>>,
     scroll_projection_dirty: Cell<bool>,
-    published: RefCell<Option<PublishedScreenLayout>>,
+    published: RefCell<Option<ScreenLayoutInputs>>,
     css_images: RefCell<Rc<[LayoutCssImageReference<DomHandle>]>>,
     css_images_need_preparation: Cell<bool>,
     #[cfg(feature = "devtools")]
     screen_paint_consumers: ScreenPaintConsumers,
     #[cfg(test)]
-    embedded_working_set_metrics:
-        RefCell<HashMap<DomHandle, crate::layout_renderer::NativeLayoutWorkingSetMetrics>>,
+    embedded_working_set_metrics: RefCell<
+        std::collections::HashMap<DomHandle, crate::layout_renderer::NativeLayoutWorkingSetMetrics>,
+    >,
     pub(super) frame: RefCell<RealtimeFrameState>,
     pub(super) animation_frames: RefCell<RealtimeAnimationFrames>,
     pub(super) environment: RefCell<RealtimeEnvironmentState>,
@@ -172,32 +174,6 @@ struct ScreenLayoutInputs {
     // Membership and exact owners are inputs. Child viewports are results of
     // the parent pass and must not invalidate their own successful publication.
     documents: Vec<DocumentLayoutInputs>,
-}
-
-struct PublishedScreenLayout {
-    inputs: ScreenLayoutInputs,
-    frame_input_indices: HashMap<DomHandle, usize>,
-}
-
-impl PublishedScreenLayout {
-    fn new(inputs: ScreenLayoutInputs) -> Self {
-        // Index only the published inputs. Freshness checks still capture
-        // ordered inputs without allocating a frame index on every read.
-        let mut frame_input_indices =
-            HashMap::with_capacity(inputs.documents.len().saturating_sub(1));
-        for (index, input) in inputs.documents.iter().enumerate().skip(1) {
-            if let Some(frame) = input
-                .target
-                .and_then(|target| target.dispatch_scope().child_window())
-            {
-                frame_input_indices.insert(frame, index);
-            }
-        }
-        Self {
-            inputs,
-            frame_input_indices,
-        }
-    }
 }
 
 impl ScreenLayoutInputs {
@@ -366,7 +342,7 @@ impl PageScriptHost {
             feedback.working_set_metrics.remove(&self.document_handle());
             *state.embedded_working_set_metrics.borrow_mut() = feedback.working_set_metrics;
         }
-        *state.published.borrow_mut() = Some(PublishedScreenLayout::new(inputs));
+        *state.published.borrow_mut() = Some(inputs);
         state.scroll_projection_dirty.set(false);
         crate::observer_runtime::did_publish_realtime_resize_observer_layout(self);
         self.did_publish_realtime_font_layout();
@@ -494,11 +470,10 @@ impl PageScriptHost {
     #[cfg(test)]
     pub(crate) fn realtime_layout_input_snapshot_for_test(&self) -> Option<String> {
         let state = self.realtime_layout_state.as_ref()?;
-        let published = state.published.borrow();
         Some(format!(
             "inputs={:?}; published={:?}",
             self.screen_layout_inputs(state),
-            published.as_ref().map(|published| &published.inputs),
+            state.published.borrow(),
         ))
     }
 
@@ -578,7 +553,6 @@ impl PageScriptHost {
         let published = state.published.borrow();
         let Some(previous) = published.as_ref().and_then(|published| {
             published
-                .inputs
                 .documents
                 .iter()
                 .find(|input| input.target.is_some_and(|target| target.owner() == owner))
@@ -614,21 +588,15 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return false;
         };
-        let published = state.published.borrow();
-        let Some(previous) = published.as_ref().and_then(|published| {
-            published
-                .frame_input_indices
-                .get(&frame)
-                .map(|&index| &published.inputs.documents[index])
-        }) else {
-            return false;
-        };
-        previous.document == document
-            && previous.root == Some(root)
-            && previous.target
-                == self.current_window_document_task_target_for_dispatch_scope(
-                    OwnerDispatchScope::Child(frame),
-                )
+        let target = self.current_window_document_task_target_for_dispatch_scope(
+            OwnerDispatchScope::Child(frame),
+        );
+        target.is_some()
+            && state.published.borrow().as_ref().is_some_and(|published| {
+                published.documents.iter().any(|input| {
+                    input.document == document && input.root == Some(root) && input.target == target
+                })
+            })
     }
 
     /// Called at native source commits, before any callback can observe them.
@@ -784,7 +752,7 @@ impl PageScriptHost {
                 }
             }
             if inline_style_update {
-                *state.published.borrow_mut() = Some(PublishedScreenLayout::new(inputs));
+                *state.published.borrow_mut() = Some(inputs);
                 self.dom_host().track_layout_changes(Some(document));
             }
             state.scroll_projection_dirty.set(false);
@@ -848,7 +816,7 @@ impl PageScriptHost {
             .published
             .borrow()
             .as_ref()
-            .is_some_and(|published| Some(published.inputs.non_dom) == state.non_dom_revision.get())
+            .is_some_and(|published| Some(published.non_dom) == state.non_dom_revision.get())
         {
             return false;
         }
@@ -885,12 +853,7 @@ impl PageScriptHost {
         inputs: &ScreenLayoutInputs,
     ) -> bool {
         inputs.permits_reuse()
-            && state
-                .published
-                .borrow()
-                .as_ref()
-                .map(|published| &published.inputs)
-                == Some(inputs)
+            && state.published.borrow().as_ref() == Some(inputs)
             && (inputs.documents[0].root.is_none()
                 || self
                     .document_layout_state
@@ -917,7 +880,6 @@ impl PageScriptHost {
         let published = state.published.borrow();
         let Some(published) = published
             .as_ref()
-            .map(|published| &published.inputs)
             .filter(|previous| previous.documents.len() == 1)
         else {
             return false;
