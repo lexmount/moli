@@ -1,8 +1,8 @@
-//! Browser-owned resolved Grid tracks projected from the numeric backend.
+//! Browser-owned Grid results projected from the numeric backend.
 
 use style::Atom;
 use taffy::{
-    GridContainerStyle,
+    DetailedGridInfo, GridContainerStyle, Line, Rect,
     style::{GenericGridTemplateComponent, GenericRepetition, TemplateLineNames},
 };
 
@@ -10,9 +10,54 @@ use crate::{
     LAYOUT_SUBPIXELS_PER_CSS_PIXEL, LayoutResolvedGridTrackList, LayoutResolvedGridTracks,
 };
 
-pub(crate) fn project_resolved_grid_tracks(
+/// The immutable Grid outputs needed when an unchanged box is published again.
+/// Taffy uses the full track positions and names during the numeric pass.
+#[derive(Debug)]
+pub(crate) struct GridLayoutOutput {
+    pub(crate) resolved_tracks: Option<LayoutResolvedGridTracks>,
+    /// Physical track edges including insets and alignment. The overflow
+    /// projection supplies the current scrollport and its end padding.
+    pub(crate) track_bounds: Rect<f32>,
+}
+
+impl GridLayoutOutput {
+    pub(crate) fn new(
+        style: &impl GridContainerStyle<CustomIdent = Atom>,
+        detailed: &DetailedGridInfo<Atom>,
+        expose_to_cssom: bool,
+    ) -> Self {
+        let columns = track_bounds(&detailed.columns.positions);
+        let rows = track_bounds(&detailed.rows.positions);
+        Self {
+            resolved_tracks: expose_to_cssom
+                .then(|| project_resolved_grid_tracks(style, detailed))
+                .flatten(),
+            track_bounds: Rect {
+                left: columns.start,
+                right: columns.end,
+                top: rows.start,
+                bottom: rows.end,
+            },
+        }
+    }
+}
+
+fn track_bounds(positions: &[Line<f32>]) -> Line<f32> {
+    // An empty axis contributes neither edge to the scrollport.
+    let mut bounds = Line {
+        start: f32::INFINITY,
+        end: f32::NEG_INFINITY,
+    };
+    for position in positions {
+        bounds.start = bounds.start.min(position.start);
+        bounds.end = bounds.end.max(position.end);
+    }
+    bounds
+}
+
+fn project_resolved_grid_tracks(
     style: &impl GridContainerStyle<CustomIdent = Atom>,
-    detailed: &taffy::DetailedGridInfo<Atom>,
+    detailed: &DetailedGridInfo<Atom>,
 ) -> Option<LayoutResolvedGridTracks> {
     let row_line_names = expanded_line_names(
         style.grid_template_rows(),

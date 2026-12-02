@@ -635,8 +635,7 @@ impl PageScriptHost {
                 embedded_frame_us = metrics.embedded_frame_elapsed.as_micros(),
                 projection_us = metrics.projection_elapsed.as_micros(),
                 numeric_layout_pass_count = metrics.numeric_layout_pass_count,
-
-
+                subtree_layout_root_count = metrics.subtree_layout_root_count,
                 box_count = metrics.box_count,
                 retained_box_count = metrics.retained_box_count,
                 pruned_source_count = metrics.pruned_source_count,

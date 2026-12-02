@@ -9,7 +9,8 @@ use crate::{
     overflow::OverflowProjection,
     projection::{RetainedPaintData, finish_layout_pass},
     taffy_tree::{
-        compute_full_numeric_layout, positioned_scope::PositionedScope, prepare_world_layout,
+        compute_full_numeric_layout, prepare_world_layout,
+        relayout_scope::{RelayoutRejection, RelayoutScope},
     },
 };
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use std::hash::Hash;
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
-mod positioned_scope_tests;
+mod relayout_scope_tests;
 
 /// Products needed to place or paint an embedded browsing context. The
 /// renderer keeps the child's local geometry with its Document.
@@ -334,7 +335,19 @@ where
     retained_box_count: usize,
     pruned_source_count: usize,
     reuse_numeric_layout: bool,
-    positioned_scope: Option<Box<PositionedScope>>,
+    relayout_scope: Option<Box<RelayoutScope<N>>>,
+    #[cfg(test)]
+    relayout_rejection: Option<RelayoutRejection>,
+}
+
+impl<N: Copy + std::fmt::Debug + Eq + Hash> PreparedLayoutPass<N> {
+    fn record_relayout_rejection(&mut self, reason: RelayoutRejection) {
+        reason.trace();
+        #[cfg(test)]
+        {
+            self.relayout_rejection = Some(reason);
+        }
+    }
 }
 
 /// A complete retained box update includes every changed native and style
@@ -527,34 +540,68 @@ where
     if request.is_print_layout() {
         request.environment.scrollbars_hidden = true;
     }
+    let profile = moli_trace::cpu_profile_enabled();
+    let mut relayout_rejection = None;
     let reusable =
         retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
-    let mut positioned_scope = None;
+    let mut relayout_scope = None;
     let reused = if let Some(retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;
+        if viewport_changed
+            && retained
+                .world
+                .relayout_boundaries
+                .as_ref()
+                .is_some_and(|boundaries| !boundaries.is_empty())
+        {
+            relayout_rejection = Some(RelayoutRejection::ExternalInputsChanged);
+        }
         // DOM damage does not describe media-query or viewport-unit changes.
         let changes = if viewport_changed { None } else { changes };
         let scope = changes
             .filter(|_| !request.requests_paint())
             .and_then(|changes| {
-                crate::builder::select_positioned_scope(source, styles, &retained.world, changes)
-                    .map(|scope| (scope, changes))
+                let selection_started = profile.then(Instant::now);
+                match crate::builder::select_relayout_scope(
+                    source,
+                    styles,
+                    &retained.world,
+                    changes,
+                ) {
+                    Ok(scope) => Some((
+                        scope,
+                        changes,
+                        selection_started.map(|t| t.elapsed().as_micros()),
+                    )),
+                    Err(reason) => {
+                        relayout_rejection = Some(reason);
+                        None
+                    }
+                }
             });
-        if let Some(((scope, previous_members), changes)) = scope {
+        if let Some((mut scope, changes, selection_us)) = scope {
             // Keep the accepted line fragments of the other formatting contexts.
             let mut world = retained.world;
-            crate::builder::refresh_positioned_scope(
-                source,
-                styles,
-                &mut world,
-                scope.root,
-                previous_members,
-                changes,
-            )?
-            .map(|(count, pruned)| {
-                positioned_scope = Some(scope);
-                (world, count, pruned, false)
-            })
+            let refresh_started = profile.then(Instant::now);
+            match crate::builder::refresh_relayout_scope(
+                source, styles, &mut world, &mut scope, changes,
+            )? {
+                Ok((count, pruned)) => {
+                    if let Some(t) = refresh_started {
+                        tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_refresh",
+                            root = ?scope.root, root_count = 1, member_count = scope.members.len(),
+                            selection_us, refresh_us = t.elapsed().as_micros());
+                    }
+                    relayout_scope = Some(Box::new(scope));
+                    Some((world, count, pruned, false))
+                }
+                Err(reason) => {
+                    // This world may contain only part of the new formatting
+                    // tree and source index. Rebuild with the source in hand.
+                    relayout_rejection = Some(reason);
+                    None
+                }
+            }
         } else {
             // Paint metadata indexes the previous publication.
             let mut world = retained.into_layout_world();
@@ -576,6 +623,9 @@ where
     } else {
         None
     };
+    if let Some(reason) = relayout_rejection {
+        reason.trace();
+    }
     let (mut world, retained_box_count, pruned_source_count, reuse_numeric_layout) = match reused {
         Some(reused) => reused,
         None => (build_layout_world(source, styles)?, 0, 0, false),
@@ -591,10 +641,10 @@ where
     );
     let phase_started = Instant::now();
     let changed_retained_marker_text =
-        positioned_scope.is_none() && prepare_list_markers(&mut world)?;
+        relayout_scope.is_none() && prepare_list_markers(&mut world)?;
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    if positioned_scope.is_none() {
+    if relayout_scope.is_none() {
         prepare_form_controls(&mut world, styles)?;
     }
     let form_control_elapsed = phase_started.elapsed();
@@ -608,7 +658,9 @@ where
         retained_box_count,
         pruned_source_count,
         reuse_numeric_layout: reuse_numeric_layout && !changed_retained_marker_text,
-        positioned_scope,
+        relayout_scope,
+        #[cfg(test)]
+        relayout_rejection,
     })
 }
 
@@ -639,9 +691,10 @@ where
 {
     let world = &mut prepared.world;
     let retain_inline = prepared.request.retains_layout_world();
+    let mut rejection = None;
     if retain_inline {
         world
-            .positioned_layouts
+            .relayout_boundaries
             .get_or_insert_with(Default::default);
         let fonts = services.font_inputs();
         if world.retained_inline_fonts.as_deref() != Some(&fonts) {
@@ -651,7 +704,9 @@ where
             world.inline_numeric_reuse = None;
             world.retained_inline_fonts = Some(Box::new(fonts));
             prepared.reuse_numeric_layout = false;
-            prepared.positioned_scope = None;
+            if prepared.relayout_scope.take().is_some() {
+                rejection = Some(RelayoutRejection::ExternalInputsChanged);
+            }
         }
         if let Some(numeric) = &mut world.inline_numeric_reuse {
             numeric.begin_pass();
@@ -660,34 +715,51 @@ where
         }
     }
     world.validate_invariants()?;
-    if let Some(scope) = prepared.positioned_scope.take() {
-        return measure_positioned_scope(prepared, services, *scope);
+    if let Some(scope) = prepared.relayout_scope.take() {
+        return measure_relayout_scope(prepared, services, *scope);
+    }
+    if let Some(reason) = rejection {
+        prepared.record_relayout_rejection(reason);
     }
     measure_document_layout(prepared, services)
 }
 
 #[cold]
 #[inline(never)]
-fn measure_positioned_scope<N>(
+fn measure_relayout_scope<N>(
     mut prepared: PreparedLayoutPass<N>,
     services: &mut DocumentLayoutServices,
-    scope: PositionedScope,
+    scope: RelayoutScope<N>,
 ) -> Result<MeasuredLayoutPass<N>, LayoutError>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
     let world = &mut prepared.world;
-    let members = crate::taffy_tree::positioned_scope::scope_members(world, scope.root);
+    let root = scope.root;
+    let root_box = &world.boxes[root];
+    let root_inline_owner = root_box.inline_context_owner;
+    let root_inline_position = root_box.inline_static_position;
     let phase = Instant::now();
     let reused_inline_contexts =
         crate::inline::prepare_inline_contexts_for_boxes(world, services, true, |id| {
-            members.contains(&id)
+            scope.members.contains(&id)
         });
+    // The local inline preparation does not revisit the outside context
+    // that owns an explicitly positioned root.
+    world.boxes[root].inline_context_owner = root_inline_owner;
+    world.boxes[root].inline_static_position = root_inline_position;
     let inline_preparation_elapsed = phase.elapsed();
     let phase = Instant::now();
-    let Some((overflow, rebuilt)) = scope.measure(world, &members, prepared.request.viewport)?
-    else {
-        return measure_document_layout(prepared, services);
+    let (overflow, rebuilt) = match scope.measure(world, prepared.request.viewport)? {
+        Ok(measurement) => measurement,
+        Err(reason) => {
+            // The document pass resets numeric caches, boundary observations
+            // and overflow. Discard inline results from the trial as well.
+            world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
+            prepared.reuse_numeric_layout = false;
+            prepared.record_relayout_rejection(reason);
+            return measure_document_layout(prepared, services);
+        }
     };
     let elapsed = phase.elapsed();
     Ok(MeasuredLayoutPass {
@@ -700,6 +772,7 @@ where
             first_pass_elapsed: elapsed,
             reused_tree: !rebuilt,
             reused_overflow_projection: !rebuilt,
+            relayout_root: Some(root),
             ..NumericLayoutMetrics::default()
         },
         overflow_projection: Some(overflow),
@@ -891,6 +964,7 @@ where
             numeric_followup_passes_elapsed: numeric_metrics.followup_passes_elapsed,
             overflow_detection_elapsed: numeric_metrics.overflow_detection_elapsed,
             numeric_layout_pass_count: numeric_metrics.pass_count,
+            subtree_layout_root_count: usize::from(numeric_metrics.relayout_root.is_some()),
             retained_box_count,
             pruned_source_count,
             retained_numeric_layout_hits: numeric_metrics.retained_layout_hits,
@@ -898,6 +972,13 @@ where
             reused_overflow_projection: numeric_metrics.reused_overflow_projection,
         },
     )?;
+    if let Some(root) = numeric_metrics.relayout_root
+        && moli_trace::cpu_profile_enabled()
+    {
+        tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_publish", ?root,
+            inline_preparation_us = inline_preparation_elapsed.as_micros(),
+            publication_us = result.metrics.projection_elapsed.as_micros());
+    }
     result.tree.svg_viewports = svg_viewports;
     Ok(result)
 }
@@ -911,6 +992,7 @@ struct NumericLayoutMetrics {
     retained_layout_hits: usize,
     reused_tree: bool,
     reused_overflow_projection: bool,
+    relayout_root: Option<crate::LayoutBoxId>,
 }
 
 impl NumericLayoutMetrics {

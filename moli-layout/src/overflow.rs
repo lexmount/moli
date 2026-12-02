@@ -394,8 +394,8 @@ where
     if is_root {
         local_overflow = local_overflow.union(padding_box);
     }
-    if let Some(taffy::DetailedLayoutInfo::Grid(grid)) = world.native_grid_details.get(&id) {
-        // Track positions already include physical border/padding/gaps and
+    if let Some(grid) = world.grid_layout_outputs.get(&id) {
+        // Track bounds already include physical border/padding/gaps and
         // alignment. Empty or undersized items must not erase a large grid
         // area, and overflowing items must not enlarge that untransformed area.
         let reversed = layout_box.style.reversed_scroll_axes();
@@ -405,7 +405,7 @@ where
             taffy::Rect::ZERO
         };
         let (left, right) = grid_track_overflow_axis(
-            &grid.columns.positions,
+            grid.track_bounds.horizontal_components(),
             local_overflow.x,
             local_overflow.right(),
             if reversed.x {
@@ -416,7 +416,7 @@ where
             reversed.x,
         );
         let (top, bottom) = grid_track_overflow_axis(
-            &grid.rows.positions,
+            grid.track_bounds.vertical_components(),
             local_overflow.y,
             local_overflow.bottom(),
             if reversed.y {
@@ -489,18 +489,16 @@ fn inline_scrollable_rect(
 }
 
 fn grid_track_overflow_axis(
-    tracks: &[taffy::Line<f32>],
+    bounds: taffy::Line<f32>,
     start: f32,
     end: f32,
     end_padding: f32,
     reversed: bool,
 ) -> (f32, f32) {
-    tracks.iter().fold((start, end), |(start, end), track| {
-        (
-            start.min(track.start - if reversed { end_padding } else { 0.0 }),
-            end.max(track.end + if reversed { 0.0 } else { end_padding }),
-        )
-    })
+    (
+        start.min(bounds.start - if reversed { end_padding } else { 0.0 }),
+        end.max(bounds.end + if reversed { 0.0 } else { end_padding }),
+    )
 }
 
 fn extend_end_padding(

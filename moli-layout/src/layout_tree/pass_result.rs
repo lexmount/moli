@@ -57,6 +57,8 @@ pub struct LayoutPassMetrics {
     pub embedded_frame_elapsed: Duration,
     pub projection_elapsed: Duration,
     pub numeric_layout_pass_count: usize,
+    /// Roots whose local numeric layout was accepted for this publication.
+    pub subtree_layout_root_count: usize,
     pub box_count: usize,
     /// Construction boxes kept from the previous screen layout.
     pub retained_box_count: usize,
