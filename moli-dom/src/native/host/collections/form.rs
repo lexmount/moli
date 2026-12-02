@@ -293,6 +293,11 @@ mod namespace_tests {
             assert_eq!(host.select_selected_option_elements(select), expected);
             assert_eq!(host.dom().select_selected_option_elements(select), expected);
             host.set_attribute(first, "selected", "again");
+            assert_eq!(host.select_selected_option_elements(select), expected);
+            assert_eq!(host.dom().select_selected_option_elements(select), expected);
+
+            host.remove_attribute(first, "selected");
+            host.set_attribute(first, "selected", "");
             let expected = if native {
                 vec![first, second]
             } else {
