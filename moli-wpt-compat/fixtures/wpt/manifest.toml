@@ -18716,7 +18716,8 @@ type = "testharness"
 global = "window"
 status = "pass"
 wait_until = "load"
-timeout_ms = 5000
+# The upstream fixture declares <meta name="timeout" content="long">.
+timeout_ms = 60000
 suite = "broad"
 source = "upstream-wpt"
 source_path = "workers/Worker_terminate_event_queue.htm"
