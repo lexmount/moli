@@ -32,7 +32,10 @@ fn reading_a_retargeted_effect_synchronizes_its_css_owner() {
 fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
     const MARKUP: &str = r#"
         <!doctype html>
-        <style>#container { container-type: inline-size; width: 200px; }</style>
+        <style>
+            #container { container-type: inline-size; width: 200px; }
+            #target::before { content: ''; font-size: inherit; }
+        </style>
         <div id="container"><div id="target"></div></div>
         "#;
     let mut vm = new_parsed_test_vm(
@@ -70,12 +73,19 @@ fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
     for (first_read, expected) in [
         ("getComputedStyle(target).outlineOffset", "20px"),
         ("motion.commitStyles(); target.style.outlineOffset", "20px"),
+        (
+            "const pseudo = getComputedStyle(target, '::before');
+             JSON.stringify([pseudo.fontSize, getComputedStyle(target).fontSize, pseudo.fontSize])",
+            r#"["20px","20px","20px"]"#,
+        ),
     ] {
         let mut vm = new_parsed_test_vm("https://animation-projection.test/cold-container", MARKUP);
         vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
         let script = format!(
             r#"
-            const motion = target.animate({{outlineOffset: ['0cqw', '20cqw']}}, 1000);
+            const motion = target.animate({{
+                outlineOffset: ['0cqw', '20cqw'], fontSize: ['0cqw', '20cqw'],
+            }}, 1000);
             motion.pause();
             motion.currentTime = 500;
             {first_read}
