@@ -266,6 +266,36 @@ mod namespace_tests {
     }
 
     #[test]
+    fn select_size_changes_preserve_an_implicit_first_option() {
+        for namespaced_setter in [false, true] {
+            let mut host = DomHost::from_dom(NativeDom::new_html(
+                url::Url::parse("https://select-attributes.test/").unwrap(),
+            ));
+            let select = host.create_element("select");
+            let first = host.create_element("option");
+            let second = host.create_element("option");
+            assert!(host.append_child(host.document_handle(), select));
+            assert!(host.append_child(select, first));
+            assert!(host.append_child(select, second));
+            assert_eq!(host.select_selected_option_elements(select), [first]);
+
+            if namespaced_setter {
+                assert!(host.set_attribute_ns(select, None, None, "size", "2"));
+            } else {
+                assert!(host.set_attribute(select, "size", "2"));
+            }
+            assert_eq!(host.select_selected_option_elements(select), [first]);
+            assert!(
+                !host
+                    .node(first)
+                    .and_then(Node::as_element)
+                    .unwrap()
+                    .selected_dirty()
+            );
+        }
+    }
+
+    #[test]
     fn select_default_selection_ignores_foreign_namespace_size() {
         for native in [false, true] {
             let (mut host, select) = host_with_select("size", native);
