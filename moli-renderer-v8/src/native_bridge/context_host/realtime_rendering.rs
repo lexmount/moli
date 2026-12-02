@@ -195,10 +195,15 @@ impl PageScriptHost {
         &mut self,
         retired: FrameDocumentTaskOwner,
         current: FrameDocumentTaskOwner,
+        dispatch_scope: OwnerDispatchScope,
     ) {
         debug_assert_eq!(retired.local_window_id, current.local_window_id);
         let retired = WindowDocumentOwner::Frame(retired);
         let current = WindowDocumentOwner::Frame(current);
+        self.replace_animation_document_owner(
+            retired,
+            Some(WindowDocumentTaskTarget::new(current, dispatch_scope)),
+        );
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
         let Some(state) = &self.realtime_layout_state else {
             // The old exact-owner environment task cannot carry sampling work

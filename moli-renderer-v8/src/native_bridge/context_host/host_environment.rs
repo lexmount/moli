@@ -661,7 +661,14 @@ impl PageScriptHost {
         &mut self,
         owner: crate::native_bridge::WindowDocumentOwner,
     ) -> Option<DocumentResourceLoader> {
-        self.retire_animation_transition_state(owner);
+        self.replace_animation_document_owner(owner, None);
+        self.retire_document_resource_authority(owner)
+    }
+
+    fn retire_document_resource_authority(
+        &mut self,
+        owner: crate::native_bridge::WindowDocumentOwner,
+    ) -> Option<DocumentResourceLoader> {
         let retired = self.document_resource_loaders.retire(owner)?;
         let registry_id = retired.load_diagnostics().registry_id;
         let (aborted, detached_keepalive) =
@@ -717,7 +724,7 @@ impl PageScriptHost {
         self.retire_child_classic_script_network_loads(retired.load_diagnostics().registry_id);
         let replacement = DocumentResourceLoader::for_committed_document(context, source);
         let transferred_loads = retired.transfer_existing_loads_to(&replacement);
-        self.retire_document_resource_loader(retired_owner)
+        self.retire_document_resource_authority(retired_owner)
             .expect("a committed Document transition must retire its exact resource authority");
         self.document_resource_loaders
             .register(current_owner, replacement.clone());
