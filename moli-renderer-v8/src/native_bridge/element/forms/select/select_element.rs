@@ -496,13 +496,7 @@ pub(in crate::native_bridge) fn select_multiple_setter_function<'s>(
         return;
     };
     let next = args.get(0).boolean_value(scope);
-    let had_multiple = (unsafe { &*runtime_ptr })
-        .dom_host()
-        .has_attribute_ns(handle, None, "multiple");
     set_reflected_boolean_attribute(scope, runtime_ptr, handle, "multiple", next);
-    if had_multiple && !next {
-        normalize_single_select_selectedness(scope, runtime_ptr, handle);
-    }
     rv.set_undefined();
 }
 
@@ -861,34 +855,6 @@ pub(in crate::native_bridge) fn set_select_indexed_option(
     }
     let _ = append_child_in_reaction_scope(scope, runtime_ptr, select_handle, next_option);
     true
-}
-
-pub(in crate::native_bridge) fn normalize_single_select_selectedness(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    select_handle: DomHandle,
-) {
-    let runtime = unsafe { &mut *runtime_ptr };
-    if runtime
-        .dom_host()
-        .has_attribute_ns(select_handle, None, "multiple")
-    {
-        return;
-    }
-    let options = runtime.dom_host().select_option_elements(select_handle);
-    let selected = options.iter().rev().copied().find(|option| {
-        runtime
-            .dom_host()
-            .node(*option)
-            .and_then(Node::as_element)
-            .is_some_and(Element::selected)
-    });
-    if let Some(selected) = selected {
-        for option in options {
-            let _ = runtime.set_selected_state(scope, runtime_ptr, option, option == selected);
-        }
-        let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select_handle, false);
-    }
 }
 
 pub(in crate::native_bridge) fn select_size_getter_function<'s>(
