@@ -486,11 +486,7 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
                         .unwrap(),
                 )
             };
-            let frames = || {
-                host.borrow()
-                    .realtime_layout_working_set_frames_for_test()
-                    .unwrap()
-            };
+            let frames = || host.borrow().realtime_layout_working_set_frames_for_test();
             let builds = || host.borrow().layout_pass_observability_for_test().1;
             assert_eq!(
                 frames(),
@@ -499,21 +495,26 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
             );
 
             let target = if frame_name == "inner" { inner } else { outer };
-            let (old_document, old_root) = {
+            let (old_owner, old_document, old_root) = {
                 let host = host.borrow();
+                let owner = host.current_child_document_task_owner(target).unwrap();
                 let document = host.child_browsing_context_document_handle(target).unwrap();
                 let root = host
                     .dom_host()
                     .dom()
                     .document_element_handle_for_document(document)
                     .unwrap();
-                (document, root)
+                (owner, document, root)
             };
-            let old_owner_matches = || {
-                host.borrow()
-                    .screen_frame_layout_owner_matches(target, old_document, old_root)
+            let old_world_is_retained = || {
+                host.borrow().realtime_layout_has_working_set_for_test(
+                    old_owner,
+                    target,
+                    old_document,
+                    old_root,
+                )
             };
-            assert!(old_owner_matches(), "{mutation}");
+            assert!(old_world_is_retained(), "{mutation}");
 
             let before = builds();
             vm.eval(&mutation).unwrap();
@@ -531,7 +532,7 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
             }
             assert_eq!(frames(), remaining, "{mutation}");
             assert_eq!(builds(), before, "{mutation}");
-            assert!(!old_owner_matches(), "{mutation}");
+            assert!(!old_world_is_retained(), "{mutation}");
 
             if navigates {
                 assert_eq!(
@@ -562,6 +563,42 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
             );
         }
     }
+}
+
+#[test]
+fn realtime_working_sets_reuse_child_after_main_work_is_evicted() {
+    let mut vm = fixture();
+    let child = install_child(&mut vm);
+    let host = vm._context_host.clone();
+    let main_owner = host.borrow().current_main_document_task_owner().unwrap();
+    let read =
+        "JSON.stringify([frame.offsetWidth,child.document.getElementById('target').offsetWidth])";
+    let geometry = vm.eval(read).unwrap();
+    let builds = vm.layout_pass_observability_for_test().1;
+    assert_eq!(count(&vm), 2);
+
+    host.borrow()
+        .retire_realtime_layout_working_set_for_test(main_owner);
+    assert_eq!(count(&vm), 1);
+    assert!(main_metrics(&vm).is_none());
+    assert!(
+        host.borrow()
+            .realtime_layout_working_set_metrics_for_test(child)
+            .is_some()
+    );
+    assert_eq!(vm.eval(read).unwrap(), geometry);
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+
+    let screen = viewport(&vm);
+    assert!(vm.refresh_layout_snapshot_for_test(screen).unwrap());
+    assert_eq!(vm.eval(read).unwrap(), geometry);
+    assert_eq!(count(&vm), 2);
+    assert_eq!(main_metrics(&vm).unwrap().retained_box_count, 0);
+    let child_metrics = host
+        .borrow()
+        .realtime_layout_working_set_metrics_for_test(child)
+        .unwrap();
+    assert!(child_metrics.retained_box_count > 0, "{child_metrics:?}");
 }
 
 #[test]

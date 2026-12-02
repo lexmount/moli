@@ -15,10 +15,10 @@ mod source_view;
 pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
-#[cfg(test)]
 mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
+pub(crate) use working_sets::RetainedDocumentLayouts;
 
 use std::{cell::RefCell, collections::HashMap};
 
@@ -58,6 +58,7 @@ pub(crate) struct LayoutPassFeedback<'a> {
 #[derive(Default)]
 pub(crate) struct ScreenLayoutFeedback {
     pub(crate) documents: HashMap<DomHandle, ScreenStyleCoverage>,
+    pub(crate) retained_layouts: RetainedDocumentLayouts,
     #[cfg(test)]
     pub(crate) working_set_metrics: HashMap<DomHandle, NativeLayoutWorkingSetMetrics>,
 }
@@ -93,7 +94,7 @@ pub(crate) fn build_native_layout_pass<'a>(
     request: LayoutPassRequest,
     environment_override: Option<crate::style_engine::StyloStyleEnvironment>,
     inputs: LayoutInputRetention,
-    retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    mut previous_layouts: RetainedDocumentLayouts,
 ) -> Result<(LayoutPassResult<DomHandle>, LayoutPassFeedback<'a>), moli_layout::LayoutError> {
     let mut feedback = LayoutPassFeedback {
         host: runtime,
@@ -103,6 +104,10 @@ pub(crate) fn build_native_layout_pass<'a>(
     let css_images = request
         .requests_paint()
         .then(|| runtime.css_image_paint_snapshot());
+    let retained = feedback.screen.as_ref().and_then(|_| {
+        let owner = runtime.current_main_document_task_owner()?;
+        previous_layouts.take(owner, None, runtime.document_handle(), root)
+    });
     let pass = build_native_layout_pass_recursive(
         runtime,
         root,
@@ -115,6 +120,7 @@ pub(crate) fn build_native_layout_pass<'a>(
         &mut feedback.previous,
         &mut feedback.screen,
         inputs == LayoutInputRetention::Frozen,
+        &mut previous_layouts,
         retained,
     )?;
     Ok((pass, feedback))
@@ -132,6 +138,7 @@ fn build_native_layout_pass_recursive(
     original_container_sizes: &mut HashMap<DomHandle, QueryContainerSizes>,
     screen: &mut Option<ScreenLayoutFeedback>,
     freeze_svg_inputs: bool,
+    previous_layouts: &mut RetainedDocumentLayouts,
     mut retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
 ) -> Result<LayoutPassResult<DomHandle>, moli_layout::LayoutError> {
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
@@ -159,9 +166,6 @@ fn build_native_layout_pass_recursive(
     let mut styles_ready = None;
     let collect_screen_styles = screen.is_some();
     let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
-    let mut retained_frames = retained
-        .as_deref_mut()
-        .map_or_else(HashMap::new, RetainedLayoutWorld::take_embedded_layouts);
     let result = (|| {
         let mut prepare = || {
             style_resolver::with_layout_styles(
@@ -204,7 +208,7 @@ fn build_native_layout_pass_recursive(
             retain_published_paint: request.retains_published_paint(),
             freeze_svg_inputs,
             retain_layout_world: request.retains_layout_world(),
-            retained_frames: &mut retained_frames,
+            previous_layouts,
             document_stack,
             embedded_document_services,
             original_container_sizes,
@@ -361,13 +365,7 @@ struct NativeEmbeddedFrameRenderer<'a> {
     retain_published_paint: bool,
     freeze_svg_inputs: bool,
     retain_layout_world: bool,
-    retained_frames: &'a mut HashMap<
-        DomHandle,
-        (
-            moli_layout::LayoutBoxId,
-            Box<RetainedLayoutWorld<DomHandle>>,
-        ),
-    >,
+    previous_layouts: &'a mut RetainedDocumentLayouts,
     document_stack: &'a mut Vec<DomHandle>,
     embedded_document_services: &'a mut HashMap<DomHandle, DocumentLayoutServices>,
     original_container_sizes: &'a mut HashMap<DomHandle, QueryContainerSizes>,
@@ -410,6 +408,11 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
             .embedded_document_services
             .remove(&document)
             .unwrap_or_default();
+        let owner = self
+            .screen
+            .as_ref()
+            .and_then(|_| self.runtime.current_child_document_task_owner(frame));
+        let retain_paint = owner.is_some() && viewport.css_width > 0 && viewport.css_height > 0;
         // A zero viewport has observable descendant geometry but no paint
         // surface. Preserve the recursive coverage without allocating one.
         let request = if let Some(paint) = paint
@@ -428,25 +431,17 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
         }
         .with_frame_coverage(self.frame_coverage)
         .with_scroll_projection(self.retain_scroll_projection)
-        .with_published_paint(
-            self.retain_published_paint && viewport.css_width > 0 && viewport.css_height > 0,
-        )
-        .with_screen_paint(
-            self.retain_screen_paint && viewport.css_width > 0 && viewport.css_height > 0,
-        );
-        let request = if self.retain_layout_world {
+        .with_published_paint(self.retain_published_paint && retain_paint)
+        .with_screen_paint(self.retain_screen_paint && retain_paint);
+        let request = if self.retain_layout_world && owner.is_some() {
             request.with_retained_layout_world()
         } else {
             request
         };
-        let retained = self
-            .retained_frames
-            .remove(&frame)
-            .filter(|_| {
-                self.runtime
-                    .screen_frame_layout_owner_matches(frame, document, root)
-            })
-            .map(|(_, layout)| layout);
+        let retained = owner.and_then(|owner| {
+            self.previous_layouts
+                .take(owner, Some(frame), document, root)
+        });
         let result = build_native_layout_pass_recursive(
             self.runtime,
             root,
@@ -459,11 +454,17 @@ impl EmbeddedFrameRenderer<DomHandle> for NativeEmbeddedFrameRenderer<'_> {
             self.original_container_sizes,
             self.screen,
             self.freeze_svg_inputs,
+            self.previous_layouts,
             retained,
         );
         self.embedded_document_services.insert(document, services);
-        let output = result?;
-        Ok(Some(output.into_embedded_snapshot()))
+        let (snapshot, world) = result?.into_embedded_snapshot();
+        if let (Some(screen), Some(owner), Some(world)) = (self.screen.as_mut(), owner, world) {
+            screen
+                .retained_layouts
+                .insert(owner, Some(frame), document, root, world);
+        }
+        Ok(Some(snapshot))
     }
 }
 

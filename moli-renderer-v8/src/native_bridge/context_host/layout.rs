@@ -20,7 +20,7 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, layout_viewport_for_surface},
+    layout_renderer::{LayoutPassFeedback, RetainedDocumentLayouts, layout_viewport_for_surface},
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -174,7 +174,7 @@ impl PageScriptHost {
         }
         if self.layout_policy != policy {
             let mut state = self.document_layout_state.borrow_mut();
-            drop(state.take_retained_layout());
+            drop(state.take_retained_layouts());
             self.dom_host().track_layout_changes(None);
             self.realtime_layout_state = policy.is_realtime().then(Box::default);
         }
@@ -536,10 +536,10 @@ impl PageScriptHost {
         };
         let (mut pass, feedback) = {
             let mut state = self.document_layout_state.borrow_mut();
-            let retained = if realtime_screen {
-                state.take_retained_layout()
+            let previous_layouts = if realtime_screen {
+                state.take_retained_layouts()
             } else {
-                None
+                RetainedDocumentLayouts::default()
             };
             state.retain_live_embedded_document_services(|candidate| {
                 self.child_browsing_context_host_for_document_handle(candidate)
@@ -557,7 +557,7 @@ impl PageScriptHost {
                         request,
                         environment_override,
                         inputs,
-                        retained,
+                        previous_layouts,
                     )
                 },
             )?
@@ -618,7 +618,8 @@ impl PageScriptHost {
     pub(super) fn publish_layout_pass_for_document(
         &self,
         document: DomHandle,
-        mut pass: LayoutPassResult<DomHandle>,
+        pass: LayoutPassResult<DomHandle>,
+        retained_layouts: RetainedDocumentLayouts,
         retain_paint: bool,
     ) {
         if let Some(state) = &self.realtime_layout_state {
@@ -676,7 +677,6 @@ impl PageScriptHost {
         } else {
             Vec::new()
         };
-        let retained = pass.take_retained_layout();
         let tree = pass.into_tree();
         #[cfg(feature = "devtools")]
         self.note_wheel_scroll_target_layout(document, &tree);
@@ -694,7 +694,7 @@ impl PageScriptHost {
             .publish_latest_layout(
                 document,
                 tree,
-                retained,
+                retained_layouts,
                 retain_paint,
                 #[cfg(feature = "devtools")]
                 frames.geometry,

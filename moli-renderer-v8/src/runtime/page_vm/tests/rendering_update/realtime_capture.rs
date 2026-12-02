@@ -986,7 +986,8 @@ fn realtime_screencast_reuses_published_scroll_and_matches_fresh_pixels() {
             const child = frame.contentDocument;
             child.documentElement.style.margin = '0';
             child.body.style.cssText = 'margin:0;height:350px;background:linear-gradient(orange,purple)';
-            child.body.textContent = 'Child';
+            child.body.innerHTML = 'Child<iframe id="nested" style="position:absolute;left:5px;top:10px;width:24px;height:18px;border:0;transform:translateX(2px)"></iframe>';
+            child.getElementById('nested').contentDocument.body.style.cssText = 'margin:0;background:lime';
         "#).unwrap();
 
         let session = RendererScreencastPaintSession::default();
@@ -1006,6 +1007,11 @@ fn realtime_screencast_reuses_published_scroll_and_matches_fresh_pixels() {
             )
         };
         let (initial_pixels, mut known) = capture(&mut page, &session, None);
+        let nested_pixel = (64 * 160 + 95) * 4;
+        assert_eq!(
+            &initial_pixels[nested_pixel..nested_pixel + 4],
+            &[0, 255, 0, 255]
+        );
         let builds = page.vm().layout_pass_observability_for_test().1;
         let scroll_steps = [
             "scrollTo(0,18);scroller.scrollTop=9;frame.contentWindow.scrollTo(0,11)",
@@ -1074,5 +1080,24 @@ fn realtime_screencast_reuses_published_scroll_and_matches_fresh_pixels() {
             moli_image::decode_png(&fresh.bytes).unwrap().rgba,
             after_style
         );
+
+        let session = RendererScreencastPaintSession::default();
+        let (before_eviction, _) = capture(&mut page, &session, None);
+        let nested_owner = {
+            let host = host.borrow();
+            let frame = host.dom_host().element_handle_by_id("frame").unwrap();
+            let child = host.child_browsing_context_document_handle(frame).unwrap();
+            let nested = host
+                .dom_host()
+                .element_handle_by_id_in_subtree(child, "nested")
+                .unwrap();
+            host.current_child_document_task_owner(nested).unwrap()
+        };
+        let builds = page.vm().layout_pass_observability_for_test().1;
+        host.borrow()
+            .retire_realtime_layout_working_set_for_test(nested_owner);
+        let (after_eviction, _) = capture(&mut page, &session, None);
+        assert_eq!(after_eviction, before_eviction);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
     });
 }

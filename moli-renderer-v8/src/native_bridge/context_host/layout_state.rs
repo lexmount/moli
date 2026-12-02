@@ -11,6 +11,8 @@ use super::layout_snapshot::PublishedFrameGeometry;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
+    frame_owner_model::FrameDocumentTaskOwner,
+    layout_renderer::RetainedDocumentLayouts,
     script_vm::web_fonts::{
         DocumentWebFontCompletion, DocumentWebFontState, PreparedStylesheetResourceLoad,
     },
@@ -34,13 +36,9 @@ struct CachedInferredFrameStyleViewport {
 /// Layout-facing state whose lifetime is bounded by exactly one main Document.
 ///
 /// `ScriptVm` outlives `document.open()`, so the main-document owner
-/// transition replaces this value explicitly. This state owns the latest
-/// frozen layout tree, retained working tree, and document font/text services.
-/// Embedded documents receive separate Parley services so a main-document
-/// `@font-face` registration cannot leak across the browsing-context boundary.
-/// The single snapshot slot records the exact root Document it was built for;
-/// embedded Document member trees remain recursively owned by that same
-/// snapshot instead of becoming separately keyed cache entries.
+/// transition replaces this value explicitly. The frozen publication composes
+/// geometry from the main and embedded Documents. Working worlds are indexed
+/// by their exact Document owners, and text services are scoped by Document.
 #[derive(Default)]
 pub(super) struct DocumentLayoutState {
     services: DocumentLayoutServices,
@@ -55,9 +53,8 @@ pub(super) struct DocumentLayoutState {
     embedded_web_fonts: Option<Box<HashMap<DomHandle, DocumentWebFontState>>>,
     visual_state_generation: u64,
     latest_layout: LatestLayoutTreeCache,
-    /// The working tree for this publication and the next Realtime pass.
-    /// The frozen tree remains available while the next pass owns the world.
-    retained_layout: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    /// The frozen tree remains available while the next pass owns the worlds.
+    retained_layouts: RetainedDocumentLayouts,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -233,11 +230,11 @@ impl DocumentLayoutState {
         &mut self,
         document: DomHandle,
         tree: FrozenLayoutTree<DomHandle>,
-        retained: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        retained_layouts: RetainedDocumentLayouts,
         retain_paint: bool,
         #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
-        self.retained_layout = retained;
+        self.retained_layouts = retained_layouts;
         if !retain_paint {
             self.discard_full_screen_paint();
         }
@@ -251,38 +248,23 @@ impl DocumentLayoutState {
 
     pub(super) fn clear_inline_svg_content(&mut self) {
         self.latest_layout.clear_inline_svg_geometry();
-        if let Some(retained) = &mut self.retained_layout {
-            retained.clear_inline_svg_images();
-        }
+        self.retained_layouts.clear_inline_svg_images();
     }
 
-    pub(super) fn take_retained_layout(&mut self) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
-        self.retained_layout.take()
+    pub(super) fn take_retained_layouts(&mut self) -> RetainedDocumentLayouts {
+        std::mem::take(&mut self.retained_layouts)
     }
 
-    #[cfg(test)]
-    pub(super) fn retained_layout_for_test(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
-        self.retained_layout.as_deref()
+    pub(super) fn retained_layouts(&self) -> &RetainedDocumentLayouts {
+        &self.retained_layouts
     }
 
     pub(super) fn discard_screen_paint(&mut self) {
-        if let Some(retained) = &mut self.retained_layout {
-            if retained.can_reuse_layout() {
-                retained.discard_paint();
-            } else {
-                self.retained_layout = None;
-            }
-        }
+        self.retained_layouts.discard_paint();
     }
 
     pub(super) fn discard_full_screen_paint(&mut self) {
-        if self
-            .retained_layout
-            .as_ref()
-            .is_some_and(|world| world.has_full_paint())
-        {
-            self.discard_screen_paint();
-        }
+        self.retained_layouts.discard_full_paint();
     }
 
     #[cfg(feature = "devtools")]
@@ -293,7 +275,7 @@ impl DocumentLayoutState {
         &FrozenLayoutTree<DomHandle>,
         &RetainedLayoutWorld<DomHandle>,
     )> {
-        let retained = self.retained_layout.as_ref()?;
+        let retained = self.retained_layouts.main()?;
         if !retained.has_paint() {
             return None;
         }
@@ -307,8 +289,8 @@ impl DocumentLayoutState {
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
     ) -> bool {
-        self.retained_layout
-            .as_mut()
+        self.retained_layouts
+            .main_mut()
             .is_some_and(|retained| retained.update_repaint_styles(styles))
     }
 
@@ -323,7 +305,7 @@ impl DocumentLayoutState {
     ) -> bool {
         let (Some(previous), Some(retained)) = (
             self.latest_layout.get(document),
-            self.retained_layout.as_mut(),
+            self.retained_layouts.main_mut(),
         ) else {
             return false;
         };
@@ -335,22 +317,23 @@ impl DocumentLayoutState {
         true
     }
 
-    pub(super) fn retire_embedded_layout(&mut self, frame: DomHandle) {
-        if let Some(retained) = &mut self.retained_layout {
-            retained.retire_embedded_layout(frame);
-        }
+    pub(super) fn retire_retained_layout(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<DomHandle> {
+        self.retained_layouts.retire(owner)
     }
 
     pub(super) fn has_reusable_layout(&self) -> bool {
-        self.retained_layout
-            .as_ref()
+        self.retained_layouts
+            .main()
             .is_some_and(|retained| retained.can_reuse_layout())
     }
 
     #[cfg(all(test, feature = "devtools"))]
     pub(super) fn has_retained_paint_for_test(&self) -> bool {
-        self.retained_layout
-            .as_ref()
+        self.retained_layouts
+            .main()
             .is_some_and(|retained| retained.has_full_paint())
     }
 
@@ -372,7 +355,7 @@ impl DocumentLayoutState {
 
     pub(super) fn clear_latest_layout(&mut self) {
         self.latest_layout.clear();
-        self.retained_layout = None;
+        self.retained_layouts = RetainedDocumentLayouts::default();
         self.mark_visual_state_dirty();
     }
 
