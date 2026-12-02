@@ -23,6 +23,27 @@ fn lifecycle_owner_is_current(
         == Some(owner)
 }
 
+fn requeue_after_document_open(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    previous: WindowDocumentOwner,
+    mut updates: AnimationUpdates,
+) {
+    let Some(target) = service::animation_task_target(runtime, document) else {
+        return;
+    };
+    if target.owner() == previous || runtime.input_document_for_owner(target) != Some(document) {
+        return;
+    }
+    // A listener can open the same Document after dispatch has taken the
+    // batch from the service. Carry forward only the surviving playback work.
+    updates.retain_script_playback();
+    if !updates.is_empty() {
+        queue_animation_updates(runtime, target.owner(), updates);
+        runtime.queue_animation_timeline_tick_for_owner(target);
+    }
+}
+
 pub(super) fn queue_animation_updates(
     runtime: &PageScriptHost,
     owner: WindowDocumentOwner,
@@ -205,8 +226,20 @@ pub(super) fn dispatch_lifecycle_events(
     queue_animation_updates(runtime, owner, updates);
     let notifications = runtime.animation_service().begin_collecting_events(owner);
     let published = !notifications.is_empty();
-    for (animation, notification) in notifications {
+    let mut notifications = notifications.into_iter();
+    while let Some((animation, notification)) = notifications.next() {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
+            requeue_after_document_open(
+                unsafe { &*runtime_ptr },
+                document_handle,
+                owner,
+                AnimationUpdates {
+                    notifications: std::iter::once((animation, notification))
+                        .chain(notifications)
+                        .collect(),
+                    ..Default::default()
+                },
+            );
             break;
         }
         crate::context_bootstrap::publish_animation_playback(
@@ -232,15 +265,25 @@ pub(super) fn dispatch_lifecycle_events(
             .then_with(|| a.order.compare(b.order, runtime.dom_host()))
     });
     let mut dispatched = false;
-    for QueuedAnimationEvent {
-        target: handle,
-        payload: event,
-        ..
-    } in events
-    {
+    let mut events = events.into_iter();
+    while let Some(event) = events.next() {
         if !lifecycle_owner_is_current(scope, runtime_ptr, owner) {
+            requeue_after_document_open(
+                unsafe { &*runtime_ptr },
+                document_handle,
+                owner,
+                AnimationUpdates {
+                    events: std::iter::once(event).chain(events).collect(),
+                    ..Default::default()
+                },
+            );
             break;
         }
+        let QueuedAnimationEvent {
+            target: handle,
+            payload: event,
+            ..
+        } = event;
         if !matches!(&event, CssLifecycleEvent::Playback(..))
             && unsafe { &*runtime_ptr }
                 .dom_host()
