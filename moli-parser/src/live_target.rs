@@ -3148,11 +3148,22 @@ impl ParserStreamHtmlTreeSinkTarget {
         element: NativeNodeId,
         previous_element: NativeNodeId,
     ) -> ParserTextInsertionPoint {
-        if let Some(point) = self.text_insertion_point_before_sibling(element) {
+        if let Some(contents) = self.foster_parenting_template_contents(element, previous_element) {
+            self.text_insertion_point(contents)
+        } else if let Some(point) = self.text_insertion_point_before_sibling(element) {
             point
         } else {
             self.text_insertion_point(previous_element)
         }
+    }
+
+    fn foster_parenting_template_contents(
+        &self,
+        table: NativeNodeId,
+        previous_element: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        let parent = self.read_parent_node(table).unwrap_or(previous_element);
+        self.read_template_contents_handle(parent)
     }
 
     pub(super) fn insert_buffered_text(
@@ -3494,7 +3505,10 @@ impl ParserStreamHtmlTreeSinkTarget {
         child: NodeOrText<ParseHandle>,
     ) -> ParserMutationEffectDelivery {
         self.clear_template_contents_insertion_hint();
-        if self.read_parent_node(element_id).is_some() {
+        if let Some(contents) = self.foster_parenting_template_contents(element_id, prev_element_id)
+        {
+            self.append(contents, child)
+        } else if self.read_parent_node(element_id).is_some() {
             self.append_before_sibling(element_id, child)
         } else {
             self.append(prev_element_id, child)

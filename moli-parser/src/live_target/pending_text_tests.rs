@@ -142,6 +142,32 @@ fn parser_text_buffer_batches_foster_parented_text_with_attached_and_detached_ta
 }
 
 #[test]
+fn parser_foster_parents_into_contents_after_table_moves_into_template() {
+    let (stream, mut host) = fixture("<!doctype html><html><body><table><tr>");
+    let body = host.document_body_handle().unwrap();
+    let table = host.child_handles(body).next().unwrap();
+    let template = host.create_element("template");
+    assert!(host.append_child(body, template));
+    assert!(host.append_child(template, table));
+
+    pump(&stream, &mut host, "<b>x</b>FOSTERTEXT</table>");
+
+    assert_eq!(host.child_handles(template).collect::<Vec<_>>(), [table]);
+    let contents = host.parser_template_contents_handle(template).unwrap();
+    let children: Vec<_> = host.child_handles(contents).collect();
+    assert_eq!(children.len(), 2);
+    let [bold, text] = [children[0], children[1]];
+    assert!(host.is_html_element_named(bold, "b"));
+    assert_eq!(host.text_content(bold).as_deref(), Some("x"));
+    assert_eq!(host.text_content(text).as_deref(), Some("FOSTERTEXT"));
+    assert_eq!(
+        host.owner_document_handle(bold),
+        host.owner_document_handle(contents)
+    );
+    stream.restore_parser_stream_dom_host(host);
+}
+
+#[test]
 fn parser_text_buffer_does_not_call_observers_with_uncommitted_text() {
     for (prefix, input, expected) in [
         (
