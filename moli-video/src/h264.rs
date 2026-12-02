@@ -86,44 +86,97 @@ impl H264Decoder {
         Ok(VideoFrame {
             timestamp,
             duration,
-            image: self.convert_pixels(&frame)?,
+            image: convert_pixels(&mut self.scaler, &frame)?,
         })
     }
+}
 
-    fn convert_pixels(&mut self, frame: &AVFrame) -> Result<Arc<RgbaImage>> {
-        let (width, height) = (frame.width, frame.height);
-        ensure!(
-            width > 0 && height > 0 && i64::from(width) * i64::from(height) <= MAX_FRAME_PIXELS,
-            "unsupported video dimensions {width}x{height}"
-        );
-        let mut rgba = AVFrame::new();
-        rgba.set_width(width);
-        rgba.set_height(height);
-        rgba.set_format(ffi::AV_PIX_FMT_RGBA);
-        rgba.set_colorspace(ffi::AVCOL_SPC_RGB);
-        rgba.set_color_range(ffi::AVCOL_RANGE_JPEG);
-        rgba.set_color_primaries(frame.color_primaries);
-        rgba.set_color_trc(frame.color_trc);
-        self.scaler.convert_frame(frame, &mut rgba)?;
+fn convert_pixels(scaler: &mut SwsContext, frame: &AVFrame) -> Result<Arc<RgbaImage>> {
+    let (width, height) = (frame.width, frame.height);
+    ensure!(
+        width > 0 && height > 0 && i64::from(width) * i64::from(height) <= MAX_FRAME_PIXELS,
+        "unsupported video dimensions {width}x{height}"
+    );
+    ensure!(!frame.data[0].is_null(), "missing decoded video pixels");
 
-        let row_bytes = width as usize * 4;
-        let stride = usize::try_from(rgba.linesize[0])?;
-        ensure!(
-            !rgba.data[0].is_null() && stride >= row_bytes,
-            "invalid FFmpeg RGBA plane"
-        );
-        let mut pixels = Vec::with_capacity(row_bytes * height as usize);
-        for row in 0..height as usize {
-            // FFmpeg owns the packed RGBA plane and keeps it live until
-            // `rgba` is dropped. Each row contains at least width * 4 bytes.
-            let source =
-                unsafe { std::slice::from_raw_parts(rgba.data[0].add(row * stride), row_bytes) };
-            pixels.extend_from_slice(source);
+    // Let swscale write into the allocation that will back the published frame.
+    // Match FFmpeg's largest SIMD alignment and leave padding past the plane.
+    const ALIGNMENT: usize = 64;
+    let row_bytes = width as usize * 4;
+    let rows = height as usize;
+    let stride = row_bytes.next_multiple_of(ALIGNMENT);
+    let mut pixels =
+        vec![0; stride * rows + ALIGNMENT - 1 + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize];
+    let offset = pixels.as_ptr().align_offset(ALIGNMENT);
+
+    let mut rgba = AVFrame::new();
+    rgba.set_width(width);
+    rgba.set_height(height);
+    rgba.set_format(ffi::AV_PIX_FMT_RGBA);
+    rgba.set_colorspace(ffi::AVCOL_SPC_RGB);
+    rgba.set_color_range(ffi::AVCOL_RANGE_JPEG);
+    rgba.set_color_primaries(frame.color_primaries);
+    rgba.set_color_trc(frame.color_trc);
+    // The destination frame borrows initialized storage for this synchronous
+    // conversion. With no AVBufferRef attached, dropping it leaves pixels owned by Rust.
+    rgba.data_mut()[0] = pixels[offset..].as_mut_ptr();
+    rgba.linesize_mut()[0] = i32::try_from(stride)?;
+    scaler.convert_frame(frame, &mut rgba)?;
+    drop(rgba);
+
+    let packed_len = row_bytes * rows;
+    if stride != row_bytes {
+        for row in 0..rows {
+            let start = offset + row * stride;
+            pixels.copy_within(start..start + row_bytes, row * row_bytes);
         }
-        Ok(Arc::new(RgbaImage::try_new(
-            width as u32,
-            height as u32,
-            pixels,
-        )?))
+    } else if offset != 0 {
+        pixels.copy_within(offset..offset + packed_len, 0);
+    }
+    pixels.truncate(packed_len);
+    Ok(Arc::new(RgbaImage::try_new(
+        width as u32,
+        height as u32,
+        pixels,
+    )?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_aligned_and_padded_rows_to_packed_rgba() -> Result<()> {
+        let mut scaler = SwsContext::for_frames().expect("video scaler");
+        for width in [16, 17] {
+            let mut source = AVFrame::new();
+            source.set_width(width);
+            source.set_height(3);
+            source.set_format(ffi::AV_PIX_FMT_RGB24);
+            source.set_colorspace(ffi::AVCOL_SPC_RGB);
+            source.set_color_range(ffi::AVCOL_RANGE_JPEG);
+            source.alloc_buffer()?;
+
+            let mut expected = Vec::new();
+            for y in 0..3_usize {
+                for x in 0..width as usize {
+                    let [r, g, b] = [x as u8 * 4, y as u8 * 60, 170];
+                    let offset = y * source.linesize[0] as usize + x * 3;
+                    // The RGB24 plane has writable storage for all three channels.
+                    unsafe {
+                        source.data[0]
+                            .add(offset)
+                            .cast::<[u8; 3]>()
+                            .write([r, g, b]);
+                    }
+                    expected.extend_from_slice(&[r, g, b, 255]);
+                }
+            }
+
+            let image = convert_pixels(&mut scaler, &source)?;
+            assert_eq!((image.width, image.height), (width as u32, 3));
+            assert_eq!(image.rgba, expected);
+        }
+        Ok(())
     }
 }
