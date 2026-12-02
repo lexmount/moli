@@ -1,6 +1,10 @@
 use super::*;
-use crate::taffy_tree::relayout_scope::{
-    RelayoutRejection, RelayoutScope, reusable_positioned_box, scope_members, validate_scope_member,
+use crate::taffy_tree::{
+    NumericTree,
+    relayout_scope::{
+        BoundarySnapshot, RelayoutRejection, RelayoutScope, reusable_positioned_box, scope_members,
+        validate_scope_member,
+    },
 };
 use crate::{LayoutNamespace, LayoutSourceChange};
 
@@ -274,35 +278,7 @@ where
         let snapshot = layouts
             .get(root)
             .expect("candidate has a boundary snapshot");
-        let item = &world.boxes[root];
-        let node = item.source.expect("boundary has a source");
-        if snapshot.source_parent.is_none()
-            || source.flat_parent(node) != snapshot.source_parent
-            || source.element_semantics(node).as_ref() != item.element_semantics()
-            || !styles.can_reuse_element_style(node, &item.style)
-        {
-            rejection.get_or_insert(RelayoutRejection::ExternalInputsChanged);
-            continue;
-        }
-        let members = scope_members(world, root);
-        // Moves can leave an old contribution elsewhere in the formatting
-        // tree even if all the current paths meet at this boundary.
-        if members.iter().any(|&id| {
-            let item = &world.boxes[id];
-            item.owner == Some(node) && item.pseudo.is_some()
-        }) || damage.iter().any(|node| {
-            world
-                .source_box(*node)
-                .is_some_and(|id| !members.contains(&id))
-                || world
-                    .display_contents_mapping
-                    .get(node)
-                    .is_some_and(|ids| ids.iter().any(|id| !members.contains(id)))
-        }) {
-            rejection.get_or_insert(RelayoutRejection::ExternalInputsChanged);
-            continue;
-        }
-        match RelayoutScope::prepare(world, tree, root, snapshot, members) {
+        match prepare_relayout_candidate(source, styles, world, tree, root, snapshot, &damage) {
             Ok(scope) => return Ok(scope),
             Err(reason) => {
                 rejection.get_or_insert(reason);
@@ -310,6 +286,48 @@ where
         }
     }
     Err(rejection.unwrap_or(RelayoutRejection::NoBoundary))
+}
+
+fn prepare_relayout_candidate<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &LayoutWorld<S::NodeId>,
+    tree: &NumericTree,
+    root: LayoutBoxId,
+    snapshot: &BoundarySnapshot<S::NodeId>,
+    damage: &[S::NodeId],
+) -> Result<RelayoutScope<S::NodeId>, RelayoutRejection>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let item = &world.boxes[root];
+    let node = item.source.expect("boundary has a source");
+    if snapshot.source_parent.is_none()
+        || source.flat_parent(node) != snapshot.source_parent
+        || source.element_semantics(node).as_ref() != item.element_semantics()
+        || !styles.can_reuse_element_style(node, &item.style)
+    {
+        return Err(RelayoutRejection::ExternalInputsChanged);
+    }
+    let members = scope_members(world, root);
+    // Moves can leave an old contribution elsewhere in the formatting
+    // tree even if all the current paths meet at this boundary.
+    if members.iter().any(|&id| {
+        let item = &world.boxes[id];
+        item.owner == Some(node) && item.pseudo.is_some()
+    }) || damage.iter().any(|node| {
+        world
+            .source_box(*node)
+            .is_some_and(|id| !members.contains(&id))
+            || world
+                .display_contents_mapping
+                .get(node)
+                .is_some_and(|ids| ids.iter().any(|id| !members.contains(id)))
+    }) {
+        return Err(RelayoutRejection::ExternalInputsChanged);
+    }
+    RelayoutScope::prepare(world, tree, root, snapshot, members)
 }
 
 #[cold]

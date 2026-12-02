@@ -172,7 +172,9 @@ fn check_relayout_scope(retain_paint: bool) {
     )
     .unwrap();
     let root = prepared.world.source_box(3).unwrap();
-    assert_eq!(prepared.relayout_scope.as_ref().unwrap().root, root);
+    assert!(
+        matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope) if scope.root == root)
+    );
     assert_eq!(prepared.world.source_box(2), Some(outside));
 
     let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
@@ -438,7 +440,10 @@ fn relayout(
         Some(changes),
     )
     .unwrap();
-    let planned_root = prepared.relayout_scope.as_ref().map(|plan| plan.root);
+    let planned_root = match &prepared.numeric_plan {
+        NumericLayoutPlan::Subtree(scope) => Some(scope.root),
+        NumericLayoutPlan::Document(_) => None,
+    };
     if let Ok(node) = expected {
         assert_eq!(
             planned_root,
@@ -907,6 +912,8 @@ fn verifies_flow_root_baselines_before_accepting_a_numeric_trial() {
         &mut services,
         Err(RelayoutRejection::OuterLayoutChanged),
     );
+    assert!(!retained.metrics.reused_overflow_projection);
+    assert_eq!(retained.metrics.retained_numeric_layout_hits, 0);
     let mut unchanged = relayout(
         &after,
         &after,

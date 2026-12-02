@@ -17,9 +17,8 @@ use crate::{
 };
 
 use super::{
-    NumericTree, PositionedStaticSource, finish_inline_positioned_layout,
-    original_parent_uses_block_layout, prepare_layout_tree, round_layout_to_css_subpixels,
-    validate_numeric_depth,
+    DocumentLayoutMode, NumericTree, PositionedStaticSource, finish_inline_positioned_layout,
+    original_parent_uses_block_layout, rebuild_numeric_tree, round_layout_to_css_subpixels,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +108,26 @@ impl RelayoutRejection {
     pub(crate) fn trace(self) {
         if moli_trace::cpu_profile_enabled() {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_rejected", reason = ?self);
+        }
+    }
+}
+
+pub(crate) enum ScopeAttempt {
+    Applied {
+        overflow: OverflowProjection,
+        graph_rebuilt: bool,
+    },
+    RetryDocument {
+        reason: RelayoutRejection,
+        mode: DocumentLayoutMode,
+    },
+}
+
+impl ScopeAttempt {
+    fn retry_fresh(reason: RelayoutRejection) -> Self {
+        Self::RetryDocument {
+            reason,
+            mode: DocumentLayoutMode::Fresh,
         }
     }
 }
@@ -400,59 +419,32 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
     }
 
     pub(crate) fn measure(
-        &mut self,
+        self,
         world: &mut LayoutWorld<N>,
         viewport: LayoutViewport,
-    ) -> Result<Result<(OverflowProjection, bool), RelayoutRejection>, LayoutError> {
+    ) -> Result<ScopeAttempt, LayoutError> {
         let members = &self.members;
         let profile = moli_trace::cpu_profile_enabled();
         let graph_started = profile.then(Instant::now);
-        let rebuilt = !world
+        let accepted_tree = world
             .numeric_tree
             .as_ref()
-            .is_some_and(|tree| tree.covers(world.boxes.len()));
-        if rebuilt {
-            for item in world.boxes.values_mut() {
-                item.layout_parent = None;
-                item.layout_children.clear();
-                item.positioned_containing_block = None;
-            }
-            world.viewport_layout.children.clear();
-            let (positioned_static_sources, table_roots) = prepare_layout_tree(world, false);
-            validate_numeric_depth(world)?;
-            let mut compatible = table_roots.is_empty();
-            let mut placeholders = std::mem::take(&mut self.placeholders);
-            for source in &positioned_static_sources {
-                match *source {
-                    PositionedStaticSource::BlockPlaceholder {
-                        child,
-                        placeholder,
-                        container,
-                    } => {
-                        if let Some((unrounded, final_layout)) =
-                            placeholders.remove(&(child, container))
-                        {
-                            world.boxes[placeholder].unrounded_layout = unrounded;
-                            world.boxes[placeholder].final_layout = final_layout;
-                        } else {
-                            compatible = false;
-                        }
-                    }
-                    PositionedStaticSource::FlexContainer { child, container } => {
-                        compatible &= !members.contains(&child) && !members.contains(&container);
-                    }
-                }
-            }
-            world.numeric_tree = Some(NumericTree {
-                box_count: world.boxes.len(),
-                separate_fixed_viewport: false,
-                positioned_static_sources,
-                table_roots,
-                overflow: None,
-                overflow_dirty: HashSet::new(),
-            });
-            if !compatible || !placeholders.is_empty() {
-                return Ok(Err(RelayoutRejection::IncompatibleStructure));
+            .filter(|tree| tree.covers(world.boxes.len()));
+        let graph_rebuilt = accepted_tree.is_none();
+        let retained_overflow = accepted_tree.is_some_and(|tree| tree.overflow.is_some());
+        if graph_rebuilt {
+            let tree = rebuild_numeric_tree(world, false)?;
+            let compatible = restore_outside_static_positions(
+                world,
+                &tree.positioned_static_sources,
+                members,
+                self.placeholders,
+            ) && tree.table_roots.is_empty();
+            world.numeric_tree = Some(tree);
+            if !compatible {
+                return Ok(ScopeAttempt::retry_fresh(
+                    RelayoutRejection::IncompatibleStructure,
+                ));
             }
         }
         let root = &world.boxes[self.root];
@@ -460,10 +452,12 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             || root.positioned_containing_block != self.containing_block
             || boundary_kind(world, self.root) != Some(self.snapshot.kind)
         {
-            return Ok(Err(RelayoutRejection::ExternalInputsChanged));
+            return Ok(ScopeAttempt::retry_fresh(
+                RelayoutRejection::ExternalInputsChanged,
+            ));
         }
         if let Err(reason) = validate_numeric_dependencies(world, self.root, members) {
-            return Ok(Err(reason));
+            return Ok(ScopeAttempt::retry_fresh(reason));
         }
         let graph_us = graph_started.map(|started| started.elapsed().as_micros());
         world.begin_numeric_layout_tracking();
@@ -482,11 +476,26 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             .same_outer_layout(&self.snapshot.output, &output)
         {
             let touched = world.finish_numeric_layout_tracking();
-            return Ok(Err(if touched.iter().all(|id| members.contains(id)) {
-                RelayoutRejection::OuterLayoutChanged
-            } else {
-                RelayoutRejection::OpenDependencies
-            }));
+            if touched.iter().any(|id| !members.contains(id)) {
+                return Ok(ScopeAttempt::retry_fresh(
+                    RelayoutRejection::OpenDependencies,
+                ));
+            }
+            // The accepted graph and overflow can survive a trial confined to
+            // its members. Floats share block placement state outside the
+            // numeric cache key.
+            let mode =
+                if retained_overflow && !world.boxes.values().any(|item| item.style.is_floated()) {
+                    DocumentLayoutMode::Retained {
+                        invalidated: self.members.into_iter().collect(),
+                    }
+                } else {
+                    DocumentLayoutMode::Fresh
+                };
+            return Ok(ScopeAttempt::RetryDocument {
+                reason: RelayoutRejection::OuterLayoutChanged,
+                mode,
+            });
         }
         // The root keeps its accepted placement. Its descendants may acquire
         // inline positions during remeasurement, including nested adapters.
@@ -514,11 +523,43 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         if let Some(started) = overflow_started {
             tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_numeric",
                 root = ?self.root, kind = ?self.snapshot.kind, root_count = 1, member_count = members.len(),
-                graph_build_count = usize::from(rebuilt), graph_us, solve_us,
+                graph_build_count = usize::from(graph_rebuilt), graph_us, solve_us,
                 overflow_us = started.elapsed().as_micros());
         }
-        Ok(Ok((overflow, rebuilt)))
+        Ok(ScopeAttempt::Applied {
+            overflow,
+            graph_rebuilt,
+        })
     }
+}
+
+fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    sources: &[PositionedStaticSource],
+    members: &HashSet<LayoutBoxId>,
+    mut placeholders: PlaceholderLayouts,
+) -> bool {
+    let mut compatible = true;
+    for source in sources {
+        match *source {
+            PositionedStaticSource::BlockPlaceholder {
+                child,
+                placeholder,
+                container,
+            } => {
+                if let Some((unrounded, final_layout)) = placeholders.remove(&(child, container)) {
+                    world.boxes[placeholder].unrounded_layout = unrounded;
+                    world.boxes[placeholder].final_layout = final_layout;
+                } else {
+                    compatible = false;
+                }
+            }
+            PositionedStaticSource::FlexContainer { child, container } => {
+                compatible &= !members.contains(&child) && !members.contains(&container);
+            }
+        }
+    }
+    compatible && placeholders.is_empty()
 }
 
 fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: LayoutBoxId) {
