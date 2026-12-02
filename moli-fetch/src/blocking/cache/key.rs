@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use moli_http_cache::HttpCacheStore;
 use moli_url::origin_ascii_serialization;
 use url::Url;
@@ -15,7 +13,7 @@ pub(super) fn cache_store_and_key_for_request(
     request_url: &Url,
     cookie_header: Option<&str>,
 ) -> Option<(HttpCacheStore, String)> {
-    let cache_dir = config.http_cache_dir()?;
+    let store = config.http_cache_store()?;
     if !request.effective_cache_mode().allows_http_cache()
         || !request.method.eq_ignore_ascii_case("GET")
         || request.body.is_some()
@@ -33,10 +31,7 @@ pub(super) fn cache_store_and_key_for_request(
         return None;
     }
 
-    Some((
-        HttpCacheStore::with_max_bytes(Path::new(cache_dir), config.http_cache_max_bytes()),
-        cache_key_for_request(request, request_url),
-    ))
+    Some((store.clone(), cache_key_for_request(request, request_url)))
 }
 
 fn subresource_validation_allows_http_cache(request: &Request) -> bool {

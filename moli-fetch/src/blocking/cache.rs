@@ -19,17 +19,17 @@ use crate::{FetchConfig, Request};
 use super::outgoing_request_headers_for_url;
 
 pub fn clear_http_cache(config: &FetchConfig) -> Result<()> {
-    let Some(cache_dir) = config.http_cache_dir() else {
+    let Some(store) = config.http_cache_store() else {
         return Ok(());
     };
-    clear_http_cache_root(cache_dir, config.http_cache_max_bytes())
+    store.clear()
 }
 
 pub fn clear_http_cache_for_origin(config: &FetchConfig, origin: &Url) -> Result<usize> {
-    let Some(cache_dir) = config.http_cache_dir() else {
+    let Some(store) = config.http_cache_store() else {
         return Ok(0);
     };
-    clear_http_cache_root_for_origin(cache_dir, config.http_cache_max_bytes(), origin)
+    store.remove_entries_for_origin(origin)
 }
 
 pub fn clear_http_cache_root(cache_dir: impl AsRef<Path>, max_bytes: Option<u64>) -> Result<()> {
@@ -45,26 +45,17 @@ pub fn clear_http_cache_root_for_origin(
 }
 
 pub fn trim_http_cache(config: &FetchConfig) -> Result<()> {
-    let Some(cache_dir) = config.http_cache_dir() else {
-        return Ok(());
-    };
-    HttpCacheStore::with_max_bytes(
-        std::path::Path::new(cache_dir),
-        config.http_cache_max_bytes(),
-    )
-    .trim_to_max_bytes();
+    if let Some(store) = config.http_cache_store() {
+        store.trim_to_max_bytes();
+    }
     Ok(())
 }
 
 pub fn http_cache_stats(config: &FetchConfig) -> Result<HttpCacheStats> {
-    let Some(cache_dir) = config.http_cache_dir() else {
+    let Some(store) = config.http_cache_store() else {
         return Ok(HttpCacheStats::default());
     };
-    HttpCacheStore::with_max_bytes(
-        std::path::Path::new(cache_dir),
-        config.http_cache_max_bytes(),
-    )
-    .stats()
+    store.stats()
 }
 
 pub(crate) use self::{
