@@ -94,7 +94,6 @@ impl<N: Copy + Debug + Eq + Hash> BoundarySnapshots<N> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RelayoutRejection {
-    NoBoundary,
     ExternalInputsChanged,
     OpenDependencies,
     UnsupportedMember,
@@ -105,9 +104,10 @@ pub(crate) enum RelayoutRejection {
 }
 
 impl RelayoutRejection {
-    pub(crate) fn trace(self) {
+    pub(crate) fn trace(self, phase: &'static str, retained_outside: Option<bool>) {
         if moli_trace::cpu_profile_enabled() {
-            tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_rejected", reason = ?self);
+            tracing::info!(target: "moli_cpu_profile", stage = "layout_subtree_rejected",
+                phase, reason = ?self, retained_outside);
         }
     }
 }
@@ -117,18 +117,20 @@ pub(crate) enum ScopeAttempt {
         overflow: OverflowProjection,
         graph_rebuilt: bool,
     },
-    RetryDocument {
-        reason: RelayoutRejection,
-        mode: DocumentLayoutMode,
-    },
+    RetryDocument(DocumentLayoutMode),
 }
 
 impl ScopeAttempt {
+    fn retry_document(reason: RelayoutRejection, mode: DocumentLayoutMode) -> Self {
+        reason.trace(
+            "numeric",
+            Some(matches!(mode, DocumentLayoutMode::Retained { .. })),
+        );
+        Self::RetryDocument(mode)
+    }
+
     fn retry_fresh(reason: RelayoutRejection) -> Self {
-        Self::RetryDocument {
-            reason,
-            mode: DocumentLayoutMode::Fresh,
-        }
+        Self::retry_document(reason, DocumentLayoutMode::Fresh)
     }
 }
 
@@ -497,10 +499,10 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
                 } else {
                     DocumentLayoutMode::Fresh
                 };
-            return Ok(ScopeAttempt::RetryDocument {
-                reason: RelayoutRejection::OuterLayoutChanged,
+            return Ok(ScopeAttempt::retry_document(
+                RelayoutRejection::OuterLayoutChanged,
                 mode,
-            });
+            ));
         }
         // The root keeps its accepted placement. Its descendants may acquire
         // inline positions during remeasurement, including nested adapters.

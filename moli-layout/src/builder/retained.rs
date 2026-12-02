@@ -190,7 +190,7 @@ pub(crate) fn select_relayout_scope<S, R>(
     styles: &mut R,
     world: &LayoutWorld<S::NodeId>,
     changes: &[LayoutSourceChange<S::NodeId>],
-) -> Result<RelayoutScope<S::NodeId>, RelayoutRejection>
+) -> Option<RelayoutScope<S::NodeId>>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
@@ -198,14 +198,12 @@ where
     let layouts = world
         .relayout_boundaries
         .as_ref()
-        .filter(|layouts| !layouts.is_empty())
-        .ok_or(RelayoutRejection::NoBoundary)?;
+        .filter(|layouts| !layouts.is_empty())?;
     if !layout_root_matches_source(source, world) {
-        return Err(RelayoutRejection::ExternalInputsChanged);
+        return None;
     }
     let mut common = None::<Vec<LayoutBoxId>>;
     let mut damage = Vec::new();
-    let mut outside_boundaries = false;
     for &change in changes {
         let node = match change {
             LayoutSourceChange::Node(node)
@@ -218,9 +216,7 @@ where
         // A native child-list mutation is reported on its parent. Include
         // that node as a candidate, then verify its own inputs below.
         for depth in 0.. {
-            if crate::error::check_layout_depth(depth).is_err() {
-                return Err(RelayoutRejection::ExternalInputsChanged);
-            }
+            crate::error::check_layout_depth(depth).ok()?;
             if let Some(id) = world.source_box(ancestor)
                 && layouts.get(id).is_some()
             {
@@ -229,9 +225,7 @@ where
             if ancestor == source.root() {
                 break;
             }
-            ancestor = source
-                .flat_parent(ancestor)
-                .ok_or(RelayoutRejection::ExternalInputsChanged)?;
+            ancestor = source.flat_parent(ancestor)?;
         }
         if common
             .as_ref()
@@ -256,35 +250,41 @@ where
         }
         damage.push(node);
         if candidates.is_empty() {
-            outside_boundaries = true;
-        } else if let Some(common) = &mut common {
+            return None;
+        }
+        if let Some(common) = &mut common {
             common.retain(|root| candidates.contains(root));
+            if common.is_empty() {
+                return None;
+            }
         } else {
             common = Some(candidates);
         }
     }
-    let common = common.ok_or(RelayoutRejection::NoBoundary)?;
-    if outside_boundaries {
-        return Err(RelayoutRejection::ExternalInputsChanged);
-    }
-    if common.is_empty() {
-        return Err(RelayoutRejection::NoBoundary);
-    }
-
-    let tree = RelayoutScope::validate_document(world)?;
+    let common = common?;
+    let tree = match RelayoutScope::validate_document(world) {
+        Ok(tree) => tree,
+        Err(reason) => {
+            reason.trace("selection", None);
+            return None;
+        }
+    };
     let mut rejection = None;
     for root in common {
         let snapshot = layouts
             .get(root)
             .expect("candidate has a boundary snapshot");
         match prepare_relayout_candidate(source, styles, world, tree, root, snapshot, &damage) {
-            Ok(scope) => return Ok(scope),
+            Ok(scope) => return Some(scope),
             Err(reason) => {
                 rejection.get_or_insert(reason);
             }
         }
     }
-    Err(rejection.unwrap_or(RelayoutRejection::NoBoundary))
+    if let Some(reason) = rejection {
+        reason.trace("selection", None);
+    }
+    None
 }
 
 fn prepare_relayout_candidate<S, R>(
@@ -337,7 +337,7 @@ pub(crate) fn refresh_relayout_scope<S, R>(
     world: &mut LayoutWorld<S::NodeId>,
     scope: &mut RelayoutScope<S::NodeId>,
     changes: &[LayoutSourceChange<S::NodeId>],
-) -> Result<Result<(usize, usize), RelayoutRejection>, LayoutError>
+) -> Result<Option<(usize, usize)>, LayoutError>
 where
     S: LayoutSource,
     R: LayoutStyleResolver<S::NodeId>,
@@ -392,12 +392,14 @@ where
     let mut roots = Vec::new();
     builder.refresh_box(world, root, node, None, None, &mut retained, &mut roots)?;
     if roots.as_slice() != [root] {
-        return Ok(Err(RelayoutRejection::IncompatibleStructure));
+        RelayoutRejection::IncompatibleStructure.trace("refresh", None);
+        return Ok(None);
     }
     let members = scope_members(world, root);
     for &id in &members {
         if let Err(reason) = validate_scope_member(&world.boxes[id]) {
-            return Ok(Err(reason));
+            reason.trace("refresh", None);
+            return Ok(None);
         }
     }
     for node in &previous_sources {
@@ -413,7 +415,8 @@ where
             retained.sources.contains_key(node) || retained.display_contents.contains_key(node)
         })
     {
-        return Ok(Err(RelayoutRejection::IncompatibleStructure));
+        RelayoutRejection::IncompatibleStructure.trace("refresh", None);
+        return Ok(None);
     }
     retained.sources.extend(world.source_mapping.drain());
     world.source_mapping = retained.sources;
@@ -455,7 +458,7 @@ where
         world.retain_reachable(&live);
     }
     scope.members = members;
-    Ok(Ok((count, pruned)))
+    Ok(Some((count, pruned)))
 }
 
 /// Refresh the owned formatting tree between publications. Construction
