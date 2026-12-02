@@ -1,6 +1,6 @@
 // Numeric box adjustments and the borrowed style consumed by Taffy.
 
-use std::rc::Rc;
+use std::{cell::OnceCell, rc::Rc};
 
 use style::{Atom, properties::ComputedValues, servo_arc::Arc as ServoArc};
 use stylo_taffy::{TaffyStyloStyle, convert};
@@ -12,10 +12,12 @@ use taffy::{
     Size, Style, TextAlign,
 };
 
-use super::{taffy_max_size_dimension, taffy_size_dimension};
+use super::{taffy_max_size_dimension, taffy_min_size_dimension, usable_aspect_ratio};
 use crate::inline::ComparisonLengths;
 
-const INITIAL_STYLE: Style<Atom> = Style::DEFAULT;
+// Borrow the promoted default. Reading a field from an owned const can
+// materialize and drop the entire Style, including its Grid collections.
+const INITIAL_STYLE: &Style<Atom> = &Style::DEFAULT;
 
 macro_rules! fallback {
     ($view:expr, $field:ident) => {
@@ -51,63 +53,173 @@ struct BoxOverrides {
     align_content: Option<AlignContent>,
 }
 
-#[derive(Clone)]
-enum StyleSource {
-    Computed(ServoArc<ComputedValues>),
-    Initial(Option<ServoArc<ComputedValues>>),
-    Explicit(Rc<Style<Atom>>),
-}
-
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct BoxAdjustments {
-    ignore_scrollbar_width: bool,
-    pub(super) clear_insets: bool,
     pub(super) display: Display,
     pub(super) overflow: Point<Overflow>,
     pub(super) position: Position,
-    aspect_ratio: f32,
-    pub(super) is_table: bool,
-    pub(super) is_replaced: bool,
-    pub(super) is_compressible_replaced: bool,
+    flags: u8,
 }
 
-/// Box-local inputs that may differ from the CSS values. The computed style
-/// also owns any calc() expressions borrowed by the numeric algorithms.
+impl BoxAdjustments {
+    const CLEAR_INSETS: u8 = 1 << 0;
+    const NO_SCROLLBAR_WIDTH: u8 = 1 << 1;
+    const TABLE: u8 = 1 << 2;
+    const REPLACED: u8 = 1 << 3;
+    const COMPRESSIBLE_REPLACED: u8 = 1 << 4;
+    const ASPECT_RATIO: u8 = 1 << 5;
+
+    fn initial(display: Display, is_table: bool) -> Self {
+        let mut adjustments = Self::explicit(INITIAL_STYLE);
+        adjustments.display = display;
+        adjustments.set_table(is_table);
+        adjustments
+    }
+
+    fn computed(computed: &ComputedValues) -> Self {
+        let position = convert::position(computed.clone_position());
+        let mut adjustments = Self {
+            display: convert::display(computed.clone_display()),
+            overflow: Point {
+                x: convert::overflow(computed.clone_overflow_x()),
+                y: convert::overflow(computed.clone_overflow_y()),
+            },
+            position,
+            flags: 0,
+        };
+        // The leaf algorithm may transfer the ratio before replaced measurement.
+        adjustments.set(
+            Self::ASPECT_RATIO,
+            usable_aspect_ratio(convert::aspect_ratio(computed.get_position().aspect_ratio))
+                .is_some(),
+        );
+        // Sticky thresholds are applied after normal-flow layout.
+        if matches!(position, Position::Static | Position::Sticky) {
+            adjustments.clear_insets();
+        }
+        adjustments
+    }
+
+    fn explicit(style: &Style<Atom>) -> Self {
+        let mut adjustments = Self {
+            display: style.display,
+            overflow: style.overflow,
+            position: style.position,
+            flags: 0,
+        };
+        adjustments.set_table(style.item_is_table);
+        adjustments.set(Self::REPLACED, style.item_is_replaced);
+        adjustments.set(
+            Self::COMPRESSIBLE_REPLACED,
+            style.item_is_compressible_replaced,
+        );
+        adjustments.set(Self::ASPECT_RATIO, style.aspect_ratio.is_some());
+        adjustments
+    }
+
+    fn has(self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+
+    fn set(&mut self, flag: u8, value: bool) {
+        if value {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+    }
+
+    pub(super) fn clear_insets(&mut self) {
+        self.flags |= Self::CLEAR_INSETS;
+    }
+
+    pub(super) fn set_table(&mut self, is_table: bool) {
+        self.set(Self::TABLE, is_table);
+    }
+
+    pub(super) fn mark_replaced(&mut self, is_form_control: bool) {
+        self.set(Self::REPLACED, !is_form_control);
+        self.set(Self::COMPRESSIBLE_REPLACED, is_form_control);
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct NumericStyleData {
-    comparison_lengths: std::cell::OnceCell<ComparisonLengths>,
-    source: StyleSource,
-    overrides: Option<Rc<BoxOverrides>>,
-    pub(super) adjustments: BoxAdjustments,
+struct BoxStyle {
+    adjustments: BoxAdjustments,
+    comparison_lengths: OnceCell<ComparisonLengths>,
 }
 
-impl std::fmt::Debug for NumericStyleData {
+impl BoxStyle {
+    fn new(adjustments: BoxAdjustments) -> Self {
+        Self {
+            adjustments,
+            comparison_lengths: OnceCell::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum StyleSource {
+    Computed(ServoArc<ComputedValues>, BoxStyle),
+    Initial(Option<ServoArc<ComputedValues>>, BoxStyle),
+    Explicit(Rc<Style<Atom>>, BoxStyle),
+}
+
+impl StyleSource {
+    fn box_style(&self) -> &BoxStyle {
+        match self {
+            Self::Computed(_, style) | Self::Initial(_, style) | Self::Explicit(_, style) => style,
+        }
+    }
+
+    fn box_style_mut(&mut self) -> &mut BoxStyle {
+        match self {
+            Self::Computed(_, style) | Self::Initial(_, style) | Self::Explicit(_, style) => style,
+        }
+    }
+
+    fn same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Computed(a, _), Self::Computed(b, _)) => ServoArc::ptr_eq(a, b),
+            (Self::Explicit(a, _), Self::Explicit(b, _)) => Rc::ptr_eq(a, b),
+            (Self::Initial(_, _), Self::Initial(_, _)) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct OverriddenStyle {
+    source: StyleSource,
+    overrides: BoxOverrides,
+}
+
+#[derive(Clone)]
+enum StyleStorage {
+    Plain(StyleSource),
+    Overridden(Rc<OverriddenStyle>),
+}
+
+/// Owns the calc() backing used by the borrowed layout view. Plain authored
+/// boxes and text leaves stay inline. Only additional box-local values need
+/// copy-on-write storage, which measured snapshots can share with their box.
+#[derive(Clone)]
+pub(crate) struct NumericStyle(StyleStorage);
+
+impl std::fmt::Debug for NumericStyle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let adjustments = self.source().box_style().adjustments;
         f.debug_struct("NumericStyle")
-            .field("display", &self.adjustments.display)
-            .field("position", &self.adjustments.position)
+            .field("display", &adjustments.display)
+            .field("position", &adjustments.position)
             .finish_non_exhaustive()
     }
 }
 
-impl NumericStyleData {
+impl NumericStyle {
     pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
-        let display = convert::display(computed.clone_display());
-        let position = convert::position(computed.clone_position());
-        let overflow = Point {
-            x: convert::overflow(computed.clone_overflow_x()),
-            y: convert::overflow(computed.clone_overflow_y()),
-        };
-        Self {
-            source: StyleSource::Computed(computed),
-            overrides: None,
-            comparison_lengths: std::cell::OnceCell::new(),
-            adjustments: BoxAdjustments {
-                position,
-                overflow,
-                ..BoxAdjustments::initial(display, false)
-            },
-        }
+        let style = BoxStyle::new(BoxAdjustments::computed(&computed));
+        Self(StyleStorage::Plain(StyleSource::Computed(computed, style)))
     }
 
     pub(super) fn initial(
@@ -115,62 +227,88 @@ impl NumericStyleData {
         display: Display,
         is_table: bool,
     ) -> Self {
-        Self {
-            source: StyleSource::Initial(inherited),
-            overrides: None,
-            comparison_lengths: std::cell::OnceCell::new(),
-            adjustments: BoxAdjustments::initial(display, is_table),
-        }
+        let style = BoxStyle::new(BoxAdjustments::initial(display, is_table));
+        Self(StyleStorage::Plain(StyleSource::Initial(inherited, style)))
     }
 
     pub(crate) fn explicit(style: Style<Atom>) -> Self {
-        let adjustments = BoxAdjustments {
-            overflow: style.overflow,
-            position: style.position,
-            aspect_ratio: style.aspect_ratio.unwrap_or(0.0),
-            is_replaced: style.item_is_replaced,
-            is_compressible_replaced: style.item_is_compressible_replaced,
-            ..BoxAdjustments::initial(style.display, style.item_is_table)
-        };
-        Self {
-            source: StyleSource::Explicit(Rc::new(style)),
-            overrides: None,
-            comparison_lengths: std::cell::OnceCell::new(),
-            adjustments,
+        let mut adjustments = BoxAdjustments::explicit(&style);
+        adjustments.set(
+            BoxAdjustments::ASPECT_RATIO,
+            style.aspect_ratio.is_some_and(|ratio| ratio > 0.0),
+        );
+        Self(StyleStorage::Plain(StyleSource::Explicit(
+            Rc::new(style),
+            BoxStyle::new(adjustments),
+        )))
+    }
+
+    fn source(&self) -> &StyleSource {
+        match &self.0 {
+            StyleStorage::Plain(source) => source,
+            StyleStorage::Overridden(style) => &style.source,
+        }
+    }
+
+    fn overrides(&self) -> Option<&BoxOverrides> {
+        match &self.0 {
+            StyleStorage::Plain(_) => None,
+            StyleStorage::Overridden(style) => Some(&style.overrides),
         }
     }
 
     pub(super) fn computed_values(&self) -> Option<&ServoArc<ComputedValues>> {
-        match &self.source {
-            StyleSource::Computed(computed) => Some(computed),
-            StyleSource::Initial(inherited) => inherited.as_ref(),
-            StyleSource::Explicit(_) => None,
+        match self.source() {
+            StyleSource::Computed(computed, _) => Some(computed),
+            StyleSource::Initial(inherited, _) => inherited.as_ref(),
+            StyleSource::Explicit(_, _) => None,
         }
     }
 
     pub(crate) fn view(&self) -> LayoutStyleView<'_> {
-        let (computed, fallback) = match &self.source {
-            StyleSource::Computed(computed) => (Some(TaffyStyloStyle::from(&**computed)), None),
-            StyleSource::Initial(_) => (None, None),
-            StyleSource::Explicit(style) => (None, Some(&**style)),
+        let source = self.source();
+        let (computed, fallback) = match source {
+            StyleSource::Computed(computed, _) => (Some(TaffyStyloStyle::from(&**computed)), None),
+            StyleSource::Initial(_, _) => (None, None),
+            StyleSource::Explicit(style, _) => (None, Some(&**style)),
         };
         LayoutStyleView {
             computed,
             fallback,
-            adjustments: Some(&self.adjustments),
-            overrides: self.overrides.as_deref(),
+            adjustments: source.box_style().adjustments,
+            overrides: self.overrides(),
         }
     }
 
     pub(crate) fn comparison_lengths(&self) -> ComparisonLengths {
         *self
+            .source()
+            .box_style()
             .comparison_lengths
             .get_or_init(|| ComparisonLengths::for_style(&self.view()))
     }
 
+    pub(super) fn adjustments_mut(&mut self) -> &mut BoxAdjustments {
+        let source = match &mut self.0 {
+            StyleStorage::Plain(source) => source,
+            StyleStorage::Overridden(style) => &mut Rc::make_mut(style).source,
+        };
+        &mut source.box_style_mut().adjustments
+    }
+
     fn overrides_mut(&mut self) -> &mut BoxOverrides {
-        self.comparison_lengths.take();
-        Rc::make_mut(self.overrides.get_or_insert_with(Rc::default))
+        if let StyleStorage::Plain(source) = &self.0 {
+            self.0 = StyleStorage::Overridden(Rc::new(OverriddenStyle {
+                source: source.clone(),
+                overrides: BoxOverrides::default(),
+            }));
+        }
+        let StyleStorage::Overridden(style) = &mut self.0 else {
+            unreachable!();
+        };
+        let style = Rc::make_mut(style);
+        style.source.box_style_mut().comparison_lengths.take();
+        &mut style.overrides
     }
 
     pub(crate) fn set_size(&mut self, size: Size<Dimension>) {
@@ -181,6 +319,7 @@ impl NumericStyleData {
         self.overrides_mut().min_size = Some(min_size);
     }
 
+    #[cfg(test)]
     pub(crate) fn set_max_size(&mut self, max_size: Size<LengthPercentageAuto>) {
         self.overrides_mut().max_size = Some(max_size);
     }
@@ -207,9 +346,10 @@ impl NumericStyleData {
                 view.max_size().map_height(|_| LengthPercentageAuto::auto()),
             )
         };
-        self.set_size(size);
-        self.set_min_size(min_size);
-        self.set_max_size(max_size);
+        let overrides = self.overrides_mut();
+        overrides.size = Some(size);
+        overrides.min_size = Some(min_size);
+        overrides.max_size = Some(max_size);
     }
 
     pub(crate) fn set_padding(&mut self, padding: Rect<LengthPercentage>) {
@@ -224,16 +364,20 @@ impl NumericStyleData {
         self.overrides_mut().float_clear = Some((float, clear));
     }
 
-    pub(super) fn set_aspect_ratio(&mut self, ratio: Option<f32>) {
-        self.adjustments.aspect_ratio = ratio.unwrap_or(0.0);
-    }
-
     pub(crate) fn set_align_content(&mut self, align_content: AlignContent) {
         self.overrides_mut().align_content = Some(align_content);
     }
 
     pub(crate) fn suppress_aspect_ratio(&mut self) {
-        self.adjustments.aspect_ratio = 0.0;
+        if self
+            .source()
+            .box_style()
+            .adjustments
+            .has(BoxAdjustments::ASPECT_RATIO)
+        {
+            self.adjustments_mut()
+                .set(BoxAdjustments::ASPECT_RATIO, false);
+        }
     }
 
     pub(crate) fn set_border(&mut self, border: Rect<LengthPercentage>) {
@@ -241,9 +385,16 @@ impl NumericStyleData {
     }
 
     pub(super) fn set_numeric_overflow(&mut self, overflow: Point<Overflow>) {
-        self.adjustments.overflow = overflow;
-        if self.view().scrollbar_width().to_bits() != 0 {
-            self.adjustments.ignore_scrollbar_width = true;
+        let source = self.source();
+        let current = source.box_style().adjustments;
+        let has_scrollbar_width = !current.has(BoxAdjustments::NO_SCROLLBAR_WIDTH)
+            && matches!(source, StyleSource::Explicit(style, _) if style.scrollbar_width.to_bits() != 0);
+        if current.overflow != overflow || has_scrollbar_width {
+            let adjustments = self.adjustments_mut();
+            adjustments.overflow = overflow;
+            if has_scrollbar_width {
+                adjustments.set(BoxAdjustments::NO_SCROLLBAR_WIDTH, true);
+            }
         }
     }
 
@@ -254,131 +405,21 @@ impl NumericStyleData {
         overrides.max_size = Some(Size::ZERO.map(taffy::style_helpers::length));
         overrides.padding = Some(Rect::ZERO.map(taffy::style_helpers::length));
         overrides.border = Some(Rect::ZERO.map(taffy::style_helpers::length));
-        self.adjustments.aspect_ratio = 0.0;
+        self.suppress_aspect_ratio();
     }
 
-    /// Retained measurement entries are scoped to their immutable CSS input
-    /// and the box adjustments present when the algorithm ran.
+    /// Retained measurements keep the exact CSS source and effective inputs.
     pub(crate) fn same_snapshot(&self, other: &Self) -> bool {
-        self.adjustments == other.adjustments
-            && self.overrides == other.overrides
-            && match (&self.source, &other.source) {
-                (StyleSource::Computed(a), StyleSource::Computed(b)) => ServoArc::ptr_eq(a, b),
-                (StyleSource::Explicit(a), StyleSource::Explicit(b)) => Rc::ptr_eq(a, b),
-                (StyleSource::Initial(_), StyleSource::Initial(_)) => true,
-                _ => false,
-            }
-    }
-}
-
-/// Keep styles inline until a measured box has a second owner.
-#[derive(Clone, Debug)]
-pub(crate) enum NumericStyle {
-    Inline(NumericStyleData),
-    Shared(Rc<NumericStyleData>),
-}
-
-pub(crate) type NumericStyleSnapshot = Rc<NumericStyleData>;
-
-impl std::ops::Deref for NumericStyle {
-    type Target = NumericStyleData;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Inline(style) => style,
-            Self::Shared(style) => style,
+        if let (StyleStorage::Overridden(a), StyleStorage::Overridden(b)) = (&self.0, &other.0)
+            && Rc::ptr_eq(a, b)
+        {
+            return true;
         }
-    }
-}
-
-impl std::ops::DerefMut for NumericStyle {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            Self::Inline(style) => style,
-            Self::Shared(style) => Rc::make_mut(style),
-        }
-    }
-}
-
-impl NumericStyle {
-    pub(super) fn from_computed(computed: ServoArc<ComputedValues>) -> Self {
-        Self::Inline(NumericStyleData::from_computed(computed))
-    }
-
-    pub(super) fn initial(
-        inherited: Option<ServoArc<ComputedValues>>,
-        display: Display,
-        is_table: bool,
-    ) -> Self {
-        Self::Inline(NumericStyleData::initial(inherited, display, is_table))
-    }
-
-    pub(crate) fn explicit(style: Style<Atom>) -> Self {
-        Self::Inline(NumericStyleData::explicit(style))
-    }
-
-    pub(crate) fn into_snapshot(self) -> NumericStyleSnapshot {
-        match self {
-            Self::Inline(style) => Rc::new(style),
-            Self::Shared(style) => style,
-        }
-    }
-
-    pub(crate) fn share_snapshot(&mut self) -> NumericStyleSnapshot {
-        if let Self::Shared(snapshot) = self {
-            return snapshot.clone();
-        }
-        let snapshot = Rc::new((**self).clone());
-        *self = Self::Shared(snapshot.clone());
-        snapshot
-    }
-
-    pub(crate) fn matches_snapshot(&self, snapshot: &NumericStyleSnapshot) -> bool {
-        matches!(self, Self::Shared(current) if Rc::ptr_eq(current, snapshot))
-            || self.same_snapshot(snapshot)
-    }
-
-    pub(crate) fn set_size(&mut self, value: Size<Dimension>) {
-        std::ops::DerefMut::deref_mut(self).set_size(value);
-    }
-
-    pub(crate) fn set_min_size(&mut self, value: Size<LengthPercentageAuto>) {
-        std::ops::DerefMut::deref_mut(self).set_min_size(value);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_max_size(&mut self, value: Size<LengthPercentageAuto>) {
-        std::ops::DerefMut::deref_mut(self).set_max_size(value);
-    }
-
-    pub(crate) fn set_padding(&mut self, value: Rect<LengthPercentage>) {
-        std::ops::DerefMut::deref_mut(self).set_padding(value);
-    }
-
-    pub(crate) fn set_border(&mut self, value: Rect<LengthPercentage>) {
-        std::ops::DerefMut::deref_mut(self).set_border(value);
-    }
-
-    pub(super) fn set_numeric_overflow(&mut self, overflow: Point<Overflow>) {
-        if self.adjustments.overflow != overflow || self.view().scrollbar_width().to_bits() != 0 {
-            std::ops::DerefMut::deref_mut(self).set_numeric_overflow(overflow);
-        }
-    }
-}
-
-impl BoxAdjustments {
-    fn initial(display: Display, is_table: bool) -> Self {
-        Self {
-            display,
-            is_table,
-            clear_insets: false,
-            ignore_scrollbar_width: false,
-            overflow: INITIAL_STYLE.overflow,
-            position: INITIAL_STYLE.position,
-            aspect_ratio: 0.0,
-            is_replaced: false,
-            is_compressible_replaced: false,
-        }
+        let source = self.source();
+        let other_source = other.source();
+        source.box_style().adjustments == other_source.box_style().adjustments
+            && source.same_source(other_source)
+            && self.overrides() == other.overrides()
     }
 }
 
@@ -387,7 +428,7 @@ impl BoxAdjustments {
 pub struct LayoutStyleView<'a> {
     computed: Option<TaffyStyloStyle<&'a ComputedValues>>,
     fallback: Option<&'a Style<Atom>>,
-    adjustments: Option<&'a BoxAdjustments>,
+    adjustments: BoxAdjustments,
     overrides: Option<&'a BoxOverrides>,
 }
 
@@ -396,7 +437,7 @@ impl<'a> LayoutStyleView<'a> {
         Self {
             computed: None,
             fallback: Some(style),
-            adjustments: None,
+            adjustments: BoxAdjustments::explicit(style),
             overrides: None,
         }
     }
@@ -413,7 +454,7 @@ impl<'a> LayoutStyleView<'a> {
     ) -> T {
         match &self.computed {
             Some(style) => read_css(style),
-            None => read_explicit(self.fallback.unwrap_or(&INITIAL_STYLE)),
+            None => read_explicit(self.fallback.unwrap_or(INITIAL_STYLE)),
         }
     }
 
@@ -422,8 +463,7 @@ impl<'a> LayoutStyleView<'a> {
     }
 
     pub(crate) fn display(&self) -> Display {
-        self.adjustments
-            .map_or(fallback!(self, display), |style| style.display)
+        self.adjustments.display
     }
 
     pub(crate) fn align_content(&self) -> AlignContent {
@@ -470,8 +510,7 @@ impl<'a> LayoutStyleView<'a> {
     }
 
     pub(crate) fn is_table(&self) -> bool {
-        self.adjustments
-            .map_or(fallback!(self, item_is_table), |style| style.is_table)
+        self.adjustments.has(BoxAdjustments::TABLE)
     }
 
     pub(super) fn same_scalar_values(&self, other: &Self) -> bool {
@@ -520,10 +559,7 @@ impl<'a> LayoutStyleView<'a> {
     }
 
     fn compressible_replaced_flag(&self) -> bool {
-        self.adjustments
-            .map_or(fallback!(self, item_is_compressible_replaced), |style| {
-                style.is_compressible_replaced
-            })
+        self.adjustments.has(BoxAdjustments::COMPRESSIBLE_REPLACED)
     }
 }
 
@@ -547,17 +583,12 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn is_replaced(&self) -> bool {
-        self.adjustments
-            .map_or(fallback!(self, item_is_replaced), |style| style.is_replaced)
+        self.adjustments.has(BoxAdjustments::REPLACED)
     }
 
     fn is_compressible_replaced(&self) -> bool {
-        self.is_replaced()
-            || self
-                .adjustments
-                .map_or(fallback!(self, item_is_compressible_replaced), |style| {
-                    style.is_compressible_replaced
-                })
+        self.adjustments
+            .has(BoxAdjustments::REPLACED | BoxAdjustments::COMPRESSIBLE_REPLACED)
     }
 
     fn box_sizing(&self) -> BoxSizing {
@@ -569,15 +600,11 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn overflow(&self) -> Point<Overflow> {
-        self.adjustments
-            .map_or(fallback!(self, overflow), |style| style.overflow)
+        self.adjustments.overflow
     }
 
     fn scrollbar_width(&self) -> f32 {
-        if self
-            .adjustments
-            .is_some_and(|adjustments| adjustments.ignore_scrollbar_width)
-        {
+        if self.adjustments.has(BoxAdjustments::NO_SCROLLBAR_WIDTH) {
             0.0
         } else {
             fallback!(self, scrollbar_width)
@@ -589,12 +616,11 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn position(&self) -> Position {
-        self.adjustments
-            .map_or(fallback!(self, position), |style| style.position)
+        self.adjustments.position
     }
 
     fn inset(&self) -> Rect<LengthPercentageAuto> {
-        if self.adjustments.is_some_and(|style| style.clear_insets) {
+        if self.adjustments.has(BoxAdjustments::CLEAR_INSETS) {
             Rect::auto()
         } else {
             self.css_or(CoreStyle::inset, |style| style.inset)
@@ -613,11 +639,9 @@ impl CoreStyle for LayoutStyleView<'_> {
             .unwrap_or_else(|| {
                 self.css().map_or(fallback!(self, min_size), |style| {
                     let position = style.get_position();
-                    let size =
-                        |value| taffy_size_dimension(value, convert::min_size(value).into()).into();
                     Size {
-                        width: size(&position.min_width),
-                        height: size(&position.min_height),
+                        width: taffy_min_size_dimension(&position.min_width),
+                        height: taffy_min_size_dimension(&position.min_height),
                     }
                 })
             })
@@ -629,22 +653,22 @@ impl CoreStyle for LayoutStyleView<'_> {
             .unwrap_or_else(|| {
                 self.css().map_or(fallback!(self, max_size), |style| {
                     let position = style.get_position();
-                    let size = |value| {
-                        taffy_max_size_dimension(value, convert::max_size(value).into()).into()
-                    };
                     Size {
-                        width: size(&position.max_width),
-                        height: size(&position.max_height),
+                        width: taffy_max_size_dimension(&position.max_width),
+                        height: taffy_max_size_dimension(&position.max_height),
                     }
                 })
             })
     }
 
     fn aspect_ratio(&self) -> Option<f32> {
-        self.adjustments
-            .map_or(fallback!(self, aspect_ratio), |style| {
-                (style.aspect_ratio > 0.0).then_some(style.aspect_ratio)
-            })
+        if !self.adjustments.has(BoxAdjustments::ASPECT_RATIO) {
+            return None;
+        }
+        match self.css() {
+            Some(style) => convert::aspect_ratio(style.get_position().aspect_ratio),
+            None => fallback!(self, aspect_ratio),
+        }
     }
 
     fn margin(&self) -> Rect<LengthPercentageAuto> {
@@ -783,10 +807,7 @@ impl GridItemStyle for LayoutStyleView<'_> {
             return table_track_placement(rows);
         }
         self.computed.as_ref().map_or_else(
-            || {
-                self.fallback
-                    .map_or(INITIAL_STYLE.grid_row, |style| style.grid_row.clone())
-            },
+            || self.fallback.unwrap_or(INITIAL_STYLE).grid_row.clone(),
             GridItemStyle::grid_row,
         )
     }
@@ -796,10 +817,7 @@ impl GridItemStyle for LayoutStyleView<'_> {
             return table_track_placement(columns);
         }
         self.computed.as_ref().map_or_else(
-            || {
-                self.fallback
-                    .map_or(INITIAL_STYLE.grid_column, |style| style.grid_column.clone())
-            },
+            || self.fallback.unwrap_or(INITIAL_STYLE).grid_column.clone(),
             GridItemStyle::grid_column,
         )
     }
@@ -907,11 +925,20 @@ mod tests {
         let mut style = NumericStyle::from_computed(computed);
         let padding = Rect::ZERO.map(|_| LengthPercentage::length(7.0));
         style.set_padding(padding);
-        let snapshot = style.share_snapshot();
+        let snapshot = style.clone();
 
-        assert!(style.matches_snapshot(&snapshot));
+        assert!(style.same_snapshot(&snapshot));
         style.set_padding(Rect::ZERO.map(|_| LengthPercentage::length(11.0)));
-        assert!(!style.matches_snapshot(&snapshot));
+        assert!(!style.same_snapshot(&snapshot));
         assert_eq!(snapshot.view().padding(), padding);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn numeric_style_fits_two_machine_words() {
+        assert_eq!(
+            std::mem::size_of::<NumericStyle>(),
+            2 * std::mem::size_of::<usize>()
+        );
     }
 }

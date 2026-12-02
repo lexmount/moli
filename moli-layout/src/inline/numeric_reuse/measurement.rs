@@ -1,15 +1,12 @@
 //! Bounded size-only results; accepted line layouts remain on their IFC owner.
 
-use std::{num::NonZeroU32, rc::Rc};
+use std::num::NonZeroU32;
 
 use slotmap::SecondaryMap;
 use taffy::{AvailableSpace, LayoutOutput, Line, RequestedAxis, RunMode, Size, WritingMode};
 
 use super::{ComparisonLengths, InlineNumericInputs, cache_slot};
-use crate::{
-    LayoutBoxId,
-    style::{NumericStyle, NumericStyleSnapshot},
-};
+use crate::{LayoutBoxId, style::NumericStyle};
 
 // Each owner can be probed under several intrinsic/definite constraints. Keep
 // a small LRU rather than replacing its accepted final-layout result.
@@ -53,7 +50,7 @@ impl InlineMeasurementInputs {
 #[derive(Debug)]
 struct ResultEntry {
     inputs: InlineMeasurementInputs,
-    style: NumericStyleSnapshot,
+    style: NumericStyle,
     output: LayoutOutput,
     restored: bool,
 }
@@ -132,7 +129,7 @@ impl InlineMeasurements {
         let results = &mut self.owners[slot].results;
         let index = results
             .iter()
-            .position(|result| result.inputs == inputs && style.matches_snapshot(&result.style))?;
+            .position(|result| result.inputs == inputs && style.same_snapshot(&result.style))?;
         let result = results.remove(index);
         let output = result.output.clone();
         if result.restored {
@@ -146,7 +143,7 @@ impl InlineMeasurements {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: NumericStyleSnapshot,
+        style: NumericStyle,
         output: LayoutOutput,
     ) {
         assert_eq!(inputs.numeric.layout.run_mode, RunMode::ComputeSize);
@@ -163,10 +160,10 @@ impl InlineMeasurements {
             slot
         };
         let results = &mut self.owners[slot].results;
-        if let Some(index) = results.iter().position(|result| {
-            result.inputs == inputs
-                && (Rc::ptr_eq(&result.style, &style) || result.style.same_snapshot(&style))
-        }) {
+        if let Some(index) = results
+            .iter()
+            .position(|result| result.inputs == inputs && result.style.same_snapshot(&style))
+        {
             results.remove(index);
         } else if results.len() == CAPACITY {
             results.remove(0);
@@ -219,33 +216,13 @@ mod tests {
         let mut accepted = super::super::InlineNumericReuse::new();
         let mut final_input = input.numeric;
         final_input.layout.run_mode = RunMode::PerformLayout;
-        measurement.store(
-            retired,
-            input,
-            style.clone().into_snapshot(),
-            LayoutOutput::HIDDEN,
-        );
-        accepted.store(
-            retired,
-            final_input,
-            style.clone().into_snapshot(),
-            LayoutOutput::HIDDEN,
-        );
+        measurement.store(retired, input, style.clone(), LayoutOutput::HIDDEN);
+        accepted.store(retired, final_input, style.clone(), LayoutOutput::HIDDEN);
         arena.remove(retired);
         let current = arena.insert(());
         assert_ne!(retired, current);
-        measurement.store(
-            current,
-            input,
-            style.clone().into_snapshot(),
-            LayoutOutput::DEFAULT,
-        );
-        accepted.store(
-            current,
-            final_input,
-            style.clone().into_snapshot(),
-            LayoutOutput::DEFAULT,
-        );
+        measurement.store(current, input, style.clone(), LayoutOutput::DEFAULT);
+        accepted.store(current, final_input, style.clone(), LayoutOutput::DEFAULT);
         assert!(measurement.lookup(retired, input, &style).is_none());
         assert!(accepted.lookup(retired, final_input, &style).is_none());
         measurement.discard_owner(retired);
@@ -310,7 +287,7 @@ mod tests {
             cache.store(
                 owner,
                 inputs(width as f32),
-                style.clone().into_snapshot(),
+                style.clone(),
                 LayoutOutput::HIDDEN,
             );
         }
@@ -319,12 +296,7 @@ mod tests {
         cache.reset_hits();
         assert!(cache.lookup(owner, inputs(0.0), &style).is_some());
         assert_eq!(cache.hits(), 1);
-        cache.store(
-            owner,
-            inputs(100.0),
-            style.clone().into_snapshot(),
-            LayoutOutput::DEFAULT,
-        );
+        cache.store(owner, inputs(100.0), style.clone(), LayoutOutput::DEFAULT);
         assert_eq!(
             cache.lookup(owner, inputs(100.0), &style),
             Some(LayoutOutput::DEFAULT)
@@ -336,7 +308,7 @@ mod tests {
             cache.store(
                 owner,
                 inputs(width as f32),
-                style.clone().into_snapshot(),
+                style.clone(),
                 LayoutOutput::HIDDEN,
             );
             assert_eq!(cache.owners[0].results.len(), CAPACITY);
@@ -348,12 +320,7 @@ mod tests {
         let mut cache = InlineMeasurements::new();
         let owner = LayoutBoxId::from_index(2);
         let style = NumericStyle::explicit(Style::default());
-        cache.store(
-            owner,
-            inputs(100.0),
-            style.clone().into_snapshot(),
-            LayoutOutput::DEFAULT,
-        );
+        cache.store(owner, inputs(100.0), style.clone(), LayoutOutput::DEFAULT);
         cache.retain_owners(|id| id != owner);
         assert!(!cache.contains(owner));
         assert!(cache.owners.is_empty());

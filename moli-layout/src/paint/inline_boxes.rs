@@ -153,15 +153,16 @@ pub(super) fn project_inline_box_fragments<N>(
             continue;
         }
         let style = inline_box.style();
-        let padding = style.numeric().padding().resolve_or_zero(
+        let numeric = style.numeric();
+        let padding = numeric.padding().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
-        let border = style.numeric().border().resolve_or_zero(
+        let border = numeric.border().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
-        let margin = style.numeric().margin().resolve_or_zero(
+        let margin = numeric.margin().resolve_or_zero(
             Some(containing_width),
             crate::style::resolve_stylo_calc_value,
         );
