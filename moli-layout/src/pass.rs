@@ -398,6 +398,7 @@ where
     numeric_layout_elapsed: Duration,
     numeric_metrics: NumericLayoutMetrics,
     overflow_projection: Option<OverflowProjection>,
+    print_breaks: Option<Box<crate::PrintBreaks>>,
 }
 
 #[derive(Clone, Copy)]
@@ -499,6 +500,7 @@ where
             numeric_layout_elapsed,
             numeric_metrics,
             overflow_projection,
+            ..
         } = self;
         let PreparedLayoutPass {
             world,
@@ -793,6 +795,7 @@ where
             ..NumericLayoutMetrics::default()
         },
         overflow_projection: Some(overflow),
+        print_breaks: None,
     })
 }
 
@@ -823,13 +826,14 @@ where
     };
     let inline_preparation_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    let (numeric_metrics, overflow_projection) = compute_world_layout_with_scrollbars(
-        world,
-        prepared.request.viewport,
-        frozen_scrollbars,
-        prepared.reuse_numeric_layout,
-        invalidated,
-    )?;
+    let (numeric_metrics, overflow_projection, print_breaks) =
+        compute_world_layout_with_scrollbars(
+            world,
+            prepared.request,
+            frozen_scrollbars,
+            prepared.reuse_numeric_layout,
+            invalidated,
+        )?;
     let numeric_layout_elapsed = phase_started.elapsed();
     if moli_trace::cpu_profile_enabled() {
         tracing::info!(
@@ -857,6 +861,7 @@ where
         numeric_layout_elapsed,
         numeric_metrics,
         overflow_projection,
+        print_breaks,
     })
 }
 
@@ -888,6 +893,7 @@ where
         numeric_layout_elapsed,
         numeric_metrics,
         overflow_projection,
+        print_breaks,
     } = measured;
     let mut embedded_viewports = HashMap::new();
     let mut svg_viewports = HashMap::new();
@@ -969,6 +975,7 @@ where
         embedded_viewports,
         frames,
         overflow_projection,
+        print_breaks,
         crate::projection::LayoutPassPhaseMetrics {
             box_tree_elapsed,
             list_marker_elapsed,
@@ -1041,14 +1048,25 @@ impl NumericLayoutMetrics {
 
 fn compute_world_layout_with_scrollbars<N>(
     world: &mut crate::LayoutWorld<N>,
-    viewport: LayoutViewport,
+    request: LayoutPassRequest,
     frozen_scrollbars: &AutoScrollbars<N>,
     reuse_numeric_layout: bool,
     mut invalidated: Vec<crate::LayoutBoxId>,
-) -> Result<(NumericLayoutMetrics, Option<OverflowProjection>), LayoutError>
+) -> Result<
+    (
+        NumericLayoutMetrics,
+        Option<OverflowProjection>,
+        Option<Box<crate::PrintBreaks>>,
+    ),
+    LayoutError,
+>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
 {
+    let viewport = request.viewport;
+    let printing = request
+        .paint_capture
+        .is_some_and(|capture| capture.region == crate::PaintCaptureRegion::PrintDocument);
     let root_id = world.root;
     let defining_body = world.viewport_scroll_policy.defining_body();
     let scrollbars_hidden = world.environment.scrollbars_hidden;
@@ -1128,7 +1146,8 @@ where
         pending_feedback_seeds.extend(invalidated);
     }
     metrics.reused_overflow_projection = overflow_projection.is_some();
-    loop {
+    let mut trim_print_overlaps = printing;
+    let print_breaks = loop {
         metrics.pass_count = metrics.pass_count.saturating_add(1);
         let phase_started = Instant::now();
         let mut touched = compute_prepared_world_layout(world, viewport, &mut prepared);
@@ -1138,6 +1157,21 @@ where
         } else {
             metrics.followup_passes_elapsed += elapsed;
         }
+        let print_breaks = if printing {
+            let (breaks, changed_margins) = crate::PrintBreaks::prepare(world, trim_print_overlaps);
+            trim_print_overlaps = false;
+            if !changed_margins.is_empty() {
+                // Recompute the boxes and their containing blocks with the
+                // adjusted margins before projecting any geometry.
+                prepared.invalidate_cached_layout_paths(world, &changed_margins, false);
+                pending_feedback_seeds.append(&mut touched);
+                pending_feedback_seeds.extend(changed_margins);
+                continue;
+            }
+            Some(Box::new(breaks))
+        } else {
+            None
+        };
         // Hidden controls cannot introduce an automatic gutter. Final output
         // projection still computes scroll extents, so this demand needs no
         // scrollbar-feedback overflow projection or corrective numeric pass.
@@ -1149,7 +1183,7 @@ where
                 metrics.feedback_overflow_recomputed_node_count += affected.len();
                 metrics.overflow_detection_elapsed += phase_started.elapsed();
             }
-            break;
+            break print_breaks;
         }
         let phase_started = Instant::now();
         touched.append(&mut pending_feedback_seeds);
@@ -1232,14 +1266,14 @@ where
         }
         metrics.scrollbar_feedback_elapsed += phase_started.elapsed();
         if !changed {
-            break;
+            break print_breaks;
         }
-    }
+    };
     if world.inline_numeric_reuse.is_some() {
         world.numeric_tree = Some(prepared.tree);
     }
     metrics.retained_layout_hits = world.finish_retained_cache_reads();
-    Ok((metrics, overflow_projection))
+    Ok((metrics, overflow_projection, print_breaks))
 }
 
 fn css_viewport_dimension(value: f32) -> u32 {

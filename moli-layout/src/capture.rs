@@ -174,6 +174,7 @@ pub(crate) struct ResolvedPaintCapture {
     /// Clip painted content to the transformed live viewport. The propagated
     /// canvas color still clears the whole surface, matching the compositor.
     pub(crate) clip_to_viewport: bool,
+    pub(crate) print_document: bool,
     pub(crate) include_backgrounds: bool,
     /// Viewport captures include the root viewport's native controls. Full
     /// document and page-clip captures paint page content only, matching
@@ -280,6 +281,7 @@ impl PaintCaptureRequest {
             surface,
             raster_crop: None,
             clip_to_viewport,
+            print_document: self.region == PaintCaptureRegion::PrintDocument,
             include_backgrounds: self.include_backgrounds,
             paint_root_scrollbars: self.include_viewport_controls,
             base_background_color: self.base_background_color,

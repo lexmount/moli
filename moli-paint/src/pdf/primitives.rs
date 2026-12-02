@@ -151,7 +151,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 0.0,
                 0.0,
                 source.x1,
-                snapshot.surface.css_height as f64,
+                f64::from(snapshot.surface.css_height).max(source.y1),
             )],
             clip_shapes: Vec::new(),
             layers: Vec::new(),

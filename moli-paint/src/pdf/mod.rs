@@ -165,7 +165,13 @@ fn encode(
     let mut document = Document::new();
     let mut fonts = text::FontCache::default();
     let mut images = std::collections::HashMap::new();
-    let scopes = primitives::scope_ends(&snapshot.fragments)?;
+    let (canvas, contents) = if print.is_some() {
+        snapshot.split_print_canvas()
+    } else {
+        (&[][..], snapshot.fragments.as_slice())
+    };
+    let canvas_scopes = primitives::scope_ends(canvas)?;
+    let scopes = primitives::scope_ends(contents)?;
     let regions = links::collect(snapshot)?;
     let selected = selected
         .into_iter()
@@ -187,50 +193,64 @@ fn encode(
                 .ok_or(PdfError::InvalidParameters)?,
         );
         let mut surface = page.surface();
-        if print.is_some() {
-            primitives::fill_rect(
-                &mut surface,
-                Rect::new(
-                    options.margin_left,
-                    options.margin_top,
-                    options.width - options.margin_right,
-                    options.height - options.margin_bottom,
-                ),
-                snapshot.canvas_color,
-            );
-        }
-        let target = Rect::new(
+        let transform = primitives::transform(
+            Affine::translate((options.margin_left, options.margin_top - band.start * scale))
+                * Affine::scale(scale),
+        );
+        let page_area = Rect::new(
             options.margin_left,
             options.margin_top,
             options.width - options.margin_right,
-            options.margin_top + (band.end - band.start) * scale,
+            options.height - options.margin_bottom,
         );
-        surface.push_clip_path(
-            &primitives::path(&target).ok_or(PdfError::InvalidParameters)?,
-            &Default::default(),
-        );
-        surface.push_transform(&primitives::transform(
-            Affine::translate((options.margin_left, options.margin_top - band.start * scale))
-                * Affine::scale(scale),
-        ));
-        let mut painter = PdfPainter::new(
-            &mut surface,
-            snapshot,
-            source,
-            &pages,
-            page_index,
-            &mut fonts,
-            &mut images,
-        );
-        if print.is_none() {
-            painter.fill_canvas();
+        if print.is_some() {
+            primitives::fill_rect(&mut surface, page_area, snapshot.canvas_color);
         }
-        let result = painter.paint(&snapshot.fragments, &scopes);
-        drop(painter);
-        surface.pop();
-        surface.pop();
+        let mut paint = |source,
+                         target,
+                         fragments: &[moli_layout::PaintFragment],
+                         scopes: &[_],
+                         fill_canvas| {
+            surface.push_clip_path(
+                &primitives::path(&target).ok_or(PdfError::InvalidParameters)?,
+                &Default::default(),
+            );
+            surface.push_transform(&transform);
+            let mut painter = PdfPainter::new(
+                &mut surface,
+                snapshot,
+                source,
+                &pages,
+                page_index,
+                &mut fonts,
+                &mut images,
+            );
+            if fill_canvas {
+                painter.fill_canvas();
+            }
+            let result = painter.paint(fragments, scopes);
+            drop(painter);
+            surface.pop();
+            surface.pop();
+            result
+        };
+        if !canvas.is_empty() {
+            let canvas_source = Rect::new(
+                0.0,
+                band.start,
+                source.x1,
+                band.start + printable_height / scale,
+            );
+            paint(canvas_source, page_area, canvas, &canvas_scopes, false)?;
+        }
+        let band_area = Rect::new(
+            page_area.x0,
+            page_area.y0,
+            page_area.x1,
+            page_area.y0 + (band.end - band.start) * scale,
+        );
+        paint(source, band_area, contents, &scopes, print.is_none())?;
         surface.finish();
-        result?;
         page_links.append(&mut page, source)?;
         page.finish();
     }

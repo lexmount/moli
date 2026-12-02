@@ -33,13 +33,14 @@ def data_url(data, media_type):
     return f"data:{media_type};base64," + base64.b64encode(data).decode()
 
 
-def capture(binary, output, name, html, url=None):
+def capture(binary, output, name, html, url=None, *, realtime=False):
     path = output / f"{name}.pdf"
     started = time.perf_counter()
     peak_kib = 0
     with path.open("wb") as target:
         process = subprocess.Popen(
-            [str(binary), "fetch", "--resource", "--layout", "--wait-until", "load",
+            [str(binary), "fetch", "--resource", "--realtime" if realtime else "--layout",
+             "--wait-until", "networkidle" if realtime else "load",
              "--log-level", "error", "--http-no-proxy", "*", "--dump", "pdf",
              url or data_url(html.encode(), "text/html")],
             stdout=target, stderr=subprocess.PIPE,
@@ -256,20 +257,54 @@ display:block;width:100px;height:30px;background:#c2d8ff}</style><a href="child-
 
 def check_page_breaks_and_canvas(binary, output, style):
     results = {}
-    html = "<!doctype html>" + style + """<style>
-@page { size: 400px 200px; margin: 0 }
-html, body { margin: 0 }
-#first { height: 100px; background: red; break-after: page }
-#second { height: 100px; width: 200px; margin-top: -50px; background: blue }
+    for name, margin, between in (
+        ("overlapping-blocks", "-50px", ""),
+        ("overlapping-blocks-through-empty", "0", '<div style="margin-top:-50px"></div>'),
+    ):
+        html = "<!doctype html>" + style + f"""<style>
+@page {{ size: 400px 200px; margin: 0 }}
+html, body {{ margin: 0 }}
+#first {{ height: 100px; background: red; break-after: page }}
+#second {{ height: 100px; width: 200px; margin-top: {margin}; background: blue }}
 </style>
-<div id="first">First</div><div id="second">Second</div>"""
-    _, results["overlapping_blocks"] = capture(binary, output, "overlapping-blocks", html)
-    with pymupdf.open(output / "overlapping-blocks.pdf") as document:
-        assert [page.get_text().strip() for page in document] == ["First", "Second"]
-        first, second = [page.get_pixmap() for page in document]
-        assert first.pixel(50, 60) == (255, 0, 0)
-        assert second.pixel(50, 60) == (0, 0, 255)
-        assert second.pixel(200, 20) == (255, 255, 255)
+<div id="first">First</div>{between}<div id="second">Second</div>"""
+        _, results[name] = capture(binary, output, name, html)
+        with pymupdf.open(output / f"{name}.pdf") as document:
+            assert [page.get_text().strip() for page in document] == ["First", "Second"]
+            first, second = [page.get_pixmap() for page in document]
+            assert first.pixel(50, 60) == (255, 0, 0)
+            assert second.pixel(50, 60) == (0, 0, 255)
+            assert second.pixel(200, 20) == (255, 255, 255)
+
+    for height, border_y, marker_y, following_y in (
+        ("auto", 78, 72, 90),
+        ("150px", 40, 35, 51),
+    ):
+        html = "<!doctype html>" + style + f"""<style>
+@page {{ size: 400px 200px; margin: 0 }}
+html, body {{ margin: 0 }}
+.wrapper {{ position: relative; height: {height}; background: #80ff80;
+  border-bottom: 8px solid #00aaff }}
+.first {{ height: 100px; break-after: page }}
+.second {{ height: 100px; margin-top: -50px }}
+.marker {{ position: absolute; width: 60px; height: 8px; left: 300px;
+  bottom: 0; background: #800080 }}
+.following {{ height: 20px; background: #ffff80 }}
+</style>
+<div class="wrapper">
+  <div class="first">First</div><div class="second">Second</div><div class="marker"></div>
+</div><div class="following">Following</div>"""
+        name = f"overlap-wrapper-{height}"
+        _, results[name] = capture(binary, output, name, html)
+        with pymupdf.open(output / f"{name}.pdf") as document:
+            assert [sorted(page.get_text().split()) for page in document] == [
+                ["First"], ["Following", "Second"],
+            ]
+            image = document[1].get_pixmap()
+            assert image.pixel(200, border_y - 6) == (128, 255, 128)
+            assert image.pixel(200, border_y) == (0, 170, 255)
+            assert image.pixel(240, marker_y) == (128, 0, 128)
+            assert image.pixel(200, following_y) == (255, 255, 128)
 
     for height in (0, 40):
         html = "<!doctype html>" + style + f"""<style>
@@ -283,22 +318,32 @@ section {{ height: {height}px; line-height: 20px; break-after: page }}
         assert results[name]["pages"] == 1
         assert text == "One Two Three Four", text
 
-    html = "<!doctype html>" + style + """<style>
-@page { size: 220px 220px; margin: 10px }
-html { background: #00ff00 }
-html, body { margin: 0 }
-section { height: 20px; break-after: page; background: red }
-section + section { background: blue }
+    tile = pymupdf.Pixmap(pymupdf.csRGB, 16, 16, bytes((0, 255, 0)) * 256, False)
+    image_url = data_url(tile.tobytes("png"), "image/png")
+    for kind, background in (
+        ("color", "#00ff00"),
+        ("gradient", "linear-gradient(#00ff00, #00ff00)"),
+        ("image", f'url("{image_url}")'),
+    ):
+        html = "<!doctype html>" + style + f"""<style>
+@page {{ size: 220px 220px; margin: 10px }}
+html {{ background: {background} }}
+html, body {{ margin: 0 }}
+section {{ height: 20px; break-after: page; background: red }}
+section + section {{ background: blue }}
 </style>
 <section>First</section><section>Second</section>"""
-    _, results["canvas_at_forced_break"] = capture(binary, output, "canvas-at-forced-break", html)
-    with pymupdf.open(output / "canvas-at-forced-break.pdf") as document:
-        assert [page.get_text().strip() for page in document] == ["First", "Second"]
-        for page, foreground in zip(document, [(255, 0, 0), (0, 0, 255)]):
-            image = page.get_pixmap()
-            assert image.pixel(100, 13) == foreground
-            assert image.pixel(100, 65) == (0, 255, 0)
-            assert image.pixel(2, 2) == (255, 255, 255)
+        name = f"canvas-at-forced-break-{kind}"
+        # Realtime rendering discovers the image, and network idle lets it settle.
+        _, results[name] = capture(binary, output, name, html, realtime=kind == "image")
+        with pymupdf.open(output / f"{name}.pdf") as document:
+            assert [page.get_text().strip() for page in document] == ["First", "Second"]
+            for page, foreground in zip(document, [(255, 0, 0), (0, 0, 255)]):
+                image = page.get_pixmap()
+                assert image.pixel(100, 13) == foreground
+                assert image.pixel(100, 65) == (0, 255, 0)
+                assert image.pixel(100, 150) == (0, 255, 0)
+                assert image.pixel(2, 2) == (255, 255, 255)
     return results
 
 
