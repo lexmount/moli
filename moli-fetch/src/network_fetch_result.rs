@@ -89,6 +89,7 @@ impl NetworkResponseObservation {
 /// Transport observations for one request/response exchange.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NetworkExchangeObservation {
+    redirect_hop: usize,
     request: NetworkRequestObservation,
     response: Option<NetworkResponseObservation>,
 }
@@ -98,14 +99,18 @@ impl NetworkExchangeObservation {
         request: NetworkRequestObservation,
         response: Option<NetworkResponseObservation>,
     ) -> Self {
-        Self { request, response }
+        Self {
+            redirect_hop: 0,
+            request,
+            response,
+        }
     }
 
-    fn request_only(request: NetworkRequestObservation) -> Self {
-        Self {
-            request,
-            response: None,
-        }
+    /// Associate the exchange with its logical request, including redirects
+    /// that were followed without sending a request over the network.
+    pub fn with_redirect_hop(mut self, redirect_hop: usize) -> Self {
+        self.redirect_hop = redirect_hop;
+        self
     }
 
     pub fn request(&self) -> &NetworkRequestObservation {
@@ -138,7 +143,7 @@ impl NetworkObservationJournal {
 
     pub fn from_request_observation(observation: NetworkRequestObservation) -> Self {
         Self {
-            exchanges: vec![NetworkExchangeObservation::request_only(observation)],
+            exchanges: vec![NetworkExchangeObservation::new(observation, None)],
             truncated: false,
             terminal_response_is_failed_proxy_connect: false,
         }
@@ -146,6 +151,24 @@ impl NetworkObservationJournal {
 
     pub fn exchanges(&self) -> &[NetworkExchangeObservation] {
         &self.exchanges
+    }
+
+    pub fn exchanges_for_redirect_hop(
+        &self,
+        redirect_hop: usize,
+    ) -> impl DoubleEndedIterator<Item = &NetworkExchangeObservation> + '_ {
+        self.exchanges
+            .iter()
+            .filter(move |exchange| exchange.redirect_hop == redirect_hop)
+    }
+
+    pub fn response_observation_for_redirect_hop(
+        &self,
+        redirect_hop: usize,
+    ) -> Option<&NetworkResponseObservation> {
+        self.exchanges_for_redirect_hop(redirect_hop)
+            .next_back()
+            .and_then(NetworkExchangeObservation::response)
     }
 
     pub fn final_request_observation(&self) -> Option<&NetworkRequestObservation> {
@@ -237,6 +260,7 @@ impl NetworkObservationRecorder {
     ) {
         let mut state = self.state.lock();
         state.current_request_cookie_report = cookie_report;
+        state.current_redirect_hop = request.redirect_chain().len();
         state.request_observer = request.network_request_observer().cloned();
         state.redirect_chain = if state.request_observer.is_some() {
             request.redirect_chain().to_vec()
@@ -256,7 +280,7 @@ impl NetworkObservationRecorder {
             data,
             state.current_request_cookie_report.clone(),
         );
-        let hop = state.redirect_chain.len();
+        let hop = state.current_redirect_hop;
         let notification = if state.last_reported_hop == Some(hop) {
             None
         } else {
@@ -272,7 +296,7 @@ impl NetworkObservationRecorder {
         state
             .journal
             .exchanges
-            .push(NetworkExchangeObservation::request_only(request));
+            .push(NetworkExchangeObservation::new(request, None).with_redirect_hop(hop));
         drop(state);
         if let Some((observer, redirects, info)) = notification {
             (observer.0)(redirects, info);
@@ -345,6 +369,7 @@ impl NetworkObservationRecorder {
 struct NetworkObservationRecorderState {
     journal: NetworkObservationJournal,
     current_request_cookie_report: Option<StoredCookieQueryReport>,
+    current_redirect_hop: usize,
     redirect_chain: Vec<RedirectInfo>,
     last_reported_hop: Option<usize>,
     request_observer: Option<NetworkRequestObserver>,

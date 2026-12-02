@@ -31,7 +31,10 @@ pub use devtools_resource_load::{
     RendererNetworkResourceLoadOutcome, RendererNetworkResourceLoadPreparation,
     RendererNetworkResourceLoadResponse, RendererPreparedNetworkResourceLoad,
 };
-pub use policy::{PageNetworkPolicy, PageNetworkPolicySnapshot};
+pub use policy::{
+    NavigationNetworkError, NavigationNetworkErrorKind, PageNetworkPolicy,
+    PageNetworkPolicySnapshot,
+};
 pub use request_client::{ResourceRequestClient, ResourceRequestClientOwner};
 pub use task_runner::RendererResourceTaskRunner;
 

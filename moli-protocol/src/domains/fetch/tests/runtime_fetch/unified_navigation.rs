@@ -23,24 +23,19 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
     });
     let start = format!("http://{addr}/redirect");
     let destination = format!("http://{addr}/destination");
-    for location in ["/destination", destination.as_str()] {
-        let mut ctx = TestContext::new();
-        ctx.with_fixture(|conn| {
-            conn.install_browser_context_fixture_for_test(attached_browser_context());
-        });
-        ctx.process_async(json!({"id": 1, "method": "Network.enable", "sessionId": "SID-1"}))
+    for (location, offline) in [("/destination", false), (destination.as_str(), true)] {
+        let (mut ctx, first) = pause_main_fetch_navigation(&start).await;
+        if offline {
+            ctx.process_async(json!({
+                "id": 7, "method": "Network.emulateNetworkConditions", "sessionId": "SID-1",
+                "params": {
+                    "offline": true, "latency": 0,
+                    "downloadThroughput": -1, "uploadThroughput": -1,
+                },
+            }))
             .await;
-        ctx.expect_result(1, json!({}), Some("SID-1"));
-        ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"}))
-            .await;
-        ctx.expect_result(2, json!({}), Some("SID-1"));
-        ctx.process_async(json!({
-            "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": start},
-        }))
-        .await;
-        let first = ctx.take_first_matching("original navigation pause", |event| {
-            event["method"] == "Fetch.requestPaused" && event["params"]["request"]["url"] == start
-        });
+            ctx.expect_result(7, json!({}), Some("SID-1"));
+        }
         ctx.process_async(
             json!({"id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
                 "params": {"requestId": first["params"]["requestId"], "responseCode": 302,
@@ -52,24 +47,7 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
         )
         .await;
         ctx.expect_result(4, json!({}), Some("SID-1"));
-        let is_destination_pause = |event: &Value| {
-            event["method"] == "Fetch.requestPaused"
-                && event["params"]["request"]["url"] == destination
-        };
-        crate::testing::wait_until_scheduler_message(
-            &mut ctx,
-            "redirect destination pause",
-            |event| is_destination_pause(event) || event["method"] == "Page.frameStoppedLoading",
-        )
-        .await;
-        let paused = ctx
-            .sent
-            .iter()
-            .find(|event| is_destination_pause(event))
-            .cloned()
-            .unwrap_or_else(|| {
-                panic!("navigation completed without pausing redirect to {location}")
-            });
+        let paused = wait_for_main_redirect_pause(&mut ctx, &destination).await;
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(paused["params"]["resourceType"], "Document");
         assert_eq!(
@@ -112,6 +90,158 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn main_navigation_mixed_redirects_emit_extra_info_only_for_the_network_hop() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route(
+            "/redirect",
+            get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [
+                        ("location", "/destination"),
+                        ("x-wire-response", "redirect"),
+                    ],
+                )
+            }),
+        )
+        .route(
+            "/destination",
+            get(|| async {
+                (
+                    [
+                        ("content-type", "text/html"),
+                        ("x-wire-response", "destination"),
+                    ],
+                    "<!doctype html><title>real destination</title>",
+                )
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let start = format!("http://{addr}/redirect");
+    let destination = format!("http://{addr}/destination");
+
+    for synthetic_first in [true, false] {
+        let (mut ctx, first) = pause_main_fetch_navigation(&start).await;
+        let expected_wire_hop = if synthetic_first {
+            "destination"
+        } else {
+            "redirect"
+        };
+        let fulfilled_redirect = json!({
+            "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+            "params": {
+                "requestId": first["params"]["requestId"], "responseCode": 302,
+                "responseHeaders": [{"name": "Location", "value": "/destination"}],
+            },
+        });
+        let network_hop = |id, paused: &Value| {
+            json!({
+                "id": id, "method": "Fetch.continueRequest", "sessionId": "SID-1",
+                "params": {
+                    "requestId": paused["params"]["requestId"],
+                    "headers": [{"name": "x-wire-request", "value": expected_wire_hop}],
+                },
+            })
+        };
+        ctx.process_async(if synthetic_first {
+            fulfilled_redirect
+        } else {
+            network_hop(4, &first)
+        })
+        .await;
+        ctx.expect_result(4, json!({}), Some("SID-1"));
+        let paused = wait_for_main_redirect_pause(&mut ctx, &destination).await;
+        let redirect =
+            network_request_announced_before_fetch_pause_for_destination(&ctx, &destination);
+        assert_eq!(redirect["params"]["redirectHasExtraInfo"], !synthetic_first);
+        let fulfilled_destination = json!({
+            "id": 5, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+            "params": {
+                "requestId": paused["params"]["requestId"], "responseCode": 200,
+                "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                "body": STANDARD.encode("<!doctype html><title>fulfilled destination</title>"),
+            },
+        });
+        ctx.process_async(if synthetic_first {
+            network_hop(5, &paused)
+        } else {
+            fulfilled_destination
+        })
+        .await;
+        ctx.expect_result(5, json!({}), Some("SID-1"));
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+
+        let navigation_events = |method: &str| {
+            ctx.sent
+                .iter()
+                .filter(|event| {
+                    event["method"] == method
+                        && event["sessionId"] == "SID-1"
+                        && event["params"]["requestId"] == first["params"]["networkId"]
+                })
+                .collect::<Vec<_>>()
+        };
+        let request_extras = navigation_events("Network.requestWillBeSentExtraInfo");
+        assert_eq!(request_extras.len(), 1, "{request_extras:?}");
+        assert_eq!(
+            request_extras[0]["params"]["headers"]["x-wire-request"],
+            expected_wire_hop
+        );
+        let response_extras = navigation_events("Network.responseReceivedExtraInfo");
+        assert_eq!(response_extras.len(), 1, "{response_extras:?}");
+        assert_eq!(
+            response_extras[0]["params"]["statusCode"],
+            if synthetic_first { 200 } else { 302 }
+        );
+        assert_eq!(
+            response_extras[0]["params"]["headers"]["x-wire-response"],
+            expected_wire_hop
+        );
+        let responses = navigation_events("Network.responseReceived");
+        assert_eq!(responses.len(), 1, "{responses:?}");
+        assert_eq!(responses[0]["params"]["response"]["url"], destination);
+        assert_eq!(responses[0]["params"]["hasExtraInfo"], synthetic_first);
+    }
+    server.abort();
+}
+
+async fn pause_main_fetch_navigation(url: &str) -> (TestContext, Value) {
+    let mut ctx = TestContext::new();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context());
+    });
+    ctx.process_async(json!({"id": 1, "method": "Network.enable", "sessionId": "SID-1"}))
+        .await;
+    ctx.expect_result(1, json!({}), Some("SID-1"));
+    ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"}))
+        .await;
+    ctx.expect_result(2, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
+    }))
+    .await;
+    let paused = wait_for_request_paused(&mut ctx, url, "original navigation pause").await;
+    (ctx, paused)
+}
+
+async fn wait_for_main_redirect_pause(ctx: &mut TestContext, destination: &str) -> Value {
+    let is_destination_pause = |event: &Value| {
+        event["method"] == "Fetch.requestPaused" && event["params"]["request"]["url"] == destination
+    };
+    wait_until_scheduler_message(ctx, "redirect destination pause", |event| {
+        is_destination_pause(event) || event["method"] == "Page.frameStoppedLoading"
+    })
+    .await;
+    ctx.sent
+        .iter()
+        .find(|event| is_destination_pause(event))
+        .cloned()
+        .unwrap_or_else(|| panic!("navigation completed without pausing redirect to {destination}"))
 }
 
 fn network_request_announced_before_fetch_pause_for_destination<'a>(

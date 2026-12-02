@@ -1,7 +1,8 @@
 pub use moli_renderer_v8::network::{
-    BrowserResourceRuntime, BrowserResourceRuntimeOwner, RendererResourceTaskRunner,
-    ResourceRequestClient, SharedWebStorageStore, WebStorageAreaKind, WebStorageMutation,
-    WebStorageMutationRecord, WebStorageMutationSubscription, WebStorageString,
+    BrowserResourceRuntime, BrowserResourceRuntimeOwner, NavigationNetworkError,
+    NavigationNetworkErrorKind, RendererResourceTaskRunner, ResourceRequestClient,
+    SharedWebStorageStore, WebStorageAreaKind, WebStorageMutation, WebStorageMutationRecord,
+    WebStorageMutationSubscription, WebStorageString,
     context::{DocumentResourceLoader, DocumentResourceLoaderDiagnostics},
     deep_clone_shared_web_storage_store,
     navigation::{

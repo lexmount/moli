@@ -658,7 +658,9 @@ impl MainDocumentBodyProgressSource {
         head: &ResponseHead,
         network_observation_journal: NetworkObservationJournal,
     ) -> MainDocumentBodyNetworkProgress {
-        let network_extra_info_available = !network_observation_journal.is_empty();
+        let network_extra_info_available = network_observation_journal
+            .response_observation_for_redirect_hop(head.redirect_chain.len())
+            .is_some();
         self.emit_response_metadata(
             head.request_cookie_report.as_ref(),
             &head.redirect_chain,
@@ -808,12 +810,9 @@ impl MainDocumentBodyProgressSource {
         let Some(live_source) = self.live_source.as_ref() else {
             return;
         };
-        let final_exchange = navigation_exchange_group(
-            network_observation_journal,
-            redirect_chain.len(),
-            redirect_chain.len(),
-        )
-        .and_then(|group| group.last());
+        let final_exchange = network_observation_journal
+            .exchanges_for_redirect_hop(redirect_chain.len())
+            .next_back();
         let final_network_extra_info_available =
             final_exchange.is_some_and(|exchange| exchange.response().is_none());
         let final_request_cookie_report = final_exchange
@@ -857,7 +856,6 @@ impl MainDocumentBodyProgressSource {
         if network_extra_info_available {
             let (response_status, response_headers) = observed_response_metadata(
                 network_observation_journal,
-                redirect_chain.len(),
                 redirect_chain.len(),
                 response_status,
                 response_headers,
@@ -1186,7 +1184,10 @@ impl MainDocumentLiveNetworkProgressSource {
         final_network_extra_info_available: bool,
     ) -> Vec<MainDocumentNavigationProgressEvent> {
         let mut events = Vec::new();
-        let initial_network_extra_info_available = !network_observation_journal.is_empty()
+        let initial_network_extra_info_available = network_observation_journal
+            .exchanges_for_redirect_hop(0)
+            .next()
+            .is_some()
             || redirect_chain
                 .first()
                 .is_some_and(|redirect| redirect.network_extra_info_available)
@@ -1203,7 +1204,6 @@ impl MainDocumentLiveNetworkProgressSource {
                 self.progress_target(),
                 observed_request_headers(
                     network_observation_journal,
-                    redirect_chain.len(),
                     0,
                     &self.initial_request_headers.to_byte_strings(),
                 ),
@@ -1212,15 +1212,12 @@ impl MainDocumentLiveNetworkProgressSource {
         }
         for (index, redirect) in redirect_chain.iter().enumerate() {
             let target = self.progress_target();
-            let observed_response_available =
-                navigation_exchange_group(network_observation_journal, redirect_chain.len(), index)
-                    .and_then(|group| group.last())
-                    .and_then(NetworkExchangeObservation::response)
-                    .is_some();
+            let observed_response_available = network_observation_journal
+                .response_observation_for_redirect_hop(index)
+                .is_some();
             if observed_response_available && !redirect.network_extra_info_available {
                 let (status, headers) = observed_response_metadata(
                     network_observation_journal,
-                    redirect_chain.len(),
                     index,
                     redirect.status,
                     &redirect.headers,
@@ -1265,7 +1262,6 @@ impl MainDocumentLiveNetworkProgressSource {
             if observed_response_available && redirect.network_extra_info_available {
                 let (status, headers) = observed_response_metadata(
                     network_observation_journal,
-                    redirect_chain.len(),
                     index,
                     redirect.status,
                     &redirect.headers,
@@ -1280,8 +1276,8 @@ impl MainDocumentLiveNetworkProgressSource {
                 );
             }
             let request_network_extra_info_available = network_observation_journal
-                .exchanges()
-                .get(index + 1)
+                .exchanges_for_redirect_hop(index + 1)
+                .next()
                 .is_some()
                 || redirect_chain
                     .get(index + 1)
@@ -1297,7 +1293,6 @@ impl MainDocumentLiveNetworkProgressSource {
                     target,
                     observed_request_headers(
                         network_observation_journal,
-                        redirect_chain.len(),
                         index + 1,
                         redirect
                             .dispatched_request
@@ -1325,7 +1320,6 @@ impl MainDocumentLiveNetworkProgressSource {
     ) {
         let (extra_info_status, extra_info_headers) = observed_response_metadata(
             network_observation_journal,
-            redirect_count,
             redirect_count,
             response_status,
             response_headers,
@@ -1880,7 +1874,11 @@ impl CompletedMainDocumentProgressContext {
                 cookie_access_report: initial_request_cookie_report.clone(),
             });
         }
-        let initial_network_extra_info_available = !events.network_observation_journal.is_empty()
+        let initial_network_extra_info_available = events
+            .network_observation_journal
+            .exchanges_for_redirect_hop(0)
+            .next()
+            .is_some()
             || events
                 .redirect_chain
                 .first()
@@ -1891,7 +1889,6 @@ impl CompletedMainDocumentProgressContext {
                 target.clone(),
                 observed_request_headers(
                     &events.network_observation_journal,
-                    events.redirect_chain.len(),
                     0,
                     &self.request_headers,
                 ),
@@ -1899,18 +1896,13 @@ impl CompletedMainDocumentProgressContext {
             ));
         }
         for (index, redirect) in events.redirect_chain.iter().enumerate() {
-            let observed_response_available = navigation_exchange_group(
-                &events.network_observation_journal,
-                events.redirect_chain.len(),
-                index,
-            )
-            .and_then(|group| group.last())
-            .and_then(NetworkExchangeObservation::response)
-            .is_some();
+            let observed_response_available = events
+                .network_observation_journal
+                .response_observation_for_redirect_hop(index)
+                .is_some();
             if observed_response_available && !redirect.network_extra_info_available {
                 let (status, headers) = observed_response_metadata(
                     &events.network_observation_journal,
-                    events.redirect_chain.len(),
                     index,
                     redirect.status,
                     &redirect.headers,
@@ -1955,7 +1947,6 @@ impl CompletedMainDocumentProgressContext {
             if observed_response_available && redirect.network_extra_info_available {
                 let (status, headers) = observed_response_metadata(
                     &events.network_observation_journal,
-                    events.redirect_chain.len(),
                     index,
                     redirect.status,
                     &redirect.headers,
@@ -1971,8 +1962,8 @@ impl CompletedMainDocumentProgressContext {
             }
             let request_network_extra_info_available = events
                 .network_observation_journal
-                .exchanges()
-                .get(index + 1)
+                .exchanges_for_redirect_hop(index + 1)
+                .next()
                 .is_some()
                 || events
                     .redirect_chain
@@ -1990,7 +1981,6 @@ impl CompletedMainDocumentProgressContext {
                     target.clone(),
                     observed_request_headers(
                         &events.network_observation_journal,
-                        events.redirect_chain.len(),
                         index + 1,
                         redirect
                             .dispatched_request
@@ -2015,7 +2005,6 @@ impl CompletedMainDocumentProgressContext {
         };
         let (extra_info_status, extra_info_headers) = observed_response_metadata(
             &events.network_observation_journal,
-            events.redirect_chain.len(),
             events.redirect_chain.len(),
             events.response_status,
             &events.response_headers,
@@ -2160,66 +2149,32 @@ fn request_extra_info_event(
     }
 }
 
-fn navigation_exchange_group(
-    journal: &NetworkObservationJournal,
-    redirect_count: usize,
-    hop_index: usize,
-) -> Option<&[NetworkExchangeObservation]> {
-    // A truncated journal still proves that a transport exchange happened, but
-    // no longer provides a trustworthy tail for redirect-hop correlation.
-    if journal.truncated() {
-        return None;
-    }
-    if hop_index > redirect_count {
-        return None;
-    }
-
-    let exchanges = journal.exchanges();
-    let mut group_start = 0;
-    let mut current_hop = 0;
-    for (index, exchange) in exchanges.iter().enumerate() {
-        let ends_redirect_hop = exchange.response().is_some_and(|response| {
-            matches!(response.status(), 301 | 302 | 303 | 307 | 308)
-                || response.headers().iter().any(|(name, value)| {
-                    name.eq_ignore_ascii_case("critical-ch") && !value.trim_ascii().is_empty()
-                })
-        });
-        if !ends_redirect_hop || current_hop >= redirect_count {
-            continue;
-        }
-        if current_hop == hop_index {
-            return Some(&exchanges[group_start..=index]);
-        }
-        current_hop += 1;
-        group_start = index.saturating_add(1);
-    }
-    (current_hop == hop_index && group_start < exchanges.len()).then_some(&exchanges[group_start..])
-}
-
 fn observed_request_headers(
     journal: &NetworkObservationJournal,
-    redirect_count: usize,
     hop_index: usize,
     fallback: &[(String, String)],
 ) -> Vec<(String, String)> {
-    navigation_exchange_group(journal, redirect_count, hop_index)
-        .and_then(|group| group.first())
-        .map(|exchange| exchange.request().headers().to_vec())
-        .unwrap_or_else(|| fallback.to_vec())
+    journal
+        .exchanges_for_redirect_hop(hop_index)
+        .next()
+        .map(NetworkExchangeObservation::request)
+        .filter(|request| !request.truncated())
+        .map_or_else(|| fallback.to_vec(), |request| request.headers().to_vec())
 }
 
 fn observed_response_metadata(
     journal: &NetworkObservationJournal,
-    redirect_count: usize,
     hop_index: usize,
     fallback_status: u16,
     fallback_headers: &[(String, Vec<u8>)],
 ) -> (u16, Vec<(String, Vec<u8>)>) {
-    navigation_exchange_group(journal, redirect_count, hop_index)
-        .and_then(|group| group.last())
-        .and_then(NetworkExchangeObservation::response)
-        .map(|response| (response.status(), response.headers().to_vec()))
-        .unwrap_or_else(|| (fallback_status, fallback_headers.to_vec()))
+    journal
+        .response_observation_for_redirect_hop(hop_index)
+        .filter(|response| !response.truncated())
+        .map_or_else(
+            || (fallback_status, fallback_headers.to_vec()),
+            |response| (response.status(), response.headers().to_vec()),
+        )
 }
 
 impl MainDocumentNavigationProgressEventBatches {
