@@ -99,6 +99,16 @@ where
     F: crate::EmbeddedFrameRenderer<N>,
 {
     let projection_started = Instant::now();
+    let mut overflow_projection = overflow_projection;
+    let print_breaks = paint_capture
+        .is_some_and(|capture| capture.region == crate::PaintCaptureRegion::PrintDocument)
+        .then(|| {
+            let (breaks, moved_content) = crate::PrintBreaks::prepare(&mut world);
+            if moved_content {
+                overflow_projection = None;
+            }
+            Box::new(breaks)
+        });
     // The final scrollbar iteration used these exact rounded box dimensions.
     // A pass with hidden scrollbars builds overflow here for the first time.
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));
@@ -111,15 +121,6 @@ where
     projection.assign_clip_and_paint_order();
 
     let content_size = projection.document_content_size();
-    let print_breaks = paint_capture
-        .is_some_and(|capture| capture.region == crate::PaintCaptureRegion::PrintDocument)
-        .then(|| {
-            Box::new(crate::PrintBreaks::collect(
-                &world,
-                &projection.boxes,
-                &projection.fragments,
-            ))
-        });
     let mut embedded_frames = HashMap::new();
     let mut embedded_frame_elapsed = std::time::Duration::ZERO;
     let inline_svg_images = RefCell::new(HashMap::new());
@@ -1154,28 +1155,8 @@ where
             let Some(context) = layout_box.inline_layout.as_ref() else {
                 continue;
             };
-            let layout = layout_box.final_layout;
             let box_id = self.world.boxes.id_at(index);
-            let vertical_leading_gutter =
-                if box_id == self.world.root || self.world.is_viewport_defining_body(box_id) {
-                    0.0
-                } else {
-                    layout_box
-                        .style
-                        .scrollbar_leading_gutter_thickness(LayoutScrollbarAxis::Vertical, false)
-                };
-            let horizontal_leading_gutter =
-                if box_id == self.world.root || self.world.is_viewport_defining_body(box_id) {
-                    0.0
-                } else {
-                    layout_box
-                        .style
-                        .scrollbar_leading_gutter_thickness(LayoutScrollbarAxis::Horizontal, false)
-                };
-            let content_origin = LayoutPoint::new(
-                layout.border.left + layout.padding.left + vertical_leading_gutter,
-                layout.border.top + layout.padding.top + horizontal_leading_gutter,
-            );
+            let content_origin = self.world.inline_content_origin(box_id);
             for line in &context.fragments.lines {
                 let fragment = self.push_fragment(LayoutFragment {
                     id: LayoutFragmentId::from_index(0),

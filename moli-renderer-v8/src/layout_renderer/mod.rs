@@ -203,7 +203,8 @@ fn build_native_layout_pass_recursive(
             runtime,
             reason: request.reason,
             css_images,
-            environment_override,
+            environment_override: environment_override
+                .map(crate::style_engine::StyloStyleEnvironment::without_print_media_size),
             frame_coverage: request.frame_coverage(),
             retain_scroll_projection: request.retains_scroll_projection(),
             retain_screen_paint: request.retains_screen_paint(),

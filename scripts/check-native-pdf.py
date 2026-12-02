@@ -254,6 +254,54 @@ display:block;width:100px;height:30px;background:#c2d8ff}</style><a href="child-
     return info
 
 
+def check_page_breaks_and_canvas(binary, output, style):
+    results = {}
+    html = "<!doctype html>" + style + """<style>
+@page { size: 400px 200px; margin: 0 }
+html, body { margin: 0 }
+#first { height: 100px; background: red; break-after: page }
+#second { height: 100px; width: 200px; margin-top: -50px; background: blue }
+</style>
+<div id="first">First</div><div id="second">Second</div>"""
+    _, results["overlapping_blocks"] = capture(binary, output, "overlapping-blocks", html)
+    with pymupdf.open(output / "overlapping-blocks.pdf") as document:
+        assert [page.get_text().strip() for page in document] == ["First", "Second"]
+        first, second = [page.get_pixmap() for page in document]
+        assert first.pixel(50, 60) == (255, 0, 0)
+        assert second.pixel(50, 60) == (0, 0, 255)
+        assert second.pixel(200, 20) == (255, 255, 255)
+
+    for height in (0, 40):
+        html = "<!doctype html>" + style + f"""<style>
+@page {{ size: 400px 200px; margin: 0 }}
+html, body {{ margin: 0 }}
+section {{ height: {height}px; line-height: 20px; break-after: page }}
+</style>
+<section><div>One<br>Two<br>Three<br>Four</div></section>"""
+        name = f"overflowing-last-block-{height}"
+        text, results[name] = capture(binary, output, name, html)
+        assert results[name]["pages"] == 1
+        assert text == "One Two Three Four", text
+
+    html = "<!doctype html>" + style + """<style>
+@page { size: 220px 220px; margin: 10px }
+html { background: #00ff00 }
+html, body { margin: 0 }
+section { height: 20px; break-after: page; background: red }
+section + section { background: blue }
+</style>
+<section>First</section><section>Second</section>"""
+    _, results["canvas_at_forced_break"] = capture(binary, output, "canvas-at-forced-break", html)
+    with pymupdf.open(output / "canvas-at-forced-break.pdf") as document:
+        assert [page.get_text().strip() for page in document] == ["First", "Second"]
+        for page, foreground in zip(document, [(255, 0, 0), (0, 0, 255)]):
+            image = page.get_pixmap()
+            assert image.pixel(100, 13) == foreground
+            assert image.pixel(100, 65) == (0, 255, 0)
+            assert image.pixel(2, 2) == (255, 255, 255)
+    return results
+
+
 def check_translucent_colr(binary, output, pdftoppm):
     """Inspect actual pixels: Type3 CharProcs can override a caller's ca=0."""
     results = {}
@@ -355,6 +403,7 @@ color:white;background:#325dff;border:0;border-radius:12px;font:20px PDFTest}
     check_button_backgrounds(args.moli.resolve(), args.output_dir, html)
 
     results["links"] = check_links(args.moli.resolve(), args.output_dir, style)
+    results.update(check_page_breaks_and_canvas(args.moli.resolve(), args.output_dir, style))
 
     html = "<!doctype html>" + style + """<style>
 @page { size: A4; margin: 20mm }

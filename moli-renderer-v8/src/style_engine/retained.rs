@@ -85,7 +85,7 @@ pub(super) fn build_retained_style_system(
     author_styles_disabled: bool,
 ) -> RetainedStyleSystem {
     let mut stylist =
-        new_stylist_with_viewport(key.style_viewport(), key.environment, key.quirks_mode);
+        new_stylist_with_viewport(stylesheet_viewport(&key), key.environment, key.quirks_mode);
     stylist.set_author_styles_enabled(if author_styles_disabled {
         AuthorStylesEnabled::No
     } else {
@@ -146,6 +146,7 @@ pub(super) fn build_retained_style_system(
         &document_stylesheets,
         &shadow_scopes,
     );
+    restore_layout_viewport(&mut stylist, &key);
 
     RetainedStyleSystem {
         stylist_identity: NEXT_STYLIST_IDENTITY.fetch_add(1, Ordering::Relaxed),
@@ -206,6 +207,7 @@ pub(super) fn update_retained_style_system(
         document_update.device_changed,
         document_update.stylesheets_changed || shadow_reconciliation.collections_changed,
     );
+    restore_layout_viewport(&mut retained.stylist, &key);
     retained.key = key;
     invalidations
 }
@@ -251,6 +253,7 @@ pub(super) fn update_retained_style_system_incrementally(
         document_update.device_changed,
         document_update.stylesheets_changed || shadow_reconciliation.collections_changed,
     );
+    restore_layout_viewport(&mut retained.stylist, &key);
     retained.key = key;
     invalidations
 }
@@ -318,8 +321,11 @@ fn update_document_scope(
         || retained.key.environment != key.environment;
     let mut device_affected_origins = OriginSet::empty();
     if device_changed {
-        let device =
-            new_style_device_with_viewport(key.style_viewport(), key.environment, key.quirks_mode);
+        let device = new_style_device_with_viewport(
+            stylesheet_viewport(key),
+            key.environment,
+            key.quirks_mode,
+        );
         device.inherit_root_font_relative_state_from(retained.stylist.device());
         let guard = shared_lock.read();
         let guards = StylesheetGuards::same(&guard);
@@ -333,6 +339,11 @@ fn update_document_scope(
         retained
             .stylist
             .force_stylesheet_origins_dirty(device_affected_origins);
+    } else if let Some([width, height]) = key.environment.print_media_size() {
+        retained
+            .stylist
+            .device_mut()
+            .set_viewport_size(euclid::Size2D::new(width as f32, height as f32));
     }
 
     let stylesheet_reconciliation = stylesheet_sources.and_then(|sources| {
@@ -379,6 +390,28 @@ fn update_document_scope(
         viewport_size_changed,
         used_color_scheme_changed,
         stylesheets_changed,
+    }
+}
+
+fn stylesheet_viewport(key: &StyleWorldKey) -> super::StyleViewport {
+    let layout = key.style_viewport();
+    key.environment
+        .print_media_size()
+        .map_or(layout, |[width, height]| super::StyleViewport {
+            width: Some(f64::from(width)),
+            height: Some(f64::from(height)),
+            ..layout
+        })
+}
+
+fn restore_layout_viewport(stylist: &mut Stylist, key: &StyleWorldKey) {
+    if key.environment.print_media_size().is_some() {
+        // The stylesheet's media rules have already been selected using the
+        // default printable area. Compute viewport units in the CSS page area.
+        stylist.device_mut().set_viewport_size(euclid::Size2D::new(
+            f32::from_bits(key.viewport_width_bits),
+            f32::from_bits(key.viewport_height_bits),
+        ));
     }
 }
 

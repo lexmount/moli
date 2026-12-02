@@ -113,6 +113,7 @@ pub(crate) struct StyloStyleEnvironment {
     contrast: StyloStyleContrastPreference,
     forced_colors: StyloStyleForcedColors,
     preferred_text_scale_percent: Option<u16>,
+    print_media_size: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -192,7 +193,22 @@ impl StyloStyleEnvironment {
                 Some(_) => StyloStyleForcedColors::None,
             },
             preferred_text_scale_percent: overrides.os_text_scale_percent,
+            print_media_size: None,
         }
+    }
+
+    pub(crate) fn with_print_media_size(mut self, width: u32, height: u32) -> Self {
+        self.print_media_size = Some([width, height]);
+        self
+    }
+
+    pub(crate) fn without_print_media_size(mut self) -> Self {
+        self.print_media_size = None;
+        self
+    }
+
+    pub(super) fn print_media_size(self) -> Option<[u32; 2]> {
+        self.print_media_size
     }
 
     pub(crate) fn for_document(mut self, host: &DomHost, document: Option<DomHandle>) -> Self {
