@@ -478,7 +478,12 @@ fn admit_subresource_cleanup(
             let (url, method, body, headers) =
                 request.accumulated_request_stage_continue_modifications();
             if let Some(continuation) = request.detached_parser_script_fetch_continuation() {
-                continuation.continue_request(url);
+                continuation.continue_request(moli_fetch::RequestOverrides {
+                    url,
+                    method,
+                    body,
+                    headers,
+                });
                 return None;
             }
             (

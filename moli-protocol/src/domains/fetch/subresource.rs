@@ -300,7 +300,7 @@ fn prepare_subresource_fetch_pause_sources(
                 // to the owner without dispatching during fact preparation.
                 let workflow =
                     crate::conn::PreparedCommandWorkflow::new(move |context| async move {
-                        continuation.continue_request(None);
+                        continuation.continue_request(Default::default());
                         context.complete(CommandOutputPlan::default())
                     });
                 crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);

@@ -14,14 +14,12 @@ use crate::diagnostics::{
 };
 use crate::planning::{
     PreparedScript, SharedScriptSourceLoadCompleter,
-    external_script_source_load_outcome_from_result,
-    load_prepared_script_source_outcome_with_document_character_set,
+    external_script_source_load_outcome_from_result, load_external_script_source_outcome,
 };
 use crate::shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
-use moli_fetch::{ResponseBody, ResponseHead};
+use moli_fetch::{Request, RequestOverrides, ResponseBody, ResponseHead};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use url::Url;
 
 mod auxiliary_window;
 mod dedicated_workers;
@@ -236,6 +234,7 @@ enum DedicatedWorkerTarget {
 #[derive(Debug)]
 struct DetachedParserScriptFetchContinuationInner {
     script: PreparedScript,
+    request: Request,
     request_origin: moli_url::WebOrigin,
     request_client: crate::network::ResourceRequestClient,
     task_runner: crate::network::RendererResourceTaskRunner,
@@ -257,6 +256,7 @@ impl PartialEq for DetachedParserScriptFetchContinuation {
 impl DetachedParserScriptFetchContinuation {
     fn new(
         script: PreparedScript,
+        request: Request,
         request_origin: moli_url::WebOrigin,
         request_client: crate::network::ResourceRequestClient,
         task_runner: crate::network::RendererResourceTaskRunner,
@@ -267,6 +267,7 @@ impl DetachedParserScriptFetchContinuation {
             inner: Arc::new(Mutex::new(Some(
                 DetachedParserScriptFetchContinuationInner {
                     script,
+                    request,
                     request_origin,
                     request_client,
                     task_runner,
@@ -335,20 +336,20 @@ impl DetachedParserScriptFetchContinuation {
         true
     }
 
-    pub fn continue_request(&self, url: Option<Url>) -> bool {
+    pub fn continue_request(&self, overrides: RequestOverrides) -> bool {
         let Some(mut inner) = self.take() else {
             return false;
         };
-        if let Some(url) = url {
-            inner.script.url = url;
-        }
+        overrides.apply(&mut inner.request);
+        inner.script.url.clone_from(&inner.request.url);
         let task_runner = inner.task_runner.clone();
         task_runner.spawn(async move {
-            let outcome = load_prepared_script_source_outcome_with_document_character_set(
+            let outcome = load_external_script_source_outcome(
                 &inner.script,
                 &inner.request_origin,
                 &inner.request_client,
                 inner.document_character_set.as_deref(),
+                inner.request,
                 None,
             )
             .await;
@@ -889,6 +890,7 @@ impl RendererBrowserContextRuntime {
         &self,
         mut info: crate::protocol_types::PendingSubresourceFetchInfo,
         script: PreparedScript,
+        request: Request,
         request_origin: moli_url::WebOrigin,
         request_client: crate::network::ResourceRequestClient,
         task_runner: crate::network::RendererResourceTaskRunner,
@@ -909,6 +911,7 @@ impl RendererBrowserContextRuntime {
             info,
             DetachedParserScriptFetchContinuation::new(
                 script,
+                request,
                 request_origin,
                 request_client,
                 task_runner,

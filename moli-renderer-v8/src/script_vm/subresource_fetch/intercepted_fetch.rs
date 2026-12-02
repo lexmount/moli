@@ -27,22 +27,19 @@ impl ScriptVm {
             crate::planning::SharedScriptSourceLoad::pending_with_owner_wake(None);
         let browser_context_runtime = self._context_host.borrow().browser_context_runtime();
         let request_origin = document_loader.fetch_context().request_origin();
+        let request = crate::planning::external_script_request(&script, &request_origin, None);
         let (request_headers, request_cookie_report) = document_loader
             .request_client()
-            .prepare_subresource_request_observation(crate::planning::external_script_request(
-                &script,
-                &request_origin,
-                None,
-            ));
+            .prepare_subresource_request_observation(request.clone());
         let (info, continuation) = browser_context_runtime.prepare_detached_parser_script_fetch(
             PendingSubresourceFetchInfo {
                 internal_id: 0,
                 network_request_handle: None,
                 frame_id: self.root_frame_id.clone(),
                 document_url: script.initiator_url.clone(),
-                url: script.url.clone(),
+                url: request.url.clone(),
                 websocket_socket_id: None,
-                method: "GET".to_owned(),
+                method: request.method.clone(),
                 request_headers,
                 request_body: None,
                 request_body_bytes: None,
@@ -50,6 +47,7 @@ impl ScriptVm {
                 request_cookie_report,
             },
             script,
+            request,
             request_origin,
             document_loader.request_client().clone(),
             document_loader.task_runner(),

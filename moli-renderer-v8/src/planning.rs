@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use moli_encoding::decode_classic_script_source;
-use moli_fetch::{RequestCredentialsMode, RequestMode};
+use moli_fetch::{Request, RequestCredentialsMode, RequestMode};
 use moli_web_mime::{
     FetchDestination, MimeSniffingContext, ScriptResponseMimeError, check_script_response_mime,
     computed_response_mime_type, is_webassembly_mime,
@@ -351,44 +351,51 @@ async fn load_prepared_script_source_outcome_with_optional_load(
             network_request_handle: None,
         },
         ScriptSource::External => {
-            if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
+            let request = external_script_request(script, request_origin, request_resource_type);
+            load_external_script_source_outcome(
                 script,
                 request_origin,
+                loader,
                 document_character_set,
-            ) {
-                return outcome;
-            }
-            let request = external_script_request(script, request_origin, request_resource_type);
-            // Box the streaming fetch future so parser/script planning does not
-            // inherit the chunk collector's larger state machine across awaits.
-            let response = if let Some(load) = resource_load {
-                Box::pin(loader.fetch_cacheable_script_text_stream_with_load(request, load)).await
-            } else {
-                Box::pin(loader.fetch_cacheable_script_text_stream(request)).await
-            };
-            match response {
-                Ok(response) => {
-                    let response = crate::protocol_types::NavigationResponse::from(response);
-                    external_script_source_load_outcome_from_response(
-                        script,
-                        request_origin,
-                        response,
-                        document_character_set,
-                        loader.web_security_disabled(),
-                    )
-                }
-                Err(error) => {
-                    let error = format!("failed to fetch script `{}`: {error}", script.url);
-                    PreparedScriptSourceLoadOutcome {
-                        source_result: Err(error.clone()),
-                        source_bytes: None,
-                        network_result: Some(Arc::new(Err(error))),
-                        network_request_handle: None,
-                    }
-                }
-            }
+                request,
+                resource_load,
+            )
+            .await
         }
     }
+}
+
+pub(crate) async fn load_external_script_source_outcome(
+    script: &PreparedScript,
+    request_origin: &moli_url::WebOrigin,
+    loader: &ResourceRequestClient,
+    document_character_set: Option<&str>,
+    request: Request,
+    resource_load: Option<crate::network::loads::ResourceLoadLease>,
+) -> PreparedScriptSourceLoadOutcome {
+    if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
+        script,
+        request_origin,
+        document_character_set,
+    ) {
+        return outcome;
+    }
+    // Box the streaming fetch future so parser/script planning does not
+    // inherit the chunk collector's larger state machine across awaits.
+    let response = if let Some(load) = resource_load {
+        Box::pin(loader.fetch_cacheable_script_text_stream_with_load(request, load)).await
+    } else {
+        Box::pin(loader.fetch_cacheable_script_text_stream(request)).await
+    };
+    external_script_source_load_outcome_from_result(
+        script,
+        request_origin,
+        response
+            .map(crate::protocol_types::NavigationResponse::from)
+            .map_err(|error| format!("failed to fetch script `{}`: {error}", script.url)),
+        document_character_set,
+        loader.web_security_disabled(),
+    )
 }
 
 pub(crate) fn external_script_request(
