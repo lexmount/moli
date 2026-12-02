@@ -1,7 +1,7 @@
 use crate::{
-    DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutFlushReason, LayoutPassResult,
-    LayoutScrollbarAxis, LayoutSource, LayoutStyleResolver, LayoutViewport, LayoutWorld,
-    PaintCaptureRequest, PaintSnapshot, PaintViewport, build_layout_world,
+    DocumentLayoutServices, LayoutError, LayoutFlushReason, LayoutPassResult, LayoutScrollbarAxis,
+    LayoutSource, LayoutStyleResolver, LayoutViewport, LayoutWorld, PaintCaptureRequest,
+    PaintSnapshot, PaintViewport, build_layout_world,
     form::prepare_form_controls,
     inline::prepare_inline_contexts,
     layout_tree::FrozenInlineSvgInputs,
@@ -19,34 +19,23 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 mod positioned_scope_tests;
 
-/// Owned products for one embedded browsing context in the same synchronous
-/// layout demand as its parent.
-pub struct EmbeddedFrameSnapshot<N>
-where
-    N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
-{
-    pub tree: FrozenLayoutTree<N>,
+/// Products needed to place or paint an embedded browsing context. The
+/// renderer keeps the child's local geometry with its Document.
+pub struct EmbeddedFrameSnapshot<N> {
     pub paint: Option<PaintSnapshot>,
     pub css_image_references: Vec<crate::LayoutCssImageReference<N>>,
-    pub(crate) retained_paint_available: bool,
     pub(crate) retained_box_count: usize,
 }
 
-impl<N> EmbeddedFrameSnapshot<N>
-where
-    N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
-{
+impl<N> EmbeddedFrameSnapshot<N> {
     #[must_use]
     pub const fn new(
-        tree: FrozenLayoutTree<N>,
         paint: Option<PaintSnapshot>,
         css_image_references: Vec<crate::LayoutCssImageReference<N>>,
     ) -> Self {
         Self {
-            tree,
             paint,
             css_image_references,
-            retained_paint_available: false,
             retained_box_count: 0,
         }
     }

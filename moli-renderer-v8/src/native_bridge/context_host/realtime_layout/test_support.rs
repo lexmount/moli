@@ -5,7 +5,7 @@ use style::servo::restyle_damage::ServoRestyleDamage;
 use super::PageScriptHost;
 use crate::{
     document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
-    layout_renderer::NativeLayoutWorkingSetMetrics, native_bridge::WindowDocumentOwner,
+    layout_renderer::NativeLayoutWorkingSetMetrics,
 };
 
 impl PageScriptHost {
@@ -18,6 +18,14 @@ impl PageScriptHost {
 
     pub(crate) fn realtime_layout_allocated_for_test(&self) -> bool {
         self.realtime_layout_state.is_some()
+    }
+
+    pub(crate) fn last_realtime_layout_documents_for_test(&self) -> HashSet<DomHandle> {
+        self.realtime_layout_state
+            .as_ref()
+            .map_or_else(HashSet::new, |state| {
+                state.last_solved_documents.borrow().clone()
+            })
     }
 
     pub(crate) fn realtime_layout_input_snapshot_for_test(&self) -> Option<String> {
@@ -37,9 +45,10 @@ impl PageScriptHost {
         if !self
             .document_layout_state
             .borrow()
-            .retained_layouts()
-            .entries_for_test()
-            .any(|(_, candidate, reusable)| candidate == document && reusable)
+            .latest_layout
+            .member(document)
+            .and_then(|member| member.work.as_ref())
+            .is_some_and(|work| work.can_reuse_layout())
         {
             return None;
         }
@@ -49,17 +58,19 @@ impl PageScriptHost {
     pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> HashSet<DomHandle> {
         self.document_layout_state
             .borrow()
-            .retained_layouts()
-            .entries_for_test()
-            .filter_map(|(frame, _, _)| frame)
+            .latest_layout
+            .members()
+            .filter(|(_, member)| member.work.is_some())
+            .filter_map(|(_, member)| member.frame)
             .collect()
     }
 
     pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
         self.document_layout_state
             .borrow()
-            .retained_layouts()
-            .entries_for_test()
+            .latest_layout
+            .members()
+            .filter(|(_, member)| member.work.is_some())
             .count()
     }
 
@@ -72,16 +83,24 @@ impl PageScriptHost {
     ) -> bool {
         self.document_layout_state
             .borrow()
-            .retained_layouts()
-            .get(owner, Some(frame), document, root)
-            .is_some()
+            .latest_layout
+            .member(document)
+            .is_some_and(|member| {
+                member.owner == Some(owner)
+                    && member.frame == Some(frame)
+                    && member.tree.source_root() == root
+                    && member.work.is_some()
+            })
     }
 
     pub(crate) fn retire_realtime_layout_working_set_for_test(
         &self,
         owner: FrameDocumentTaskOwner,
     ) {
-        self.retire_realtime_layout_working_set_owner(WindowDocumentOwner::Frame(owner));
+        self.document_layout_state
+            .borrow_mut()
+            .latest_layout
+            .retire_work_for_test(owner);
     }
 
     pub(crate) fn clear_realtime_layout_working_sets_for_test(&self) {

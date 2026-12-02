@@ -24,8 +24,9 @@ pub(super) fn prepare_public_style_read(
         && style_read_needs_layout(runtime, handle, || {
             property.is_some_and(property_may_observe_used_geometry)
         })
+        && let Some(document) = runtime.layout_document_for_source(handle)
     {
-        runtime.ensure_observable_layout()?;
+        runtime.ensure_observable_document_layout(document)?;
     }
     Ok(())
 }

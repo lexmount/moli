@@ -87,17 +87,18 @@ pub struct FrozenLayoutBox<N> {
     pub resolved_grid_tracks: Option<super::model::LayoutResolvedGridTracks>,
 }
 
-/// One child browsing context owned by the same latest frozen snapshot as its
-/// parent. It is deliberately recursive rather than an independently keyed
-/// cache entry, so capturing input geometry does not publish a child over the
-/// top-level tree.
-pub struct FrozenEmbeddedFrame<N>
-where
-    N: Copy + Debug + Eq + Hash,
-{
+/// Placement of a child browsing context in this Document's layout.
+#[derive(Clone, Copy)]
+pub struct FrozenEmbeddedFrame<N> {
     pub source: N,
-    pub tree: Box<FrozenLayoutTree<N>>,
+    pub viewport: LayoutViewport,
     pub(crate) parent_box: LayoutOutputBoxId,
+}
+
+impl<N> FrozenEmbeddedFrame<N> {
+    pub const fn parent_box(&self) -> LayoutOutputBoxId {
+        self.parent_box
+    }
 }
 
 impl<N> Deref for FrozenLayoutBox<N> {
@@ -118,6 +119,22 @@ pub struct LayoutTreeRetentionMetrics {
     pub box_count: usize,
     pub fragment_count: usize,
     pub estimated_geometry_bytes: usize,
+}
+
+impl LayoutTreeRetentionMetrics {
+    pub fn combined(self, other: Self) -> Self {
+        Self {
+            box_count: self.box_count.saturating_add(other.box_count),
+            fragment_count: self.fragment_count.saturating_add(other.fragment_count),
+            estimated_geometry_bytes: self
+                .estimated_geometry_bytes
+                .saturating_add(other.estimated_geometry_bytes),
+        }
+    }
+
+    pub fn validate(self) -> Result<(), LayoutError> {
+        validate_retention_metrics(self)
+    }
 }
 
 /// Maximum geometry boxes retained in the single latest-layout snapshot.
@@ -282,16 +299,18 @@ where
     }
 
     /// Updates the caller's retained metrics for this exact tree on success.
-    /// The metrics must include all embedded members and outstanding inputs.
+    /// The metrics must include outstanding inputs and may include other
+    /// Documents when the viewport budget covers the whole page.
     pub fn append_svg_geometry_with_metrics(
         &mut self,
         root: N,
         mut scenes: Vec<(N, Vec<(N, LayoutQuad)>)>,
         metrics: &mut LayoutTreeRetentionMetrics,
     ) -> Result<(), LayoutError> {
-        let member = self
-            .tree_for_root_mut(root)
-            .ok_or(LayoutError::NoLayoutSnapshot)?;
+        if self.source_root != root {
+            return Err(LayoutError::NoLayoutSnapshot);
+        }
+        let member = self;
         member.retain_pending_svg_scenes(&mut scenes);
         if scenes.is_empty() {
             return Ok(());
@@ -407,35 +426,11 @@ where
                 svg.prepared = false;
             }
         }
-        for frame in &mut self.embedded_frames {
-            frame.tree.clear_inline_svg_geometry();
-        }
     }
 
     /// Source root whose complete layout projection this member tree owns.
     pub const fn source_root(&self) -> N {
         self.source_root
-    }
-
-    /// Finds an exact Document/source-root member without a per-Document
-    /// index. Browsing-context depth is bounded, so this walks only the small
-    /// recursive frame projection rather than the member trees' boxes.
-    pub fn tree_for_root(&self, source_root: N) -> Option<&FrozenLayoutTree<N>> {
-        if self.source_root == source_root {
-            return Some(self);
-        }
-        self.embedded_frames
-            .iter()
-            .find_map(|frame| frame.tree.tree_for_root(source_root))
-    }
-
-    fn tree_for_root_mut(&mut self, source_root: N) -> Option<&mut Self> {
-        if self.source_root == source_root {
-            return Some(self);
-        }
-        self.embedded_frames
-            .iter_mut()
-            .find_map(|frame| frame.tree.tree_for_root_mut(source_root))
     }
 
     pub fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
@@ -516,28 +511,13 @@ where
                     .as_ref()
                     .map_or(0, |projection| projection.estimated_bytes()),
             );
-        let embedded = self.embedded_frames.iter().fold(
-            LayoutTreeRetentionMetrics::default(),
-            |total, frame| {
-                let child = frame.tree.retention_metrics();
-                LayoutTreeRetentionMetrics {
-                    box_count: total.box_count.saturating_add(child.box_count),
-                    fragment_count: total.fragment_count.saturating_add(child.fragment_count),
-                    estimated_geometry_bytes: total
-                        .estimated_geometry_bytes
-                        .saturating_add(child.estimated_geometry_bytes),
-                }
-            },
-        );
         LayoutTreeRetentionMetrics {
-            box_count: self.boxes.len().saturating_add(embedded.box_count),
+            box_count: self.boxes.len(),
             fragment_count: self
                 .fragments
                 .len()
-                .saturating_add(self.object_geometry.len())
-                .saturating_add(embedded.fragment_count),
-            estimated_geometry_bytes: own_estimated_geometry_bytes
-                .saturating_add(embedded.estimated_geometry_bytes),
+                .saturating_add(self.object_geometry.len()),
+            estimated_geometry_bytes: own_estimated_geometry_bytes,
         }
     }
 
@@ -564,7 +544,7 @@ where
         validate_retention_metrics(metrics)
     }
 
-    fn materialize_frozen_svg_geometry(
+    pub fn materialize_frozen_svg_geometry(
         &mut self,
         decode: &mut impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<(N, LayoutQuad)>,
     ) -> bool {
@@ -580,9 +560,6 @@ where
                 .collect();
             self.record_painted_svg_geometry(scenes);
             materialized = true;
-        }
-        for frame in &mut self.embedded_frames {
-            materialized |= frame.tree.materialize_frozen_svg_geometry(decode);
         }
         materialized
     }
@@ -602,6 +579,32 @@ where
             .local_to_viewport
             .inverse()?;
         let transform = frame_viewport_transform(geometry.content_box, viewport_to_local);
+        transform.is_finite().then_some(transform)
+    }
+
+    /// Maps the child viewport to this Document's viewport. The child uses
+    /// rounded CSS dimensions, while the parent retains the content box.
+    pub fn embedded_viewport_to_parent(
+        &self,
+        frame: &FrozenEmbeddedFrame<N>,
+    ) -> Option<LayoutTransform2D> {
+        let geometry = self.box_geometry(frame.parent_box)?;
+        let content = geometry.content_box;
+        let scale = |extent: f32, viewport: u32| {
+            if viewport == 0 {
+                0.0
+            } else {
+                f64::from(extent) / f64::from(viewport)
+            }
+        };
+        let transform = self
+            .coordinate_space(geometry.coordinate_space)?
+            .local_to_viewport
+            .concatenate(LayoutTransform2D::translation(content.x, content.y))
+            .concatenate(LayoutTransform2D::scale(
+                scale(content.width, frame.viewport.css_width),
+                scale(content.height, frame.viewport.css_height),
+            ));
         transform.is_finite().then_some(transform)
     }
 
@@ -672,62 +675,36 @@ where
         self.scrollbar_controls.get(index)
     }
 
-    /// Returns the embedded child tree frozen into this same retained snapshot.
-    pub fn embedded_frame_tree(&self, source: N) -> Option<&FrozenLayoutTree<N>> {
-        self.embedded_frames
-            .iter()
-            .find(|frame| frame.source == source)
-            .map(|frame| frame.tree.as_ref())
-    }
-
-    pub fn embedded_frames(&self) -> impl ExactSizeIterator<Item = &FrozenEmbeddedFrame<N>> {
+    pub fn embedded_frames(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &FrozenEmbeddedFrame<N>> + DoubleEndedIterator {
         self.embedded_frames.iter()
     }
 
-    /// Whether the entire snapshot has the placement inputs for reprojecting scroll.
-    fn has_scroll_projection(&self) -> bool {
+    /// Whether this Document has placement inputs for reprojecting scroll.
+    pub fn has_scroll_projection(&self) -> bool {
         self.scroll_projection.is_some()
-            && self
-                .embedded_frames
-                .iter()
-                .all(|frame| frame.tree.has_scroll_projection())
     }
 
     /// Refreshes viewport geometry, scrollbars, and sticky positions in place.
     /// The offsets are in the same CSS pixels consumed by LayoutSource.
-    /// Checks scroll input availability for every frame before updating any.
     pub fn refresh_scroll_projection(
         &mut self,
         offset: impl Fn(N) -> LayoutPoint,
     ) -> Result<ScrollProjectionRefresh, LayoutError> {
-        if !self.has_scroll_projection() {
+        let Some(projection) = &mut self.scroll_projection else {
             return Ok(ScrollProjectionRefresh::Unavailable);
-        }
-        if self.refresh_scroll_projection_recursive(&offset)? {
+        };
+        if projection.refresh(
+            &mut self.boxes,
+            &mut self.scrollbar_controls,
+            &mut self.viewport_scroll,
+            &offset,
+        )? {
             Ok(ScrollProjectionRefresh::Changed)
         } else {
             Ok(ScrollProjectionRefresh::Unchanged)
         }
-    }
-
-    fn refresh_scroll_projection_recursive(
-        &mut self,
-        offset: &impl Fn(N) -> LayoutPoint,
-    ) -> Result<bool, LayoutError> {
-        let projection = self
-            .scroll_projection
-            .as_mut()
-            .expect("validated scroll inputs");
-        let mut changed = projection.refresh(
-            &mut self.boxes,
-            &mut self.scrollbar_controls,
-            &mut self.viewport_scroll,
-            offset,
-        )?;
-        for child in &mut self.embedded_frames {
-            changed |= child.tree.refresh_scroll_projection_recursive(offset)?;
-        }
-        Ok(changed)
     }
 }
 

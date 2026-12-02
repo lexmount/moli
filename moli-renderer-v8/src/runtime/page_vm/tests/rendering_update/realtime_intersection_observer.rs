@@ -80,6 +80,50 @@ fn realtime_io_css_clip_respects_root_boundary_and_scroll_margin() {
 }
 
 #[test]
+fn realtime_io_composes_the_child_viewport_and_the_parent_clip() {
+    run_page_vm_large_stack_async_test("realtime-io-frame-clip", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut()
+            .eval(
+                r#"
+            document.body.innerHTML = `<div style="position:absolute;left:40px;top:20px;
+                 width:70px;height:60px;overflow:hidden">
+              <iframe id=frame style="width:100px;height:100px;display:block;border:0;
+                 transform:translateX(20px)"></iframe></div>`;
+        "#,
+            )
+            .unwrap();
+        materialize_child_realm_through_page_turn_for_test(&mut page, "frame").unwrap();
+        page.vm_mut().eval(r#"
+            const doc = frame.contentDocument;
+            doc.body.innerHTML = '<div id=target style="position:absolute;left:40px;top:5px;width:40px;height:10px"></div>';
+            window.entries = [];
+            window.observer = new IntersectionObserver(([entry]) => entries.push([
+                entry.boundingClientRect.left, entry.intersectionRect.width, entry.intersectionRatio,
+                entry.isIntersecting, entry.rootBounds.width === document.documentElement.clientWidth
+            ]), {threshold:[0,0.2]});
+            observer.observe(doc.getElementById('target'));
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(entries)").unwrap(),
+            "[[40,10,0.25,true,true]]"
+        );
+        page.vm_mut()
+            .eval("frame.style.transform='translateX(90px)'")
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(entries)").unwrap(),
+            "[[40,10,0.25,true,true],[40,0,0,false,true]]"
+        );
+    });
+}
+
+#[test]
 fn realtime_io_delay_resumes_at_the_earliest_due_sample_without_polling() {
     run_page_vm_large_stack_async_test("realtime-io-delay", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

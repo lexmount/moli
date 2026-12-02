@@ -1,4 +1,5 @@
 use super::*;
+use crate::FrozenLayoutTree;
 
 struct Branch {
     insert_child: bool,

@@ -731,7 +731,11 @@ impl PageScriptHost {
                     .current_owner()
                     .expect("committed child document-open replacement must install an owner");
                 host.retire_embedded_document_fonts(document_handle);
-                host.rebind_rendering_document_after_open(retired_owner, current_owner);
+                host.rebind_rendering_document_after_open(
+                    document_handle,
+                    retired_owner,
+                    current_owner,
+                );
                 host.request_realtime_rendering_opportunity();
                 host.replace_document_resource_loader_for_document_open(
                     crate::native_bridge::WindowDocumentOwner::Frame(retired_owner),

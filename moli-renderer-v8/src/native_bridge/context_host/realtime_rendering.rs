@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 use moli_layout::LayoutFlushReason;
 
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::frame_owner_model::FrameDocumentTaskOwner;
 use crate::page_task_queue::RendererPageRenderingUpdateTaskId;
+use crate::{document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner};
 
 fn realtime_frame_interval(max_fps: u32) -> Option<Duration> {
     let fps = std::num::NonZeroU32::new(max_fps)?;
@@ -193,15 +193,15 @@ impl RealtimeFrameState {
 impl PageScriptHost {
     pub(super) fn rebind_rendering_document_after_open(
         &mut self,
+        document: DomHandle,
         retired: FrameDocumentTaskOwner,
         current: FrameDocumentTaskOwner,
     ) {
         debug_assert_eq!(retired.local_window_id, current.local_window_id);
+        self.retire_document_layout_publication(document, retired);
         let retired = WindowDocumentOwner::Frame(retired);
         let current = WindowDocumentOwner::Frame(current);
-        // Callback residence can follow document.open(), but computation
-        // inputs belong to the retired exact Document and must start cold.
-        self.retire_realtime_layout_working_set_owner(retired);
+        // Callback residence can follow document.open().
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
         let Some(state) = &self.realtime_layout_state else {
             // The old exact-owner environment task cannot carry sampling work
@@ -243,7 +243,6 @@ impl PageScriptHost {
             return;
         }
         self.retire_realtime_animation_frame_document(retired);
-        self.retire_realtime_layout_working_set_owner(retired);
         self.retire_realtime_font_readiness(retired);
         if let Some(state) = &self.realtime_layout_state {
             state

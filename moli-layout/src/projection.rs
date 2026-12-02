@@ -141,11 +141,10 @@ where
                 }),
             )?;
             embedded_frame_elapsed += started.elapsed();
-            Ok(child.and_then(|mut child| {
-                let paint = child.paint.take();
-                embedded_frames.insert(id, (source, child));
-                paint
-            }))
+            let mut child = child;
+            let paint = child.as_mut().and_then(|child| child.paint.take());
+            embedded_frames.insert(id, (source, child_viewport, child));
+            Ok(paint)
         };
         let output = crate::paint::project_paint_snapshot(
             &paint_projection,
@@ -165,13 +164,15 @@ where
     // A clipped frame still publishes its geometry and resource discovery.
     let frames_started = Instant::now();
     for (id, (source, viewport)) in embedded_viewports {
-        if let Some(child) = frames.render_embedded_frame(source, viewport, None)? {
-            embedded_frames.insert(id, (source, child));
-        }
+        let child = frames.render_embedded_frame(source, viewport, None)?;
+        embedded_frames.insert(id, (source, viewport, child));
     }
     embedded_frame_elapsed += frames_started.elapsed();
     let mut css_image_references = world.css_image_references.clone();
-    for (_, child) in embedded_frames.values_mut() {
+    for child in embedded_frames
+        .values_mut()
+        .filter_map(|(_, _, child)| child.as_mut())
+    {
         css_image_references.append(&mut child.css_image_references);
     }
     let mut diagnostics = paint_snapshot
@@ -217,7 +218,8 @@ where
         pruned_source_count: phase_metrics.pruned_source_count,
         retained_embedded_box_count: embedded_frames
             .values()
-            .map(|(_, snapshot)| snapshot.retained_box_count)
+            .filter_map(|(_, _, snapshot)| snapshot.as_ref())
+            .map(|snapshot| snapshot.retained_box_count)
             .sum(),
         retained_numeric_layout_hits: phase_metrics.retained_numeric_layout_hits,
         retained_numeric_tree: phase_metrics.retained_numeric_tree,
@@ -236,24 +238,17 @@ where
             .filter(|diagnostic| diagnostic.severity == PaintDiagnosticSeverity::Warning)
             .count(),
     };
-    let mut embedded_paint_available = true;
-    let embedded_frames = embedded_frames
+    let mut embedded_frames: Vec<_> = embedded_frames
         .into_iter()
-        .map(|(id, (source, snapshot))| {
-            if snapshot.tree.viewport.css_width > 0 && snapshot.tree.viewport.css_height > 0 {
-                embedded_paint_available &= snapshot.retained_paint_available;
-            }
-            crate::FrozenEmbeddedFrame {
-                source,
-                tree: Box::new(snapshot.tree),
-                parent_box: world.output_id(id),
-            }
+        .map(|(id, (source, viewport, _))| crate::FrozenEmbeddedFrame {
+            source,
+            viewport,
+            parent_box: world.output_id(id),
         })
         .collect();
+    embedded_frames.sort_unstable_by_key(|frame| frame.parent_box);
     let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
-    let retain_screen_paint = retain_screen_paint && embedded_paint_available;
-    let reuse_published_paint =
-        retain_published_paint && reusable_layout && embedded_paint_available;
+    let reuse_published_paint = retain_published_paint && reusable_layout;
     let paint = (retain_screen_paint || reuse_published_paint).then(|| {
         Box::new(RetainedPaintData {
             paint_metadata: std::mem::take(&mut projection.paint_metadata),
@@ -544,7 +539,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             &crate::FrozenEmbeddedFrame<N>,
             PaintCaptureRequest,
             Option<LayoutRect>,
-        ) -> Result<PaintSnapshot, LayoutError>,
+        ) -> Result<Option<PaintSnapshot>, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
         let paint = self
             .paint
@@ -595,7 +590,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
 
         let mut frames = HashMap::new();
         for frame in tree.embedded_frames() {
-            if frame.tree.viewport.css_width == 0 || frame.tree.viewport.css_height == 0 {
+            if frame.viewport.css_width == 0 || frame.viewport.css_height == 0 {
                 continue;
             }
             frames.insert(world.boxes.id_at(frame.parent_box.index()), frame);
@@ -606,10 +601,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             ..PaintCaptureRequest::viewport()
         };
         let mut paint_frame = |id, child_cull_rect| {
-            frames
-                .remove(&id)
-                .map(|frame| paint_embedded_frame(frame, child_request, child_cull_rect))
-                .transpose()
+            let Some(frame) = frames.remove(&id) else {
+                return Ok(None);
+            };
+            paint_embedded_frame(frame, child_request, child_cull_rect)
         };
 
         let capture = request.resolve(tree.viewport, tree.viewport_scroll, tree.content_size)?;

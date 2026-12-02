@@ -13,8 +13,7 @@ use super::layout_snapshot::PublishedFrameGeometry;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
-    frame_owner_model::FrameDocumentTaskOwner,
-    layout_renderer::RetainedDocumentLayouts,
+    layout_renderer::{DocumentLayout, PublishedDocumentLayout},
     script_vm::web_fonts::{
         DocumentWebFontCompletion, DocumentWebFontState, PreparedStylesheetResourceLoad,
     },
@@ -43,8 +42,6 @@ struct CachedInferredFrameStyleViewport {
 /// by their exact Document owners, and text services are scoped by Document.
 #[derive(Default)]
 pub(super) struct DocumentLayoutState {
-    services: DocumentLayoutServices,
-    embedded_document_services: HashMap<DomHandle, DocumentLayoutServices>,
     web_fonts: DocumentWebFontState,
     // Allocated only when a child has enabled font resource work. The existing
     // child Parley service remains the sole owner of its registered fonts.
@@ -54,9 +51,7 @@ pub(super) struct DocumentLayoutState {
     )]
     embedded_web_fonts: Option<Box<HashMap<DomHandle, DocumentWebFontState>>>,
     visual_state_generation: u64,
-    latest_layout: LatestLayoutTreeCache,
-    /// The frozen tree remains available while the next pass owns the worlds.
-    retained_layouts: RetainedDocumentLayouts,
+    pub(super) latest_layout: LatestLayoutTreeCache,
     /// Last used content viewport published by each live iframe owner's
     /// parent layout. Blink keeps the equivalent size on LocalFrameView; it is
     /// separate from the single latest-tree slot because a later fresh layout
@@ -132,21 +127,35 @@ impl DocumentLayoutState {
         consume: impl FnOnce(&mut DocumentWebFontState, &mut DocumentLayoutServices) -> T,
     ) -> T {
         if document == main_document {
-            return consume(&mut self.web_fonts, &mut self.services);
+            return consume(
+                &mut self.web_fonts,
+                self.latest_layout
+                    .main
+                    .services
+                    .get_or_insert_with(Default::default),
+            );
         }
         let fonts = self
             .embedded_web_fonts
             .get_or_insert_with(Default::default)
             .entry(document)
             .or_default();
-        let services = self.embedded_document_services.entry(document).or_default();
+        let services = self
+            .latest_layout
+            .embedded
+            .entry(document)
+            .or_default()
+            .services
+            .get_or_insert_with(Default::default);
         consume(fonts, services)
     }
 
     pub(super) fn retire_embedded_document_fonts(&mut self, document: DomHandle) {
         if let Some(fonts) = &mut self.embedded_web_fonts {
-            if fonts.remove(&document).is_some() {
-                self.embedded_document_services.remove(&document);
+            if fonts.remove(&document).is_some()
+                && let Some(slot) = self.latest_layout.embedded.get_mut(&document)
+            {
+                slot.services = None;
             }
             if fonts.is_empty() {
                 self.embedded_web_fonts = None;
@@ -166,24 +175,35 @@ impl DocumentLayoutState {
         &mut self,
         document: DomHandle,
         main_document: DomHandle,
-        consume: impl FnOnce(
-            &mut DocumentLayoutServices,
-            &mut HashMap<DomHandle, DocumentLayoutServices>,
-        ) -> T,
+        consume: impl FnOnce(&mut DocumentLayoutServices, &mut HashMap<DomHandle, DocumentLayout>) -> T,
     ) -> T {
         if document == main_document {
-            return consume(&mut self.services, &mut self.embedded_document_services);
+            return consume(
+                self.latest_layout
+                    .main
+                    .services
+                    .get_or_insert_with(Default::default),
+                &mut self.latest_layout.embedded,
+            );
         }
 
         // Remove the exact child service while its recursive pass runs so the
         // same map can lend distinct services to nested documents. Reinsert on
         // every ordinary Result path; no pointer into the map escapes.
         let mut services = self
-            .embedded_document_services
-            .remove(&document)
+            .latest_layout
+            .embedded
+            .entry(document)
+            .or_default()
+            .services
+            .take()
             .unwrap_or_default();
-        let output = consume(&mut services, &mut self.embedded_document_services);
-        self.embedded_document_services.insert(document, services);
+        let output = consume(&mut services, &mut self.latest_layout.embedded);
+        self.latest_layout
+            .embedded
+            .entry(document)
+            .or_default()
+            .services = Some(services);
         output
     }
 
@@ -191,14 +211,35 @@ impl DocumentLayoutState {
         &mut self,
         mut is_live: impl FnMut(DomHandle) -> bool,
     ) {
-        self.embedded_document_services
-            .retain(|document, _| is_live(*document));
+        self.latest_layout
+            .embedded
+            .retain(|document, slot| slot.published.is_some() || is_live(*document));
         if let Some(fonts) = &mut self.embedded_web_fonts {
             fonts.retain(|document, _| is_live(*document));
             if fonts.is_empty() {
                 self.embedded_web_fonts = None;
             }
         }
+    }
+
+    pub(super) fn layout_resource_revision(&self, document: DomHandle, main: DomHandle) -> u64 {
+        if document == main {
+            self.latest_layout.main.resource_revision
+        } else {
+            self.latest_layout
+                .embedded
+                .get(&document)
+                .map_or(0, |slot| slot.resource_revision)
+        }
+    }
+
+    pub(super) fn invalidate_document_resources(&mut self, document: DomHandle, main: DomHandle) {
+        let slot = if document == main {
+            &mut self.latest_layout.main
+        } else {
+            self.latest_layout.embedded.entry(document).or_default()
+        };
+        slot.resource_revision = slot.resource_revision.saturating_add(1);
     }
 
     pub(super) fn latest_layout(
@@ -208,19 +249,14 @@ impl DocumentLayoutState {
         self.latest_layout.get(document)
     }
 
-    pub(super) fn latest_layout_for_root(
-        &self,
-        root: DomHandle,
-    ) -> Option<&FrozenLayoutTree<DomHandle>> {
-        self.latest_layout.get_for_root(root)
-    }
-
     pub(super) fn append_svg_geometry(
         &mut self,
+        document: DomHandle,
         root: DomHandle,
         scenes: crate::layout_renderer::SvgGeometry,
     ) -> Result<(), LayoutError> {
-        self.latest_layout.append_svg_geometry(root, scenes)
+        self.latest_layout
+            .append_svg_geometry(document, root, scenes)
     }
 
     #[cfg(feature = "devtools")]
@@ -231,43 +267,27 @@ impl DocumentLayoutState {
     pub(super) fn publish_latest_layout(
         &mut self,
         document: DomHandle,
-        tree: FrozenLayoutTree<DomHandle>,
-        retained_layouts: RetainedDocumentLayouts,
+        main: PublishedDocumentLayout,
+        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
         retain_paint: bool,
-        #[cfg(feature = "devtools")] frame_geometry: PublishedFrameGeometry,
     ) {
-        self.retained_layouts = retained_layouts;
+        self.latest_layout.publish(document, main, embedded);
         if !retain_paint {
             self.discard_full_screen_paint();
         }
-        self.latest_layout.publish(
-            document,
-            tree,
-            #[cfg(feature = "devtools")]
-            frame_geometry,
-        );
     }
 
     pub(super) fn clear_inline_svg_content(&mut self) {
         self.latest_layout.clear_inline_svg_geometry();
-        self.retained_layouts.clear_inline_svg_images();
-    }
-
-    pub(super) fn take_retained_layouts(&mut self) -> RetainedDocumentLayouts {
-        std::mem::take(&mut self.retained_layouts)
-    }
-
-    pub(super) fn retained_layouts(&self) -> &RetainedDocumentLayouts {
-        &self.retained_layouts
     }
 
     #[cfg(feature = "devtools")]
     pub(super) fn discard_screen_paint(&mut self) {
-        self.retained_layouts.discard_paint();
+        self.latest_layout.discard_paint();
     }
 
     pub(super) fn discard_full_screen_paint(&mut self) {
-        self.retained_layouts.discard_full_paint();
+        self.latest_layout.discard_full_paint();
     }
 
     #[cfg(feature = "devtools")]
@@ -278,11 +298,12 @@ impl DocumentLayoutState {
         &FrozenLayoutTree<DomHandle>,
         &RetainedLayoutWorld<DomHandle>,
     )> {
-        let retained = self.retained_layouts.main()?;
+        let member = self.latest_layout.member(document)?;
+        let retained = member.work.as_deref()?;
         if !retained.has_paint() {
             return None;
         }
-        Some((self.latest_layout(document)?, retained))
+        Some((&member.tree, retained))
     }
 
     pub(super) fn update_repaint_styles(
@@ -292,27 +313,28 @@ impl DocumentLayoutState {
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
     ) -> bool {
-        self.retained_layouts
+        self.latest_layout
             .main_mut()
+            .and_then(|member| member.work.as_deref_mut())
             .is_some_and(|retained| retained.update_repaint_styles(styles))
     }
 
     pub(super) fn update_screen_style_projection(
         &mut self,
-        document: DomHandle,
         styles: Vec<(
             DomHandle,
             style::servo_arc::Arc<style::properties::ComputedValues>,
         )>,
         scroll_offset: impl Fn(DomHandle) -> LayoutPoint,
     ) -> bool {
-        let (Some(previous), Some(retained)) = (
-            self.latest_layout.get(document),
-            self.retained_layouts.main_mut(),
-        ) else {
+        let Some(member) = self.latest_layout.main_mut() else {
             return false;
         };
-        let Some(tree) = retained.project_screen_styles(previous, styles, scroll_offset) else {
+        let Some(tree) = member
+            .work
+            .as_mut()
+            .and_then(|work| work.project_screen_styles(&member.tree, styles, scroll_offset))
+        else {
             return false;
         };
         self.latest_layout.replace_projection(tree);
@@ -320,23 +342,18 @@ impl DocumentLayoutState {
         true
     }
 
-    pub(super) fn retire_retained_layout(
-        &mut self,
-        owner: FrameDocumentTaskOwner,
-    ) -> Option<DomHandle> {
-        self.retained_layouts.retire(owner)
-    }
-
     pub(super) fn has_reusable_layout(&self) -> bool {
-        self.retained_layouts
+        self.latest_layout
             .main()
-            .is_some_and(|retained| retained.can_reuse_layout())
+            .and_then(|member| member.work.as_deref())
+            .is_some_and(|work| work.can_reuse_layout())
     }
 
     #[cfg(all(test, feature = "devtools"))]
     pub(super) fn has_retained_paint_for_test(&self) -> bool {
-        self.retained_layouts
+        self.latest_layout
             .main()
+            .and_then(|member| member.work.as_deref())
             .is_some_and(|retained| retained.has_full_paint())
     }
 
@@ -345,7 +362,7 @@ impl DocumentLayoutState {
         document: DomHandle,
         offset: impl Fn(DomHandle) -> LayoutPoint,
         #[cfg(feature = "devtools")] frame_geometry: impl FnOnce(
-            &FrozenLayoutTree<DomHandle>,
+            &LatestLayoutTreeCache,
         ) -> PublishedFrameGeometry,
     ) -> Result<ScrollProjectionRefresh, LayoutError> {
         self.latest_layout.refresh_scroll_projection(
@@ -358,7 +375,6 @@ impl DocumentLayoutState {
 
     pub(super) fn clear_latest_layout(&mut self) {
         self.latest_layout.clear();
-        self.retained_layouts = RetainedDocumentLayouts::default();
         self.mark_visual_state_dirty();
     }
 
@@ -457,9 +473,13 @@ impl DocumentLayoutState {
         resources: impl IntoIterator<Item = &'a StylesheetLoadBlockingResource>,
     ) -> bool {
         if document == main_document {
-            return self
-                .web_fonts
-                .retain_active_slots(resources, &mut self.services);
+            return self.web_fonts.retain_active_slots(
+                resources,
+                self.latest_layout
+                    .main
+                    .services
+                    .get_or_insert_with(Default::default),
+            );
         }
         let mut resources = resources.into_iter().peekable();
         if resources.peek().is_some() {
@@ -471,7 +491,11 @@ impl DocumentLayoutState {
             .embedded_web_fonts
             .as_mut()
             .and_then(|fonts| fonts.get_mut(&document))
-            && let Some(services) = self.embedded_document_services.get_mut(&document)
+            && let Some(services) = self
+                .latest_layout
+                .embedded
+                .get_mut(&document)
+                .and_then(|slot| slot.services.as_mut())
         {
             return fonts.retain_active_slots(resources, services);
         }
@@ -544,7 +568,11 @@ impl DocumentLayoutState {
         (
             self.web_fonts.slot_count(),
             self.web_fonts.ready_slot_count(),
-            self.services.web_font_count(),
+            self.latest_layout
+                .main
+                .services
+                .as_ref()
+                .map_or(0, DocumentLayoutServices::web_font_count),
         )
     }
 }

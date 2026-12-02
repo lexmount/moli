@@ -55,9 +55,10 @@ pub(in crate::context_bootstrap) fn prepare_window_viewport_read<'s>(
     };
     let host = unsafe { &*host_ptr };
     if host.layout_policy().is_realtime()
-        && window_child_context_handle(scope, receiver)
-            .is_some_and(|frame| host.child_browsing_context_host_is_active(frame))
-        && let Err(error) = host.ensure_observable_layout()
+        && let Some(frame) = window_child_context_handle(scope, receiver)
+        && host.child_browsing_context_host_is_active(frame)
+        && let Some(parent) = host.layout_document_for_source(frame)
+        && let Err(error) = host.ensure_observable_document_layout(parent)
     {
         throw_error(scope, &format!("Layout failed: {error}"));
         return false;

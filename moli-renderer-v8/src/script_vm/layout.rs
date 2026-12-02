@@ -628,7 +628,7 @@ impl ScriptVm {
             request,
             None,
             crate::layout_renderer::LayoutInputRetention::Transient,
-            crate::layout_renderer::RetainedDocumentLayouts::default(),
+            None,
         )
         .map(|(pass, _)| pass)
     }
@@ -917,11 +917,21 @@ impl ScriptVm {
         mut document: DomHandle,
         quads: &mut [moli_layout::LayoutQuad],
     ) -> Result<(), moli_layout::LayoutError> {
-        for _ in 0..16 {
+        for _ in 0..32 {
             let frame_context = {
                 let host = self._context_host.borrow();
                 if document == host.document_handle() {
                     return Ok(());
+                }
+                if host.layout_policy().uses_real_layout() {
+                    let (_, parent, transform) = host
+                        .published_frame_placement(document)
+                        .ok_or(moli_layout::LayoutError::NoLayoutSnapshot)?;
+                    for quad in quads.iter_mut() {
+                        quad.points = quad.points.map(|point| transform.map_point(point));
+                    }
+                    document = parent;
+                    continue;
                 }
                 let Some(frame) = host.child_browsing_context_host_for_document_handle(document)
                 else {

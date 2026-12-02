@@ -2578,7 +2578,7 @@ impl PageScriptHost {
                     && effect.affects_native_layout(self.dom_host())
             })
         {
-            self.note_realtime_tracked_input_change();
+            self.request_realtime_rendering_opportunity();
         }
         if effects
             .iter()
@@ -2616,7 +2616,7 @@ impl PageScriptHost {
     pub(crate) fn note_element_inline_style_subtree_activity(&mut self, root: DomHandle) {
         if self.dom_host().is_connected(root) {
             self.dom_host().note_tracked_inline_style_target(root);
-            self.note_realtime_tracked_input_change();
+            self.request_realtime_rendering_opportunity();
         }
         self.clear_layout_rect_cache();
         let dom_host = self.dom_host() as *const _;
@@ -2625,8 +2625,10 @@ impl PageScriptHost {
     }
 
     pub(crate) fn note_style_subtree_context_change(&mut self, root: DomHandle) {
-        if self.dom_host().is_connected(root) {
-            self.note_realtime_layout_input_change();
+        if self.dom_host().is_connected(root)
+            && let Some(document) = self.dom_host().owner_document_handle(root)
+        {
+            self.note_realtime_document_layout_input_change(document);
         }
         self.clear_layout_rect_cache();
         let dom_host = self.dom_host() as *const _;

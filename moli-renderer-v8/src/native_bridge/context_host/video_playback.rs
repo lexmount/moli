@@ -255,7 +255,7 @@ impl PageScriptHost {
             self.set_media_seeking(media, false);
             self.set_media_current_time(media, 0.0);
             if video.shown.is_some() {
-                self.note_video_frame(true);
+                self.note_video_frame(video.document, true);
             }
         }
     }
@@ -440,10 +440,10 @@ impl PageScriptHost {
             .then_some(video)
     }
 
-    fn note_video_frame(&self, intrinsic_changed: bool) {
+    fn note_video_frame(&self, document: DomHandle, intrinsic_changed: bool) {
         self.image_resources.bump_visual_generation();
         if intrinsic_changed {
-            self.note_realtime_layout_input_change();
+            self.note_realtime_document_layout_input_change(document);
         } else {
             self.request_realtime_rendering_opportunity();
         }
@@ -710,7 +710,8 @@ pub(super) fn apply_video_update(
                 }) => {
                     video.metadata = Some(metadata);
                     video.shown = Some(first_frame);
-                    host.note_video_frame(true);
+                    let document = video.document;
+                    host.note_video_frame(document, true);
                     true
                 }
                 Ok(DecodeResult::Frame(_) | DecodeResult::Waiting) => false,
@@ -779,7 +780,8 @@ fn present_frame(host: &mut PageScriptHost, media: DomHandle, frame: VideoFrame)
         .as_ref()
         .is_none_or(|shown| (shown.image.width, shown.image.height) != dimensions);
     video.shown = Some(frame);
-    host.note_video_frame(resized);
+    let document = video.document;
+    host.note_video_frame(document, resized);
 }
 
 fn present_video(

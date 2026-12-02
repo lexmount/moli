@@ -155,21 +155,17 @@ where
     pub fn into_embedded_snapshot(
         self,
     ) -> (
+        FrozenLayoutTree<N>,
         crate::EmbeddedFrameSnapshot<N>,
         Option<Box<crate::RetainedLayoutWorld<N>>>,
     ) {
         let snapshot = crate::EmbeddedFrameSnapshot {
-            tree: self.tree,
             paint: self.paint_snapshot,
             css_image_references: self.css_image_references,
-            retained_paint_available: self
-                .retained_layout
-                .as_deref()
-                .is_some_and(crate::RetainedLayoutWorld::has_paint),
             retained_box_count: self.metrics.retained_box_count
                 + self.metrics.retained_embedded_box_count,
         };
-        (snapshot, self.retained_layout)
+        (self.tree, snapshot, self.retained_layout)
     }
 
     pub fn has_reusable_layout_work(&self) -> bool {

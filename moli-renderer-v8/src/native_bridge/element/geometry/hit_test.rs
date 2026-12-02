@@ -119,7 +119,7 @@ pub(crate) fn observable_scrollbar_hit_test(
     })
 }
 
-/// Coordinate input shares the public geometry policy and recursive snapshot.
+/// Coordinate input walks the same published local geometry as DOM queries.
 /// Realtime refreshes stale inputs; Lazy only initializes a cold page.
 pub(crate) fn input_surface_hit_test(
     runtime: &PageScriptHost,
@@ -268,21 +268,19 @@ fn input_surface_hit_test_in_tree(
         // layout root. Keep the hit on the frame until it has contents.
         return Ok(target_hit);
     }
-    let child_tree = tree
-        .embedded_frame_tree(target)
-        .ok_or(LayoutError::NoLayoutSnapshot)?;
-    if child_root != Some(child_tree.source_root()) {
-        return Err(LayoutError::NoLayoutSnapshot);
-    }
-    let child_hit = input_surface_hit_test_in_tree(
-        runtime,
-        child_tree,
-        frame_to_child.map_point(point),
-        frame_to_child.concatenate(root_to_frame),
-        policy,
-        mode,
-        depth + 1,
-    )?;
+    let child_hit = runtime
+        .with_latest_layout_tree_for_document(child_document, |child_tree| {
+            input_surface_hit_test_in_tree(
+                runtime,
+                child_tree,
+                frame_to_child.map_point(point),
+                frame_to_child.concatenate(root_to_frame),
+                policy,
+                mode,
+                depth + 1,
+            )
+        })
+        .ok_or(LayoutError::NoLayoutSnapshot)??;
     if child_hit.target.is_some() || child_hit.control.is_some() {
         Ok(child_hit)
     } else {
