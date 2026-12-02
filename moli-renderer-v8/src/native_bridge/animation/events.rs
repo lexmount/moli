@@ -204,18 +204,25 @@ pub(super) fn dispatch_lifecycle_events(
     queue_animation_updates(runtime, owner, updates);
     let notifications = runtime.animation_service().begin_collecting_events(owner);
     let published = !notifications.is_empty();
+    // Capture exposed ready resolvers before publishing any notification.
+    // Promise assimilation can run author code and replace another resolver.
+    let publications = notifications
+        .into_iter()
+        .map(|(animation, notification)| {
+            crate::context_bootstrap::PlaybackNotificationPublication::prepare(
+                scope,
+                animation,
+                notification,
+            )
+        })
+        .collect::<Vec<_>>();
     // Resolving a Promise can synchronously open the same Document. Keep its
-    // current batch and let publication validate each playback generation.
-    for (animation, notification) in notifications {
+    // current batch and let publication validate the remaining work.
+    for publication in publications {
         if current_lifecycle_target(scope, runtime_ptr, document_handle).is_none() {
             break;
         }
-        crate::context_bootstrap::publish_animation_playback(
-            scope,
-            unsafe { &*runtime_ptr },
-            &animation,
-            notification,
-        );
+        publication.publish(scope, unsafe { &*runtime_ptr });
     }
     if published && current_lifecycle_target(scope, runtime_ptr, document_handle).is_some() {
         crate::script_execution::perform_animation_microtask_checkpoint(scope);
