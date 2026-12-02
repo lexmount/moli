@@ -82,6 +82,15 @@ pub(crate) fn commit_animation_update(
         runtime.queue_animation_timeline_tick_for_owner(owner);
     }
     runtime.invalidate_animation_layout();
+    // A command can change geometry while the effect is paused and has no
+    // advancing samples. Register the source change for the next frame.
+    if [old, target]
+        .into_iter()
+        .flatten()
+        .any(|target| runtime.dom_host().is_connected(target))
+    {
+        runtime.note_realtime_layout_input_change();
+    }
 }
 
 pub(super) fn active_animation_timing_target(

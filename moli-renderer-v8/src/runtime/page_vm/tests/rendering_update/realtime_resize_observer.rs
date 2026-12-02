@@ -71,6 +71,59 @@ fn realtime_ro_initial_delivery_follows_raf_and_becomes_idle_without_capture() {
 }
 
 #[test]
+fn realtime_resize_observer_checks_paused_animation_changes_once() {
+    run_page_vm_large_stack_async_test("realtime-ro-paused-animation", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut()
+            .eval(
+                r#"
+                document.body.innerHTML = '<div id=target style="width: 20px; height: 20px"></div>';
+                window.widths = [];
+                window.motion = target.animate({ width: ['20px', '220px'] }, 1000);
+                motion.pause();
+                motion.currentTime = 0;
+                window.observer = new ResizeObserver(([entry]) => widths.push(entry.contentRect.width));
+                observer.observe(target);
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(widths)").unwrap(),
+            "[20]"
+        );
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+        for (command, expected) in [
+            ("motion.currentTime = 500", "[20,120]"),
+            (
+                "motion.effect.setKeyframes({width: ['20px', '420px']})",
+                "[20,120,220]",
+            ),
+            (
+                "motion.effect.updateTiming({duration: 2000})",
+                "[20,120,220,120]",
+            ),
+        ] {
+            page.vm_mut().eval(command).unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("JSON.stringify(widths)").unwrap(),
+                expected
+            );
+            assert!(
+                page.next_rendering_opportunity_deadline_for_test()
+                    .is_none(),
+                "{command}"
+            );
+        }
+    });
+}
+
+#[test]
 fn realtime_frames_admit_cssom_fonts_after_observer_callbacks_without_capture() {
     assert_frame_cssom_font_admission(true);
 }
