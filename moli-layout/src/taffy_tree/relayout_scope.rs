@@ -490,15 +490,19 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             }
             // The accepted graph and overflow can survive a trial confined to
             // its members. Floats share block placement state outside the
-            // numeric cache key.
-            let mode =
-                if retained_overflow && !world.boxes.values().any(|item| item.style.is_floated()) {
-                    DocumentLayoutMode::Retained {
-                        invalidated: self.members.into_iter().collect(),
-                    }
-                } else {
-                    DocumentLayoutMode::Fresh
-                };
+            // numeric cache key. Vertical block positions have already been
+            // converted to physical coordinates by the previous document pass.
+            let can_reuse_outside = retained_overflow
+                && !world.boxes.values().any(|item| {
+                    item.style.is_floated() || !item.style.uses_horizontal_writing_mode()
+                });
+            let mode = if can_reuse_outside {
+                DocumentLayoutMode::Retained {
+                    invalidated: self.members.into_iter().collect(),
+                }
+            } else {
+                DocumentLayoutMode::Fresh
+            };
             return Ok(ScopeAttempt::retry_document(
                 RelayoutRejection::OuterLayoutChanged,
                 mode,

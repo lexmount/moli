@@ -486,6 +486,55 @@ fn realtime_flow_root_keeps_grid_cssom_and_dom_geometry_in_sync() {
 }
 
 #[test]
+fn rejected_subtree_trial_preserves_vertical_sibling_geometry() {
+    use moli_layout::{LayoutFlushReason, LayoutPassRequest};
+
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#panel{display:flow-root;overflow:hidden;width:400px;height:100px}",
+        "#text{width:240px;height:30px;margin-top:8px;font:16px/20px monospace}",
+        "#vertical{width:100px;height:60px;writing-mode:vertical-rl;direction:ltr}",
+        "#leaf{width:20px;height:30px}</style>",
+        "<div id=panel><div id=text>Baseline check</div></div>",
+        "<div id=vertical><div id=leaf></div></div>",
+    ));
+    let sample = concat!(
+        "(() => {const {x,y,width,height}=leaf.getBoundingClientRect();",
+        "return [text.getBoundingClientRect().top,x,y,width,height].join('|')})()",
+    );
+    assert_eq!(vm.eval(sample).unwrap(), "8|80|100|20|30");
+    assert_eq!(
+        vm.eval(&format!("text.style.marginTop='24px';{sample}"))
+            .unwrap(),
+        "24|80|100|20|30",
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert_eq!(metrics.subtree_layout_root_count, 0, "{metrics:?}");
+    // Ordinary document refresh would rebuild the unsupported vertical boxes.
+    // The failed trial reaches the document solver with their topology intact.
+    assert!(metrics.retained_numeric_tree, "{metrics:?}");
+    assert_eq!(metrics.retained_numeric_layout_hits, 0, "{metrics:?}");
+    assert!(!metrics.reused_overflow_projection, "{metrics:?}");
+
+    let leaf = vm.document_runtime.get_element_by_id("leaf").unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let host = host.borrow();
+    let document = host.document_handle();
+    let viewport = host.layout_viewport_for_document(document);
+    let fresh = host
+        .build_layout_pass_for_document(
+            document,
+            LayoutPassRequest::new(viewport, LayoutFlushReason::Test),
+        )
+        .unwrap()
+        .unwrap();
+    let retained = host
+        .with_latest_layout_tree_for_document(document, |tree| tree.client_rects_for_source(leaf))
+        .unwrap();
+    assert_eq!(retained, fresh.client_rects_for_source(leaf));
+}
+
+#[test]
 fn scoped_width_change_preserves_overflow_tracks_of_an_ancestor_grid() {
     assert_grid_overflow_after_scoped_edits(
         "<div id=outer><div id=wrapper><div id=panel><div id=child></div></div></div></div>",
