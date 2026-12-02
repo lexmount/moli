@@ -904,6 +904,18 @@ impl DomHost {
         did_change
     }
 
+    pub(super) fn set_option_selectedness_preserving_dirty(
+        &mut self,
+        option: DomHandle,
+        selected: bool,
+    ) -> bool {
+        let Some(element) = self.node(option).and_then(Node::as_element) else {
+            return false;
+        };
+        element.selected() != selected
+            && self.set_selected_state_with_dirty(option, selected, element.selected_dirty())
+    }
+
     pub fn set_select_explicit_none_state(
         &mut self,
         handle: DomHandle,

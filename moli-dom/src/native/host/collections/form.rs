@@ -350,6 +350,34 @@ mod namespace_tests {
     }
 
     #[test]
+    fn select_attribute_changes_preserve_the_current_option() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://select-attributes.test/").unwrap(),
+        ));
+        let select = host.create_element("select");
+        let first = host.create_element("option");
+        let second = host.create_element("option");
+        assert!(host.append_child(host.document_handle(), select));
+        assert!(host.append_child(select, first));
+        assert!(host.append_child(select, second));
+        assert_eq!(host.select_selected_option_elements(select), [first]);
+
+        let effects = host.set_attribute_effects(first, "disabled", "");
+        assert!(effects.selectedcontent_updates().is_empty());
+        assert_eq!(host.select_selected_option_elements(select), [first]);
+        let effects = host.set_attribute_effects(select, "size", "2");
+        assert!(effects.selectedcontent_updates().is_empty());
+        assert_eq!(host.select_selected_option_elements(select), [first]);
+
+        host.set_attribute(first, "selected", "");
+        let effects = host.set_attribute_effects(second, "selected", "");
+        assert_eq!(effects.selectedcontent_updates(), [select]);
+        let effects = host.set_attribute_effects(first, "selected", "selected");
+        assert!(effects.selectedcontent_updates().is_empty());
+        assert_eq!(host.select_selected_option_elements(select), [second]);
+    }
+
+    #[test]
     fn select_single_selection_ignores_foreign_namespace_multiple() {
         for native in [false, true] {
             let (mut host, select) = host_with_select("multiple", native);
