@@ -134,9 +134,39 @@ impl OverflowProjection {
     where
         N: Copy + Debug + Eq + Hash,
     {
+        self.refresh_with(world, touched.iter().copied(), |id, geometry| {
+            *geometry = project_box(world, viewport, id);
+        })
+    }
+
+    /// Refresh overflow after a visual style update over unchanged numeric
+    /// layout. The completed pass may have released grid and inline inputs.
+    pub(crate) fn refresh_transforms<N>(
+        &mut self,
+        world: &LayoutWorld<N>,
+        touched: impl IntoIterator<Item = LayoutBoxId>,
+    ) where
+        N: Copy + Debug + Eq + Hash,
+    {
+        self.refresh_with(world, touched, |id, geometry| {
+            geometry.resolved_transform = world.boxes[id]
+                .style
+                .resolved_2d_transform(geometry.border_box.width, geometry.border_box.height);
+        });
+    }
+
+    fn refresh_with<N>(
+        &mut self,
+        world: &LayoutWorld<N>,
+        touched: impl IntoIterator<Item = LayoutBoxId>,
+        update_geometry: impl Fn(LayoutBoxId, &mut OverflowBoxGeometry),
+    ) -> Vec<LayoutOutputBoxId>
+    where
+        N: Copy + Debug + Eq + Hash,
+    {
         assert_eq!(self.geometries.len(), world.boxes.len());
         let mut affected = Vec::new();
-        for touched in touched.iter().copied() {
+        for touched in touched {
             let mut current = Some(world.output_id(touched));
             while let Some(id) = current {
                 let index = id.index();
@@ -153,8 +183,8 @@ impl OverflowProjection {
 
         for id in affected.iter().copied() {
             let index = id.index();
-            let geometry = project_box(world, viewport, world.boxes.id_at(index));
-            self.geometries[index] = geometry;
+            let geometry = &mut self.geometries[index];
+            update_geometry(world.boxes.id_at(index), geometry);
             self.scrollable_overflow[index] = geometry.local_overflow;
             self.remaining_affected_children[index] = self.children[index]
                 .iter()

@@ -382,14 +382,19 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         }
         let include_paint = self.paint.is_some();
         let viewport = self.viewport;
-        // Projection can reject the new styles after updating overflow. Move
-        // the cache out so only a successful publication puts it back.
-        let mut retained_overflow = self
+        // Local overflow contains measured grid tracks and inline bounds that
+        // may no longer be available in the retained world. Projection can
+        // reject the new styles after updating this cache, so take ownership.
+        let Some(mut overflow) = self
             .world
             .numeric_tree
             .as_mut()
-            .and_then(|numeric| numeric.overflow.take());
-        let mut overflow_prepared = false;
+            .and_then(|numeric| numeric.overflow.take())
+            .filter(|overflow| overflow.len() == tree.boxes.len())
+        else {
+            return false;
+        };
+        let mut overflow_updated = false;
         let mut refresh_paint_order = false;
         let projected = self.update_published_styles(styles, false, |world, previous| {
             let only_transform_and_opacity = previous.iter().all(|(&id, old)| {
@@ -399,34 +404,22 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                     .zip(new.computed.as_deref())
                     .is_some_and(|(old, new)| preserves_fragment_style(old, new))
             });
-            if let Some(overflow) = &mut retained_overflow
-                && only_transform_and_opacity
-                && overflow.len() == world.boxes.len()
-            {
-                // The measured parents are unchanged. Refresh the affected
-                // boxes, any earlier repaint damage, and overflow ancestors.
-                let touched: Vec<_> = previous
-                    .keys()
-                    .copied()
-                    .chain(
-                        world
-                            .numeric_tree
-                            .iter()
-                            .flat_map(|numeric| numeric.overflow_dirty.iter().copied()),
-                    )
-                    .collect();
-                overflow.refresh(world, viewport, &touched);
-            } else {
-                retained_overflow = Some(Box::new(OverflowProjection::new(world, viewport)));
-            }
-            overflow_prepared = true;
-            let overflow = retained_overflow.as_deref().expect("overflow prepared");
-            if !projection_preserves_scrollbar_layout(world, overflow) {
+            // The checked style changes leave measured geometry intact.
+            // Recompute the transforms and their contributions to ancestors.
+            let touched = previous.keys().copied().chain(
+                world
+                    .numeric_tree
+                    .iter()
+                    .flat_map(|numeric| numeric.overflow_dirty.iter().copied()),
+            );
+            overflow.refresh_transforms(world, touched);
+            overflow_updated = true;
+            if !projection_preserves_scrollbar_layout(world, &overflow) {
                 return None;
             }
             let mut projection = OutputProjection::new(world, viewport);
-            projection.build_local_box_geometry(overflow);
-            projection.build_scroll_extents(overflow, |layout_box| {
+            projection.build_local_box_geometry(&overflow);
+            projection.build_scroll_extents(&overflow, |layout_box| {
                 let Some(source) = layout_box.source() else {
                     return layout_box.scroll_offset;
                 };
@@ -475,10 +468,10 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             Some(paint)
         });
         if let Some(numeric) = &mut self.world.numeric_tree {
-            if projected.is_some() || !overflow_prepared {
-                numeric.overflow = retained_overflow;
+            if projected.is_some() || !overflow_updated {
+                numeric.overflow = Some(overflow);
             }
-            if overflow_prepared {
+            if overflow_updated {
                 numeric.overflow_dirty.clear();
             }
         }

@@ -407,6 +407,96 @@ fn realtime_refreshes_retained_overflow_after_transform_projection() {
 }
 
 #[test]
+fn realtime_transform_keeps_overflow_from_grid_tracks() {
+    let markup = concat!(
+        "<!doctype html><style>body{margin:0;overflow:hidden}",
+        "#scroller{display:grid;width:100px;height:100px;grid-template-columns:300px;",
+        "overflow:hidden;transform:translateX(0px)}</style>",
+        "<div id=scroller><div style='width:1px;height:1px'></div></div>",
+    );
+    for edit in [
+        "scroller.style.transform='translateX(1px)'",
+        "scroller.style.cssText='transform:translateX(1px);background:red'",
+    ] {
+        assert_visual_update_keeps_measured_overflow(markup, edit, Some(300));
+    }
+}
+
+#[test]
+fn realtime_transform_keeps_overflow_from_released_inline_fragments() {
+    assert_visual_update_keeps_measured_overflow(
+        concat!(
+            "<!doctype html><style>body{margin:0;overflow:hidden}",
+            "#scroller{width:100px;overflow:hidden;white-space:nowrap;will-change:transform}",
+            "span{display:inline-block;width:1px;height:1px}</style>",
+            "<div id=scroller><span></span>AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA</div>",
+        ),
+        "scroller.style.transform='translateX(1px)'",
+        None,
+    );
+}
+
+fn assert_visual_update_keeps_measured_overflow(
+    markup: &str,
+    edit: &str,
+    expected_width: Option<u32>,
+) {
+    let mut vm = realtime_vm(markup);
+    // Publish geometry without requesting paint, so the inline inputs may be released.
+    let width: u32 = vm
+        .eval("String(scroller.scrollWidth)")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(width > 100, "the scroller must have measured overflow");
+    if let Some(expected_width) = expected_width {
+        assert_eq!(width, expected_width);
+    }
+    let scroll = (width - 100).min(80);
+    assert_eq!(
+        vm.eval(&format!(
+            "scroller.scrollLeft={scroll};String(scroller.scrollLeft)"
+        ))
+        .unwrap(),
+        scroll.to_string(),
+    );
+    let passes = vm.layout_pass_observability_for_test().1;
+    vm.eval(edit).unwrap();
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify([scroller.scrollWidth,scroller.scrollLeft,\
+             scroller.getBoundingClientRect().left])"
+        )
+        .unwrap(),
+        format!("[{width},{scroll},1]"),
+        "{edit}",
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, passes, "{edit}");
+
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let host = host.borrow();
+    let document = host.document_handle();
+    let viewport = host.layout_viewport_for_document(document);
+    let scroller = vm.document_runtime.get_element_by_id("scroller").unwrap();
+    let fresh = host
+        .build_layout_pass_for_document(
+            document,
+            moli_layout::LayoutPassRequest::new(viewport, moli_layout::LayoutFlushReason::Test),
+        )
+        .unwrap()
+        .unwrap();
+    let retained = host
+        .with_latest_layout_tree_for_document(document, |tree| {
+            tree.element_metrics_for_source(scroller).unwrap()
+        })
+        .unwrap();
+    assert_eq!(
+        retained,
+        fresh.element_metrics_for_source(scroller).unwrap()
+    );
+}
+
+#[test]
 fn realtime_hit_testing_follows_pointer_events_and_visibility_changes() {
     let mut vm = new_parsed_test_vm(
         "https://realtime-hit-test.test/",
