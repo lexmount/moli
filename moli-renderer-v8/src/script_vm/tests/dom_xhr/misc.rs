@@ -2491,3 +2491,44 @@ fn media_volume_rejects_out_of_range_values_without_mutating_state() {
         "true"
     );
 }
+
+#[test]
+fn node_move_before_preserves_selection_across_select_owners() {
+    let mut vm = new_parsed_test_vm(
+        "https://move-between-selects.test/",
+        r#"<!doctype html><style>
+            option { color: red; }
+            option:checked { color: green; }
+        </style>
+        <select id="first"><option>A</option><option>B</option></select>
+        <select id="second"><option>C</option><option>D</option></select>
+        <select id="third"><option>E</option><option>F</option></select>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.getElementById('first');
+  const second = document.getElementById('second');
+  const third = document.getElementById('third');
+  const [a, b] = first.options;
+  const [c] = second.options;
+  const [e, f] = third.options;
+  const originalColors = [getComputedStyle(b).color, getComputedStyle(f).color];
+  second.moveBefore(b, c);
+  const afterUnselectedMove = [first.value, second.value];
+  second.moveBefore(e, c);
+  const afterSelectedMove = [second.value, third.value];
+  return JSON.stringify([
+    originalColors, afterUnselectedMove, afterSelectedMove,
+    a.selected, e.selected, c.selected, getComputedStyle(f).color,
+  ]);
+})()
+"#,
+        )
+        .expect("selection should update across an atomic move");
+    assert_eq!(
+        result,
+        r#"[["rgb(255, 0, 0)","rgb(255, 0, 0)"],["A","C"],["E","F"],true,true,false,"rgb(0, 128, 0)"]"#
+    );
+}
