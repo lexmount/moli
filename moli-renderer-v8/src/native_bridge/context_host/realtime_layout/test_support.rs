@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 
-use moli_layout::RetainedLayoutWorld;
 use style::servo::restyle_damage::ServoRestyleDamage;
 
 use super::PageScriptHost;
-use crate::{document_runtime::DomHandle, layout_renderer::NativeLayoutWorkingSetMetrics};
+use crate::{
+    document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
+    layout_renderer::NativeLayoutWorkingSetMetrics, native_bridge::WindowDocumentOwner,
+};
 
 impl PageScriptHost {
     #[cfg(feature = "devtools")]
@@ -32,30 +34,54 @@ impl PageScriptHost {
         document: DomHandle,
     ) -> Option<NativeLayoutWorkingSetMetrics> {
         let state = self.realtime_layout_state.as_ref()?;
-        if !self.has_retained_layout_for_test() {
+        if !self
+            .document_layout_state
+            .borrow()
+            .retained_layouts()
+            .entries_for_test()
+            .any(|(_, candidate, reusable)| candidate == document && reusable)
+        {
             return None;
         }
         state.working_set_metrics.borrow().get(&document).copied()
     }
 
-    pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> Option<HashSet<DomHandle>> {
-        fn collect_frames(world: &RetainedLayoutWorld<DomHandle>, frames: &mut HashSet<DomHandle>) {
-            for (frame, child) in world.embedded_layouts() {
-                assert!(frames.insert(frame), "duplicate retained frame {frame:?}");
-                collect_frames(child, frames);
-            }
-        }
-
-        self.realtime_layout_state.as_ref()?;
-        let state = self.document_layout_state.borrow();
-        let mut frames = HashSet::new();
-        collect_frames(state.retained_layout_for_test()?, &mut frames);
-        Some(frames)
+    pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> HashSet<DomHandle> {
+        self.document_layout_state
+            .borrow()
+            .retained_layouts()
+            .entries_for_test()
+            .filter_map(|(frame, _, _)| frame)
+            .collect()
     }
 
     pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
-        self.realtime_layout_working_set_frames_for_test()
-            .map_or(0, |frames| 1 + frames.len())
+        self.document_layout_state
+            .borrow()
+            .retained_layouts()
+            .entries_for_test()
+            .count()
+    }
+
+    pub(crate) fn realtime_layout_has_working_set_for_test(
+        &self,
+        owner: FrameDocumentTaskOwner,
+        frame: DomHandle,
+        document: DomHandle,
+        root: DomHandle,
+    ) -> bool {
+        self.document_layout_state
+            .borrow()
+            .retained_layouts()
+            .get(owner, Some(frame), document, root)
+            .is_some()
+    }
+
+    pub(crate) fn retire_realtime_layout_working_set_for_test(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) {
+        self.retire_realtime_layout_working_set_owner(WindowDocumentOwner::Frame(owner));
     }
 
     pub(crate) fn clear_realtime_layout_working_sets_for_test(&self) {

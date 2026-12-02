@@ -97,6 +97,7 @@ where
 {
     pub source: N,
     pub tree: Box<FrozenLayoutTree<N>>,
+    pub(crate) parent_box: LayoutOutputBoxId,
 }
 
 impl<N> Deref for FrozenLayoutBox<N> {

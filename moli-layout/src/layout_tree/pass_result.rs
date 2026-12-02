@@ -149,17 +149,26 @@ where
         self.tree
     }
 
-    /// Consumes all products needed to compose an embedded frame into its
-    /// parent pass, including resource discovery metadata from that child.
-    pub fn into_embedded_snapshot(self) -> crate::EmbeddedFrameSnapshot<N> {
-        crate::EmbeddedFrameSnapshot {
+    /// Splits the products composed into the parent from the work retained by
+    /// this Document's owner.
+    pub fn into_embedded_snapshot(
+        self,
+    ) -> (
+        crate::EmbeddedFrameSnapshot<N>,
+        Option<Box<crate::RetainedLayoutWorld<N>>>,
+    ) {
+        let snapshot = crate::EmbeddedFrameSnapshot {
             tree: self.tree,
             paint: self.paint_snapshot,
             css_image_references: self.css_image_references,
-            retained_layout: self.retained_layout,
+            retained_paint_available: self
+                .retained_layout
+                .as_deref()
+                .is_some_and(crate::RetainedLayoutWorld::has_paint),
             retained_box_count: self.metrics.retained_box_count
                 + self.metrics.retained_embedded_box_count,
-        }
+        };
+        (snapshot, self.retained_layout)
     }
 
     pub fn has_reusable_layout_work(&self) -> bool {

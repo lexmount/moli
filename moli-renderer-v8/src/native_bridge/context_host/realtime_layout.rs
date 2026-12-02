@@ -5,6 +5,10 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(feature = "devtools")]
+use moli_layout::{
+    FrozenLayoutTree, LayoutRect, PaintCaptureRequest, PaintSnapshot, RetainedLayoutWorld,
+};
 use moli_layout::{
     LayoutCssImageReference, LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutPassResult,
     LayoutSourceChange, LayoutViewport, ScrollProjectionRefresh,
@@ -21,7 +25,8 @@ use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget};
 use crate::{
     document_runtime::DomHandle,
     layout_renderer::{
-        LayoutPassFeedback, ScreenLayoutFeedback, screen_targets_allow_layout_reuse,
+        LayoutPassFeedback, RetainedDocumentLayouts, ScreenLayoutFeedback,
+        screen_targets_allow_layout_reuse,
     },
     style_engine::{StyleInvalidationScope, StyloStyleEnvironment},
 };
@@ -247,7 +252,12 @@ impl PageScriptHost {
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
-                self.publish_layout_pass_for_document(document, pass, false);
+                self.publish_layout_pass_for_document(
+                    document,
+                    pass,
+                    RetainedDocumentLayouts::default(),
+                    false,
+                );
             }
             LayoutPublication::CurrentScreen {
                 document,
@@ -271,14 +281,25 @@ impl PageScriptHost {
                     ));
                 }
                 let images = pass.take_css_image_references();
+                let mut feedback = feedback.commit();
+                let mut retained_layouts = std::mem::take(&mut feedback.retained_layouts);
+                let main = &inputs.documents[0];
+                if let (Some(root), Some(super::WindowDocumentOwner::Frame(owner)), Some(world)) = (
+                    main.root,
+                    main.target.map(|target| target.owner()),
+                    pass.take_retained_layout(),
+                ) {
+                    retained_layouts.insert(owner, None, document, root, world);
+                }
                 self.publish_layout_pass_for_document(
                     document,
                     pass,
+                    retained_layouts,
                     retain_paint && state.has_screen_paint_consumers(),
                 );
                 state.css_images_need_preparation.set(!images.is_empty());
                 *state.css_images.borrow_mut() = images.into();
-                self.did_publish_screen_layout(state, inputs, feedback.commit());
+                self.did_publish_screen_layout(state, inputs, feedback);
             }
             LayoutPublication::Transient => {}
         }
@@ -331,7 +352,8 @@ impl PageScriptHost {
         self.dom_host().track_layout_changes(
             self.document_layout_state
                 .borrow()
-                .has_reusable_layout()
+                .retained_layouts()
+                .has_reusable_work()
                 .then(|| self.document_handle()),
         );
         #[cfg(test)]
@@ -391,55 +413,20 @@ impl PageScriptHost {
             if session.is_some() && !retained.has_full_paint() {
                 return Ok(None);
             }
-            let images = self.css_image_paint_snapshot();
-            let css_image = |root, url: &str| {
-                self.layout_document_for_source(root)
-                    .map_or_else(moli_layout::LayoutCssImageState::default, |document| {
-                        images.image(document, url)
-                    })
-            };
-            let replaced_image =
-                |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
-            let inline_svg =
-                |root,
-                 viewport,
-                 node,
-                 style: &moli_layout::ResolvedLayoutStyle,
-                 size,
-                 _input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-                    let collect_geometry = tree
-                        .tree_for_root(root)
-                        .is_some_and(|member| member.pending_svg_viewport(node).is_some());
-                    let decoded = crate::layout_renderer::prepare_svg_paint(
-                        self,
-                        root,
-                        viewport,
-                        node,
-                        style,
-                        size,
-                        collect_geometry,
-                    );
-                    let (image, objects) = decoded.map_or_else(
-                        || (None, Vec::new()),
-                        |(image, objects)| (Some(image), objects),
-                    );
-                    if collect_geometry {
-                        paint_geometry
-                            .borrow_mut()
-                            .entry(root)
-                            .or_default()
-                            .push((node, objects));
-                    }
-                    image
-                };
-            retained.paint(
+            self.paint_retained_document(
+                layout.retained_layouts(),
+                retained,
                 tree,
                 capture,
                 None,
-                &css_image,
-                &replaced_image,
-                &inline_svg,
-            )?
+                &self.css_image_paint_snapshot(),
+                &paint_geometry,
+            )
+        };
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(LayoutError::PaintProjectionNotRequested) => return Ok(None),
+            Err(error) => return Err(error),
         };
         let geometry = paint_geometry.into_inner();
         if !geometry.is_empty() {
@@ -451,13 +438,95 @@ impl PageScriptHost {
         Ok(Some(snapshot))
     }
 
+    #[cfg(feature = "devtools")]
+    fn paint_retained_document(
+        &self,
+        layouts: &RetainedDocumentLayouts,
+        retained: &RetainedLayoutWorld<DomHandle>,
+        tree: &FrozenLayoutTree<DomHandle>,
+        capture: PaintCaptureRequest,
+        cull_rect: Option<LayoutRect>,
+        images: &crate::native_bridge::CssImagePaintSnapshot,
+        paint_geometry: &RefCell<HashMap<DomHandle, crate::layout_renderer::SvgGeometry>>,
+    ) -> Result<PaintSnapshot, LayoutError> {
+        let css_image = |root, url: &str| {
+            self.layout_document_for_source(root)
+                .map_or_else(moli_layout::LayoutCssImageState::default, |document| {
+                    images.image(document, url)
+                })
+        };
+        let replaced_image =
+            |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
+        let inline_svg =
+            |root,
+             viewport,
+             node,
+             style: &moli_layout::ResolvedLayoutStyle,
+             size,
+             _input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
+                let collect_geometry = tree.pending_svg_viewport(node).is_some();
+                let (image, objects) = crate::layout_renderer::prepare_svg_paint(
+                    self,
+                    root,
+                    viewport,
+                    node,
+                    style,
+                    size,
+                    collect_geometry,
+                )
+                .map_or_else(
+                    || (None, Vec::new()),
+                    |(image, objects)| (Some(image), objects),
+                );
+                if collect_geometry {
+                    paint_geometry
+                        .borrow_mut()
+                        .entry(root)
+                        .or_default()
+                        .push((node, objects));
+                }
+                image
+            };
+        retained.paint(
+            tree,
+            capture,
+            cull_rect,
+            &css_image,
+            &replaced_image,
+            &inline_svg,
+            &mut |frame, capture, cull_rect| {
+                let child = self
+                    .current_child_document_task_owner(frame.source)
+                    .and_then(|owner| {
+                        let document = self.child_browsing_context_document_handle(frame.source)?;
+                        layouts.get(
+                            owner,
+                            Some(frame.source),
+                            document,
+                            frame.tree.source_root(),
+                        )
+                    })
+                    .ok_or(LayoutError::PaintProjectionNotRequested)?;
+                self.paint_retained_document(
+                    layouts,
+                    child,
+                    &frame.tree,
+                    capture,
+                    cull_rect,
+                    images,
+                    paint_geometry,
+                )
+            },
+        )
+    }
+
     /// Drop computation data without changing geometry or scheduling.
     fn clear_realtime_layout_working_sets(&self) {
         if let Some(_state) = &self.realtime_layout_state {
             drop(
                 self.document_layout_state
                     .borrow_mut()
-                    .take_retained_layout(),
+                    .take_retained_layouts(),
             );
             #[cfg(test)]
             _state.working_set_metrics.borrow_mut().clear();
@@ -468,56 +537,19 @@ impl PageScriptHost {
         &self,
         owner: super::WindowDocumentOwner,
     ) {
-        let Some(state) = &self.realtime_layout_state else {
+        let (Some(_state), super::WindowDocumentOwner::Frame(owner)) =
+            (&self.realtime_layout_state, owner)
+        else {
             return;
         };
-        let published = state.published.borrow();
-        let Some(previous) = published.as_ref().and_then(|published| {
-            published
-                .documents
-                .iter()
-                .find(|input| input.target.is_some_and(|target| target.owner() == owner))
-        }) else {
-            return;
-        };
-        if let Some(OwnerDispatchScope::Child(frame)) =
-            previous.target.map(|target| target.dispatch_scope())
-        {
-            self.document_layout_state
-                .borrow_mut()
-                .retire_embedded_layout(frame);
-            #[cfg(test)]
-            state
-                .working_set_metrics
-                .borrow_mut()
-                .retain(|&document, _| {
-                    document != previous.document
-                        && !self
-                            .child_browsing_context_host_is_ancestor_of_document(frame, document)
-                });
-        } else {
-            self.clear_realtime_layout_working_sets();
+        let _document = self
+            .document_layout_state
+            .borrow_mut()
+            .retire_retained_layout(owner);
+        #[cfg(test)]
+        if let Some(document) = _document {
+            _state.working_set_metrics.borrow_mut().remove(&document);
         }
-    }
-
-    pub(crate) fn screen_frame_layout_owner_matches(
-        &self,
-        frame: DomHandle,
-        document: DomHandle,
-        root: DomHandle,
-    ) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
-            return false;
-        };
-        let target = self.current_window_document_task_target_for_dispatch_scope(
-            OwnerDispatchScope::Child(frame),
-        );
-        target.is_some()
-            && state.published.borrow().as_ref().is_some_and(|published| {
-                published.documents.iter().any(|input| {
-                    input.document == document && input.root == Some(root) && input.target == target
-                })
-            })
     }
 
     /// Called at native source commits, before any callback can observe them.

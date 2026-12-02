@@ -235,27 +235,22 @@ where
             .filter(|diagnostic| diagnostic.severity == PaintDiagnosticSeverity::Warning)
             .count(),
     };
-    let mut screen_frames = HashMap::new();
     let mut embedded_paint_available = true;
     let embedded_frames = embedded_frames
         .into_iter()
         .map(|(id, (source, snapshot))| {
             if snapshot.tree.viewport.css_width > 0 && snapshot.tree.viewport.css_height > 0 {
-                embedded_paint_available &= snapshot
-                    .retained_layout
-                    .as_ref()
-                    .is_some_and(|retained| retained.has_paint());
-            }
-            if let Some(retained) = snapshot.retained_layout {
-                screen_frames.insert(source, (id, retained));
+                embedded_paint_available &= snapshot.retained_paint_available;
             }
             crate::FrozenEmbeddedFrame {
                 source,
                 tree: Box::new(snapshot.tree),
+                parent_box: world.output_id(id),
             }
         })
         .collect();
     let reusable_layout = retain_layout_world && crate::builder::can_retain_root(&world);
+    let retain_screen_paint = retain_screen_paint && embedded_paint_available;
     let reuse_published_paint =
         retain_published_paint && reusable_layout && embedded_paint_available;
     let paint = (retain_screen_paint || reuse_published_paint).then(|| {
@@ -308,7 +303,6 @@ where
             world,
             viewport,
             reusable_layout,
-            frames: screen_frames,
             paint,
         })
     });
@@ -343,9 +337,6 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .and_then(|paint| paint.inline_svg_images.as_mut())
         {
             images.get_mut().clear();
-        }
-        for (_, frame) in self.frames.values_mut() {
-            frame.clear_inline_svg_images();
         }
     }
 
@@ -547,6 +538,11 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         css_images: &dyn Fn(N, &str) -> crate::LayoutCssImageState,
         live_replaced_images: &crate::source::LiveReplacedImageLookup<'_, N>,
         svg_image_lookup: &crate::InlineSvgImageLookup<'_, N>,
+        paint_embedded_frame: &mut dyn FnMut(
+            &crate::FrozenEmbeddedFrame<N>,
+            PaintCaptureRequest,
+            Option<LayoutRect>,
+        ) -> Result<PaintSnapshot, LayoutError>,
     ) -> Result<PaintSnapshot, LayoutError> {
         let paint = self
             .paint
@@ -600,10 +596,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             if frame.tree.viewport.css_width == 0 || frame.tree.viewport.css_height == 0 {
                 continue;
             }
-            let (id, retained) = self.frames.get(&frame.source).ok_or_else(|| {
-                LayoutError::source_contract("screen paint", "missing embedded paint inputs")
-            })?;
-            frames.insert(*id, (&frame.tree, retained));
+            frames.insert(world.boxes.id_at(frame.parent_box.index()), frame);
         }
         let child_request = PaintCaptureRequest {
             include_backgrounds: request.include_backgrounds,
@@ -613,16 +606,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         let mut paint_frame = |id, child_cull_rect| {
             frames
                 .remove(&id)
-                .map(|(tree, world)| {
-                    world.paint(
-                        tree,
-                        child_request,
-                        child_cull_rect,
-                        css_images,
-                        live_replaced_images,
-                        svg_image_lookup,
-                    )
-                })
+                .map(|frame| paint_embedded_frame(frame, child_request, child_cull_rect))
                 .transpose()
         };
 
@@ -1813,7 +1797,6 @@ mod dependency_tests {
             world,
             viewport: LayoutViewport::new(100, 100, 1.0),
             reusable_layout: true,
-            frames: HashMap::new(),
             paint: None,
         };
         let mut painted = (*computed).clone();

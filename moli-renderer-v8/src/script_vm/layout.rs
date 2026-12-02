@@ -615,7 +615,7 @@ impl ScriptVm {
             request,
             None,
             crate::layout_renderer::LayoutInputRetention::Transient,
-            None,
+            crate::layout_renderer::RetainedDocumentLayouts::default(),
         )
         .map(|(pass, _)| pass)
     }

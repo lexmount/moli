@@ -28,7 +28,7 @@ where
     pub tree: FrozenLayoutTree<N>,
     pub paint: Option<PaintSnapshot>,
     pub css_image_references: Vec<crate::LayoutCssImageReference<N>>,
-    pub(crate) retained_layout: Option<Box<RetainedLayoutWorld<N>>>,
+    pub(crate) retained_paint_available: bool,
     pub(crate) retained_box_count: usize,
 }
 
@@ -46,7 +46,7 @@ where
             tree,
             paint,
             css_image_references,
-            retained_layout: None,
+            retained_paint_available: false,
             retained_box_count: 0,
         }
     }
@@ -66,9 +66,8 @@ pub struct EmbeddedFramePaintRequest {
 /// `viewport` is the iframe's used content-box size rather than an attribute or
 /// computed-style estimate. Implementations must return an owned, source-free
 /// snapshot and must not run JavaScript, lifecycle work, or an event-loop turn.
-/// Recursive child layout is allowed because every nested world remains local
-/// to the same synchronous demand. The parent owns the child tree and any
-/// retained work from the child's publication.
+/// A child can recursively lay out its own embedded Documents for the same
+/// synchronous demand. Only the resulting geometry and paint cross this boundary.
 pub trait EmbeddedFrameRenderer<N>
 where
     N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
@@ -294,9 +293,8 @@ where
 /// Builds one complete layout result and resolves embedded frame geometry after
 /// the parent numeric layout has established their exact content viewports.
 ///
-/// Child trees belong to the parent snapshot. An immediate paint request
-/// composes the child snapshots into the parent. A retained screen paint
-/// request keeps the child paint inputs alongside the parent inputs.
+/// Child trees and immediate paint are composed into the parent snapshot.
+/// The renderer retains each Document's working world separately.
 pub fn build_layout_pass_with_embedded_frames<S, R, F>(
     source: &S,
     styles: &mut R,
@@ -355,7 +353,6 @@ where
     pub(crate) world: LayoutWorld<N>,
     pub(crate) viewport: LayoutViewport,
     pub(crate) reusable_layout: bool,
-    pub(crate) frames: HashMap<N, (crate::LayoutBoxId, Box<RetainedLayoutWorld<N>>)>,
     pub(crate) paint: Option<Box<RetainedPaintData>>,
 }
 
@@ -382,30 +379,6 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         {
             self.world.release_paint_storage();
         }
-        self.frames.retain(|_, (_, frame)| {
-            frame.discard_paint();
-            frame.can_reuse_layout()
-        });
-    }
-
-    /// The parent refresh moves each frame's existing work into its next pass.
-    pub fn take_embedded_layouts(&mut self) -> HashMap<N, (crate::LayoutBoxId, Box<Self>)> {
-        std::mem::take(&mut self.frames)
-    }
-
-    /// Direct child working worlds currently owned by this layout world.
-    pub fn embedded_layouts(&self) -> impl Iterator<Item = (N, &Self)> {
-        self.frames
-            .iter()
-            .map(|(&frame, (_, world))| (frame, world.as_ref()))
-    }
-
-    pub fn retire_embedded_layout(&mut self, frame: N) -> bool {
-        self.frames.remove(&frame).is_some()
-            || self
-                .frames
-                .values_mut()
-                .any(|(_, child)| child.retire_embedded_layout(frame))
     }
 
     fn into_layout_world(mut self) -> LayoutWorld<N> {
