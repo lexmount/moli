@@ -361,9 +361,21 @@ pub(super) fn run_worker_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     task: impl FnOnce(&mut v8::PinScope<'s, '_>) -> bool,
 ) -> bool {
+    run_worker_task_with_admission(scope, false, task)
+}
+
+/// Complete a bootstrap evaluation already produced by the closing task.
+/// Other callers use the ordinary admission rule.
+pub(super) fn run_worker_task_with_admission<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    allow_closing: bool,
+    task: impl FnOnce(&mut v8::PinScope<'s, '_>) -> bool,
+) -> bool {
     if scope.is_execution_terminating()
-        || !get_worker_state(scope)
-            .is_some_and(|state| state.borrow().callback_task_delivery_allowed())
+        || !get_worker_state(scope).is_some_and(|state| {
+            let state = state.borrow();
+            (allow_closing || !state.closed) && state.callback_invocation_allowed()
+        })
     {
         return false;
     }

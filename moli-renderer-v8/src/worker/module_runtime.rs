@@ -565,7 +565,7 @@ fn finish_worker_module_bootstrap(
         }
     }
 
-    let Some(value) = crate::script_execution::evaluate_module(scope, root_module) else {
+    let Some(value) = evaluate_worker_module(scope, root_module) else {
         let exception = scope.exception();
         let message = scope.message();
         let stack_trace = scope.stack_trace();
@@ -581,8 +581,6 @@ fn finish_worker_module_bootstrap(
         // The host reports evaluation failures as errors, not unhandled rejections.
         promise.mark_as_handled();
     }
-    scope.perform_microtask_checkpoint();
-    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     if root_module.get_status() == v8::ModuleStatus::Errored {
         return Err(Box::new(worker_bootstrap_value_error(
             scope,
@@ -591,7 +589,7 @@ fn finish_worker_module_bootstrap(
             WorkerParentErrorEventKind::ErrorEvent,
         )));
     }
-    if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
+    if let Some(promise) = evaluation_promise {
         match promise.state() {
             v8::PromiseState::Fulfilled => return Ok(WorkerModuleFinish::Complete),
             v8::PromiseState::Rejected => {

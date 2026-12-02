@@ -2759,6 +2759,56 @@ async fn worker_module_top_level_await_fulfillment_completes_startup() {
 }
 
 #[tokio::test]
+async fn worker_module_bootstrap_completes_when_top_level_await_closes() {
+    ensure_v8();
+    for await_expression in [
+        "await 0;",
+        "await new Promise(resolve => setTimeout(resolve, 0));",
+    ] {
+        let (bootstrap_tx, mut bootstrap_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut handle = spawn_test_worker_with_options(
+            WorkerSpawnOptions::new(
+                format!(
+                    "{await_expression} queueMicrotask(() => postMessage('finished')); close();"
+                ),
+                "https://worker.test/close-at-startup.mjs".to_owned(),
+            )
+            .with_script_kind(WorkerScriptKind::Module)
+            .with_bootstrap_completion_sender(bootstrap_tx),
+        );
+        let bootstrap = timeout(TIMEOUT, bootstrap_rx.recv())
+            .await
+            .expect("settled evaluation must report its bootstrap result")
+            .expect("worker closed before reporting its bootstrap result");
+        assert!(bootstrap.result.is_ok(), "{:?}", bootstrap.result);
+        assert_eq!(recv_post_json(&mut handle).await, r#""finished""#);
+        handle.terminate_and_join();
+    }
+}
+
+#[tokio::test]
+async fn service_worker_module_bootstrap_observes_fetch_handlers_registered_in_microtasks() {
+    ensure_v8();
+    let (bootstrap_tx, mut bootstrap_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = spawn_test_worker_with_options(
+        service_worker_module_options(
+            "queueMicrotask(() => addEventListener('fetch', event => event.respondWith(new Response('ready'))));".to_owned(),
+            "https://worker.test/microtask-fetch-handler.mjs".to_owned(),
+        )
+        .with_bootstrap_completion_sender(bootstrap_tx),
+    );
+    let completion = timeout(TIMEOUT, bootstrap_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        completion.result.unwrap().service_worker_fetch_handler_type,
+        crate::worker::WorkerFetchHandlerType::NotSkippable,
+    );
+    handle.terminate_and_join();
+}
+
+#[tokio::test]
 async fn worker_module_top_level_await_rejection_reports_parent_error() {
     ensure_v8();
     let mut handle = spawn_worker_with_request_client_and_kind(
