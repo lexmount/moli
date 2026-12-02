@@ -1,8 +1,7 @@
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::rc::Rc;
+
+use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
+use moli_selector::QueryContainerSizes;
 
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutQuery, LayoutQueryAnswer, LayoutSize,
@@ -27,44 +26,33 @@ pub(crate) struct DocumentLayout {
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
 }
 
-enum DocumentLayoutWork {
-    Retained(Box<RetainedLayoutWorld<DomHandle>>),
-    Measured(Box<MeasuredDocumentLayout>),
+pub(crate) struct PublishedDocumentLayout {
+    pub(crate) frame: Option<DomHandle>,
+    pub(crate) owner: Option<FrameDocumentTaskOwner>,
+    pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
+    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    pub(crate) revisions: Option<DocumentLayoutRevisions>,
+    pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
+    pub(crate) frozen_container_sizes: Option<Rc<QueryContainerSizes>>,
 }
 
-impl DocumentLayout {
-    pub(crate) fn layout_services(&self) -> &Rc<RefCell<DocumentLayoutServices>> {
-        self.services.get_or_init(Rc::default)
-    }
-
-    pub(crate) fn publish(&mut self, publication: DocumentLayoutPublication) {
-        self.published = Some(publication.geometry);
-        self.work = publication.work.map(DocumentLayoutWork::Retained);
-    }
-
-    pub(crate) fn clear_publication(&mut self) {
-        self.published = None;
-        self.clear_work();
-    }
-
-    pub(crate) fn clear_work(&mut self) {
-        drop(self.take_measurement());
-        self.work = None;
-    }
-
-    pub(crate) fn is_owned_by(&self, owner: FrameDocumentTaskOwner) -> bool {
-        self.published
-            .as_ref()
-            .is_some_and(|member| member.owner == Some(owner))
-            || self
-                .pending_measurement()
-                .is_some_and(|current| current.input.owner() == Some(owner))
-    }
-
-    pub(crate) fn retained_work(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
-        match &self.work {
-            Some(DocumentLayoutWork::Retained(work)) => Some(work),
-            _ => None,
+impl PublishedDocumentLayout {
+    pub(crate) fn new(
+        frame: Option<DomHandle>,
+        owner: Option<FrameDocumentTaskOwner>,
+        tree: FrozenLayoutTree<DomHandle>,
+        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        revisions: Option<DocumentLayoutRevisions>,
+    ) -> Self {
+        let retention = tree.retention_metrics();
+        Self {
+            frame,
+            owner,
+            tree: Box::new(tree),
+            work,
+            revisions,
+            retention,
+            frozen_container_sizes: None,
         }
     }
 

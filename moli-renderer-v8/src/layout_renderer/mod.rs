@@ -48,11 +48,7 @@ pub(crate) use working_sets::{
     PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::HashMap,
-    rc::Rc,
-};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
@@ -79,6 +75,8 @@ pub(crate) fn layout_viewport_for_surface(surface: ViewportSurface) -> LayoutVie
         viewport
     }
 }
+
+pub(crate) type FrozenContainerSizes = HashMap<DomHandle, Rc<QueryContainerSizes>>;
 
 /// Measured sizes are provisional until a Realtime screen pass publishes.
 /// Captures and failed passes restore the previous tables for CSSOM reads.
@@ -131,6 +129,18 @@ impl LayoutPassFeedback<'_> {
     pub(crate) fn commit(mut self) -> ScreenLayoutFeedback {
         self.previous.clear();
         self.screen.take().unwrap_or_default()
+    }
+
+    /// Keep the converged sizes with the Lazy snapshot after restoring the
+    /// tables used by ordinary live style queries.
+    pub(crate) fn freeze_container_sizes(&mut self) -> FrozenContainerSizes {
+        self.previous
+            .drain()
+            .filter_map(|(document, sizes)| {
+                let measured = self.host.replace_layout_container_sizes(document, sizes)?;
+                Some((document, Rc::new(measured)))
+            })
+            .collect()
     }
 }
 
