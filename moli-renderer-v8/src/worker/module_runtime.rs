@@ -1258,8 +1258,6 @@ fn resolve_worker_dynamic_module_import(
         return;
     };
     let _ = resolver.resolve(scope, resolved_value);
-    scope.perform_microtask_checkpoint();
-    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
 }
 
 fn reject_worker_dynamic_module_import(
@@ -1284,8 +1282,6 @@ fn reject_worker_dynamic_module_import(
             .unwrap_or_else(|| v8::undefined(scope).into()),
     };
     let _ = resolver.reject(scope, rejection);
-    scope.perform_microtask_checkpoint();
-    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
 }
 
 #[derive(Default)]

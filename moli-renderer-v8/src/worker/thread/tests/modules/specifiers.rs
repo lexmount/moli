@@ -148,6 +148,29 @@ async fn worker_static_module_specifiers_fail_before_fetching_including_service_
 }
 
 #[tokio::test]
+async fn worker_dynamic_import_reports_unhandled_rejection_without_another_task() {
+    ensure_v8();
+    let mut handle = spawn_worker(
+        r#"
+        self.onunhandledrejection = event => {
+          event.preventDefault();
+          postMessage(event.reason.name);
+          close();
+        };
+        import('unmapped-worker-import');
+        "#
+        .into(),
+        "https://worker-import-rejection.test/main.js".into(),
+    );
+
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("dynamic import rejection task timed out")
+        .expect("worker closed before reporting the rejection");
+    assert_eq!(expect_post_json(message), r#""TypeError""#);
+}
+
+#[tokio::test]
 async fn worker_dynamic_import_rejects_bare_dependencies_as_type_errors_without_fetching() {
     ensure_v8();
     let mut server = SpecifierServer::start().await;
