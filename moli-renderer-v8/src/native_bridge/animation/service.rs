@@ -305,14 +305,24 @@ pub(crate) fn dispatch_animation_update(
     dispatched
 }
 
-pub(in crate::native_bridge) fn retire_document(
+pub(in crate::native_bridge) fn replace_document_owner(
     runtime: &PageScriptHost,
     owner: WindowDocumentOwner,
+    replacement: Option<WindowDocumentTaskTarget>,
 ) {
-    for animation in runtime.animation_service().remove_document(owner) {
+    let (animations, updates) = runtime
+        .animation_service()
+        .remove_document(owner, replacement);
+    for animation in animations {
         if animation.borrow().service_owner.is_none() {
             rehome_animation_service(runtime, &animation);
         }
         refresh_animation_timeline(runtime, &animation);
+    }
+    if let Some(replacement) = replacement
+        && !updates.is_empty()
+    {
+        events::queue_animation_updates(runtime, replacement.owner(), updates);
+        runtime.queue_animation_timeline_tick_for_owner(replacement);
     }
 }
