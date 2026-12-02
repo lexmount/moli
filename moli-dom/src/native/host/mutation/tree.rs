@@ -280,6 +280,60 @@ impl DomHost {
         self.insert_before_effects_with_state_preservation(parent, child, reference_child, false)
     }
 
+    /// Validate the resulting child sequence for an insertion into a document.
+    pub fn validate_document_sequence(
+        &self,
+        parent: DomHandle,
+        reference_child: Option<DomHandle>,
+        inserted: &[DomHandle],
+        skipped: &[DomHandle],
+    ) -> bool {
+        if !self.node(parent).is_some_and(Node::is_document) {
+            return true;
+        }
+
+        let mut sequence = Vec::new();
+        let mut inserted_emitted = false;
+        for child in self.child_handles(parent) {
+            if Some(child) == reference_child {
+                sequence.extend_from_slice(inserted);
+                inserted_emitted = true;
+            }
+            if skipped.contains(&child) {
+                continue;
+            }
+            sequence.push(child);
+        }
+        if !inserted_emitted {
+            sequence.extend_from_slice(inserted);
+        }
+
+        let mut saw_element = false;
+        let mut saw_doctype = false;
+        for handle in sequence {
+            let Some(node) = self.node(handle) else {
+                return false;
+            };
+            match node.node_type() {
+                NodeType::Text | NodeType::CDataSection => return false,
+                NodeType::Element => {
+                    if saw_element {
+                        return false;
+                    }
+                    saw_element = true;
+                }
+                NodeType::DocumentType => {
+                    if saw_doctype || saw_element {
+                        return false;
+                    }
+                    saw_doctype = true;
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
     pub fn insert_before_preserving_state_effects(
         &mut self,
         parent: DomHandle,

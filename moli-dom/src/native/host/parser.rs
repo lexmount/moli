@@ -1,6 +1,29 @@
 use super::*;
 
 impl DomHost {
+    pub fn parser_insert_before_effects(
+        &mut self,
+        parent: DomHandle,
+        child: DomHandle,
+        reference_child: Option<DomHandle>,
+    ) -> DomMutationEffects {
+        // A script can move an open table into another document before the
+        // parser computes the destination for foster-parented nodes.
+        if self.node(parent).is_some_and(Node::is_document) {
+            let fragment_children = self
+                .node(child)
+                .filter(|node| node.is_document_fragment())
+                .map(|_| self.child_handles(child).collect::<Vec<_>>());
+            let inserted = fragment_children
+                .as_deref()
+                .unwrap_or(std::slice::from_ref(&child));
+            if !self.validate_document_sequence(parent, reference_child, inserted, &[child]) {
+                return DomMutationEffects::default();
+            }
+        }
+        self.insert_before_effects(parent, child, reference_child)
+    }
+
     pub fn parser_template_contents_owner_document(&mut self, document: DomHandle) -> DomHandle {
         self.dom
             .appropriate_template_contents_owner_document(document)
