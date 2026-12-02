@@ -9,6 +9,8 @@ use markup5ever::{expanded_name, local_name, ns};
 pub struct ContentPatching<Handle, Sink> {
     /// The current parent of a DOM node, if any.
     pub parent_node: fn(&Sink, node: &Handle) -> Option<Handle>,
+    /// Whether a DOM node found through parent lookup is an HTML template.
+    pub is_html_template: fn(&Sink, node: &Handle) -> bool,
     /// Find the first matching range and prepare the template's insertion
     /// target. The return value controls whether the template itself is inserted.
     pub prepare: fn(
