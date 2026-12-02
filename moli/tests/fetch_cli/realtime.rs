@@ -67,6 +67,60 @@ fn realtime_fetch_waits_for_raf_resize_and_intersection_business_without_capture
 }
 
 #[test]
+fn realtime_fetch_notifies_a_rotated_iframe_target_after_it_enters_the_clip() -> Result<()> {
+    let html = r#"<!doctype html>
+      <script>
+        const samples = [];
+        addEventListener("message", event => {
+          samples.push(event.data);
+          if (samples.length === 1 && !event.data[0]) {
+            document.getElementById("frame").style.transform = "none";
+            return;
+          }
+          const output = document.createElement("output");
+          output.id = "ready";
+          output.textContent = JSON.stringify(samples);
+          document.body.append(output);
+        });
+      </script>
+      <div style="position:absolute;left:40px;top:20px;width:100px;height:100px;overflow:hidden">
+        <iframe id="frame" style="display:block;width:100px;height:100px;border:0;
+                   transform:rotate(45deg);transform-origin:0 0"
+          srcdoc='<!doctype html>
+            <div id="target" style="position:absolute;left:10px;top:50px;width:10px;height:10px"></div>
+            <script>
+              const observer = new IntersectionObserver(([entry]) => parent.postMessage(
+                [entry.isIntersecting, entry.intersectionRatio, entry.intersectionRect.width], "*"));
+              observer.observe(document.getElementById("target"));
+            </script>'></iframe>
+      </div>"#;
+    let url = format!(
+        "data:text/html,{}",
+        url::form_urlencoded::byte_serialize(html.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    );
+    let output = run_fetch_cli_with_dump_and_args(
+        &url,
+        "html",
+        &[
+            "--realtime",
+            "--wait-selector",
+            "#ready",
+            "--timeout",
+            TIMEOUT_MS,
+        ],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    let html = clean_output(&output.stdout);
+    assert!(
+        html.contains("<output id=\"ready\">[[false,0,0],[true,1,10]]</output>"),
+        "{html}"
+    );
+    Ok(())
+}
+
+#[test]
 fn realtime_fetch_loads_visible_lazy_images_without_capture() -> Result<()> {
     use axum::{Router, extract::Path, response::Html, routing::get};
     use parking_lot::Mutex;
