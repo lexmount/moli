@@ -1661,6 +1661,14 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             ),
         }));
     }
+    if response_status_has_no_content(response_status) {
+        return Ok(NavigationLoadOutcome::NoContent(Box::new(
+            NoContentNavigation {
+                final_url,
+                network_events: body_progress_source.completed_body_network_events(network_events),
+            },
+        )));
+    }
 
     let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
     body_progress_source.emit_response_metadata(
@@ -1682,14 +1690,6 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
             stage = "response_metadata_ready",
             elapsed_ms = timing_started.elapsed().as_millis(),
         );
-    }
-    if response_status_has_no_content(response_status) {
-        return Ok(NavigationLoadOutcome::NoContent(Box::new(
-            NoContentNavigation {
-                final_url,
-                network_events: body_progress_source.completed_body_network_events(network_events),
-            },
-        )));
     }
     let body_network_progress_state =
         body_progress_source.body_network_progress_for_completed_events(network_events);
