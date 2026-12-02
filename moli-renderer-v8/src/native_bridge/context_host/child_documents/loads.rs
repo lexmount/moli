@@ -1110,32 +1110,23 @@ impl ChildDocumentFetch {
         }
     }
 
-    #[cfg(any(test, feature = "devtools"))]
-    pub(crate) fn apply_request_override(
+    pub(crate) fn update_intercepted_request(
         &mut self,
-        redirect_headers: Option<moli_fetch::RequestHeaders>,
-        url: url::Url,
-        method: String,
-        headers: moli_fetch::RequestHeaders,
-        body: Option<bytes::Bytes>,
-        body_text: Option<std::sync::Arc<str>>,
+        request: moli_fetch::Request,
+        snapshot: &PendingSubresourceFetchInfo,
     ) {
         if let Some(interception) = self.request.as_mut() {
+            let redirect_headers = request.redirect_headers().cloned();
             interception.apply_request_override(
-                url,
-                method,
-                headers,
-                body,
-                body_text,
+                request.url,
+                request.method,
+                request.request_headers,
+                request.body,
+                snapshot.request_body.as_deref().map(std::sync::Arc::from),
                 redirect_headers,
             );
-            let request = interception.request();
             if let Some(info) = self.network_info.as_mut() {
-                info.url = request.url.clone();
-                info.method = request.method.clone();
-                info.request_headers = request.request_headers.clone();
-                info.request_body_bytes = request.body.clone();
-                info.request_body = request.body_text().map(|text| text.into_owned());
+                info.clone_from(snapshot);
             }
         }
     }
