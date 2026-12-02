@@ -147,44 +147,34 @@ fn oversized_single_message_is_rejected_before_queue_allocation() {
 
 #[test]
 fn owned_outer_html_response_reuses_the_html_allocation() {
-    let mut outer_html = String::with_capacity(256);
-    outer_html.push_str("<main title=\"quoted\">line 1\\line 2\n中文</main>");
-    let outer_html_pointer = outer_html.as_ptr();
-    let expected = json!({
-        "id": 7,
-        "result": { "outerHTML": outer_html.clone() },
-        "sessionId": "child-\"session",
-    });
-    let message = Value::Object(serde_json::Map::from_iter([
-        ("id".to_owned(), Value::from(7)),
-        (
-            "result".to_owned(),
-            Value::Object(serde_json::Map::from_iter([(
-                "outerHTML".to_owned(),
-                Value::String(outer_html),
-            )])),
-        ),
-        (
-            "sessionId".to_owned(),
-            Value::String("child-\"session".to_owned()),
-        ),
-    ]));
-    let (sink, mut output_rx, close_rx) = test_sink();
+    for id in [json!(7), json!(-9999), json!(i64::MIN), json!(u64::MAX)] {
+        let mut outer_html = String::with_capacity(256);
+        outer_html.push_str("<main title=\"quoted\">line 1\\line 2\n中文</main>");
+        let outer_html_pointer = outer_html.as_ptr();
+        let expected = json!({
+            "id": id,
+            "result": { "outerHTML": outer_html },
+            "sessionId": "child-\"session",
+        });
+        let mut message = expected.clone();
+        message["result"]["outerHTML"] = Value::String(outer_html);
+        let (sink, mut output_rx, close_rx) = test_sink();
 
-    assert!(sink.enqueue_owned_message(message));
-    let SocketWriterCommand::Output(envelope) = output_rx
-        .try_recv()
-        .expect("owned outerHTML response should be queued")
-    else {
-        panic!("owned outerHTML response queued a close command");
-    };
+        assert!(sink.enqueue_owned_message(message));
+        let SocketWriterCommand::Output(envelope) = output_rx
+            .try_recv()
+            .expect("owned outerHTML response should be queued")
+        else {
+            panic!("owned outerHTML response queued a close command");
+        };
 
-    assert_eq!(envelope.message.as_ptr(), outer_html_pointer);
-    assert_eq!(
-        serde_json::from_str::<Value>(&envelope.message).expect("queued response JSON"),
-        expected
-    );
-    assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+        assert_eq!(envelope.message.as_ptr(), outer_html_pointer, "id {id}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&envelope.message).expect("queued response JSON"),
+            expected
+        );
+        assert_eq!(*close_rx.borrow(), SocketCloseSignal::Open);
+    }
 }
 
 #[test]
