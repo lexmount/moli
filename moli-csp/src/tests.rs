@@ -891,6 +891,61 @@ fn shared_worker_script_uses_child_src_before_script_src_fallback() {
 }
 
 #[test]
+fn strict_dynamic_applies_to_the_selected_worker_source_list() {
+    let cases: &[(&[&str], bool)] = &[
+        (&["script-src 'nonce-abc' 'strict-dynamic'"], true),
+        (&["default-src 'strict-dynamic'"], true),
+        (&["child-src 'strict-dynamic'"], true),
+        (&["worker-src 'strict-dynamic'"], true),
+        (&["script-src 'nonce-abc'"], false),
+        (
+            &["script-src-elem 'strict-dynamic'; script-src 'none'"],
+            false,
+        ),
+        (&["child-src 'none'; script-src 'strict-dynamic'"], false),
+        (&["worker-src 'none'; script-src 'strict-dynamic'"], false),
+        (&["script-src 'strict-dynamic'", "worker-src 'none'"], false),
+    ];
+    let document = protected_url();
+    let worker = request_url("data:text/javascript,void%200");
+    for (policies, expected) in cases {
+        let policies: Vec<_> = policies
+            .iter()
+            .copied()
+            .map(ContentSecurityPolicy::from)
+            .collect();
+        for kind in [
+            ContentSecurityPolicyResourceKind::WorkerConstructor,
+            ContentSecurityPolicyResourceKind::WorkerStaticModuleImport,
+        ] {
+            assert_eq!(
+                content_security_policy_allows_url(&policies, &document, &worker, kind),
+                *expected,
+                "{policies:?} for {kind:?}"
+            );
+            let violation = content_security_policy_url_violation_with_redirect_status(
+                &policies,
+                &document,
+                &worker,
+                kind,
+                ContentSecurityPolicyRedirectStatus::NoRedirect,
+            );
+            assert_eq!(
+                violation.map(|violation| violation.effective_directive),
+                (!expected).then_some("worker-src"),
+                "{policies:?} for {kind:?}"
+            );
+        }
+    }
+
+    assert!(!allowed(
+        "default-src 'strict-dynamic'",
+        ContentSecurityPolicyResourceKind::DocumentImage,
+        "data:image/png;base64,",
+    ));
+}
+
+#[test]
 fn document_script_element_uses_script_src_elem_fallbacks() {
     assert!(!allowed(
         "script-src-elem 'none'; script-src 'self'",

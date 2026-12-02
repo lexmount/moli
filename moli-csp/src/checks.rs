@@ -186,12 +186,13 @@ pub fn content_security_policy_allows_url_with_redirect_status(
         let Some((_, source_list)) = effective_source_list_with_directive(policy, kind) else {
             return true;
         };
-        source_list_allows(
-            source_list,
-            policy.effective_self_origin(None, protected_url),
-            request_url,
-            redirect_status,
-        )
+        kind.allows_dynamic_worker(&source_list)
+            || source_list_allows(
+                source_list,
+                policy.effective_self_origin(None, protected_url),
+                request_url,
+                redirect_status,
+            )
     })
 }
 
@@ -398,13 +399,15 @@ pub fn content_security_policy_url_violation_for_checked_url_with_redirect_statu
     policies.iter().find_map(|policy| {
         let (effective_directive, source_list) =
             effective_source_list_with_directive(policy, kind)?;
-        if source_list_allows_resource_request(
-            source_list,
-            policy.effective_self_origin(fallback_self_origin, protected_url),
-            checked_url,
-            redirect_status,
-            request,
-        ) {
+        if kind.allows_dynamic_worker(&source_list)
+            || source_list_allows_resource_request(
+                source_list,
+                policy.effective_self_origin(fallback_self_origin, protected_url),
+                checked_url,
+                redirect_status,
+                request,
+            )
+        {
             return None;
         }
         let document_uri = csp_url_for_report(protected_url);
@@ -1360,6 +1363,15 @@ fn csp_keyword_eq(source: &str, keyword: &str) -> bool {
 }
 
 impl ContentSecurityPolicyResourceKind {
+    fn allows_dynamic_worker(self, sources: &[&str]) -> bool {
+        // Worker requests are created by running script. Like Blink, inspect
+        // only the operative worker source list in each policy.
+        self.effective_directive() == WORKER_SRC
+            && sources
+                .iter()
+                .any(|source| csp_keyword_eq(source, "strict-dynamic"))
+    }
+
     fn effective_directive(self) -> &'static str {
         match self {
             Self::DocumentConnect => CONNECT_SRC,
