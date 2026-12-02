@@ -11,11 +11,10 @@ use super::security_policy::ContentSecurityPolicyViolationBodyExecution;
 use crate::{
     dom::native::DocumentReadyState,
     page_task_queue::{
-        MainDocumentCompletionRecheckEffect, MainDocumentPostParseCallbackExecution,
-        MainDocumentPostParseCallbackSettlement, MainDocumentPostParseExecution,
-        MainDocumentPostParseOwner, MainDocumentPostParseStateExecution,
-        MainDocumentPostParseTargetEffect, MainDocumentPostParseWork,
-        MainDocumentScriptLoadDelayEffect,
+        MainDocumentPostParseCallbackExecution, MainDocumentPostParseCallbackSettlement,
+        MainDocumentPostParseExecution, MainDocumentPostParseOwner,
+        MainDocumentPostParseStateExecution, MainDocumentPostParseTargetEffect,
+        MainDocumentPostParseWork, MainDocumentScriptLoadDelayEffect,
     },
 };
 
@@ -178,25 +177,6 @@ impl ScriptVm {
                     MainDocumentPostParseStateExecution::new(
                         self.applied_main_document_post_parse_target(selected_owner),
                         MainDocumentScriptLoadDelayEffect::released(owner, kind, release),
-                    ),
-                )
-            }
-            MainDocumentPostParseWork::CheckMainDocumentCompletion { owner } => {
-                if owner != selected_owner.document_owner() {
-                    return MainDocumentPostParseWork::CheckMainDocumentCompletion { owner }
-                        .discarded_stale(self.current_main_document_post_parse_owner());
-                }
-                let load_completion =
-                    self.finish_main_document_load_after_descendant_completion(owner);
-                let readiness = self.check_main_document_completion(owner);
-                MainDocumentPostParseExecution::CheckMainDocumentCompletion(
-                    MainDocumentPostParseStateExecution::new(
-                        self.applied_main_document_post_parse_target(selected_owner),
-                        MainDocumentCompletionRecheckEffect::applied(
-                            owner,
-                            load_completion,
-                            readiness,
-                        ),
                     ),
                 )
             }

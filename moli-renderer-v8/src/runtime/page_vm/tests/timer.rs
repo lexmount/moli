@@ -7,28 +7,25 @@ use crate::page_task_queue::{
 
 const ANY_READY_TIMER: RendererPageTimerSelection = RendererPageTimerSelection::AnyReady;
 
-fn due_timer_deadline(page_vm: &mut PageVm) -> Instant {
+fn due_timer_head(page_vm: &mut PageVm) -> moli_time::ReadyTimerHead {
     page_vm.promote_due_page_timers();
     match page_vm
         .ready_page_timer_descriptor(ANY_READY_TIMER)
         .expect("a due timer descriptor should be ready")
     {
-        RendererPageReadyDescriptor::Timer { deadline, .. } => deadline,
+        RendererPageReadyDescriptor::Timer { head } => head,
         other => panic!("expected timer descriptor, got {other:?}"),
     }
 }
 
 async fn run_timer_through_selected_dispatcher(
     page_vm: &mut PageVm,
-    deadline: Instant,
+    head: moli_time::ReadyTimerHead,
     loader: &crate::network::ResourceRequestClient,
 ) -> anyhow::Result<()> {
     page_vm
         .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-            RendererPageSchedulerTask::Timer {
-                deadline,
-                selection: ANY_READY_TIMER,
-            },
+            RendererPageSchedulerTask::Timer { head },
             loader.clone(),
         )
         .await?;
@@ -56,7 +53,7 @@ setTimeout(() => {
 "#,
         )?;
 
-        let first_deadline = due_timer_deadline(&mut page_vm);
+        let first_deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, first_deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -66,7 +63,7 @@ setTimeout(() => {
             "one selected timer task must checkpoint its callback without draining the next timer"
         );
 
-        let second_deadline = due_timer_deadline(&mut page_vm);
+        let second_deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, second_deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -103,9 +100,14 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&mut page_vm);
-        let body = page_vm.apply_selected_page_timer_turn(deadline, ANY_READY_TIMER)?;
-        assert_eq!(body.action, PageTimerTurnAction::Consumed { deadline });
+        let head = due_timer_head(&mut page_vm);
+        let body = page_vm.apply_selected_page_timer_turn(head)?;
+        assert_eq!(
+            body.action,
+            PageTimerTurnAction::Consumed {
+                deadline: head.deadline
+            }
+        );
         assert_eq!(
             page_vm.vm_mut().eval("__timerBodyBoundary.join('|')")?,
             "callback",
@@ -142,8 +144,8 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&mut page_vm);
-        run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
+        let head = due_timer_head(&mut page_vm);
+        run_timer_through_selected_dispatcher(&mut page_vm, head, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__timerErrorBoundary.join('|')")?,
             "callback|microtask",
@@ -185,8 +187,8 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&mut page_vm);
-        run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
+        let head = due_timer_head(&mut page_vm);
+        run_timer_through_selected_dispatcher(&mut page_vm, head, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__timerChildOrder.join('|')")?,
             "callback|microtask"
@@ -227,8 +229,8 @@ const interval = setInterval(() => {
 "#,
         )?;
 
-        let deadline = due_timer_deadline(&mut page_vm);
-        run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
+        let head = due_timer_head(&mut page_vm);
+        run_timer_through_selected_dispatcher(&mut page_vm, head, &loader).await?;
         assert_eq!(
             page_vm
                 .vm_mut()
@@ -247,7 +249,7 @@ const interval = setInterval(() => {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn selected_timer_revalidates_the_heap_head_before_execution() {
+async fn selected_timer_revalidates_the_ready_admission_before_execution() {
     run_page_vm_async_test(async move {
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
@@ -262,21 +264,15 @@ setTimeout(() => {
 "queued"
 "#,
         )?;
-        let actual_deadline = page_vm
-            .vm()
-            .next_timeout_deadline()
-            .expect("zero-delay timer must retain a heap deadline");
-        let stale_deadline = actual_deadline
-            .checked_add(Duration::from_nanos(1))
-            .expect("test deadline should be representable");
-
-        let stale = page_vm.apply_selected_page_timer_turn(stale_deadline, ANY_READY_TIMER)?;
+        let actual = due_timer_head(&mut page_vm);
+        let expected = moli_time::ReadyTimerHead {
+            order: actual.order + 1,
+            ..actual
+        };
+        let stale = page_vm.apply_selected_page_timer_turn(expected)?;
         assert_eq!(
             stale.action,
-            PageTimerTurnAction::NoLongerRunnable {
-                expected_deadline: stale_deadline,
-                actual_deadline: Some(actual_deadline),
-            }
+            PageTimerTurnAction::NoLongerRunnable { expected }
         );
         assert_eq!(
             page_vm.vm_mut().eval("__revalidatedTimerOrder.join('|')")?,
@@ -284,7 +280,7 @@ setTimeout(() => {
             "a stale deadline must not enter V8 or checkpoint another task's reactions"
         );
 
-        run_timer_through_selected_dispatcher(&mut page_vm, actual_deadline, &loader).await?;
+        run_timer_through_selected_dispatcher(&mut page_vm, actual, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("__revalidatedTimerOrder.join('|')")?,
             "callback|microtask"
@@ -293,6 +289,52 @@ setTimeout(() => {
     })
     .await
     .expect("timer descriptor revalidation test should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_callback_expiring_after_selection_does_not_replace_the_selected_timer() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader(&loader, Vec::new());
+        page_vm.vm_mut().eval(
+            r#"
+globalThis.__timerOrder = [];
+requestIdleCallback(
+  deadline => __timerOrder.push(`idle:${deadline.didTimeout}`),
+  { timeout: 500 }
+);
+setTimeout(() => __timerOrder.push("timer"), 10);
+"#,
+        )?;
+        page_vm
+            .vm_mut()
+            .promote_due_timeouts(Instant::now() + Duration::from_millis(20));
+        let idle = due_timer_head(&mut page_vm);
+        let selection = RendererPageTimerSelection::ExcludeUnexpiredIdleCallbacks;
+        let RendererPageReadyDescriptor::Timer { head: timer } = page_vm
+            .ready_page_timer_descriptor(selection)
+            .expect("ready timer while the idle callback is unexpired")
+        else {
+            panic!("expected timer descriptor");
+        };
+        assert_ne!(idle.id, timer.id);
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        assert_eq!(
+            page_vm.ready_page_timer_descriptor(selection),
+            Some(RendererPageReadyDescriptor::Timer { head: idle }),
+            "the idle timeout must pass after selection"
+        );
+
+        run_timer_through_selected_dispatcher(&mut page_vm, timer, &loader).await?;
+        run_timer_through_selected_dispatcher(&mut page_vm, idle, &loader).await?;
+        assert_eq!(
+            page_vm.vm_mut().eval("__timerOrder.join('|')")?,
+            "timer|idle:true"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("selected timer should remain valid after the idle timeout");
 }
 
 #[tokio::test(flavor = "current_thread")]

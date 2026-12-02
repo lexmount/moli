@@ -1,5 +1,41 @@
 use super::*;
 use crate::frame_owner_model::FrameDocumentLoadDeliveryPhase;
+use crate::page_task_queue::{
+    RendererPageDomManipulationTask, RendererPageMainDocumentTaskOwner,
+    RendererPageReadyDescriptor, RendererPageSchedulerTask, RendererPageTaskTestResidence,
+};
+
+fn install_test_document_completion_route(
+    store: &mut FrameOwnerStore,
+) -> RendererPageTaskTestResidence {
+    let residence = RendererPageTaskTestResidence::new(None);
+    let senders = residence
+        .runtime_source()
+        .bound_task_producer_senders(residence.root_document())
+        .expect("test Page residence should retain the producer routes");
+    let (context, ..) = senders.into_parts();
+    store.install_document_completion_route(context.dom_manipulation().clone());
+    residence
+}
+
+fn take_test_document_completion(
+    residence: &RendererPageTaskTestResidence,
+) -> Option<RendererPageMainDocumentTaskOwner> {
+    let task = residence
+        .task_sources()
+        .take_scheduler_task_for_executor_test(|descriptor| {
+            matches!(
+                descriptor,
+                RendererPageReadyDescriptor::DomManipulation { .. }
+            )
+        })?;
+    match task {
+        RendererPageSchedulerTask::DomManipulation(
+            RendererPageDomManipulationTask::CheckDocumentCompletion(owner),
+        ) => Some(owner),
+        task => panic!("expected a Document completion task, got {task:?}"),
+    }
+}
 
 fn handle(index: usize) -> DomHandle {
     DomHandle::new(index)
@@ -534,6 +570,11 @@ fn main_document_lifecycle_actions_are_owned_and_replacement_stale_drops_them() 
         .prepare_current_main_document_domcontentloaded_transition(second_owner)
         .expect("second replacement should prepare DCL");
     assert!(store.apply_current_main_document_domcontentloaded_transition(second_domcontentloaded));
+    assert!(
+        store.finish_current_main_document_domcontentloaded_dispatch(
+            second_domcontentloaded.owner()
+        )
+    );
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(second_owner),
         Some(true)
@@ -559,6 +600,10 @@ fn main_document_lifecycle_actions_are_owned_and_replacement_stale_drops_them() 
         .prepare_current_main_document_domcontentloaded_transition(third_owner)
         .expect("third replacement should prepare DCL");
     assert!(store.apply_current_main_document_domcontentloaded_transition(third_domcontentloaded));
+    assert!(
+        store
+            .finish_current_main_document_domcontentloaded_dispatch(third_domcontentloaded.owner())
+    );
     let third_complete = store
         .prepare_current_main_document_complete_transition(third_owner)
         .expect("third replacement should prepare complete");
@@ -693,6 +738,7 @@ fn main_async_script_delays_are_exact_and_replacement_owned() {
         .prepare_current_main_document_domcontentloaded_transition(owner)
         .expect("async scripts must not block DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(owner),
         Some(false),
@@ -915,6 +961,7 @@ fn main_style_load_event_binding_delays_complete_until_event_settlement() {
         .prepare_current_main_document_domcontentloaded_transition(owner)
         .expect("style loads do not block DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(owner),
         Some(false),
@@ -1048,6 +1095,7 @@ fn main_image_request_delay_is_element_owned_and_replacement_safe() {
         .prepare_current_main_document_domcontentloaded_transition(owner)
         .expect("images do not block DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(owner),
         Some(false)
@@ -1118,6 +1166,7 @@ fn main_stylesheet_subresource_delays_are_exact_and_replacement_safe() {
         .prepare_current_main_document_domcontentloaded_transition(owner)
         .expect("stylesheet subresources do not block DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(owner),
         Some(false)
@@ -1199,6 +1248,7 @@ fn main_media_delay_is_element_owned_and_cannot_settle_replacement() {
         .prepare_current_main_document_domcontentloaded_transition(owner)
         .expect("media does not block DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(owner),
         Some(false),
@@ -3657,10 +3707,7 @@ fn child_load_delivery_delays_only_frame_finish_for_reentrant_descendants() {
     let parent_completion = descendant_finish
         .parent_descendant_completion
         .expect("descendant FrameFinish must release the exact parent blocker");
-    assert_eq!(
-        parent_completion.parent,
-        FrameDocumentDescendantLoadParent::ChildDocument(parent_handle)
-    );
+    assert_eq!(parent_completion.parent_child_handle, parent_handle);
     assert_eq!(parent_completion.parent_owner, parent_owner);
     assert!(store.current_child_document_load_delivery_is_ready(parent_handle, parent_owner));
     let frame_finish = store
@@ -4012,10 +4059,7 @@ fn parent_document_lifecycle_owns_exact_incomplete_descendant_frames() {
     let first_parent_completion = first_finish
         .parent_descendant_completion
         .expect("current child frame finish should release its exact parent binding");
-    assert_eq!(
-        first_parent_completion.parent,
-        FrameDocumentDescendantLoadParent::ChildDocument(parent_handle)
-    );
+    assert_eq!(first_parent_completion.parent_child_handle, parent_handle);
     assert_eq!(first_parent_completion.parent_owner, parent_owner);
     assert_eq!(
         first_parent_completion.child_frame_id,
@@ -4040,10 +4084,7 @@ fn parent_document_lifecycle_owns_exact_incomplete_descendant_frames() {
     let second_parent_completion = store
         .detach_child_frame(second_child_handle)
         .expect("detaching an incomplete child must release its exact parent binding");
-    assert_eq!(
-        second_parent_completion.parent,
-        FrameDocumentDescendantLoadParent::ChildDocument(parent_handle)
-    );
+    assert_eq!(second_parent_completion.parent_child_handle, parent_handle);
     assert_eq!(second_parent_completion.parent_owner, parent_owner);
     assert_eq!(
         store
@@ -4085,6 +4126,7 @@ fn parent_document_lifecycle_owns_exact_incomplete_descendant_frames() {
 #[test]
 fn direct_child_frame_finish_targets_the_exact_main_document_lifecycle() {
     let mut store = FrameOwnerStore::default();
+    let residence = install_test_document_completion_route(&mut store);
     store.ensure_main_frame(
         handle(377),
         url("https://main-descendant.test/"),
@@ -4133,6 +4175,8 @@ fn direct_child_frame_finish_targets_the_exact_main_document_lifecycle() {
             .is_none(),
         "first direct-child load should acquire the main lifecycle without releasing an old binding"
     );
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(main_owner));
+    assert!(take_test_document_completion(&residence).is_none());
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(main_owner),
         Some(false),
@@ -4141,14 +4185,14 @@ fn direct_child_frame_finish_targets_the_exact_main_document_lifecycle() {
 
     let child_task = prepare_test_child_load_delivery(&mut store, child_handle, child_owner);
     let child_finish = finish_test_child_load_delivery(&mut store, child_task);
-    let completion = child_finish
-        .parent_descendant_completion
-        .expect("direct child FrameFinish should release the exact main binding");
+    assert!(child_finish.parent_descendant_completion.is_none());
     assert_eq!(
-        completion.parent,
-        FrameDocumentDescendantLoadParent::MainDocument
+        take_test_document_completion(&residence),
+        Some(RendererPageMainDocumentTaskOwner::new(
+            residence.root_document(),
+            main_owner
+        )),
     );
-    assert_eq!(completion.parent_owner, main_owner);
     assert_eq!(
         store.current_main_document_complete_transition_is_ready(main_owner),
         Some(true),
@@ -4157,8 +4201,77 @@ fn direct_child_frame_finish_targets_the_exact_main_document_lifecycle() {
 }
 
 #[test]
+fn main_document_completion_check_revalidates_blockers_and_owner() {
+    let mut store = FrameOwnerStore::default();
+    let residence = install_test_document_completion_route(&mut store);
+    let page_url = url("https://completion.test/");
+    store.ensure_main_frame(
+        handle(1),
+        page_url.clone(),
+        page_url.clone(),
+        "https://completion.test".to_owned(),
+        policy_container(),
+        policy_context(),
+        None,
+    );
+    let owner = store
+        .current_main_document_task_owner()
+        .expect("main owner");
+    let task_owner = RendererPageMainDocumentTaskOwner::new(residence.root_document(), owner);
+    let first = store
+        .acquire_current_main_document_script_load_delay(
+            owner,
+            MainDocumentScriptLoadDelayKind::Classic,
+        )
+        .expect("script delay");
+    let interactive = store
+        .finish_current_main_document_parsing(owner)
+        .expect("parser finish");
+    assert!(store.apply_current_main_document_interactive_transition(interactive));
+    let dcl = store
+        .prepare_current_main_document_domcontentloaded_transition(owner)
+        .expect("DCL");
+    assert!(store.apply_current_main_document_domcontentloaded_transition(dcl));
+    assert_eq!(
+        store.release_main_document_script_load_delay(first),
+        MainDocumentScriptLoadDelayRelease::BecameUnblocked,
+    );
+    assert!(take_test_document_completion(&residence).is_none());
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(owner));
+
+    let later = store
+        .acquire_current_main_document_script_load_delay(
+            owner,
+            MainDocumentScriptLoadDelayKind::Module,
+        )
+        .expect("new script delay before the check runs");
+    assert_eq!(take_test_document_completion(&residence), Some(task_owner));
+    assert!(store.take_main_document_completion_check(owner).is_none());
+    assert!(take_test_document_completion(&residence).is_none());
+
+    assert_eq!(
+        store.release_main_document_script_load_delay(later),
+        MainDocumentScriptLoadDelayRelease::BecameUnblocked,
+    );
+    assert_eq!(take_test_document_completion(&residence), Some(task_owner));
+    assert!(take_test_document_completion(&residence).is_none());
+    let replacement = store
+        .replace_main_document(handle(1), page_url.clone(), page_url)
+        .expect("replace Document before running the queued check");
+    assert_ne!(replacement.current_owner(), owner);
+    assert!(store.take_main_document_completion_check(owner).is_none());
+    assert!(
+        store
+            .take_main_document_completion_check(replacement.current_owner())
+            .is_none()
+    );
+}
+
+#[test]
 fn child_explicit_open_can_reacquire_parent_while_main_load_is_dispatching() {
     let mut store = FrameOwnerStore::default();
+    let residence = install_test_document_completion_route(&mut store);
+
     store.ensure_main_frame(
         handle(380),
         url("https://main-explicit-open.test/"),
@@ -4184,6 +4297,13 @@ fn child_explicit_open_can_reacquire_parent_while_main_load_is_dispatching() {
         .prepare_current_main_document_domcontentloaded_transition(main_owner)
         .expect("main document should prepare DOMContentLoaded");
     assert!(store.apply_current_main_document_domcontentloaded_transition(domcontentloaded));
+    assert!(store.finish_current_main_document_domcontentloaded_dispatch(domcontentloaded.owner()));
+    let task_owner = RendererPageMainDocumentTaskOwner::new(residence.root_document(), main_owner);
+    assert_eq!(take_test_document_completion(&residence), Some(task_owner));
+    assert_eq!(
+        store.take_main_document_completion_check(main_owner),
+        Some(MainDocumentCompletionCheck::DispatchWindowLoad)
+    );
     let complete = store
         .prepare_current_main_document_complete_transition(main_owner)
         .expect("main document should prepare complete");
@@ -4233,13 +4353,14 @@ fn child_explicit_open_can_reacquire_parent_while_main_load_is_dispatching() {
         1,
         "document.open after parent load completion must not restart child progress"
     );
-    assert!(
-        store
-            .cancel_child_frame_parent_document_load(child_handle)
-            .is_some()
+    store.cancel_child_frame_parent_document_load(child_handle);
+    assert_eq!(take_test_document_completion(&residence), Some(task_owner));
+    assert_eq!(
+        store.take_main_document_completion_check(main_owner),
+        Some(MainDocumentCompletionCheck::FinishLoad)
     );
     assert_eq!(
-        store.finish_current_main_document_load_after_descendant_completion(main_owner),
+        store.current_main_document_load_completion_state(main_owner),
         Some(MainDocumentLoadCompletionState::Completed)
     );
     assert_eq!(

@@ -195,16 +195,21 @@ impl PageVm {
             .promote_due_timeouts(std::time::Instant::now());
     }
 
+    #[cfg(test)]
     pub(in crate::runtime) fn ready_page_timer_descriptor(
         &self,
         selection: RendererPageTimerSelection,
     ) -> Option<RendererPageReadyDescriptor> {
+        self.peek_page_timer_descriptor(None, selection)
+    }
+
+    pub(in crate::runtime) fn peek_page_timer_descriptor(
+        &self,
+        kind: Option<moli_time::TaskQueueKind>,
+        selection: RendererPageTimerSelection,
+    ) -> Option<RendererPageReadyDescriptor> {
         self.vm()
-            .peek_ready_timeout(selection)
-            .map(|(deadline, ready_at)| RendererPageReadyDescriptor::Timer {
-                deadline,
-                ready_at,
-                selection,
-            })
+            .peek_ready_timeout(kind, selection)
+            .map(|head| RendererPageReadyDescriptor::Timer { head })
     }
 }

@@ -62,17 +62,12 @@ impl PageVm {
                 self.page_ready_descriptor_is_eligible(descriptor)
             }) {
             task
-        } else if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
-            deadline,
-            selection,
-            ..
-        }) = self.ready_page_timer_descriptor(
-            crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-        ) {
-            crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                deadline,
-                selection,
-            }
+        } else if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer { head }) =
+            self.ready_page_timer_descriptor(
+                crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+            )
+        {
+            crate::page_task_queue::RendererPageSchedulerTask::Timer { head }
         } else {
             return Ok(false);
         };
@@ -265,21 +260,16 @@ impl PageVmTaskExecutorTestHarness {
             .unwrap_or_else(std::time::Instant::now);
         for _ in 0..10_000 {
             self.page_vm.promote_due_page_timers();
-            if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
-                deadline,
-                selection,
-                ..
-            }) = self.page_vm.ready_page_timer_descriptor(
-                crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-            ) {
+            if let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer { head }) =
+                self.page_vm.ready_page_timer_descriptor(
+                    crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+                )
+            {
                 self.selected_task_local_set
                     .run_until(
                         self.page_vm
                             .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-                                crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                                    deadline,
-                                    selection,
-                                },
+                                crate::page_task_queue::RendererPageSchedulerTask::Timer { head },
                                 loader.clone(),
                             ),
                     )

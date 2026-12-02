@@ -15,10 +15,9 @@ use crate::{
     dom::native::DocumentReadyState,
     frame_owner_model::{
         FrameDocumentCompleteLifecycleAction, FrameDocumentDescendantLoadCompletion,
-        FrameDocumentDescendantLoadParent, FrameDocumentInteractiveLifecycleAction,
-        FrameDocumentLifecycleAction, FrameDocumentLifecycleTaskEffect,
-        FrameDocumentLoadDeliveryTask, FrameDocumentNavigationLoadBinding, FrameDocumentTaskOwner,
-        FrameRealmId,
+        FrameDocumentInteractiveLifecycleAction, FrameDocumentLifecycleAction,
+        FrameDocumentLifecycleTaskEffect, FrameDocumentLoadDeliveryTask,
+        FrameDocumentNavigationLoadBinding, FrameDocumentTaskOwner, FrameRealmId,
     },
     native_bridge::document::DETACHED_STATE_SLOT,
     util::{
@@ -503,35 +502,16 @@ impl PageScriptHost {
         &mut self,
         completion: FrameDocumentDescendantLoadCompletion,
     ) {
-        match completion.parent {
-            FrameDocumentDescendantLoadParent::MainDocument => {
-                if self.enqueue_main_document_completion_recheck(completion.parent_owner) {
-                    tracing::debug!(
-                        parent_owner = ?completion.parent_owner,
-                        child_frame_id = ?completion.child_frame_id,
-                        "queued exact main document completion recheck after descendant load release"
-                    );
-                } else {
-                    tracing::debug!(
-                        parent_owner = ?completion.parent_owner,
-                        child_frame_id = ?completion.child_frame_id,
-                        "main document completion recheck route retired with its Page"
-                    );
-                }
-            }
-            FrameDocumentDescendantLoadParent::ChildDocument(parent_child_handle) => {
-                tracing::debug!(
-                    ?parent_child_handle,
-                    parent_owner = ?completion.parent_owner,
-                    child_frame_id = ?completion.child_frame_id,
-                    "released exact child document descendant load"
-                );
-                let _ = self.queue_child_document_complete_lifecycle_if_ready_for_owner(
-                    parent_child_handle,
-                    completion.parent_owner,
-                );
-            }
-        }
+        tracing::debug!(
+            parent_child_handle = ?completion.parent_child_handle,
+            parent_owner = ?completion.parent_owner,
+            child_frame_id = ?completion.child_frame_id,
+            "released exact child document descendant load"
+        );
+        let _ = self.queue_child_document_complete_lifecycle_if_ready_for_owner(
+            completion.parent_child_handle,
+            completion.parent_owner,
+        );
     }
 
     fn child_document_complete_blockers(

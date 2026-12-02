@@ -61,7 +61,7 @@ impl DocumentRuntime {
             return true;
         }
         if matches!(
-            self.post_parse_page_task_pop_blocker(task_queue, false, false),
+            self.post_parse_page_task_pop_blocker(task_queue, false),
             Some(PostParsePageTaskPopBlocker::MainParserDeferredScript)
         ) {
             return false;
@@ -149,10 +149,6 @@ impl DocumentRuntime {
             return self.poll_post_parse_document_processing_action(task_queue);
         }
 
-        // Runtime-inserted connected stylesheet/link loads should not hold back
-        // DOMContentLoaded. They can still keep the final window `load` turn
-        // queued behind the pending connected load so the inserted node's own
-        // `load` dispatch is not overtaken by document completion.
         let document = parse_time_document
             .expect("post-parse document processing should return before this branch");
         let front_task = task_queue.parse_time_front();
@@ -161,35 +157,7 @@ impl DocumentRuntime {
             return None;
         }
 
-        if front_task.is_some_and(|task| !task.is_window_load_task()) {
-            let task = task_queue.parse_time_pop_front();
-
-            if let Some(task) = task {
-                let task_is_blocked =
-                    self.page_task_is_blocked_by_stylesheets_in_document(document, &task);
-                if task_is_blocked {
-                    task_queue.enqueue_parser_boundary(task);
-                } else {
-                    return Some(
-                        Self::parse_time_document_processing_action_for_unblocked_task(task),
-                    );
-                }
-            }
-        }
-
-        if let Some(ready) = self.pop_ready_connected_style_load() {
-            return Some(DocumentProcessingAction::DispatchConnectedStyleLoad(ready));
-        }
-
-        let front_task = task_queue.parse_time_front();
-
-        if front_task.is_some_and(PageTask::is_waiting_for_source_load) {
-            return None;
-        }
-
-        let task = task_queue.parse_time_pop_front();
-
-        if let Some(task) = task {
+        if let Some(task) = task_queue.parse_time_pop_front() {
             let task_is_blocked =
                 self.page_task_is_blocked_by_stylesheets_in_document(document, &task);
             if task_is_blocked {
@@ -199,7 +167,8 @@ impl DocumentRuntime {
             }
         }
 
-        None
+        self.pop_ready_connected_style_load()
+            .map(DocumentProcessingAction::DispatchConnectedStyleLoad)
     }
 
     fn poll_post_parse_document_processing_action(
@@ -207,7 +176,7 @@ impl DocumentRuntime {
         task_queue: &mut PageTaskQueue,
     ) -> Option<DocumentProcessingAction> {
         if matches!(
-            self.post_parse_page_task_pop_blocker(task_queue, false, false),
+            self.post_parse_page_task_pop_blocker(task_queue, false),
             Some(PostParsePageTaskPopBlocker::MainParserDeferredScript)
         ) {
             return self
@@ -221,27 +190,6 @@ impl DocumentRuntime {
                 .pop_ready_connected_style_load()
                 .map(DocumentProcessingAction::DispatchConnectedStyleLoad);
         }
-        if front_work.is_some_and(|work| !work.is_window_load_task())
-            && let Some(work) = task_queue.post_parse_pop_front()
-        {
-            if self.post_parse_work_is_blocked_by_document_stylesheets(&work) {
-                task_queue.enqueue_front_post_parse_work_preserving_order(vec![work]);
-            } else {
-                return Some(DocumentProcessingAction::PostParsePageOwnedWork(Box::new(
-                    work,
-                )));
-            }
-        }
-
-        if let Some(handle) = self.pop_ready_connected_style_load() {
-            return Some(DocumentProcessingAction::DispatchConnectedStyleLoad(handle));
-        }
-
-        let front_work = task_queue.post_parse_front();
-
-        if front_work.is_some_and(PostParsePageOwnedWork::is_waiting_for_source_load) {
-            return None;
-        }
         if let Some(work) = task_queue.post_parse_pop_front() {
             if self.post_parse_work_is_blocked_by_document_stylesheets(&work) {
                 task_queue.enqueue_front_post_parse_work_preserving_order(vec![work]);
@@ -252,7 +200,8 @@ impl DocumentRuntime {
             }
         }
 
-        None
+        self.pop_ready_connected_style_load()
+            .map(DocumentProcessingAction::DispatchConnectedStyleLoad)
     }
 
     pub(crate) fn has_pending_document_processing(&self, task_queue: &mut PageTaskQueue) -> bool {

@@ -118,14 +118,16 @@ impl RendererPageRenderingUpdateSender {
             .store(true, Ordering::Release);
         self.route
             .route
-            .send_and_signal_if_newly_ready(RenderingAdmission::Scheduled(ReadyPageTask::at(
-                self.task(
-                    target,
-                    id,
-                    RendererPageRenderingUpdateTaskKind::FrameLifecycle,
+            .send_and_signal_if_newly_ready(RenderingAdmission::Scheduled(
+                ReadyPageTask::scheduled_at(
+                    self.task(
+                        target,
+                        id,
+                        RendererPageRenderingUpdateTaskKind::FrameLifecycle,
+                    ),
+                    deadline,
                 ),
-                deadline,
-            )))
+            ))
             .map_err(|_| RendererPageWindowDocumentTaskRouteClosed)
     }
 }
@@ -181,7 +183,8 @@ impl RendererPageRenderingUpdateSource {
                 accept_scheduled(tasks, scheduled);
                 let now = now.unwrap_or_else(Instant::now);
                 if scheduled.as_ref().is_some_and(|task| task.ready_at <= now) {
-                    let task = *scheduled.take().expect("due frame");
+                    let mut task = *scheduled.take().expect("due frame");
+                    task.admit_if_due(now);
                     tasks.push_back(RenderingAdmission::Ready(task));
                 }
             }

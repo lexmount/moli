@@ -45,14 +45,8 @@ pub(crate) enum PostParseLifecycleWork {
     DispatchDomContentLoaded {
         owner: FrameDocumentTaskOwner,
     },
-    CheckMainDocumentCompletion {
-        owner: FrameDocumentTaskOwner,
-    },
     DispatchConnectedStyleLoad(ReadyConnectedStyleLoad),
     RecordDetachedPostParseRuns(Vec<ScriptRun>),
-    DispatchWindowLoad {
-        owner: FrameDocumentTaskOwner,
-    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,13 +88,6 @@ impl PostParseLifecycleWork {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_window_load() -> Self {
-        Self::DispatchWindowLoad {
-            owner: Self::test_main_document_task_owner(),
-        }
-    }
-
     pub(crate) fn from_parse_time_page_task(task: PageTask) -> Self {
         match task {
             PageTask::SeedDocumentOwnedBlockingStylesheets(inputs) => {
@@ -122,9 +109,6 @@ impl PostParseLifecycleWork {
                 #[cfg(not(test))]
                 unreachable!("production main DOMContentLoaded work must carry its document owner")
             }
-            PageTask::CheckMainDocumentCompletion { owner } => {
-                Self::CheckMainDocumentCompletion { owner }
-            }
             PageTask::DispatchConnectedStyleLoad(ready) => {
                 #[cfg(test)]
                 {
@@ -136,14 +120,6 @@ impl PostParseLifecycleWork {
                 )
             }
             PageTask::RecordDetachedPostParseRuns(runs) => Self::RecordDetachedPostParseRuns(runs),
-            PageTask::DispatchWindowLoad => {
-                #[cfg(test)]
-                {
-                    Self::test_window_load()
-                }
-                #[cfg(not(test))]
-                unreachable!("production main load work must carry its document owner")
-            }
         }
     }
 
@@ -177,12 +153,8 @@ impl PostParseLifecycleWork {
                 panic!("main interactive owner action has no legacy PageTask projection")
             }
             Self::DispatchDomContentLoaded { .. } => PageTask::DispatchDomContentLoaded,
-            Self::CheckMainDocumentCompletion { owner } => {
-                PageTask::CheckMainDocumentCompletion { owner }
-            }
             Self::DispatchConnectedStyleLoad(ready) => PageTask::DispatchConnectedStyleLoad(ready),
             Self::RecordDetachedPostParseRuns(runs) => PageTask::RecordDetachedPostParseRuns(runs),
-            Self::DispatchWindowLoad { .. } => PageTask::DispatchWindowLoad,
         }
     }
 
@@ -204,10 +176,8 @@ impl PostParseLifecycleWork {
             }
             Self::ApplyMainDocumentInteractive(_) => "main document interactive task",
             Self::DispatchDomContentLoaded { .. } => "domcontentloaded task",
-            Self::CheckMainDocumentCompletion { .. } => "main document completion recheck task",
             Self::DispatchConnectedStyleLoad(_) => "connected style load task",
             Self::RecordDetachedPostParseRuns(_) => "detached post-parse runs task",
-            Self::DispatchWindowLoad { .. } => "window load task",
         }
     }
 
@@ -222,10 +192,8 @@ impl PostParseLifecycleWork {
             | Self::ReportWindowScriptFailure(_) => (3, self.position()),
             Self::SettleMainDocumentScriptLoadDelay(_) => (3, self.position()),
             Self::DispatchDomContentLoaded { .. } => (4, self.position()),
-            Self::CheckMainDocumentCompletion { .. } => (7, self.position()),
             Self::DispatchConnectedStyleLoad(_) => (6, self.position()),
             Self::RecordDetachedPostParseRuns(_) => (6, self.position()),
-            Self::DispatchWindowLoad { .. } => (7, self.position()),
         }
     }
 
@@ -240,10 +208,8 @@ impl PostParseLifecycleWork {
             Self::ReportWindowScriptFailure(_) => usize::MAX - 5,
             Self::SettleMainDocumentScriptLoadDelay(_) => usize::MAX - 4,
             Self::DispatchDomContentLoaded { .. } => usize::MAX - 3,
-            Self::CheckMainDocumentCompletion { .. } => usize::MAX - 1,
             Self::DispatchConnectedStyleLoad(_) => usize::MAX - 2,
             Self::RecordDetachedPostParseRuns(_) => usize::MAX - 1,
-            Self::DispatchWindowLoad { .. } => usize::MAX,
         }
     }
 
@@ -254,10 +220,6 @@ impl PostParseLifecycleWork {
     #[cfg(test)]
     pub(crate) fn is_main_document_interactive_task(&self) -> bool {
         matches!(self, Self::ApplyMainDocumentInteractive(_))
-    }
-
-    pub(crate) fn is_window_load_task(&self) -> bool {
-        matches!(self, Self::DispatchWindowLoad { .. })
     }
 
     pub(crate) fn is_document_script_run_record_task(&self) -> bool {
@@ -278,10 +240,7 @@ impl PostParseLifecycleWork {
             Self::DispatchConnectedStyleLoad(ready) => {
                 ready.load_event_binding().map(|binding| binding.owner())
             }
-            Self::DispatchDomContentLoaded { owner } | Self::DispatchWindowLoad { owner } => {
-                Some(*owner)
-            }
-            Self::CheckMainDocumentCompletion { owner } => Some(*owner),
+            Self::DispatchDomContentLoaded { owner } => Some(*owner),
             _ => None,
         }
     }
@@ -313,8 +272,6 @@ impl PostParseLifecycleWork {
                 | Self::ReportWindowScriptFailure(_)
                 | Self::ApplyMainDocumentInteractive(_)
                 | Self::DispatchDomContentLoaded { .. }
-                | Self::CheckMainDocumentCompletion { .. }
-                | Self::DispatchWindowLoad { .. }
         )
     }
 }
@@ -355,10 +312,6 @@ impl PostParsePageOwnedWork {
 
     pub(crate) fn main_document_domcontentloaded(owner: FrameDocumentTaskOwner) -> Self {
         Self::lifecycle_work(PostParseLifecycleWork::DispatchDomContentLoaded { owner })
-    }
-
-    pub(crate) fn main_document_window_load(owner: FrameDocumentTaskOwner) -> Self {
-        Self::lifecycle_work(PostParseLifecycleWork::DispatchWindowLoad { owner })
     }
 
     pub(crate) fn main_document_lifecycle_owner(&self) -> Option<FrameDocumentTaskOwner> {
@@ -467,10 +420,6 @@ impl PostParsePageOwnedWork {
         matches!(self, Self::Lifecycle(work) if work.is_domcontentloaded_task())
     }
 
-    pub(crate) fn is_window_load_task(&self) -> bool {
-        matches!(self, Self::Lifecycle(work) if work.is_window_load_task())
-    }
-
     pub(crate) fn is_document_script_run_record_task(&self) -> bool {
         matches!(self, Self::Lifecycle(work) if work.is_document_script_run_record_task())
     }
@@ -567,16 +516,12 @@ impl PostParsePageOwnedWork {
                 PostParseLifecycleWork::DispatchDomContentLoaded { .. } => {
                     PageTask::DispatchDomContentLoaded
                 }
-                PostParseLifecycleWork::CheckMainDocumentCompletion { owner } => {
-                    PageTask::CheckMainDocumentCompletion { owner: *owner }
-                }
                 PostParseLifecycleWork::DispatchConnectedStyleLoad(ready) => {
                     PageTask::DispatchConnectedStyleLoad(ready.clone())
                 }
                 PostParseLifecycleWork::RecordDetachedPostParseRuns(runs) => {
                     PageTask::RecordDetachedPostParseRuns(runs.clone())
                 }
-                PostParseLifecycleWork::DispatchWindowLoad { .. } => PageTask::DispatchWindowLoad,
             }),
             Self::DocumentScript(_) | Self::DocumentScriptWithStylesheetSnapshot { .. } => None,
         }

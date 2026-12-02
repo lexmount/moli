@@ -116,44 +116,6 @@ impl DocumentRuntime {
         main_runtime_route_bound
     }
 
-    pub(crate) fn enqueue_main_document_window_load(
-        &mut self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> bool {
-        self.script_lifecycle
-            .scripts_mut()
-            .enqueue_main_document_window_load(owner)
-    }
-
-    pub(crate) fn queued_main_document_window_load(
-        &self,
-    ) -> Option<crate::resource_ready::RendererPageTaskReadyMetadata> {
-        self.script_lifecycle
-            .scripts()
-            .queued_main_document_window_load()
-    }
-
-    pub(crate) fn begin_main_document_window_load_turn(&mut self) {
-        self.script_lifecycle
-            .scripts_mut()
-            .begin_main_document_window_load_turn();
-    }
-
-    pub(crate) fn enqueue_main_document_completion_recheck(
-        &mut self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> bool {
-        self.script_lifecycle
-            .scripts_mut()
-            .enqueue_main_document_completion_recheck(owner)
-    }
-
-    pub(crate) fn begin_main_document_completion_recheck_turn(&mut self) {
-        self.script_lifecycle
-            .scripts_mut()
-            .begin_main_document_completion_recheck_turn();
-    }
-
     /// Publish one explicit lifecycle payload through the production
     /// main-Document runtime producer for selected-task tests.
     ///
@@ -1354,58 +1316,6 @@ mod tests {
         assert!(!runtime.has_pending_parse_time_document_processing(&task_queue));
     }
 
-    #[test]
-    fn pending_connected_style_queue_is_not_window_load_readiness_fact_source() {
-        let document = HtmlParser::SCRIPTING_ENABLED.parse(
-            Url::parse("https://example.com/").unwrap(),
-            "<!doctype html><html><head><link rel=stylesheet href='/app.css'></head><body></body></html>"
-                .to_owned(),
-        );
-        let mut runtime = DocumentRuntime::new(&document);
-        let mut task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-        task_queue
-            .extend_post_parse_work([lifecycle_work(PostParseLifecycleWork::test_window_load())]);
-
-        let head = document.document_head_handle().expect("head handle");
-        let link = document
-            .child_nodes(head)
-            .expect("head children")
-            .into_iter()
-            .find(|handle| {
-                document
-                    .node(*handle)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| element.is_html_element("link"))
-            })
-            .expect("stylesheet link");
-
-        runtime.enqueue_pending_connected_style_load_for_test(link);
-
-        assert!(
-            runtime.has_ready_document_processing_wake(&mut task_queue),
-            "DocumentRuntime style queues must not replace document-owned load-delay tokens"
-        );
-    }
-
-    #[tokio::test]
-    async fn domcontentloaded_is_not_blocked_by_post_domcontentloaded_runtime_backlog() {
-        let document = HtmlParser::SCRIPTING_ENABLED.parse(
-            Url::parse("https://example.com/").unwrap(),
-            "<!doctype html><html><head></head><body></body></html>".to_owned(),
-        );
-        let mut runtime = DocumentRuntime::new(&document);
-        let mut task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-        task_queue.extend_post_parse_work([lifecycle_work(
-            PostParseLifecycleWork::test_domcontentloaded(),
-        )]);
-
-        assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, true),
-            Some(DocumentProcessingAction::PostParsePageOwnedWork(work))
-                if work.is_domcontentloaded_task()
-        ));
-    }
-
     #[tokio::test]
     async fn post_parse_owner_driver_step_keeps_domcontentloaded_ready_with_runtime_backlog() {
         let document = HtmlParser::SCRIPTING_ENABLED.parse(
@@ -1419,7 +1329,7 @@ mod tests {
         )]);
 
         assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, true),
+            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue),
             PostParseOwnerDriverStep::Ready(action)
                 if matches!(
                     action.as_ref(),
@@ -1520,7 +1430,7 @@ mod tests {
             ));
 
         assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, false),
+            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue),
             PostParseOwnerDriverStep::Ready(action)
                 if matches!(
                     action.as_ref(),
@@ -1556,7 +1466,7 @@ mod tests {
         ]);
 
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(DocumentProcessingAction::PostParsePageOwnedWork(work))
                 if work.as_script().is_some_and(|script| script.position == 1)
         ));
@@ -1601,7 +1511,7 @@ mod tests {
 
         assert!(runtime.has_ready_document_processing_wake(&mut task_queue));
         assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, false),
+            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue),
             PostParseOwnerDriverStep::Ready(action)
                 if matches!(
                     action.as_ref(),
@@ -1615,36 +1525,8 @@ mod tests {
                 .is_some_and(PostParsePageOwnedWork::is_waiting_for_source_load)
         );
         assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, false),
+            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue),
             PostParseOwnerDriverStep::AwaitProgress
-        ));
-    }
-
-    #[test]
-    fn parser_owned_pre_domcontentloaded_delivery_drains_ahead_of_window_load() {
-        let document = HtmlParser::SCRIPTING_ENABLED.parse(
-            Url::parse("https://example.com/").unwrap(),
-            "<!doctype html><html><head></head><body></body></html>".to_owned(),
-        );
-        let mut runtime = DocumentRuntime::new(&document);
-        let mut task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-        task_queue
-            .extend_post_parse_work([lifecycle_work(PostParseLifecycleWork::test_window_load())]);
-
-        assert!(
-            runtime.send_parser_owned_pre_domcontentloaded_page_owned_work(vec![
-                parser_owned_script_work(3),
-            ])
-        );
-        assert!(matches!(
-            task_queue
-                .post_parse_front()
-                .and_then(PostParsePageOwnedWork::as_page_task),
-            Some(PageTask::DispatchWindowLoad)
-        ));
-        assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
-            Some(action) if is_parser_blocking_document_script_action(&action, 3)
         ));
     }
 
@@ -1675,7 +1557,7 @@ mod tests {
             Some(PageTask::RecordDocumentScriptRun { position: 4, .. })
         ));
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(DocumentProcessingAction::PostParsePageOwnedWork(work))
                 if matches!(
                     work.as_page_task(),
@@ -1683,7 +1565,7 @@ mod tests {
                 )
         ));
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 5)
         ));
     }
@@ -1708,15 +1590,15 @@ mod tests {
             ])
         );
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 6)
         ));
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 7)
         ));
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(DocumentProcessingAction::PostParsePageOwnedWork(work))
                 if work.is_domcontentloaded_task()
         ));
@@ -1736,11 +1618,11 @@ mod tests {
         ]);
 
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 9)
         ));
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 10)
         ));
         assert!(task_queue.post_parse_pop_front().is_none());
@@ -1759,7 +1641,7 @@ mod tests {
         )]);
 
         assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, true),
+            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue),
             PostParseOwnerDriverStep::Ready(action)
                 if matches!(
                     action.as_ref(),
@@ -1787,12 +1669,12 @@ mod tests {
             parser_owned_script_work(11),
         ]);
 
-        let readiness = runtime.post_parse_owner_readiness(&mut task_queue, false);
+        let readiness = runtime.post_parse_owner_readiness(&mut task_queue);
         assert!(readiness.blocks_page_task_pop);
         assert!(!readiness.should_poll_document_processing);
 
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 11)
         ));
         assert!(matches!(
@@ -1802,8 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn post_parse_page_task_pop_blocker_distinguishes_parser_owned_source_from_window_load_backlog()
-    {
+    fn post_parse_page_task_pop_blocker_detects_parser_owned_work() {
         let document = HtmlParser::SCRIPTING_ENABLED.parse(
             Url::parse("https://example.com/").unwrap(),
             "<!doctype html><html><head></head><body></body></html>".to_owned(),
@@ -1812,22 +1693,12 @@ mod tests {
         let mut task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
 
         assert!(matches!(
-            runtime.post_parse_page_task_pop_blocker(&mut task_queue, true, false),
+            runtime.post_parse_page_task_pop_blocker(&mut task_queue, true),
             Some(PostParsePageTaskPopBlocker::ParserOwnedPreDomContentLoadedTask)
-        ));
-
-        task_queue
-            .extend_post_parse_work([lifecycle_work(PostParseLifecycleWork::test_window_load())]);
-
-        assert!(matches!(
-            runtime.post_parse_page_task_pop_blocker(&mut task_queue, false, true),
-            Some(
-                PostParsePageTaskPopBlocker::WindowLoadWaitingForPostDomContentLoadedRuntimeBacklog
-            )
         ));
         assert!(
             runtime
-                .post_parse_page_task_pop_blocker(&mut task_queue, false, false)
+                .post_parse_page_task_pop_blocker(&mut task_queue, false)
                 .is_none()
         );
     }
@@ -1847,7 +1718,7 @@ mod tests {
             parser_owned_script_work(12),
         ]);
 
-        let readiness = runtime.post_parse_owner_readiness(&mut task_queue, false);
+        let readiness = runtime.post_parse_owner_readiness(&mut task_queue);
         assert!(
             readiness.blocks_page_task_pop,
             "DCL is a lifecycle boundary, so parser-owned pre-DCL work should drain as an owner action before it"
@@ -1856,7 +1727,7 @@ mod tests {
         assert!(readiness.has_pending_progress_source);
 
         assert!(matches!(
-            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue, false),
+            runtime.poll_next_ready_post_parse_owner_action(&mut task_queue),
             Some(action) if is_parser_blocking_document_script_action(&action, 12)
         ));
         assert!(matches!(
@@ -1864,38 +1735,6 @@ mod tests {
                 .post_parse_front()
                 .and_then(PostParsePageOwnedWork::as_page_task),
             Some(PageTask::DispatchDomContentLoaded)
-        ));
-    }
-
-    #[tokio::test]
-    async fn post_parse_owner_driver_step_awaits_when_window_load_is_blocked_by_runtime_backlog() {
-        let document = HtmlParser::SCRIPTING_ENABLED.parse(
-            Url::parse("https://example.com/").unwrap(),
-            "<!doctype html><html><head><link rel=stylesheet href='/app.css'></head><body></body></html>"
-                .to_owned(),
-        );
-        let mut runtime = DocumentRuntime::new(&document);
-        let mut task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-        task_queue
-            .extend_post_parse_work([lifecycle_work(PostParseLifecycleWork::test_window_load())]);
-
-        let head = document.document_head_handle().expect("head handle");
-        let link = document
-            .child_nodes(head)
-            .expect("head children")
-            .into_iter()
-            .find(|handle| {
-                document
-                    .node(*handle)
-                    .and_then(Node::as_element)
-                    .is_some_and(|element| element.is_html_element("link"))
-            })
-            .expect("stylesheet link");
-        runtime.enqueue_pending_connected_style_load_for_test(link);
-
-        assert!(matches!(
-            runtime.poll_next_post_parse_owner_driver_step(&mut task_queue, true),
-            PostParseOwnerDriverStep::AwaitProgress
         ));
     }
 }

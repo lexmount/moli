@@ -1,7 +1,7 @@
 use super::PageScriptHost;
 use crate::frame_owner_model::{
     DocumentLinkEventOwner, DocumentLoadDelaySettlement, DocumentLoadDelayTokenId,
-    FrameDocumentTaskOwner, MainDocumentCompleteLifecycleAction,
+    FrameDocumentTaskOwner, MainDocumentCompleteLifecycleAction, MainDocumentCompletionCheck,
     MainDocumentDomContentLoadedLifecycleAction, MainDocumentImageLoadDelayBinding,
     MainDocumentInteractiveLifecycleAction, MainDocumentLoadCompletionState,
     MainDocumentMediaLoadDelayBinding, MainDocumentScriptLoadDelayKind,
@@ -275,6 +275,7 @@ impl PageScriptHost {
         self.frame_owner_store.settle_main_media_load_delay(binding)
     }
 
+    #[cfg(test)]
     pub(crate) fn current_main_document_has_async_script_load_delay(
         &self,
         owner: FrameDocumentTaskOwner,
@@ -341,6 +342,7 @@ impl PageScriptHost {
             .prepare_current_main_document_complete_transition(owner)
     }
 
+    #[cfg(test)]
     pub(crate) fn current_main_document_complete_transition_is_ready(
         &self,
         owner: FrameDocumentTaskOwner,
@@ -381,12 +383,20 @@ impl PageScriptHost {
             .finish_current_main_document_load_dispatch(owner)
     }
 
-    pub(crate) fn finish_current_main_document_load_after_descendant_completion(
+    pub(crate) fn finish_current_main_document_domcontentloaded_dispatch(
         &mut self,
         owner: FrameDocumentTaskOwner,
-    ) -> Option<MainDocumentLoadCompletionState> {
+    ) -> bool {
         self.frame_owner_store
-            .finish_current_main_document_load_after_descendant_completion(owner)
+            .finish_current_main_document_domcontentloaded_dispatch(owner)
+    }
+
+    pub(crate) fn take_main_document_completion_check(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<MainDocumentCompletionCheck> {
+        self.frame_owner_store
+            .take_main_document_completion_check(owner)
     }
 
     pub(crate) fn current_main_document_load_has_dispatched(

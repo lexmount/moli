@@ -2,8 +2,8 @@
 //!
 //! This component reconciles an already-claimed lifecycle body. Typed checkpoint
 //! continuations, milestone journal visibility, body settlement, and lifecycle
-//! priming stay in one order. The selected Document completion task claims
-//! Window load once the Document's post-parse plan reaches that boundary.
+//! priming stay in one order. A Document completion task enters here once the
+//! Document has settled its load blockers.
 //! The parser calls this component after its task-end checkpoint to run its
 //! exact DOMContentLoaded successor before the next ordinary Page task.
 
@@ -14,12 +14,48 @@ use crate::frame_owner_model::MainDocumentLoadCompletionState;
 use crate::runtime::{RendererDocumentLifecycleMilestone, RendererDocumentLifecycleTransition};
 use crate::script_vm::{
     MainDocumentLifecycleBody, MainDocumentLifecycleBodyKind, MainDocumentLifecycleCompletion,
-    MainDocumentLifecycleExecution, MainDocumentLifecycleFailure, MainDocumentLifecycleStep,
-    MainDocumentLifecycleTargetRejection,
+    MainDocumentLifecycleExecution, MainDocumentLifecycleFailure, MainDocumentLifecycleFollowup,
+    MainDocumentLifecycleStep, MainDocumentLifecycleTargetRejection,
 };
 
 use super::super::access::run_named_owner_local_task;
 use super::{AwaitedOwnerLocalPageVm, MainDocumentLifecycleTaskRun, PageVm};
+
+impl PageVm {
+    pub(super) async fn execute_main_document_lifecycle_task(
+        &mut self,
+        body: MainDocumentLifecycleBody,
+    ) -> Result<()> {
+        let task_started = Instant::now();
+        let run = execute_main_document_lifecycle_on_owner_local_task(self, body).await?;
+        let execution = run.completion;
+        let target = execution.target();
+        let callback = execution.callback();
+        tracing::debug!(
+            kind = ?execution.kind(),
+            owner = ?execution.owner(),
+            ?target,
+            ?callback,
+            "reconciled typed main-document lifecycle execution"
+        );
+        match execution.into_followup() {
+            MainDocumentLifecycleFollowup::None => {}
+            MainDocumentLifecycleFollowup::ScheduleInternalLoading { task, ready_at } => {
+                self.vm()
+                    .schedule_page_internal_loading_task(task, ready_at)?;
+            }
+        }
+        tracing::debug!(
+            phase = body.phase_label(),
+            total_elapsed_ms = task_started.elapsed().as_millis(),
+            checkpoint_elapsed_ms = run.checkpoint_elapsed_ms,
+            lifecycle_task_elapsed_ms = run.lifecycle_task_elapsed_ms,
+            lifecycle_elapsed_ms = run.lifecycle_elapsed_ms,
+            "main-document lifecycle task completed"
+        );
+        Ok(())
+    }
+}
 
 fn milestone_for_body(
     body: MainDocumentLifecycleBody,

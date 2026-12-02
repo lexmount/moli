@@ -52,7 +52,7 @@ impl<'driver> DocumentTurnContext<'driver> {
                 page_task_queue, ..
             } = &mut *page_vm;
             let lifecycle_front = page_task_queue.parse_time_front();
-            if lifecycle_front.is_none_or(|task| task.is_window_load_task()) {
+            if lifecycle_front.is_none() {
                 page_task_queue.parse_time_document_script_pop_front()
             } else {
                 None

@@ -398,10 +398,15 @@ async fn main_document_lifecycle_sets_interactive_before_defer_and_loads_later()
             "ready:interactive|defer:interactive|dcl:interactive"
         );
 
+        let completion_task = page_vm
+            .take_dom_manipulation_body_task_for_test(
+                PageDomManipulationTestFamily::DocumentCompletion,
+            )
+            .expect("DOMContentLoaded must post a Document completion check");
         page_vm
-            .execute_post_parse_page_owned_task_on_named_owner_lane(
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                completion_task,
                 &loader,
-                PostParsePageOwnedWork::main_document_window_load(owner),
             )
             .await
             .expect("main complete/load turn should run");
@@ -477,13 +482,20 @@ async fn main_document_replacement_during_interactive_retires_old_lifecycle_acti
             )
             .await
             .expect("stale DOMContentLoaded work should be consumed");
+        let retired_completion =
+            crate::page_task_queue::RendererPageDomManipulationTask::CheckDocumentCompletion(
+                crate::page_task_queue::RendererPageMainDocumentTaskOwner::new(
+                    page_vm.document_lifecycle.identity().document,
+                    retired_owner,
+                ),
+            );
         page_vm
-            .execute_post_parse_page_owned_task_on_named_owner_lane(
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                retired_completion,
                 &loader,
-                PostParsePageOwnedWork::main_document_window_load(retired_owner),
             )
             .await
-            .expect("stale load work should be consumed");
+            .expect("stale completion check should be consumed");
         assert_eq!(
             page_vm
                 .vm_mut()

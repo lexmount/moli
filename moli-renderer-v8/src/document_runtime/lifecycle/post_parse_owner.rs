@@ -9,7 +9,6 @@ enum PostParseProgressWaitDisposition {
 pub(super) enum PostParsePageTaskPopBlocker {
     ParserOwnedPreDomContentLoadedTask,
     MainParserDeferredScript,
-    WindowLoadWaitingForPostDomContentLoadedRuntimeBacklog,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +96,7 @@ impl DocumentRuntime {
         task_queue: &mut PageTaskQueue,
     ) -> ParserOwnedPreDomContentLoadedPageTaskFrontGate {
         if let Some(work) = task_queue.post_parse_front() {
-            if work.is_domcontentloaded_task() || work.is_window_load_task() {
+            if work.is_domcontentloaded_task() {
                 return ParserOwnedPreDomContentLoadedPageTaskFrontGate::DrainBeforeLifecycleBoundary;
             }
             if work.is_document_script_run_record_task()
@@ -131,17 +130,10 @@ impl DocumentRuntime {
         )
     }
 
-    fn post_parse_front_is_window_load(&mut self, task_queue: &mut PageTaskQueue) -> bool {
-        task_queue
-            .post_parse_front()
-            .is_some_and(PostParsePageOwnedWork::is_window_load_task)
-    }
-
     pub(super) fn post_parse_page_task_pop_blocker(
         &mut self,
         task_queue: &mut PageTaskQueue,
         has_parser_owned_pre_domcontentloaded_page_tasks: bool,
-        has_post_domcontentloaded_runtime_backlog: bool,
     ) -> Option<PostParsePageTaskPopBlocker> {
         if has_parser_owned_pre_domcontentloaded_page_tasks
             && self.parser_owned_pre_domcontentloaded_page_task_drain_is_permitted(task_queue)
@@ -152,13 +144,6 @@ impl DocumentRuntime {
             && !self.main_parser_deferred_script_continuation_is_ready(task_queue)
         {
             return Some(PostParsePageTaskPopBlocker::MainParserDeferredScript);
-        }
-        if has_post_domcontentloaded_runtime_backlog
-            && self.post_parse_front_is_window_load(task_queue)
-        {
-            return Some(
-                PostParsePageTaskPopBlocker::WindowLoadWaitingForPostDomContentLoadedRuntimeBacklog,
-            );
         }
         None
     }
@@ -217,7 +202,6 @@ impl DocumentRuntime {
     pub(crate) fn post_parse_owner_readiness(
         &mut self,
         task_queue: &mut PageTaskQueue,
-        has_post_domcontentloaded_runtime_backlog: bool,
     ) -> PostParseOwnerReadiness {
         let has_parser_owned_pre_domcontentloaded_page_tasks =
             self.has_parser_owned_pre_domcontentloaded_page_tasks();
@@ -225,7 +209,6 @@ impl DocumentRuntime {
             .post_parse_page_task_pop_blocker(
                 task_queue,
                 has_parser_owned_pre_domcontentloaded_page_tasks,
-                has_post_domcontentloaded_runtime_backlog,
             )
             .is_some();
         let has_ready_connected_style_loads = self.has_pending_ready_connected_style_loads();
@@ -234,21 +217,18 @@ impl DocumentRuntime {
                 || !blocks_page_task_pop,
             blocks_page_task_pop,
             has_pending_progress_source: has_parser_owned_pre_domcontentloaded_page_tasks
-                || self.main_parser_deferred_scripts_owner().is_some()
-                || has_post_domcontentloaded_runtime_backlog,
+                || self.main_parser_deferred_scripts_owner().is_some(),
         }
     }
 
     pub(crate) fn poll_next_ready_post_parse_owner_action(
         &mut self,
         task_queue: &mut PageTaskQueue,
-        has_post_domcontentloaded_runtime_backlog: bool,
     ) -> Option<DocumentProcessingAction> {
         if let Some(action) = self.poll_ready_parser_owned_pre_domcontentloaded_action(task_queue) {
             return Some(action);
         }
-        let readiness =
-            self.post_parse_owner_readiness(task_queue, has_post_domcontentloaded_runtime_backlog);
+        let readiness = self.post_parse_owner_readiness(task_queue);
         if readiness.should_poll_document_processing {
             return self.poll_document_processing_action(task_queue, Option::<&NativeDom>::None);
         }
@@ -267,18 +247,11 @@ impl DocumentRuntime {
     pub(crate) fn poll_next_post_parse_owner_driver_step(
         &mut self,
         task_queue: &mut PageTaskQueue,
-        has_post_domcontentloaded_runtime_backlog: bool,
     ) -> PostParseOwnerDriverStep {
-        if let Some(action) = self.poll_next_ready_post_parse_owner_action(
-            task_queue,
-            has_post_domcontentloaded_runtime_backlog,
-        ) {
+        if let Some(action) = self.poll_next_ready_post_parse_owner_action(task_queue) {
             return PostParseOwnerDriverStep::Ready(Box::new(action));
         }
-        match self.post_parse_progress_wait_disposition(
-            task_queue,
-            has_post_domcontentloaded_runtime_backlog,
-        ) {
+        match self.post_parse_progress_wait_disposition(task_queue) {
             PostParseProgressWaitDisposition::ReadyNow => {
                 PostParseOwnerDriverStep::NeedsContinuation
             }
@@ -290,11 +263,9 @@ impl DocumentRuntime {
     fn post_parse_progress_wait_disposition(
         &mut self,
         task_queue: &mut PageTaskQueue,
-        has_post_domcontentloaded_runtime_backlog: bool,
     ) -> PostParseProgressWaitDisposition {
         self.drain_document_processing_wakes();
-        let readiness =
-            self.post_parse_owner_readiness(task_queue, has_post_domcontentloaded_runtime_backlog);
+        let readiness = self.post_parse_owner_readiness(task_queue);
         let ready_document_processing_wake =
             !readiness.blocks_page_task_pop && self.has_ready_document_processing_wake(task_queue);
         if moli_trace::defer_wait_probe_enabled() {

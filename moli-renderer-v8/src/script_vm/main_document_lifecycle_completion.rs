@@ -91,6 +91,9 @@ impl ScriptVm {
                         self.record_document_lifecycle_event_end("DOMContentLoaded");
                     }
                     self.queue_main_document_post_parse_autofocus_best_effort(owner);
+                    self._context_host
+                        .borrow_mut()
+                        .finish_current_main_document_domcontentloaded_dispatch(owner);
                 } else {
                     tracing::debug!(
                         ?owner,

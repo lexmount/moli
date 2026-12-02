@@ -280,20 +280,6 @@ async fn selected_post_parse_state_tasks_checkpoint_then_commit_exact_effects() 
             "the exact lease must settle once in the selected body"
         );
 
-        page_vm
-            .vm_mut()
-            .eval_without_microtask_checkpoint_for_test(
-                "queueMicrotask(() => __postParseStateCheckpoints.push('recheck')); 'queued'",
-            )?;
-        assert!(
-            page_vm
-                .vm_mut()
-                .document_runtime
-                .enqueue_main_document_completion_recheck(owner),
-            "completion recheck must publish through its deduplicated production route"
-        );
-        run_selected_post_parse_work(&mut page_vm, &loader).await?;
-
         let detached_count = page_vm.report.runs.len();
         page_vm
             .vm_mut()
@@ -313,7 +299,7 @@ async fn selected_post_parse_state_tasks_checkpoint_then_commit_exact_effects() 
                 .eval_without_microtask_checkpoint_for_test(
                     "__postParseStateCheckpoints.join('|')",
                 )?,
-            "stylesheet|run|lease|recheck|detached",
+            "stylesheet|run|lease|detached",
             "every current state task must own its selected task checkpoint"
         );
         Ok::<_, anyhow::Error>(())

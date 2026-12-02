@@ -2,15 +2,27 @@ use crate::page_task_queue::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageDomManipulationTask,
 };
+use crate::{
+    frame_owner_model::MainDocumentCompletionCheck,
+    page_task_queue::RendererPageMainDocumentTaskOwner,
+    runtime::{RendererDocumentLifecycleMilestone, RendererDocumentLifecycleTransition},
+    script_vm::MainDocumentLifecycleBody,
+};
 
 use super::PageVm;
 
 impl PageVm {
-    pub(in crate::runtime) fn apply_selected_page_dom_manipulation_turn(
+    pub(in crate::runtime) async fn apply_selected_page_dom_manipulation_turn(
         &mut self,
         task: RendererPageDomManipulationTask,
     ) -> anyhow::Result<PageDomManipulationTurnOutcome> {
         match task {
+            RendererPageDomManipulationTask::CheckDocumentCompletion(owner) => {
+                self.check_selected_document_completion(owner).await?;
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::CheckedDocumentCompletion,
+                ))
+            }
             RendererPageDomManipulationTask::BroadcastChannel(task) => self
                 .apply_selected_page_broadcast_channel_delivery_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::BroadcastChannel)),
@@ -64,5 +76,37 @@ impl PageVm {
                     outcome.map_action(PageDomManipulationTurnAction::ViewTransitionUpdate)
                 }),
         }
+    }
+    async fn check_selected_document_completion(
+        &mut self,
+        owner: RendererPageMainDocumentTaskOwner,
+    ) -> anyhow::Result<()> {
+        let identity = self.document_lifecycle.identity();
+        if owner.root_document() != identity.document {
+            return Ok(());
+        }
+        let document_owner = owner.document_owner();
+        match self
+            .vm_mut()
+            .take_main_document_completion_check(document_owner)
+        {
+            Some(MainDocumentCompletionCheck::DispatchWindowLoad) => {
+                self.execute_main_document_lifecycle_task(MainDocumentLifecycleBody::WindowLoad {
+                    owner: document_owner,
+                })
+                .await?;
+                self.vm_mut().publish_post_parse_action_runtime_followups();
+            }
+            Some(MainDocumentCompletionCheck::FinishLoad) => {
+                let transition = self
+                    .document_lifecycle
+                    .complete_pending_milestone(identity, RendererDocumentLifecycleMilestone::Load);
+                if !matches!(transition, RendererDocumentLifecycleTransition::Recorded(_)) {
+                    tracing::debug!(?identity, ?transition, "load milestone already settled");
+                }
+            }
+            None => {}
+        }
+        Ok(())
     }
 }

@@ -133,13 +133,13 @@ impl ScriptVm {
         clear_input_dispatch_state(self);
     }
 
-    pub(crate) fn finish_main_document_load_after_descendant_completion(
+    pub(crate) fn take_main_document_completion_check(
         &mut self,
         owner: FrameDocumentTaskOwner,
-    ) -> Option<MainDocumentLoadCompletionState> {
+    ) -> Option<crate::frame_owner_model::MainDocumentCompletionCheck> {
         self._context_host
             .borrow_mut()
-            .finish_current_main_document_load_after_descendant_completion(owner)
+            .take_main_document_completion_check(owner)
     }
 
     pub(crate) fn current_main_document_load_completion_state(

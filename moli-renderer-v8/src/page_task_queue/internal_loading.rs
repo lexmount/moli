@@ -102,11 +102,14 @@ impl RendererPageInternalLoadingSender {
         task: PageOwnedInternalLoadingTask,
         ready_at: Instant,
     ) -> Result<(), RendererPageInternalLoadingRouteClosed> {
+        let task = RendererPageInternalLoadingTask::new(self.root_document, task);
+        let work = if ready_at <= Instant::now() {
+            ReadyPageTask::with_ready_metadata(task, RendererPageTaskReadyMetadata::at(ready_at))
+        } else {
+            ReadyPageTask::scheduled_at(task, ready_at)
+        };
         self.task_route
-            .send_and_signal_if_newly_ready(ReadyPageTask::at(
-                RendererPageInternalLoadingTask::new(self.root_document, task),
-                ready_at,
-            ))
+            .send_and_signal_if_newly_ready(work)
             .map_err(|_| RendererPageInternalLoadingRouteClosed)
     }
 }
@@ -136,23 +139,17 @@ impl RendererPageInternalLoadingSource {
         }
     }
 
-    pub(crate) fn next_ready_metadata(&mut self) -> Option<RendererPageTaskReadyMetadata> {
+    pub(crate) fn next_ready(
+        &mut self,
+    ) -> Option<(
+        RendererPageTaskReadyMetadata,
+        RendererPageInternalLoadingOwner,
+    )> {
         self.source.with_tasks_mut(|tasks| {
             normalize_scheduled_tasks(tasks);
-            tasks
-                .front()
-                .filter(|task| task.ready_at <= Instant::now())
-                .map(ReadyPageTask::metadata)
-        })
-    }
-
-    pub(crate) fn next_ready_owner(&mut self) -> Option<RendererPageInternalLoadingOwner> {
-        self.source.with_tasks_mut(|tasks| {
-            normalize_scheduled_tasks(tasks);
-            tasks
-                .front()
-                .filter(|task| task.ready_at <= Instant::now())
-                .map(|ready| ready.value().owner())
+            let task = tasks.front_mut()?;
+            task.admit_if_due(Instant::now())
+                .then(|| (task.metadata(), task.value().owner()))
         })
     }
 
@@ -164,7 +161,7 @@ impl RendererPageInternalLoadingSource {
     )> {
         self.source.with_tasks_mut(|tasks| {
             normalize_scheduled_tasks(tasks);
-            if tasks.front()?.ready_at > Instant::now() {
+            if !tasks.front_mut()?.admit_if_due(Instant::now()) {
                 return None;
             }
             tasks.pop_front().map(ReadyPageTask::into_parts)
@@ -231,7 +228,7 @@ fn normalize_scheduled_tasks(tasks: &mut VecDeque<ReadyPageTask<RendererPageInte
     }
     normalized
         .make_contiguous()
-        .sort_by_key(|task| (task.ready_at, task.order));
+        .sort_by_key(|task| task.ready_at);
     *tasks = normalized;
 }
 

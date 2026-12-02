@@ -394,11 +394,10 @@ impl RendererPageWebSocketSource {
                 .blocked
                 .take()
                 .expect("matching WebSocket pull requires a blocked event");
-            self.ready = Some(ReadyPageTask {
-                ready_at: pull_ready.ready_at,
-                order: pull_ready.order,
-                value: blocked.value,
-            });
+            self.ready = Some(ReadyPageTask::with_ready_metadata(
+                blocked.value,
+                pull_ready,
+            ));
         }
 
         if self.ready.is_none()

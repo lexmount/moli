@@ -94,21 +94,15 @@ transferred.text().then(value => events.push(value));
                 .eval_without_microtask_checkpoint_for_test("original.locked")?,
             "false",
         );
-        let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
-            deadline,
-            selection,
-            ..
-        }) = page.ready_page_timer_descriptor(
-            crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-        )
+        let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer { head }) = page
+            .ready_page_timer_descriptor(
+                crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+            )
         else {
             anyhow::bail!("public Body completion must queue its native Networking callback");
         };
         page.apply_selected_page_scheduler_task_on_owner_lane_for_test(
-            crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                deadline,
-                selection,
-            },
+            crate::page_task_queue::RendererPageSchedulerTask::Timer { head },
             loader.clone(),
         )
         .await?;

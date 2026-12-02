@@ -28,6 +28,14 @@ pub(crate) enum MainDocumentLifecycleBodyKind {
 }
 
 impl MainDocumentLifecycleBody {
+    pub(crate) const fn phase_label(self) -> &'static str {
+        match self {
+            Self::Interactive(_) => "main document interactive task",
+            Self::DomContentLoaded { .. } => "domcontentloaded task",
+            Self::WindowLoad { .. } => "window load task",
+        }
+    }
+
     pub(crate) fn from_post_parse_work(work: &PostParseLifecycleWork) -> Option<Self> {
         match work {
             PostParseLifecycleWork::ApplyMainDocumentInteractive(action) => {
@@ -35,9 +43,6 @@ impl MainDocumentLifecycleBody {
             }
             PostParseLifecycleWork::DispatchDomContentLoaded { owner } => {
                 Some(Self::DomContentLoaded { owner: *owner })
-            }
-            PostParseLifecycleWork::DispatchWindowLoad { owner } => {
-                Some(Self::WindowLoad { owner: *owner })
             }
             _ => None,
         }

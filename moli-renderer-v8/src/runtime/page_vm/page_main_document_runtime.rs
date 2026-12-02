@@ -1,15 +1,12 @@
-use crate::frame_owner_model::FrameDocumentTaskOwner;
 use crate::page_task_queue::{
     PageMainDocumentRuntimeTargetEffect, PageMainDocumentRuntimeTurnAction,
     PageMainDocumentRuntimeTurnOutcome, PageMainNativeModuleSettlement,
     PageMainNativeModuleTargetEffect, PageParserAsyncModuleAdmissionTargetEffect,
     PageParserOwnedModuleContinuationTargetEffect, PageRuntimeScriptAdmissionTargetEffect,
-    PageRuntimeScriptContinuationTargetEffect, PostParseLifecycleWork,
-    RendererPageMainDocumentRuntimeAction, RendererPageMainDocumentRuntimeOwner,
-    RendererPageMainDocumentRuntimeTask,
+    PageRuntimeScriptContinuationTargetEffect, RendererPageMainDocumentRuntimeAction,
+    RendererPageMainDocumentRuntimeOwner, RendererPageMainDocumentRuntimeTask,
 };
 
-use super::super::document_lifecycle_turn::PendingDocumentLifecycleTurn;
 use super::{IntoPageTaskCompletion, PageTaskCompletion, PageVm};
 
 impl IntoPageTaskCompletion for crate::page_task_queue::PageRuntimeScriptAdmissionTurnAction {
@@ -69,41 +66,6 @@ impl IntoPageTaskCompletion
 }
 
 impl PageVm {
-    pub(in crate::runtime) fn enqueue_ready_main_document_load_check(
-        &mut self,
-        pending: Option<&PendingDocumentLifecycleTurn>,
-    ) {
-        let Some(pending) = pending else {
-            return;
-        };
-        if pending.document == self.document_lifecycle.identity()
-            && pending.completion_action.is_none()
-            && let Some(owner) = self.ready_main_document_window_load_owner()
-        {
-            self.vm_mut()
-                .document_runtime
-                .enqueue_main_document_window_load(owner);
-        }
-    }
-
-    fn ready_main_document_window_load_owner(&mut self) -> Option<FrameDocumentTaskOwner> {
-        let owner = self.vm().current_main_document_task_owner()?;
-        if self.vm().check_main_document_completion(owner) != Some(true) {
-            return None;
-        }
-        let work = self.page_task_queue.post_parse_front()?;
-        if !work.is_window_load_task() || work.main_document_lifecycle_owner() != Some(owner) {
-            return None;
-        }
-        let runtime = &mut self.vm_mut().document_runtime;
-        if runtime.has_parser_owned_pre_domcontentloaded_page_tasks()
-            || runtime.has_pending_ready_connected_style_loads()
-        {
-            return None;
-        }
-        Some(owner)
-    }
-
     fn current_page_main_document_runtime_owner(
         &self,
         expected: RendererPageMainDocumentRuntimeOwner,
@@ -211,41 +173,12 @@ impl PageVm {
                     )
                 }
                 RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work) => {
-                    let mut work = work.into_post_parse_work();
-                    let dispatches_window_load = work.is_window_load_task();
-                    if dispatches_window_load {
-                        self.vm_mut()
-                            .document_runtime
-                            .begin_main_document_window_load_turn();
-                        if self.ready_main_document_window_load_owner()
-                            != Some(owner.document_owner())
-                        {
-                            return Ok(PageMainDocumentRuntimeTurnOutcome::new(
-                                PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(
-                                    owner,
-                                    kind,
-                                    PageMainDocumentRuntimeTargetEffect::CurrentOwnerHadNoMatchingWork,
-                                ),
-                            ));
-                        }
-                        work = self
-                            .page_task_queue
-                            .post_parse_pop_front()
-                            .expect("ready Window load must retain its post-parse boundary");
-                    } else if matches!(
-                        work.as_lifecycle_work(),
-                        Some(PostParseLifecycleWork::CheckMainDocumentCompletion { .. })
-                    ) {
-                        self.vm_mut()
-                            .document_runtime
-                            .begin_main_document_completion_recheck_turn();
-                    }
                     let completion = self
-                        .execute_post_parse_page_owned_task_on_named_owner_lane(loader, work)
+                        .execute_post_parse_page_owned_task_on_named_owner_lane(
+                            loader,
+                            work.into_post_parse_work(),
+                        )
                         .await?;
-                    if dispatches_window_load {
-                        self.vm_mut().publish_post_parse_action_runtime_followups();
-                    }
                     match completion {
                         super::parser_completion::SelectedPostParsePageOwnedCompletion::Ordinary => {
                             PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(

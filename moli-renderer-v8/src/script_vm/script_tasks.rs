@@ -64,9 +64,9 @@ impl ScriptVm {
     /// commits that completion exactly once after the body returns.
     pub(crate) fn run_next_due_timer_callback_body(
         &mut self,
-        selection: crate::page_task_queue::RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     ) -> Result<HostTimeoutRunResult> {
-        let result = self.run_next_timeout_body(selection)?;
+        let result = self.run_next_timeout_body(head)?;
         if let HostTimeoutRunResult::CallbackError(error) = &result {
             self.record_runtime_warning(format_args!("timer callback dispatch failed: {error}"));
         }
@@ -84,10 +84,14 @@ impl ScriptVm {
         loader: &ResourceRequestClient,
     ) -> Result<bool> {
         self.promote_due_timeouts(Instant::now());
-        let result = self.run_next_due_timer_callback_body(
+        let Some(head) = self.peek_ready_timeout(
+            None,
             crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-        )?;
-        if !result.consumed_heap_head() {
+        ) else {
+            return Ok(false);
+        };
+        let result = self.run_next_due_timer_callback_body(head)?;
+        if !result.consumed_ready_timer() {
             return Ok(false);
         }
         // Timer turns are ordinary runtime activity. Runtime follow-up may

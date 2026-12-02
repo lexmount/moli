@@ -484,18 +484,11 @@ async fn resume_standalone_document_write_page(
                         )?
                         .expect("selected standalone resource head must be executable");
                 }
-                crate::page_task_queue::RendererPageReadyDescriptor::Timer {
-                    deadline,
-                    selection,
-                    ..
-                } => {
+                crate::page_task_queue::RendererPageReadyDescriptor::Timer { head } => {
                     runtime
                         .page_vm
                         .apply_selected_page_scheduler_task(
-                            crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                                deadline,
-                                selection,
-                            },
+                            crate::page_task_queue::RendererPageSchedulerTask::Timer { head },
                             &loader,
                         )
                         .await?;

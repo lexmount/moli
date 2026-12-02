@@ -12,12 +12,8 @@
 //! identifies or authorizes work for the current document. Typed queued work
 //! must carry and validate its exact execution-context/document identity.
 
-#[cfg(test)]
-use crate::page_task_queue::RendererPageTimerSelection;
-use crate::page_task_queue::{
-    RendererOwnerWakeSource, RendererPageReadyDescriptor, RendererPageTaskSourceKind,
-};
-use crate::resource_ready::RendererPageTaskReadyMetadata;
+use crate::page_task_queue::{RendererOwnerWakeSource, RendererPageReadyDescriptor};
+use moli_time::TaskQueueKind;
 use std::time::Instant;
 
 use super::RendererOwnerRuntimeActivitySource;
@@ -29,7 +25,7 @@ use super::page_entry_residence::{
 pub(super) struct PageTurnScheduler<Entry> {
     residence: RendererPageEntryResidenceSlot<Entry>,
     scheduled_trigger: Option<PageTurnTrigger>,
-    arbitration: PageTaskArbitrationState,
+    delayed_while_immediate_waited: usize,
     turn_class_arbitration: PageTurnClassArbitrationState,
 }
 
@@ -56,15 +52,8 @@ impl PageTurnTrigger {
     }
 }
 
-const MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE: usize = 8;
+const MAX_DELAYED_TASKS_WHILE_IMMEDIATE_WAITS: usize = 3;
 const MAX_CONSECUTIVE_PAGE_TURNS_PER_CLASS: usize = 8;
-
-#[derive(Debug, Default)]
-struct PageTaskArbitrationState {
-    last_selected_source: Option<RendererPageTaskSourceKind>,
-    consecutive_from_source: usize,
-    fairness_cursor: Option<RendererPageTaskSourceKind>,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PageTurnClass {
@@ -202,7 +191,7 @@ impl<Entry> PageTurnScheduler<Entry> {
         Self {
             residence: RendererPageEntryResidenceSlot::new(entry),
             scheduled_trigger: None,
-            arbitration: PageTaskArbitrationState::default(),
+            delayed_while_immediate_waited: 0,
             turn_class_arbitration: PageTurnClassArbitrationState::default(),
         }
     }
@@ -303,59 +292,49 @@ impl<Entry> PageTurnScheduler<Entry> {
         selected
     }
 
-    /// Select one eligible source head. The oldest runnable head wins under
-    /// ordinary load, preserving the migration's observable ordering where it
-    /// is already constrained by tests. After a bounded run from one source,
-    /// the next ready source is chosen by a source-level round-robin cursor.
-    /// This is a scheduler fairness policy, not an HTML cross-source ordering
-    /// guarantee.
+    /// Choose the oldest ready queue head at the highest active priority.
+    /// After a burst of delayed work, give immediate work at that priority a
+    /// turn. The budget applies to the two work queue classes.
     pub(super) fn select_ready_descriptor(
         &mut self,
         descriptors: impl IntoIterator<Item = RendererPageReadyDescriptor>,
     ) -> Option<RendererPageReadyDescriptor> {
-        let descriptors = descriptors.into_iter().collect::<Vec<_>>();
-        let oldest = descriptors.iter().copied().min_by_key(|descriptor| {
-            (
-                descriptor.runnable_since(),
-                // Preserve timer precedence at an exact ready-time tie.
-                // Immediate sources otherwise retain their global enqueue order.
-                descriptor.enqueue_order().unwrap_or(0),
-                descriptor.source_kind(),
-            )
-        })?;
-        let oldest_source = oldest.source_kind();
-        let should_apply_fairness = self.arbitration.last_selected_source == Some(oldest_source)
-            && self.arbitration.consecutive_from_source >= MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE
-            && descriptors
-                .iter()
-                .any(|descriptor| descriptor.source_kind() != oldest_source);
-        let selected = if should_apply_fairness {
-            let cursor = self.arbitration.fairness_cursor.unwrap_or(oldest_source);
-            let selected_source = next_ready_source_after(&descriptors, cursor, oldest_source)
-                .expect("fairness override requires another ready Page source");
-            self.arbitration.fairness_cursor = Some(selected_source);
-            descriptors
-                .iter()
-                .copied()
-                .filter(|descriptor| descriptor.source_kind() == selected_source)
-                .min_by_key(|descriptor| {
-                    (
-                        descriptor.runnable_since(),
-                        descriptor.enqueue_order().unwrap_or(0),
-                    )
-                })
-                .expect("selected fairness source must retain its ready descriptor")
-        } else {
-            oldest
-        };
-        let selected_source = selected.source_kind();
-        if self.arbitration.last_selected_source == Some(selected_source) {
-            self.arbitration.consecutive_from_source =
-                self.arbitration.consecutive_from_source.saturating_add(1);
-        } else {
-            self.arbitration.last_selected_source = Some(selected_source);
-            self.arbitration.consecutive_from_source = 1;
+        let mut immediate = None;
+        let mut delayed = None;
+        for descriptor in descriptors {
+            let scheduling = descriptor.scheduling_info();
+            let oldest = match scheduling.kind {
+                TaskQueueKind::Immediate => &mut immediate,
+                TaskQueueKind::Delayed => &mut delayed,
+            };
+            if oldest.is_none_or(|(key, _)| scheduling.order_key() < key) {
+                *oldest = Some((scheduling.order_key(), descriptor));
+            }
         }
+        let selected = match (immediate, delayed) {
+            (Some((immediate_key, immediate)), Some((delayed_key, delayed))) => {
+                let same_priority = immediate_key.0 == delayed_key.0;
+                if immediate_key < delayed_key
+                    || (same_priority
+                        && self.delayed_while_immediate_waited
+                            >= MAX_DELAYED_TASKS_WHILE_IMMEDIATE_WAITS)
+                {
+                    self.delayed_while_immediate_waited = 0;
+                    immediate
+                } else {
+                    self.delayed_while_immediate_waited = if same_priority {
+                        self.delayed_while_immediate_waited.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    delayed
+                }
+            }
+            (immediate, delayed) => {
+                self.delayed_while_immediate_waited = 0;
+                immediate.or(delayed)?.1
+            }
+        };
         Some(selected)
     }
 
@@ -426,45 +405,6 @@ impl<Entry> PageTurnScheduler<Entry> {
     }
 }
 
-/// Keep the enqueue order between the first Window load and the timer even
-/// when source fairness selects a different head. The Window load can wait
-/// behind earlier main-runtime tasks while the timer is already at its head.
-pub(super) fn include_timer_in_window_load_order(
-    descriptors: &mut Vec<RendererPageReadyDescriptor>,
-    timer: RendererPageReadyDescriptor,
-    window_load: Option<RendererPageTaskReadyMetadata>,
-) {
-    if let Some(load) = window_load {
-        if load.ready_at < timer.runnable_since() {
-            return;
-        }
-        descriptors.retain(|descriptor| descriptor.ready_metadata() != Some(load));
-    }
-    descriptors.push(timer);
-}
-
-fn next_ready_source_after(
-    descriptors: &[RendererPageReadyDescriptor],
-    cursor: RendererPageTaskSourceKind,
-    excluded: RendererPageTaskSourceKind,
-) -> Option<RendererPageTaskSourceKind> {
-    let cursor_index = RendererPageTaskSourceKind::ALL
-        .iter()
-        .position(|source| *source == cursor)
-        .expect("Page task fairness cursor must name a scheduler source");
-    (1..=RendererPageTaskSourceKind::ALL.len())
-        .map(|offset| {
-            RendererPageTaskSourceKind::ALL
-                [(cursor_index + offset) % RendererPageTaskSourceKind::ALL.len()]
-        })
-        .find(|source| {
-            *source != excluded
-                && descriptors
-                    .iter()
-                    .any(|descriptor| descriptor.source_kind() == *source)
-        })
-}
-
 const fn alternate_turn_class(class: PageTurnClass) -> PageTurnClass {
     match class {
         PageTurnClass::Ordinary => PageTurnClass::DocumentLifecycle,
@@ -517,11 +457,31 @@ mod tests {
     use moli_storage_key::{MoliStorageKey, StoragePartitionRelation};
 
     fn ready_metadata(ready_at: Instant, order: u64) -> RendererPageTaskReadyMetadata {
-        RendererPageTaskReadyMetadata { ready_at, order }
+        RendererPageTaskReadyMetadata {
+            ready_at,
+            order,
+            kind: TaskQueueKind::Immediate,
+        }
     }
 
     fn producer_trigger(source: RendererOwnerWakeSource) -> PageTurnTrigger {
         PageTurnTrigger::producer(source)
+    }
+
+    fn timer_descriptor(
+        ready_at: Instant,
+        order: u64,
+        kind: TaskQueueKind,
+    ) -> RendererPageReadyDescriptor {
+        RendererPageReadyDescriptor::Timer {
+            head: moli_time::ReadyTimerHead {
+                id: moli_time::TimerId::new(1).unwrap(),
+                deadline: ready_at,
+                ready_at,
+                order,
+                kind,
+            },
+        }
     }
 
     fn dynamic_import_descriptor(ready_at: Instant, order: u64) -> RendererPageReadyDescriptor {
@@ -1039,106 +999,6 @@ mod tests {
         }
     }
 
-    fn descriptor_for_source(
-        source: RendererPageTaskSourceKind,
-        runnable_since: Instant,
-        order: u64,
-    ) -> RendererPageReadyDescriptor {
-        match source {
-            RendererPageTaskSourceKind::ActionWindow => RendererPageReadyDescriptor::ActionWindow {
-                deadline: runnable_since,
-            },
-            RendererPageTaskSourceKind::Timer => RendererPageReadyDescriptor::Timer {
-                deadline: runnable_since,
-                ready_at: runnable_since,
-                selection: RendererPageTimerSelection::AnyReady,
-            },
-            RendererPageTaskSourceKind::DomManipulation => {
-                broadcast_channel_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::UserInteraction => {
-                user_interaction_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::FileReading => {
-                file_reading_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::MiscPlatformApi => {
-                misc_platform_api_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::IntersectionObserver => {
-                intersection_observer_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::FontLoading => {
-                font_loading_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::NavigationAndTraversal => {
-                history_traversal_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::RenderingUpdate => {
-                rendering_update_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::MediaElementEvent => {
-                media_element_event_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::DedicatedWorkerClientEvent => {
-                dedicated_worker_client_event_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::SharedWorkerClientEvent => {
-                shared_worker_client_event_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ServiceWorkerInternal => {
-                service_worker_internal_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ServiceWorkerClientMessage => {
-                service_worker_client_message_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::WebCryptoTask => {
-                webcrypto_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::IndexedDbTask => {
-                indexed_db_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::OpfsTask => opfs_descriptor(runnable_since, order),
-            RendererPageTaskSourceKind::InternalLoading => {
-                internal_loading_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::MainDocumentRuntime => {
-                main_document_runtime_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ChildModuleDependencyFetchStart => {
-                child_module_dependency_fetch_start_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ChildModuleScriptTerminal => {
-                child_module_script_terminal_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ChildModulepreloadEventAction => {
-                child_modulepreload_event_action_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ChildFrameTask => {
-                child_realm_materialization_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::V8ForegroundTask => {
-                v8_foreground_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ModuleReaction => {
-                module_reaction_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::WindowMessage => {
-                window_message_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::MessagePortDelivery => {
-                message_port_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::DynamicImportOwnerAction => {
-                dynamic_import_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::ModulepreloadStart => {
-                modulepreload_descriptor(runnable_since, order)
-            }
-            RendererPageTaskSourceKind::Networking => resource_descriptor(runnable_since, order),
-        }
-    }
-
     #[test]
     fn admitted_trigger_is_not_reclassified_before_its_turn() {
         let mut scheduler = PageTurnScheduler::new(7_u8);
@@ -1422,46 +1282,6 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_turn_keeps_an_ordinary_source_consecutive_run() {
-        let mut scheduler = PageTurnScheduler::new(());
-        let base = Instant::now();
-        let descriptors = || {
-            [
-                dynamic_import_descriptor(base, 1),
-                modulepreload_descriptor(base + std::time::Duration::from_millis(1), 2),
-            ]
-        };
-        for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
-            assert_eq!(
-                scheduler
-                    .select_ready_descriptor(descriptors())
-                    .expect("dominant ordinary source should remain ready")
-                    .source_kind(),
-                RendererPageTaskSourceKind::DynamicImportOwnerAction
-            );
-        }
-        assert_eq!(
-            scheduler.select_turn_class(
-                producer_trigger(RendererOwnerWakeSource::Runtime(
-                    RendererOwnerRuntimeActivitySource::DocumentLifecycleTurn,
-                )),
-                true,
-                DocumentLifecycleClassReadiness::Available,
-            ),
-            Some(PageTurnClass::DocumentLifecycle)
-        );
-        // A lifecycle turn must not reset the run; otherwise a source that
-        // keeps winning between forced lifecycle turns is never rotated out.
-        assert_eq!(
-            scheduler
-                .select_ready_descriptor(descriptors())
-                .expect("ordinary arbitration should resume after lifecycle")
-                .source_kind(),
-            RendererPageTaskSourceKind::ModulepreloadStart
-        );
-    }
-
-    #[test]
     fn turn_class_fairness_history_is_isolated_per_page_scheduler() {
         let trigger = producer_trigger(RendererOwnerWakeSource::SchedulerContinuation);
         let mut first = PageTurnScheduler::new(1_u8);
@@ -1482,213 +1302,132 @@ mod tests {
     }
 
     #[test]
-    fn due_timer_uses_runnable_time_and_precedes_newer_immediate_work() {
+    fn oldest_ready_timer_precedes_newer_immediate_work() {
         let mut scheduler = PageTurnScheduler::new(());
         let base = Instant::now();
-        let selected = scheduler
-            .select_ready_descriptor([
-                dynamic_import_descriptor(base + std::time::Duration::from_millis(2), 1),
-                RendererPageReadyDescriptor::Timer {
-                    deadline: base,
-                    ready_at: base,
-                    selection: RendererPageTimerSelection::AnyReady,
-                },
-            ])
-            .expect("one ready descriptor should be selected");
-
-        assert_eq!(selected.source_kind(), RendererPageTaskSourceKind::Timer);
-    }
-
-    #[test]
-    fn immediate_sources_use_enqueue_order_when_ready_times_match() {
-        let mut scheduler = PageTurnScheduler::new(());
-        let ready_at = Instant::now();
-        let selected = scheduler
-            .select_ready_descriptor([
-                modulepreload_descriptor(ready_at, 2),
-                dynamic_import_descriptor(ready_at, 1),
-            ])
-            .expect("one immediate descriptor should be selected");
-
+        let timer = timer_descriptor(base, 0, TaskQueueKind::Delayed);
         assert_eq!(
-            selected.source_kind(),
-            RendererPageTaskSourceKind::DynamicImportOwnerAction
+            scheduler.select_ready_descriptor([
+                dynamic_import_descriptor(base + std::time::Duration::from_millis(2), 1),
+                timer,
+            ]),
+            Some(timer)
         );
     }
 
     #[test]
-    fn timer_wins_an_exact_runnable_time_tie_with_immediate_work() {
+    fn immediate_sources_use_enqueue_order() {
         let mut scheduler = PageTurnScheduler::new(());
-        let runnable_at = Instant::now();
-        let selected = scheduler
-            .select_ready_descriptor([
-                dynamic_import_descriptor(runnable_at, 1),
-                RendererPageReadyDescriptor::Timer {
-                    deadline: runnable_at,
-                    ready_at: runnable_at,
-                    selection: RendererPageTimerSelection::AnyReady,
-                },
-            ])
-            .expect("one tied descriptor should be selected");
-
-        assert_eq!(selected.source_kind(), RendererPageTaskSourceKind::Timer);
+        let ready_at = Instant::now();
+        let first = dynamic_import_descriptor(ready_at, 1);
+        assert_eq!(
+            scheduler.select_ready_descriptor([
+                modulepreload_descriptor(ready_at, 3),
+                websocket_descriptor(ready_at, 2),
+                first,
+            ]),
+            Some(first)
+        );
     }
 
     #[test]
     fn oldest_runnable_head_can_win_from_every_page_source() {
+        let factories: &[fn(Instant, u64) -> RendererPageReadyDescriptor] = &[
+            |at, order| timer_descriptor(at, order, TaskQueueKind::Immediate),
+            broadcast_channel_descriptor,
+            user_interaction_descriptor,
+            file_reading_descriptor,
+            misc_platform_api_descriptor,
+            intersection_observer_descriptor,
+            font_loading_descriptor,
+            history_traversal_descriptor,
+            rendering_update_descriptor,
+            media_element_event_descriptor,
+            dedicated_worker_client_event_descriptor,
+            shared_worker_client_event_descriptor,
+            service_worker_internal_descriptor,
+            service_worker_client_message_descriptor,
+            webcrypto_descriptor,
+            indexed_db_descriptor,
+            opfs_descriptor,
+            internal_loading_descriptor,
+            main_document_runtime_descriptor,
+            child_module_dependency_fetch_start_descriptor,
+            child_module_script_terminal_descriptor,
+            child_modulepreload_event_action_descriptor,
+            child_realm_materialization_descriptor,
+            v8_foreground_descriptor,
+            module_reaction_descriptor,
+            window_message_descriptor,
+            message_port_descriptor,
+            dynamic_import_descriptor,
+            modulepreload_descriptor,
+            resource_descriptor,
+            websocket_descriptor,
+        ];
         let base = Instant::now();
-        for expected in RendererPageTaskSourceKind::ALL {
-            let descriptors =
-                RendererPageTaskSourceKind::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, source)| {
-                        let runnable_since = if source == expected {
-                            base
-                        } else {
-                            base + std::time::Duration::from_millis(index as u64 + 1)
-                        };
-                        descriptor_for_source(source, runnable_since, index as u64 + 1)
-                    });
-            let selected = PageTurnScheduler::new(())
-                .select_ready_descriptor(descriptors)
-                .expect("each source matrix must retain a runnable head");
+        for (oldest, make_oldest) in factories.iter().enumerate() {
+            let expected = make_oldest(base, 1);
+            let descriptors = factories.iter().enumerate().map(|(index, make)| {
+                if index == oldest {
+                    expected
+                } else {
+                    make(base, index as u64 + 2)
+                }
+            });
             assert_eq!(
-                selected.source_kind(),
-                expected,
-                "the oldest runnable head from {expected:?} must be selectable"
+                PageTurnScheduler::new(()).select_ready_descriptor(descriptors),
+                Some(expected),
+                "the oldest runnable head must be selectable"
             );
         }
     }
 
     #[test]
-    fn fairness_bound_rotates_across_all_waiting_sources() {
+    fn delayed_work_yields_to_the_oldest_immediate_queue_at_its_priority() {
         let mut scheduler = PageTurnScheduler::new(());
+        let mut other_page = PageTurnScheduler::new(());
         let base = Instant::now();
-        let candidates = || {
-            [
-                dynamic_import_descriptor(base, 1),
-                modulepreload_descriptor(base + std::time::Duration::from_millis(1), 2),
-                resource_descriptor(base + std::time::Duration::from_millis(2), 3),
-                RendererPageReadyDescriptor::Timer {
-                    deadline: base + std::time::Duration::from_millis(3),
-                    ready_at: base + std::time::Duration::from_millis(3),
-                    selection: RendererPageTimerSelection::AnyReady,
-                },
-                broadcast_channel_descriptor(base + std::time::Duration::from_millis(4), 4),
-                window_message_descriptor(base + std::time::Duration::from_millis(5), 5),
-                message_port_descriptor(base + std::time::Duration::from_millis(6), 6),
-            ]
-        };
-        for expected_override in [
-            RendererPageTaskSourceKind::ModulepreloadStart,
-            RendererPageTaskSourceKind::Networking,
-            RendererPageTaskSourceKind::Timer,
-            RendererPageTaskSourceKind::DomManipulation,
-            RendererPageTaskSourceKind::WindowMessage,
-            RendererPageTaskSourceKind::MessagePortDelivery,
-        ] {
-            for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
-                assert_eq!(
-                    scheduler
-                        .select_ready_descriptor(candidates())
-                        .expect("dominant source should remain ready")
-                        .source_kind(),
-                    RendererPageTaskSourceKind::DynamicImportOwnerAction
-                );
-            }
+        let immediate = window_message_descriptor(base, 10);
+        let immediate_timer = timer_descriptor(base, 11, TaskQueueKind::Immediate);
+        for order in 1..=MAX_DELAYED_TASKS_WHILE_IMMEDIATE_WAITS as u64 {
+            let delayed = timer_descriptor(base, order, TaskQueueKind::Delayed);
             assert_eq!(
-                scheduler
-                    .select_ready_descriptor(candidates())
-                    .expect("fairness override should select another source")
-                    .source_kind(),
-                expected_override
+                scheduler.select_ready_descriptor([immediate, delayed]),
+                Some(delayed)
             );
         }
-    }
-
-    #[test]
-    fn source_fairness_keeps_newer_timer_behind_load_with_main_runtime_backlog() {
-        let mut scheduler = PageTurnScheduler::new(());
-        let base = Instant::now();
-        let earlier = main_document_runtime_descriptor(base, 1);
-        let load = main_document_runtime_descriptor(base + std::time::Duration::from_millis(1), 2);
-        let timer = RendererPageReadyDescriptor::Timer {
-            deadline: base,
-            ready_at: base + std::time::Duration::from_millis(2),
-            selection: RendererPageTimerSelection::AnyReady,
-        };
-        for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
-            assert_eq!(scheduler.select_ready_descriptor([earlier]), Some(earlier));
-        }
-
-        // First the load is queued behind another main-runtime action.
-        // Then it is the source head while the fairness budget is still spent.
-        for head in [earlier, load] {
-            let mut candidates = vec![head];
-            include_timer_in_window_load_order(&mut candidates, timer, load.ready_metadata());
-            assert_eq!(scheduler.select_ready_descriptor(candidates), Some(head));
-        }
-    }
-
-    #[test]
-    fn fairness_override_keeps_oldest_head_within_a_shared_source_kind() {
-        let mut scheduler = PageTurnScheduler::new(());
-        let base = Instant::now();
-        let candidates = || {
-            [
-                dynamic_import_descriptor(base, 1),
-                websocket_descriptor(base + std::time::Duration::from_millis(2), 3),
-                resource_descriptor(base + std::time::Duration::from_millis(1), 2),
-            ]
-        };
-        for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
-            assert_eq!(
-                scheduler
-                    .select_ready_descriptor(candidates())
-                    .expect("dominant source should remain ready")
-                    .source_kind(),
-                RendererPageTaskSourceKind::DynamicImportOwnerAction
-            );
-        }
-
+        // A lifecycle turn leaves the ordinary queues and their waiting work intact.
+        scheduler.select_turn_class(
+            producer_trigger(RendererOwnerWakeSource::SchedulerContinuation),
+            true,
+            DocumentLifecycleClassReadiness::RunnableContinuation,
+        );
+        let delayed = timer_descriptor(base, 8, TaskQueueKind::Delayed);
+        let descriptors = [delayed, immediate_timer, immediate];
         assert_eq!(
-            scheduler
-                .select_ready_descriptor(candidates())
-                .expect("fairness override should select Networking"),
-            resource_descriptor(base + std::time::Duration::from_millis(1), 2),
-            "separate physical sources sharing Networking must preserve their oldest head"
+            scheduler.select_ready_descriptor(descriptors),
+            Some(immediate)
+        );
+        assert_eq!(
+            other_page.select_ready_descriptor(descriptors),
+            Some(delayed)
+        );
+        assert_eq!(
+            scheduler.select_ready_descriptor(descriptors),
+            Some(delayed)
         );
     }
 
     #[test]
-    fn fairness_history_is_isolated_per_page_scheduler() {
+    fn control_priority_precedes_ordinary_enqueue_order() {
+        let mut scheduler = PageTurnScheduler::new(());
         let base = Instant::now();
-        let candidates = || {
-            [
-                dynamic_import_descriptor(base, 1),
-                modulepreload_descriptor(base + std::time::Duration::from_millis(1), 2),
-            ]
-        };
-        let mut first = PageTurnScheduler::new(1_u8);
-        let mut second = PageTurnScheduler::new(2_u8);
-        for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
-            let _ = first.select_ready_descriptor(candidates());
-        }
-
+        let immediate = window_message_descriptor(base, 1);
+        let control = RendererPageReadyDescriptor::ActionWindow { deadline: base };
         assert_eq!(
-            first
-                .select_ready_descriptor(candidates())
-                .expect("first Page should apply its fairness bound")
-                .source_kind(),
-            RendererPageTaskSourceKind::ModulepreloadStart
-        );
-        assert_eq!(
-            second
-                .select_ready_descriptor(candidates())
-                .expect("second Page should have independent arbitration state")
-                .source_kind(),
-            RendererPageTaskSourceKind::DynamicImportOwnerAction
+            scheduler.select_ready_descriptor([immediate, control]),
+            Some(control)
         );
     }
 }

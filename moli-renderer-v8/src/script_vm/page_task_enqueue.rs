@@ -720,7 +720,7 @@ impl ScriptVm {
     /// which commits the single task-end callback completion.
     pub(super) fn run_next_timeout_body(
         &mut self,
-        selection: crate::page_task_queue::RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     ) -> Result<HostTimeoutRunResult> {
         #[cfg(test)]
         if let Some(message) = self.test_next_timeout_failure.take() {
@@ -735,7 +735,7 @@ impl ScriptVm {
             // creates the V8 context scope and does not access or move
             // `document_runtime`; the render owner lane runs this
             // synchronously on one thread.
-            Ok(unsafe { &mut *document_runtime }.run_next_timeout_body(scope, selection))
+            Ok(unsafe { &mut *document_runtime }.run_next_timeout_body(scope, head))
         })
     }
 
@@ -749,9 +749,14 @@ impl ScriptVm {
     #[cfg(test)]
     pub(crate) fn run_next_timeout_for_test(&mut self) -> Result<HostTimeoutRunResult> {
         self.promote_due_timeouts(Instant::now());
-        let result = self
-            .run_next_timeout_body(crate::page_task_queue::RendererPageTimerSelection::AnyReady)?;
-        if result.consumed_heap_head() {
+        let Some(head) = self.peek_ready_timeout(
+            None,
+            crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+        ) else {
+            return Ok(HostTimeoutRunResult::Idle);
+        };
+        let result = self.run_next_timeout_body(head)?;
+        if result.consumed_ready_timer() {
             self.perform_owner_lane_task_microtask_checkpoints()?;
             self.sync_child_browsing_context_records();
         }
@@ -778,9 +783,10 @@ impl ScriptVm {
 
     pub(crate) fn peek_ready_timeout(
         &self,
+        kind: Option<moli_time::TaskQueueKind>,
         selection: crate::page_task_queue::RendererPageTimerSelection,
-    ) -> Option<(Instant, Instant)> {
-        self.document_runtime.peek_ready_timeout(selection)
+    ) -> Option<moli_time::ReadyTimerHead> {
+        self.document_runtime.peek_ready_timeout(kind, selection)
     }
 
     pub(crate) fn next_timeout_deadline(&self) -> Option<Instant> {

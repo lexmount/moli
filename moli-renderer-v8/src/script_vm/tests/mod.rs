@@ -39,10 +39,9 @@ use super::post_parse::dynamic_script_execute_is_runnable_before_dom_content_loa
 use super::{
     PostParseDriverStep, PostParseLifecycleAdvance, PostParseLifecycleCompletionAction,
     PostParseLifecycleDriver, PostParseLifecycleRound, PostParsePageOwnedTask,
-    PostParseProcessingAction, PostParseRuntimeDriverStep, PostParseStageBoundary,
-    PostParseTaskCompletion, PostParseTaskExecutionToken, PostParseTaskInvalidationPolicy,
-    ReadyPostParseAction, ScriptVm, ScriptVmDefaultWorldBootstrap, StandaloneScriptVmHarness,
-    select_post_parse_driver_step,
+    PostParseProcessingAction, PostParseRuntimeDriverStep, PostParseTaskCompletion,
+    PostParseTaskExecutionToken, PostParseTaskInvalidationPolicy, ReadyPostParseAction, ScriptVm,
+    ScriptVmDefaultWorldBootstrap, StandaloneScriptVmHarness, select_post_parse_driver_step,
 };
 use crate::document_runtime::{
     CurrentScriptContextSpec, DeferredPageTask, DeferredPageTaskLane, DeferredPageTaskState,
@@ -618,7 +617,11 @@ fn run_font_tasks(vm: &mut ScriptVm) {
         if !vm.has_ready_timeout() {
             return;
         }
-        assert!(vm.run_next_timeout_for_test().unwrap().consumed_heap_head());
+        assert!(
+            vm.run_next_timeout_for_test()
+                .unwrap()
+                .consumed_ready_timer()
+        );
     }
     panic!("font loading tasks did not become idle");
 }

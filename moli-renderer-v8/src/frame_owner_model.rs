@@ -182,7 +182,7 @@ pub(crate) use records::{
     FrameLocalWindowOwnerTransition, FrameOwnerDocumentTarget, FrameRealmId,
     FrameRealmMaterializationRequest, FrameRequestId, FrameRequestKind, FrameSchedulerLaneId,
     FrameScriptJob, FrameScriptJobKind, FrameScriptSource, LocalWindowId,
-    MainDocumentLoadCompletionState, MainDocumentOwnerTransition,
+    MainDocumentCompletionCheck, MainDocumentLoadCompletionState, MainDocumentOwnerTransition,
 };
 pub(crate) use script_events::{
     FrameDocumentScriptElementEvent, FrameDocumentScriptElementEventKind,

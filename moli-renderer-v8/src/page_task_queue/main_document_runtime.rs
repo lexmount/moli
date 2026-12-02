@@ -155,16 +155,15 @@ impl RendererPageMainDocumentRuntimeSender {
         &self,
         document_owner: FrameDocumentTaskOwner,
         action: RendererPageMainDocumentRuntimeAction,
-    ) -> Result<RendererPageTaskReadyMetadata, RendererPageMainDocumentRuntimeRouteClosed> {
-        let task = ReadyPageTask::new(RendererPageMainDocumentRuntimeTask::new(
-            self.root_document,
-            document_owner,
-            action,
-        ));
-        let ready = task.metadata();
+    ) -> Result<(), RendererPageMainDocumentRuntimeRouteClosed> {
         self.task_route
-            .send_and_signal_if_newly_ready(task)
-            .map(|()| ready)
+            .send_and_signal_if_newly_ready(ReadyPageTask::new(
+                RendererPageMainDocumentRuntimeTask::new(
+                    self.root_document,
+                    document_owner,
+                    action,
+                ),
+            ))
             .map_err(|_| RendererPageMainDocumentRuntimeRouteClosed)
     }
 
@@ -212,7 +211,7 @@ impl RendererPageMainDocumentRuntimeSender {
         document_owner: FrameDocumentTaskOwner,
         action: RendererPageMainDocumentRuntimeAction,
     ) -> Result<(), RendererPageMainDocumentRuntimeRouteClosed> {
-        self.send(document_owner, action).map(|_| ())
+        self.send(document_owner, action)
     }
 }
 
@@ -229,27 +228,11 @@ pub(crate) struct RendererPageMainDocumentRuntimeProducer {
 }
 
 impl RendererPageMainDocumentRuntimeProducer {
-    pub(crate) const fn document_owner(&self) -> FrameDocumentTaskOwner {
-        self.document_owner
-    }
-
     fn send_action(
         &self,
         action: RendererPageMainDocumentRuntimeAction,
     ) -> Result<(), RendererPageMainDocumentRuntimeRouteClosed> {
-        self.sender.send(self.document_owner, action).map(|_| ())
-    }
-
-    pub(crate) fn send_window_load(
-        &self,
-    ) -> Result<RendererPageTaskReadyMetadata, RendererPageMainDocumentRuntimeRouteClosed> {
-        let work = RendererPageReadyMainDocumentRuntimeWork(
-            PostParsePageOwnedWork::main_document_window_load(self.document_owner),
-        );
-        self.sender.send(
-            self.document_owner,
-            RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work),
-        )
+        self.sender.send(self.document_owner, action)
     }
 
     pub(crate) fn send_runtime_script_continuation(
@@ -994,7 +977,7 @@ mod tests {
 
         assert_eq!(
             producer.send_lifecycle_work(
-                super::super::PostParseLifecycleWork::CheckMainDocumentCompletion {
+                super::super::PostParseLifecycleWork::DispatchDomContentLoaded {
                     owner: task_owner(4),
                 },
             ),

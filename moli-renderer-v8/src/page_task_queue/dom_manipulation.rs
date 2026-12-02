@@ -1,13 +1,15 @@
 use moli_owner_queue::{OwnerReadyTaskRoute, OwnerReadyTaskSource};
 
 use crate::{
+    frame_owner_model::FrameDocumentTaskOwner,
     native_bridge::WindowExecutionContextIdentity,
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::PageOwnerTurnOutcome,
 };
 
 use super::{
-    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskReadySignal,
+    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageMainDocumentTaskOwner,
+    RendererPageTaskReadySignal,
     broadcast_channel_delivery::{
         RendererPageBroadcastChannelDeliveryOwner, RendererPageBroadcastChannelDeliverySender,
         RendererPageBroadcastChannelDeliveryTask,
@@ -60,6 +62,7 @@ use crate::runtime::RendererDocumentToken;
 /// slot instead of acquiring an API-specific scheduler source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageDomManipulationOwner {
+    CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryOwner),
     PromiseRejection(RendererPagePromiseRejectionOwner),
     StorageEvent(RendererPageStorageEventDeliveryOwner),
@@ -77,6 +80,7 @@ pub(crate) enum RendererPageDomManipulationOwner {
 /// One concrete task in the Page-owned DOM-manipulation source.
 #[derive(Debug)]
 pub(crate) enum RendererPageDomManipulationTask {
+    CheckDocumentCompletion(RendererPageMainDocumentTaskOwner),
     BroadcastChannel(RendererPageBroadcastChannelDeliveryTask),
     PromiseRejection(RendererPagePromiseRejectionTask),
     StorageEvent(RendererPageStorageEventDeliveryTask),
@@ -94,6 +98,9 @@ pub(crate) enum RendererPageDomManipulationTask {
 impl RendererPageDomManipulationTask {
     pub(crate) const fn owner(&self) -> RendererPageDomManipulationOwner {
         match self {
+            Self::CheckDocumentCompletion(owner) => {
+                RendererPageDomManipulationOwner::CheckDocumentCompletion(*owner)
+            }
             Self::BroadcastChannel(task) => {
                 RendererPageDomManipulationOwner::BroadcastChannel(task.owner())
             }
@@ -169,6 +176,7 @@ pub(crate) enum PagePromiseRejectionTurnAction {
 /// executor without creating another fairness source or central turn variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PageDomManipulationTurnAction {
+    CheckedDocumentCompletion,
     BroadcastChannel(super::PageBroadcastChannelDeliveryTurnAction),
     PromiseRejection(PagePromiseRejectionTurnAction),
     StorageEvent(super::PageStorageEventDeliveryTurnAction),
@@ -197,6 +205,22 @@ pub(crate) struct RendererPageDomManipulationSender {
     root_document: RendererDocumentToken,
 }
 
+/// Completion tasks posted by one exact Document use the DOM task runner.
+#[derive(Clone, Debug)]
+pub(crate) struct RendererPageDocumentCompletionSender {
+    route: RendererPageDomManipulationRoute,
+    owner: RendererPageMainDocumentTaskOwner,
+}
+
+impl RendererPageDocumentCompletionSender {
+    pub(crate) fn post_check(&self) -> Result<(), RendererPageDomManipulationRouteClosed> {
+        self.route
+            .send(RendererPageDomManipulationTask::CheckDocumentCompletion(
+                self.owner,
+            ))
+    }
+}
+
 impl RendererPageDomManipulationSender {
     pub(super) fn new(
         route: RendererPageDomManipulationRoute,
@@ -205,6 +229,16 @@ impl RendererPageDomManipulationSender {
         Self {
             route,
             root_document,
+        }
+    }
+
+    pub(crate) fn bind_document_completion(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> RendererPageDocumentCompletionSender {
+        RendererPageDocumentCompletionSender {
+            route: self.route.clone(),
+            owner: RendererPageMainDocumentTaskOwner::new(self.root_document, owner),
         }
     }
 

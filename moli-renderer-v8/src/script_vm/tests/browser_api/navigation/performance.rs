@@ -45,10 +45,8 @@ fn document_readiness_events_precede_domcontentloaded_and_window_load() {
         PostParseLifecycleWork::DispatchDomContentLoaded { owner },
     )
     .expect("DOMContentLoaded lifecycle work should dispatch");
-    vm.execute_post_parse_lifecycle_work_best_effort(PostParseLifecycleWork::DispatchWindowLoad {
-        owner,
-    })
-    .expect("window load lifecycle work should dispatch");
+    vm.dispatch_main_document_window_load_lifecycle(owner)
+        .expect("window load lifecycle work should dispatch");
 
     let events = vm
         .eval("JSON.stringify(globalThis.__documentReadinessEvents)")

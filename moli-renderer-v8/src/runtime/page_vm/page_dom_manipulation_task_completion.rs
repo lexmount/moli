@@ -28,6 +28,9 @@ impl PageVm {
         loader: &crate::network::ResourceRequestClient,
     ) -> Result<()> {
         let completion = match action {
+            PageDomManipulationTurnAction::CheckedDocumentCompletion => {
+                PageTaskCompletion::NoCompletion
+            }
             PageDomManipulationTurnAction::BroadcastChannel(action) => {
                 action.into_page_task_completion()
             }

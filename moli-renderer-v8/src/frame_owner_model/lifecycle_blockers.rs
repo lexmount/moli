@@ -114,6 +114,7 @@ impl DocumentLifecycleBlockers {
         self.parser_deferred_scripts.contains(&token) || self.window_load.owns_any(token)
     }
 
+    #[cfg(test)]
     pub(super) fn has_reason(&self, reason: DocumentLoadDelayReason) -> bool {
         if self.state != DocumentLoadDelayState::Open {
             return false;

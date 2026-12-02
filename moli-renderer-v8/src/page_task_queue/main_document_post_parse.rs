@@ -9,8 +9,8 @@
 
 use crate::{
     frame_owner_model::{
-        FrameDocumentTaskOwner, MainDocumentLoadCompletionState, MainDocumentScriptLoadDelayKind,
-        MainDocumentScriptLoadDelayLease, MainDocumentScriptLoadDelayRelease,
+        FrameDocumentTaskOwner, MainDocumentScriptLoadDelayKind, MainDocumentScriptLoadDelayLease,
+        MainDocumentScriptLoadDelayRelease,
     },
     host::ScriptEventTask,
     stylesheet_blocking::DocumentOwnedStylesheetDiscoveryInput,
@@ -41,7 +41,7 @@ impl MainDocumentPostParseOwner {
     }
 }
 
-/// The eight post-parse callback/state bodies whose task-end checkpoint was
+/// The post-parse callback/state bodies whose task-end checkpoint was
 /// previously hidden behind the generic `BeforeTask` compatibility policy.
 ///
 /// This is an execution-only narrowing of an already-selected queue payload;
@@ -54,7 +54,6 @@ pub(crate) enum MainDocumentPostParseWork {
     DispatchScriptEvent(ScriptEventTask),
     ReportWindowScriptFailure(WindowScriptFailureReportTask),
     SettleMainDocumentScriptLoadDelay(MainDocumentScriptLoadDelayLease),
-    CheckMainDocumentCompletion { owner: FrameDocumentTaskOwner },
     RecordDetachedPostParseRuns(Vec<ScriptRun>),
 }
 
@@ -94,9 +93,6 @@ impl MainDocumentPostParseWork {
             }
             PostParseLifecycleWork::SettleMainDocumentScriptLoadDelay(binding) => {
                 Ok(Self::SettleMainDocumentScriptLoadDelay(binding))
-            }
-            PostParseLifecycleWork::CheckMainDocumentCompletion { owner } => {
-                Ok(Self::CheckMainDocumentCompletion { owner })
             }
             PostParseLifecycleWork::RecordDetachedPostParseRuns(runs) => {
                 Ok(Self::RecordDetachedPostParseRuns(runs))
@@ -139,14 +135,6 @@ impl MainDocumentPostParseWork {
                     MainDocumentPostParseStateExecution::new(
                         target,
                         MainDocumentScriptLoadDelayEffect::not_released(&binding),
-                    ),
-                )
-            }
-            Self::CheckMainDocumentCompletion { owner } => {
-                MainDocumentPostParseExecution::CheckMainDocumentCompletion(
-                    MainDocumentPostParseStateExecution::new(
-                        target,
-                        MainDocumentCompletionRecheckEffect::not_applied(owner),
                     ),
                 )
             }
@@ -312,47 +300,6 @@ impl MainDocumentScriptLoadDelayEffect {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct MainDocumentCompletionRecheckEffect {
-    owner: FrameDocumentTaskOwner,
-    load_completion: Option<MainDocumentLoadCompletionState>,
-    readiness: Option<bool>,
-}
-
-impl MainDocumentCompletionRecheckEffect {
-    pub(crate) const fn not_applied(owner: FrameDocumentTaskOwner) -> Self {
-        Self {
-            owner,
-            load_completion: None,
-            readiness: None,
-        }
-    }
-
-    pub(crate) const fn applied(
-        owner: FrameDocumentTaskOwner,
-        load_completion: Option<MainDocumentLoadCompletionState>,
-        readiness: Option<bool>,
-    ) -> Self {
-        Self {
-            owner,
-            load_completion,
-            readiness,
-        }
-    }
-
-    pub(crate) const fn owner(self) -> FrameDocumentTaskOwner {
-        self.owner
-    }
-
-    pub(crate) const fn load_completion(self) -> Option<MainDocumentLoadCompletionState> {
-        self.load_completion
-    }
-
-    pub(crate) const fn readiness(self) -> Option<bool> {
-        self.readiness
-    }
-}
-
 /// Task-end class proven from an already-executed concrete post-parse body.
 ///
 /// This value cannot be stored on queued work. It only tells the shared PageVm
@@ -377,9 +324,6 @@ pub(crate) enum MainDocumentPostParseExecution {
     SettleMainDocumentScriptLoadDelay(
         MainDocumentPostParseStateExecution<MainDocumentScriptLoadDelayEffect>,
     ),
-    CheckMainDocumentCompletion(
-        MainDocumentPostParseStateExecution<MainDocumentCompletionRecheckEffect>,
-    ),
     RecordDetachedPostParseRuns(MainDocumentPostParseStateExecution<Vec<ScriptRun>>),
 }
 
@@ -392,7 +336,6 @@ impl MainDocumentPostParseExecution {
             Self::DispatchScriptEvent(_) => "script-event",
             Self::ReportWindowScriptFailure(_) => "window-script-failure",
             Self::SettleMainDocumentScriptLoadDelay(_) => "script-load-delay-settlement",
-            Self::CheckMainDocumentCompletion(_) => "main-document-completion-recheck",
             Self::RecordDetachedPostParseRuns(_) => "detached-run-record",
         }
     }
@@ -405,7 +348,6 @@ impl MainDocumentPostParseExecution {
             | Self::DispatchScriptEvent(execution)
             | Self::ReportWindowScriptFailure(execution) => execution.target(),
             Self::SettleMainDocumentScriptLoadDelay(execution) => execution.target(),
-            Self::CheckMainDocumentCompletion(execution) => execution.target(),
             Self::RecordDetachedPostParseRuns(execution) => execution.target(),
         }
     }

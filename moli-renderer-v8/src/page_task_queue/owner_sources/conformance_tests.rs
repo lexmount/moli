@@ -2211,6 +2211,33 @@ fn internal_loading_source_conforms_to_page_queue_contract() {
 }
 
 #[test]
+fn internal_loading_tasks_at_the_same_deadline_keep_their_admitted_head() {
+    let mut lane = InternalLoadingLane::new();
+    let deadline = Instant::now() + std::time::Duration::from_millis(100);
+    for sequence in [101, 102] {
+        lane.initial_sender
+            .schedule_at(
+                PageOwnedInternalLoadingTask::MetaRefreshNavigation(
+                    MainDocumentMetaRefreshNavigationTask::new(task_owner(sequence), 0),
+                ),
+                deadline,
+            )
+            .expect("internal-loading task must queue");
+    }
+    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    let source = lane.source.as_mut().expect("internal-loading source");
+    let (first, owner) = source.next_ready().expect("first admitted task");
+    assert_eq!(first.kind, moli_time::TaskQueueKind::Delayed);
+    assert_eq!(source.next_ready(), Some((first, owner)));
+    assert_eq!(source.pop_front().unwrap().0, first);
+    let (second, other_owner) = source.next_ready().expect("second admitted task");
+    assert_eq!(second.kind, moli_time::TaskQueueKind::Delayed);
+    assert_ne!(other_owner, owner);
+    assert_eq!(first.ready_at, second.ready_at);
+    assert!(first.order < second.order);
+}
+
+#[test]
 fn main_document_runtime_source_conforms_to_page_queue_contract() {
     assert_fifo_replacement_and_route_retirement(MainDocumentRuntimeLane::new());
 }
