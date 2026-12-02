@@ -8,7 +8,10 @@ use super::registration::{
     performance_observer_callback_is_current,
 };
 use super::*;
-use crate::v8_execution_watchdog::V8ExecutionWatchdog;
+use crate::{
+    script_execution::perform_callback_cleanup_microtask_checkpoint,
+    v8_execution_watchdog::V8ExecutionWatchdog,
+};
 use moli_webapi::performance::observer::build_performance_observer_callback_options;
 
 pub(crate) fn clear_performance_observer_task_queued(scope: &mut v8::PinScope<'_, '_>) {
@@ -71,13 +74,18 @@ fn deliver_performance_observer<'s>(
         (list, options)
     };
     let observer_value: v8::Local<'_, v8::Value> = observer.into();
-    delivery.invoke_and_report_with_cleanup(
+    let invoked = delivery.invoke_and_report(
         scope,
         "performanceobserver",
         "PerformanceObserver callback",
         observer_value,
         &[list.into(), observer_value, options.into()],
-    )
+    );
+    // Include microtasks queued while reporting an exception from this callback.
+    if invoked {
+        perform_callback_cleanup_microtask_checkpoint(scope);
+    }
+    invoked
 }
 
 pub(super) fn enqueue_buffered_performance_entries<'s>(

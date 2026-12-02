@@ -16,10 +16,16 @@ impl ScriptVm {
         else {
             return Ok(false);
         };
-        self.with_default_context_scope(|scope, _| {
+        let target = task.owner().target();
+        self.with_default_context_scope(|scope, host_ptr| {
             let context = v8::Local::new(scope, &context);
             let scope = &mut v8::ContextScope::new(scope, context);
-            let dispatch_scope = task.owner().target().dispatch_scope();
+            if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(target) {
+                // A retired scope can share its V8 global with a live Window.
+                crate::context_bootstrap::clear_performance_observer_task_queued(scope);
+                return Ok(false);
+            }
+            let dispatch_scope = target.dispatch_scope();
             let previous = dispatch_scope.enter(scope);
             let result = V8ExecutionWatchdog::with_lifecycle_budget(
                 scope,

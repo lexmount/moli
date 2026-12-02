@@ -51,7 +51,10 @@ async fn worker_performance_observer_callbacks_complete_microtasks_before_next_o
         .await
         .expect("observer callbacks timed out")
         .expect("worker closed before reporting callback order");
-    assert_eq!(expect_post_json(message), r#"["A","microtask"]"#);
+    assert_eq!(
+        expect_post_json(message),
+        r#"[["A","microtask"],["A","error","next error listener","microtask","error microtask"]]"#,
+    );
 }
 
 #[tokio::test]

@@ -57,9 +57,7 @@ impl PageVm {
                 Ok(())
             }
             RendererPageSchedulerTask::PerformanceTimeline(task) => {
-                if task.owner().root_document() == self.document_lifecycle.identity().document
-                    && self.vm_mut().deliver_performance_observer_task(task)?
-                {
+                if self.vm_mut().deliver_performance_observer_task(task)? {
                     self.finish_selected_page_task_completion(
                         super::PageTaskCompletion::CallbackCompletion,
                         loader,

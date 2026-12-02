@@ -3,6 +3,10 @@ use std::{cell::RefCell, rc::Rc};
 use super::*;
 use crate::{
     frame_owner_model::FrameDocumentLocalWindowTransition,
+    page_task_queue::{
+        RendererPagePerformanceTimelineTask, RendererPageReadyDescriptor,
+        RendererPageSchedulerTask, RendererPageWindowDocumentTaskOwner,
+    },
     runtime::{RendererOutputStreamIdentity, RendererTurnOutputJournal},
     script_vm::RendererPageScriptEnvironment,
 };
@@ -60,11 +64,17 @@ new PerformanceObserver(() => {}).observe({type: "mark", buffered: true});
 "queued"
 "#,
                 )?;
-                let selector = PageSelectedTaskTestSelector::PerformanceTimeline;
-                let old_task = page_vm
-                    .claim_exact_selected_page_task_for_test(selector)
-                    .expect("initial document queued a notification");
-                let old_root = page_vm.document_lifecycle.identity().document;
+                let Some(RendererPageSchedulerTask::PerformanceTimeline(original)) = page_vm
+                    .page_task_executor_sources_for_test()
+                    .take_scheduler_task_for_executor_test(|ready| {
+                        matches!(
+                            ready,
+                            RendererPageReadyDescriptor::PerformanceTimeline { .. }
+                        )
+                    })
+                else {
+                    panic!("initial document should queue a notification");
+                };
 
                 let inherited = page_vm
                     .vm_mut()
@@ -90,7 +100,8 @@ new PerformanceObserver(() => {}).observe({type: "mark", buffered: true});
                     Url::parse("about:blank").unwrap(),
                     hooks,
                 );
-                assert_ne!(old_root, page_vm.document_lifecycle.identity().document);
+                let new_root = page_vm.document_lifecycle.identity().document;
+                assert_ne!(original.owner().root_document(), new_root);
                 assert_eq!(
                     page_vm
                         .vm_mut()
@@ -107,26 +118,38 @@ performance.mark("after-commit");
 "queued"
 "#,
                 )?;
+                let mismatched = RendererPagePerformanceTimelineTask::new(
+                    RendererPageWindowDocumentTaskOwner::new(new_root, original.owner().target()),
+                    original.task_id(),
+                    (),
+                );
                 page_vm
-                    .run_claimed_selected_page_task_for_test(old_task, &loader)
+                    .apply_selected_page_scheduler_task_on_owner_lane_for_test(
+                        RendererPageSchedulerTask::PerformanceTimeline(mismatched),
+                        loader.clone(),
+                    )
                     .await?;
                 assert_eq!(
                     page_vm.vm_mut().eval("JSON.stringify(afterCommitMarks)")?,
-                    "[]"
+                    "[]",
                 );
 
-                assert!(
-                    page_vm
-                        .run_exact_selected_page_task_for_test(selector, &loader)
-                        .await?
-                );
+                page_vm
+                    .apply_selected_page_scheduler_task_on_owner_lane_for_test(
+                        RendererPageSchedulerTask::PerformanceTimeline(original),
+                        loader.clone(),
+                    )
+                    .await?;
                 assert_eq!(
                     page_vm.vm_mut().eval("JSON.stringify(afterCommitMarks)")?,
                     r#"["after-commit"]"#,
                 );
                 assert!(
                     !page_vm
-                        .run_exact_selected_page_task_for_test(selector, &loader)
+                        .run_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::PerformanceTimeline,
+                            &loader,
+                        )
                         .await?
                 );
                 Ok::<_, anyhow::Error>(())

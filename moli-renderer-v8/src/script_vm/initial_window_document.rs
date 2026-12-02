@@ -58,7 +58,6 @@ impl ScriptVm {
         loader_bootstrap: crate::network::context::DocumentResourceLoaderBootstrap,
         env: &crate::runtime::PageVmEnvConfig,
         bootstrap: RendererDocumentIsolateBootstrap,
-        performance_timeline: &crate::page_task_queue::RendererPagePerformanceTimelineSender,
     ) -> Result<()> {
         let document = bootstrap_document
             .dom()
@@ -168,9 +167,6 @@ impl ScriptVm {
                         let scope = &mut scope.init();
                         let context = v8::Local::new(scope, context);
                         let scope = &mut v8::ContextScope::new(scope, context);
-                        vm._context_host
-                            .borrow_mut()
-                            .requeue_performance_observer_tasks(scope, performance_timeline);
                         crate::context_bootstrap::sync_global_location_runtime_state(
                             scope,
                             document_url.as_str(),
