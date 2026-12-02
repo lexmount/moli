@@ -2132,6 +2132,16 @@ impl DocumentRuntime {
             ScriptMode::Async,
             "defer-like parser scripts must enter the parser-deferred scheduler"
         );
+        // A newly bound parser handle defaults to the pre-DCL lane. Async
+        // load/error events and load-delay settlement must remain runnable
+        // after DCL, including in a replacement Document.
+        self.set_script_handle_followup_lane(
+            script
+                .host_script_handle
+                .as_deref()
+                .expect("queued parser script must retain its bound handle"),
+            crate::document_runtime::DeferredPageTaskLane::PostDomContentLoaded,
+        );
         let task_owner = (unsafe { &*host_ptr })
             .current_main_document_task_owner()
             .expect("document.write async script requires the current main Document owner");
