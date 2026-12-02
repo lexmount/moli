@@ -896,19 +896,7 @@ fn flush_worker_module_fetches(
 
 use crate::worker::script_loading::report_service_worker_script_resource as report_service_worker_module_script_resource;
 
-fn run_one_worker_dynamic_module_import(
-    scope: &mut v8::PinScope<'_, '_>,
-    state: &Rc<RefCell<WorkerGlobalState>>,
-    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
-) -> bool {
-    if !run_worker_task(scope, run_next_worker_dynamic_module_import) {
-        return false;
-    }
-    flush_worker_module_fetches(scope, state, module_graph_fetch_tx);
-    true
-}
-
-fn run_one_worker_dynamic_module_import_for_context(
+fn run_worker_dynamic_module_import(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<WorkerGlobalState>>,
@@ -918,28 +906,8 @@ fn run_one_worker_dynamic_module_import_for_context(
     let scope = &mut scope.init();
     let ctx = v8::Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, ctx);
-    run_one_worker_dynamic_module_import(scope, state, module_graph_fetch_tx);
-}
-
-#[cfg(feature = "devtools")]
-fn advance_pre_bootstrap_dynamic_module_imports(
-    isolate: &mut v8::OwnedIsolate,
-    context: &v8::Global<v8::Context>,
-    state: &Rc<RefCell<WorkerGlobalState>>,
-    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
-) {
-    // This pause loop does not receive graph/evaluation completions. Preserve
-    // its existing bounded progress after successful Inspector dispatch only;
-    // normal execution uses the ModuleRuntime and ModuleCompletion sources.
-    const MAX_PRE_BOOTSTRAP_IMPORT_STEPS: usize = 1_000;
-    let scope = pin!(v8::HandleScope::new(isolate));
-    let scope = &mut scope.init();
-    let ctx = v8::Local::new(scope, context);
-    let scope = &mut v8::ContextScope::new(scope, ctx);
-    for _ in 0..MAX_PRE_BOOTSTRAP_IMPORT_STEPS {
-        if !run_one_worker_dynamic_module_import(scope, state, module_graph_fetch_tx) {
-            break;
-        }
+    if run_worker_task(scope, run_next_worker_dynamic_module_import) {
+        flush_worker_module_fetches(scope, state, module_graph_fetch_tx);
     }
 }
 
@@ -965,25 +933,23 @@ fn dispatch_worker_inspector_task(
     worker_isolate: &mut WorkerIsolateState,
     context: &v8::Global<v8::Context>,
     task: WorkerInspectorTask,
-) -> bool {
+) {
     let (isolate, inspector) = worker_isolate.worker_isolate_and_runtime_inspector();
     if !inspector.execute_task(isolate, task) {
-        return false;
+        return;
     }
     let scope = pin!(v8::HandleScope::new(isolate));
     let scope = &mut scope.init();
     let ctx = v8::Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, ctx);
-    runtime_inspector::finish_worker_inspector_dispatch(scope)
+    runtime_inspector::finish_worker_inspector_dispatch(scope);
 }
 
 async fn run_worker_pre_bootstrap_debugger_pause(
     worker_isolate: &mut WorkerIsolateState,
-    #[cfg(feature = "devtools")] context: &v8::Global<v8::Context>,
+    context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    #[cfg(feature = "devtools")] module_graph_fetch_tx: &mpsc::UnboundedSender<
-        WorkerModuleGraphFetchCompletion,
-    >,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
     script_url: &str,
     rx: &mut mpsc::UnboundedReceiver<WorkerMessage>,
     pending_bootstrap_messages: &mut VecDeque<WorkerMessage>,
@@ -993,7 +959,27 @@ async fn run_worker_pre_bootstrap_debugger_pause(
         if inspector_task_runner.take_resume_requested() {
             return true;
         }
-        match rx.recv().await {
+        // Inspector can queue imports before the initial script. Start their
+        // fetches here and leave completions to the normal owner loop.
+        let has_runnable_imports = state.borrow().callback_task_delivery_allowed()
+            && worker_has_runnable_module_runtime_activity(
+                worker_isolate.worker_isolate_mut(),
+                context,
+            );
+        let message = tokio::select! {
+            message = rx.recv() => message,
+            _ = async {}, if has_runnable_imports => {
+                run_worker_dynamic_module_import(
+                    worker_isolate.worker_isolate_mut(),
+                    context,
+                    state,
+                    module_graph_fetch_tx,
+                );
+                tokio::task::consume_budget().await;
+                continue;
+            }
+        };
+        match message {
             Some(WorkerMessage::Start) => return true,
             Some(WorkerMessage::RunEnvironmentNotification) => {
                 if let Some(invalidation) = inspector_task_runner.claim_environment_for_owner() {
@@ -1004,15 +990,8 @@ async fn run_worker_pre_bootstrap_debugger_pause(
             }
             #[cfg(feature = "devtools")]
             Some(WorkerMessage::RunInspectorTask(mode)) => {
-                if let Some(task) = inspector_task_runner.claim_task(mode)
-                    && dispatch_worker_inspector_task(worker_isolate, context, task)
-                {
-                    advance_pre_bootstrap_dynamic_module_imports(
-                        worker_isolate.worker_isolate_mut(),
-                        context,
-                        state,
-                        module_graph_fetch_tx,
-                    );
+                if let Some(task) = inspector_task_runner.claim_task(mode) {
+                    dispatch_worker_inspector_task(worker_isolate, context, task);
                 }
                 if mode == WorkerInspectorTaskMode::Interrupt {
                     inspector_task_runner.request_interrupt_if_needed();
@@ -1902,10 +1881,8 @@ async fn worker_main(
     if pause_evaluation_until_debugger
         && !run_worker_pre_bootstrap_debugger_pause(
             &mut worker_isolate,
-            #[cfg(feature = "devtools")]
             &context,
             &state,
-            #[cfg(feature = "devtools")]
             &module_graph_fetch_tx,
             &script_url,
             &mut rx,
@@ -2073,26 +2050,6 @@ async fn worker_main(
             && let Some(message) = pending_bootstrap_messages.pop_front()
         {
             WorkerLoopWake::Message(Some(message))
-        } else if let Some(deadline) = nearest_timer {
-            tokio::select! {
-                msg = next_message => WorkerLoopWake::Message(msg),
-                completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
-                completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
-                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleCompletion(
-                    completion.map(|completion| WorkerModuleCompletion::GraphFetch(Box::new(completion))),
-                ),
-                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleCompletion(
-                    completion.map(WorkerModuleCompletion::Evaluation),
-                ),
-                wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
-                event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
-                completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
-                completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
-                _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
-                _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
-                _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
-                _ = tokio::time::sleep_until(deadline) => WorkerLoopWake::Timer,
-            }
         } else {
             tokio::select! {
                 msg = next_message => WorkerLoopWake::Message(msg),
@@ -2111,6 +2068,11 @@ async fn worker_main(
                 _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
                 _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
                 _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
+                _ = async {
+                    if let Some(deadline) = nearest_timer {
+                        tokio::time::sleep_until(deadline).await;
+                    }
+                }, if nearest_timer.is_some() => WorkerLoopWake::Timer,
             }
         };
 
@@ -2884,7 +2846,7 @@ async fn worker_main(
                 // No message, but we might have timers or pending async work to process.
             }
             WorkerLoopWake::ModuleRuntime => {
-                run_one_worker_dynamic_module_import_for_context(
+                run_worker_dynamic_module_import(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                     &state,

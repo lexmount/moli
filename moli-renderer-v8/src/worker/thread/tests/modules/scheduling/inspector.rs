@@ -110,14 +110,24 @@ async fn worker_module_owner_pre_bootstrap_pause_preserves_initial_import_progre
     assert!(handle.attach_runtime_inspector_session(Some(SESSION.into())));
     let enabled = command(&handle, 1, "Runtime.enable", json!({})).await;
     assert!(enabled.get("result").is_some());
-    let reply = command(&handle, 2, "Runtime.evaluate", json!({
-        "expression": "import('./entry.mjs').then(module => postMessage(['imported', module.value])); 'queued'",
-        "returnByValue": true,
-    })).await;
+    let expression = r#"
+        for (let i = 0; i < 1000; i++) import('./held.mjs');
+        import('./entry.mjs').then(module => postMessage(['imported', module.value]));
+        'queued'
+    "#;
+    let reply = command(
+        &handle,
+        2,
+        "Runtime.evaluate",
+        json!({"expression": expression, "returnByValue": true}),
+    )
+    .await;
     assert_eq!(reply["result"]["result"]["value"], "queued", "{reply}");
-    // The compatibility entry must start this request while bootstrap is
-    // still paused, although graph completions wait for the normal owner loop.
-    let entry = server.request("/worker/entry.mjs").await;
+    // Both fetches can start before bootstrap, including the import queued
+    // after the old batch limit. The earlier imports share a pending fetch.
+    let (_held, entry) = server
+        .request_pair("/worker/held.mjs", "/worker/entry.mjs")
+        .await;
     assert!(matches!(
         bootstrap_rx.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
