@@ -1273,6 +1273,52 @@ new Promise(resolve => {
 }
 
 #[tokio::test]
+async fn worker_message_ports_preserve_cross_channel_post_order() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.url("/static")).await?;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        page.evaluate_runtime_expression_with_await_async(
+            r#"
+new Promise(resolve => {
+  const source = `
+    const a = new MessageChannel();
+    const b = new MessageChannel();
+    const order = [];
+    function record(value) {
+      order.push(value);
+      if (order.length === 5) postMessage(order.join("|"));
+    }
+    a.port2.onmessage = ({data}) => record(data);
+    b.port2.onmessage = ({data}) => {
+      record(data);
+      if (data === "B1") {
+        b.port1.postMessage("B2");
+        a.port1.postMessage("A3");
+      }
+    };
+    a.port1.postMessage("A1");
+    a.port1.postMessage("A2");
+    b.port1.postMessage("B1");
+  `;
+  const worker = new Worker("data:text/javascript," + encodeURIComponent(source));
+  worker.onmessage = ({data}) => resolve(data);
+  worker.onerror = () => resolve("worker failed");
+})
+"#,
+            true,
+        ),
+    )
+    .await??;
+    assert_eq!(evaluated_string(result).as_deref(), Some("A1|A2|B1|B2|A3"));
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn mutation_observer_ignores_page_tampered_queue_microtask() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

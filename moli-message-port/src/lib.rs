@@ -22,4 +22,4 @@ pub use registry::{
     DiscardedMessagePort, MessagePortCloseKind, MessagePortCloseResult, MessagePortPoll,
     MessagePortRegistry,
 };
-pub use wake::MessagePortWake;
+pub use wake::{MessagePortTask, MessagePortWake};

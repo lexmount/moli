@@ -2124,15 +2124,17 @@ async fn worker_main(
                     &module_graph_fetch_tx,
                 );
             }
-            WorkerLoopWake::Message(Some(WorkerMessage::MessagePortWake(port_id))) => {
+            WorkerLoopWake::Message(Some(WorkerMessage::MessagePortWake(port_id, task))) => {
                 if pending_module_bootstrap.is_some() {
-                    pending_bootstrap_messages.push_back(WorkerMessage::MessagePortWake(port_id));
+                    pending_bootstrap_messages
+                        .push_back(WorkerMessage::MessagePortWake(port_id, task));
                     continue;
                 }
                 let execution_terminated = dispatch_message_port_event(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                     port_id,
+                    task,
                     &parent_tx,
                     &script_url,
                 );

@@ -2838,7 +2838,7 @@ async fn blob_url_shared_worker_broadcast_channel_uses_constructor_storage_key()
             }
         }
         match port_wake_rx.try_recv() {
-            Ok(crate::worker::WorkerMessage::MessagePortWake(port_id))
+            Ok(crate::worker::WorkerMessage::MessagePortWake(port_id, _))
                 if port_id == client_port_id =>
             {
                 let payload = message_port_registry
@@ -2846,7 +2846,7 @@ async fn blob_url_shared_worker_broadcast_channel_uses_constructor_storage_key()
                     .expect("client port should have an ack message");
                 saw_ack |= inspect_payload(&payload, "String(__wire)") == "posted";
             }
-            Ok(crate::worker::WorkerMessage::MessagePortWake(_)) => {}
+            Ok(crate::worker::WorkerMessage::MessagePortWake(..)) => {}
             Ok(other) => {
                 panic!("unexpected owner wake while waiting for BroadcastChannel: {other:?}")
             }
@@ -2876,7 +2876,7 @@ async fn blob_url_shared_worker_broadcast_channel_uses_constructor_storage_key()
                 }
                 wake = port_wake_rx.recv() => {
                     let wake = wake.expect("MessagePort owner wake channel should remain open");
-                    let crate::worker::WorkerMessage::MessagePortWake(port_id) = wake else {
+                    let crate::worker::WorkerMessage::MessagePortWake(port_id, _) = wake else {
                         panic!("unexpected MessagePort owner wake: {wake:?}");
                     };
                     if port_id == client_port_id {
@@ -2938,7 +2938,9 @@ async fn read_message_port_value(
             .expect("timed out waiting for MessagePort wake")
             .expect("MessagePort owner wake channel closed");
         match wake {
-            crate::worker::WorkerMessage::MessagePortWake(port_id) if port_id == target_port_id => {
+            crate::worker::WorkerMessage::MessagePortWake(port_id, _)
+                if port_id == target_port_id =>
+            {
                 if let Some(payload) = registry.take_pending_message_port_message(target_port_id) {
                     return inspect_payload(&payload, expression);
                 }
@@ -2949,7 +2951,7 @@ async fn read_message_port_value(
                 }
                 panic!("MessagePort woke without message or close");
             }
-            crate::worker::WorkerMessage::MessagePortWake(_) => continue,
+            crate::worker::WorkerMessage::MessagePortWake(..) => continue,
             other => panic!("expected MessagePort wake, got {other:?}"),
         }
     }
@@ -2993,7 +2995,9 @@ async fn connect_shared_worker_test_port_and_read_now(
             }
         };
         match wake {
-            crate::worker::WorkerMessage::MessagePortWake(port_id) if port_id == client_port_id => {
+            crate::worker::WorkerMessage::MessagePortWake(port_id, _)
+                if port_id == client_port_id =>
+            {
                 if let Some(payload) = registry.take_pending_message_port_message(client_port_id) {
                     assert_eq!(inspect_payload(&payload, "__wire.length"), "4");
                     assert_eq!(inspect_payload(&payload, "__wire[0]"), "undefined");
@@ -3011,7 +3015,7 @@ async fn connect_shared_worker_test_port_and_read_now(
                 }
                 panic!("SharedWorker client port woke without message or close");
             }
-            crate::worker::WorkerMessage::MessagePortWake(_) => continue,
+            crate::worker::WorkerMessage::MessagePortWake(..) => continue,
             other => panic!("expected MessagePort wake, got {other:?}"),
         }
     }

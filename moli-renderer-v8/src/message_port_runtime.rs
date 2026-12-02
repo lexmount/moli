@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
-pub(crate) use moli_message_port::{MessagePortCloseKind, MessagePortPoll};
+pub(crate) use moli_message_port::{MessagePortCloseKind, MessagePortPoll, MessagePortTask};
 use moli_message_port::{MessagePortRegistry as CoreMessagePortRegistry, MessagePortWake};
 use tokio::sync::mpsc;
 
@@ -28,12 +28,12 @@ pub(crate) fn new_message_port_registry() -> SharedMessagePortRegistry {
     Arc::new(RendererMessagePortRegistry::default())
 }
 
-fn wake_owner(owner: MessagePortOwner, port_id: MessagePortId) -> bool {
+fn wake_owner(owner: &MessagePortOwner, port_id: MessagePortId, task: MessagePortTask) -> bool {
     match owner {
         MessagePortOwner::Page(producer) => producer.send(port_id).is_ok(),
-        MessagePortOwner::Worker(sender) => {
-            sender.send(WorkerMessage::MessagePortWake(port_id)).is_ok()
-        }
+        MessagePortOwner::Worker(sender) => sender
+            .send(WorkerMessage::MessagePortWake(port_id, task))
+            .is_ok(),
     }
 }
 
@@ -49,10 +49,11 @@ impl RendererMessagePortRegistry {
         let Some(wake) = wake else {
             return;
         };
-        if wake_owner(wake.owner, wake.port_id) {
+        if wake_owner(&wake.owner, wake.port_id, wake.task()) {
             return;
         }
-        self.inner.clear_message_port_owner(wake.port_id);
+        self.inner
+            .clear_message_port_task_owner(wake.port_id, wake.task());
     }
 
     pub(crate) fn create_entangled_message_port_pair(
@@ -80,6 +81,37 @@ impl RendererMessagePortRegistry {
 
     pub(crate) fn wake_message_port_if_pending(&self, port_id: MessagePortId) {
         self.wake_port_if_owned(self.inner.wake_message_port_if_pending(port_id));
+    }
+
+    pub(crate) fn wake_started_message_port(&self, port_id: MessagePortId) {
+        let Some(wake) = self.inner.wake_message_port_if_pending(port_id) else {
+            return;
+        };
+        match &wake.owner {
+            MessagePortOwner::Page(_) => self.wake_port_if_owned(Some(wake)),
+            MessagePortOwner::Worker(_) => {
+                for task in wake.tasks() {
+                    if !wake_owner(&wake.owner, port_id, task) {
+                        self.inner.clear_message_port_task_owner(port_id, task);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn continue_worker_message_port_task(
+        &self,
+        port_id: MessagePortId,
+        task: MessagePortTask,
+    ) {
+        // Wakes published concurrently can arrive out of order. Continue only
+        // the work covered by this task, with the same attachment and limit.
+        if let Some(owner) = self.inner.message_port_task_owner(port_id, task)
+            && !wake_owner(&owner, port_id, task)
+        {
+            self.inner.clear_message_port_task_owner(port_id, task);
+        }
     }
 
     pub(crate) fn enqueue_message_to_message_port(
@@ -126,8 +158,12 @@ impl RendererMessagePortRegistry {
         &self,
         port_id: MessagePortId,
         started: bool,
+        task: Option<MessagePortTask>,
     ) -> MessagePortPoll<V8StructuredClonePayload> {
-        self.inner.poll_message_port(port_id, started)
+        match task {
+            Some(task) => self.inner.poll_message_port_task(port_id, started, task),
+            None => self.inner.poll_message_port(port_id, started),
+        }
     }
 
     pub(crate) fn discard_message_port_channel(
@@ -193,7 +229,7 @@ impl RendererMessagePortRegistry {
                 // The endpoint is already gone. Its original owner's normal
                 // delivery task only releases the retained wrapper, even when
                 // its message queue was never started.
-                let _ = wake_owner(owner, port.port_id);
+                let _ = wake_owner(&owner, port.port_id, MessagePortTask::DISCARDED);
             }
         }
         port_ids
@@ -214,7 +250,7 @@ mod tests {
         receiver: &mut mpsc::UnboundedReceiver<WorkerMessage>,
     ) -> MessagePortId {
         match receiver.try_recv() {
-            Ok(WorkerMessage::MessagePortWake(port_id)) => port_id,
+            Ok(WorkerMessage::MessagePortWake(port_id, _)) => port_id,
             Ok(other) => panic!("expected MessagePort wake, got {other:?}"),
             Err(error) => panic!("expected MessagePort wake, got {error:?}"),
         }

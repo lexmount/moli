@@ -56,12 +56,7 @@ pub(in crate::context_bootstrap) fn message_port_start_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_message_port_started(scope, args.this(), true);
-    if let Some(port_id) = message_port_id_from_object(scope, args.this())
-        && let Some(registry) = current_message_port_registry(scope)
-    {
-        registry.wake_message_port_if_pending(port_id);
-    }
+    start_message_port(scope, args.this());
     rv.set_undefined();
 }
 

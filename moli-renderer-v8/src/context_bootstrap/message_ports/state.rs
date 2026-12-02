@@ -522,10 +522,7 @@ fn set_message_port_event_handler<'s>(
     // Setting onmessage enables the queue permanently, including assigning
     // null or a non-callable value. Listener registration alone does not.
     if handler_slot == MESSAGE_PORT_ONMESSAGE_HANDLER_SLOT {
-        set_message_port_started(scope, port, true);
-        if let Some(port_id) = message_port_id_from_object(scope, port) {
-            schedule_message_port_delivery(scope, port_id);
-        }
+        start_message_port(scope, port);
     }
 }
 
@@ -578,12 +575,19 @@ pub(in crate::context_bootstrap::message_ports) fn set_message_port_peer<'s>(
     set_message_port_slot_value(scope, port, MESSAGE_PORT_PEER_SLOT, peer.into());
 }
 
-pub(in crate::context_bootstrap::message_ports) fn set_message_port_started<'s>(
+pub(in crate::context_bootstrap::message_ports) fn start_message_port<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port: v8::Local<'s, v8::Object>,
-    value: bool,
 ) {
-    set_message_port_bool_slot(scope, port, MESSAGE_PORT_STARTED_SLOT, value);
+    if message_port_is_started(scope, port) {
+        return;
+    }
+    set_message_port_bool_slot(scope, port, MESSAGE_PORT_STARTED_SLOT, true);
+    if let Some(port_id) = message_port_id_from_object(scope, port)
+        && let Some(registry) = current_message_port_registry(scope)
+    {
+        registry.wake_started_message_port(port_id);
+    }
 }
 
 fn message_port_slot_value<'s>(

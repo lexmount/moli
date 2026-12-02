@@ -3587,6 +3587,7 @@ pub(super) fn dispatch_message_port_event(
     isolate: &mut v8::OwnedIsolate,
     context: &v8::Global<v8::Context>,
     port_id: MessagePortId,
+    task: crate::message_port_runtime::MessagePortTask,
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
     script_url: &str,
 ) -> bool {
@@ -3598,8 +3599,12 @@ pub(super) fn dispatch_message_port_event(
         return true;
     }
     let mut callback_errors = Vec::new();
-    let delivery =
-        dispatch_one_message_port_event_for_port(scope, port_id, Some(&mut callback_errors));
+    let delivery = dispatch_one_message_port_event_for_port(
+        scope,
+        port_id,
+        Some(task),
+        Some(&mut callback_errors),
+    );
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
         return true;
     }
@@ -3643,9 +3648,7 @@ pub(super) fn dispatch_message_port_event(
         return true;
     }
     if let Some(registry) = current_message_port_registry(scope) {
-        // A start or transfer can expose several queued messages with a single
-        // wake. Post another task after this event and its microtasks complete.
-        registry.wake_message_port_if_pending(port_id);
+        registry.continue_worker_message_port_task(port_id, task);
     }
     false
 }

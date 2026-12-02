@@ -90,8 +90,8 @@ pub(crate) enum WorkerMessage {
     Start,
     /// A `postMessage` payload encoded via V8 structured clone.
     Post(V8StructuredClonePayload),
-    /// A transferred `MessagePort` has queued work ready for delivery.
-    MessagePortWake(MessagePortId),
+    /// A `MessagePort` has queued work ready for delivery.
+    MessagePortWake(MessagePortId, crate::message_port_runtime::MessagePortTask),
     /// A SharedWorker client connected with a freshly entangled worker-side port.
     SharedWorkerConnect(MessagePortId),
     /// A `BroadcastChannel` has queued work ready for delivery.
