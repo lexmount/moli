@@ -14,11 +14,8 @@ pub(super) fn computed_property_count(
     if !computed_style_applies(runtime, handle) {
         return 0;
     }
-    computed_longhand_count()
-        + sorted_custom_property_names(&ComputedStyleRead::new_with_context(
-            runtime, handle, context,
-        ))
-        .len()
+    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
+    computed_longhand_count() + read.custom_property_names().len()
 }
 
 pub(super) fn computed_property_name_at(
@@ -36,9 +33,8 @@ pub(super) fn computed_property_name_at(
         return computed_longhand_name_at(index).map(str::to_owned);
     }
 
-    let custom_names = sorted_custom_property_names(&ComputedStyleRead::new_with_context(
-        runtime, handle, context,
-    ));
+    let read = ComputedStyleRead::new_with_context(runtime, handle, context);
+    let custom_names = sorted_custom_property_names(read.custom_property_names());
     custom_names.get(index - longhand_count).cloned()
 }
 
@@ -51,22 +47,21 @@ pub(super) fn computed_property_names(
         return Vec::new();
     }
     let read = ComputedStyleRead::new_with_context(runtime, handle, context);
-    computed_property_names_for_read(&read)
+    computed_property_names_with_custom(read.custom_property_names())
 }
 
-pub(super) fn computed_property_names_for_read(read: &ComputedStyleRead<'_>) -> Vec<String> {
+pub(super) fn computed_property_names_with_custom(custom_names: Vec<String>) -> Vec<String> {
     let mut names = Vec::with_capacity(computed_longhand_count());
     names.extend(
         (0..computed_longhand_count())
             .filter_map(computed_longhand_name_at)
             .map(str::to_owned),
     );
-    names.extend(sorted_custom_property_names(read));
+    names.extend(sorted_custom_property_names(custom_names));
     names
 }
 
-fn sorted_custom_property_names(read: &ComputedStyleRead<'_>) -> Vec<String> {
-    let mut names = read.custom_property_names();
+fn sorted_custom_property_names(mut names: Vec<String>) -> Vec<String> {
     names.sort_unstable();
     names.dedup();
     names
