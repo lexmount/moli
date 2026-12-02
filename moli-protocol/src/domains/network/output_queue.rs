@@ -2820,15 +2820,18 @@ impl TargetNetworkOutputQueue {
         record: &SubresourceNetworkRecord,
     ) {
         if let Some(handle) = record.request_handle() {
-            if !self.completed_subresource_handles.insert(handle) {
+            if self.completed_subresource_handles.contains(&handle) {
                 self.subresource_record_count = index + 1;
                 return;
             }
             if self.staged_subresource_requests.contains_key(&handle) {
+                // Conversion to BodyFinished claims completion through the
+                // same path as an incremental terminal (including retirement).
                 self.append_staged_subresource_record_completion(index, handle, record);
                 self.subresource_record_count = index + 1;
                 return;
             }
+            self.completed_subresource_handles.insert(handle);
         }
         let delivery_order_index = self.next_delivery_order_index();
         self.delivery_outputs
@@ -3107,6 +3110,9 @@ impl TargetNetworkOutputQueue {
         else {
             return false;
         };
+        if !self.completed_subresource_handles.insert(body.handle()) {
+            return false;
+        }
         let response = self
             .staged_subresource_responses
             .get(&body.handle())
@@ -3448,6 +3454,96 @@ mod tests {
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].request_id(), "REQ-H7");
         assert_eq!(snapshot.subresource_cursor_advances()[0].record_count(), 1);
+    }
+
+    #[test]
+    fn staged_and_complete_subresource_terminals_finish_only_once() {
+        for successful_record in [false, true] {
+            for body_first in [false, true] {
+                let handle = SubresourceNetworkRequestHandle::new(7);
+                let request = SubresourceRequestSnapshot::new(
+                    handle,
+                    None,
+                    Url::parse("https://example.com/").unwrap(),
+                    Url::parse("https://example.com/api").unwrap(),
+                    "GET".to_owned(),
+                    Vec::new().into(),
+                    None,
+                    SubresourceResourceType::Fetch,
+                    SubresourceRequestInitiatorType::Script,
+                    None,
+                );
+                let record = if successful_record {
+                    subresource_record(SubresourceResourceType::Fetch, "https://example.com/api")
+                } else {
+                    failed_subresource_record("https://example.com/api")
+                }
+                .with_request_handle(handle);
+                let mut terminals = [
+                    ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(record)),
+                    ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                        SubresourceBodyFinished::failed(handle, "net::ERR_ABORTED".to_owned()),
+                    )),
+                ];
+                if body_first {
+                    terminals.reverse();
+                }
+                let mut items = vec![ScriptNetworkOutputItem::SubresourceRequestStarted(
+                    Box::new(request),
+                )];
+                for terminal in terminals {
+                    items.extend([terminal.clone(), terminal]);
+                }
+                let mut output_queue = TargetNetworkOutputQueue::default();
+                append_concrete_items_for_test(&mut output_queue, &items, "LOADER-1");
+                let activity = PendingSubresourceNetworkActivity::from_sessions(vec![
+                    PendingSubresourceNetworkActivitySession::new(None, 0),
+                ]);
+                let snapshot = pending_delivery_snapshot(
+                    &output_queue,
+                    activity,
+                    None,
+                    &mut StableSubresourceHandleRequestIds::default(),
+                )
+                .unwrap();
+                let outputs = subresource_outputs(&snapshot);
+                let finished: Vec<_> = outputs
+                    .iter()
+                    .filter_map(|output| match output {
+                        TargetSubresourceNetworkDeliveryOutput::BodyFinished(output) => {
+                            Some(output)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    finished.len(),
+                    1,
+                    "success={successful_record}, body_first={body_first}"
+                );
+                assert_eq!(finished[0].request_id(), "REQ-H7");
+                let expected = if body_first {
+                    super::SubresourceBodyFinishedResult::Failed("net::ERR_ABORTED".to_owned())
+                } else if successful_record {
+                    super::SubresourceBodyFinishedResult::Ready(
+                        SubresourceResponseBody::from_bytes(Vec::new()),
+                    )
+                } else {
+                    super::SubresourceBodyFinishedResult::Failed("net::ERR_FAILED".to_owned())
+                };
+                assert_eq!(finished[0].output().result(), &expected);
+                assert_eq!(
+                    outputs
+                        .iter()
+                        .filter(|output| matches!(
+                            output,
+                            TargetSubresourceNetworkDeliveryOutput::ResponseStarted(_)
+                        ))
+                        .count(),
+                    usize::from(successful_record && !body_first)
+                );
+            }
+        }
     }
 
     #[test]

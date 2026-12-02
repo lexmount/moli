@@ -443,3 +443,73 @@ async fn child_set_document_content_preserves_resource_interception_context() {
         ))
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replacing_child_document_cancels_paused_script_with_one_network_terminal() {
+    tokio::task::LocalSet::new().run_until(async {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let script_hits = hits.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new()
+                .route("/page", get(|| async { ([("content-type", "text/html")],
+                    "<!doctype html><body><iframe srcdoc='<body>old</body>'></iframe>") }))
+                .route("/blocked.js", get(move || { script_hits.fetch_add(1, Ordering::SeqCst); async {
+                    ([("content-type", "text/javascript")], "parent.cancelledScriptRan=true;")
+                }}))
+            ).await.unwrap();
+        });
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(attached_browser_context()));
+        ctx.process_async(json!({"id":1,"sessionId":"SID-1","method":"Network.enable"})).await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":2,"sessionId":"SID-1","method":"Fetch.enable","params":{
+            "patterns":[{"urlPattern":"*","resourceType":"Script"}]
+        }})).await;
+        ctx.expect_result(2, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":3,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/page")}})).await;
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.sent.clear();
+
+        let script_url = format!("http://{addr}/blocked.js");
+        let html = serde_json::to_string(&format!(
+            "<!doctype html><body><script src='{script_url}'></script>"
+        )).unwrap();
+        ctx.process_async(json!({"id":4,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":format!("(()=>{{const d=document.querySelector('iframe').contentDocument;d.open();d.write({html});d.close();}})()")
+        }})).await;
+        let pause = wait_for_request_pause(&mut ctx, &script_url).await;
+        let fetch_id = pause["params"]["requestId"].as_str().unwrap().to_owned();
+        let network_id = pause["params"]["networkId"].clone();
+        assert!(network_id.is_string());
+        assert_ne!(pause["params"]["frameId"], "TID-1");
+        assert!(ctx.with_fixture(|conn| conn.pending_fetch_request_session_route(&fetch_id).is_some()));
+
+        ctx.process_async(json!({"id":5,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":"(()=>{const d=document.querySelector('iframe').contentDocument;d.open();d.write('<!doctype html><body>replacement</body>');d.close();})()"
+        }})).await;
+        // Retirement emits a failure before the native loader has necessarily
+        // observed cancellation. Wait for its completion to retire the Fetch
+        // residence as well, so counting terminals cannot pass prematurely.
+        ctx.wait_until_scheduler_state("cancelled native script residence retired", |conn| {
+            conn.pending_fetch_request_session_route(&fetch_id).is_none()
+        }).await;
+        ctx.process_async(json!({"id":6,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":"[document.querySelector('iframe').contentDocument.body.textContent,typeof cancelledScriptRan]",
+            "returnByValue":true
+        }})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 6)["result"]["result"]["value"], json!(["replacement", "undefined"]));
+        let terminals: Vec<_> = ctx.sent.iter().filter(|message| {
+            matches!(message["method"].as_str(), Some("Network.loadingFinished" | "Network.loadingFailed"))
+                && message["params"]["requestId"] == network_id
+        }).collect();
+        assert_eq!(terminals.len(), 1, "{terminals:?}");
+        assert_eq!(terminals[0]["method"], "Network.loadingFailed");
+        assert_eq!(terminals[0]["params"]["errorText"], "net::ERR_ABORTED");
+        assert_eq!(ctx.sent.iter().filter(|message| message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == script_url).count(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        server.abort();
+    }).await;
+}
