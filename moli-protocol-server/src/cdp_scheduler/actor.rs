@@ -2636,7 +2636,7 @@ mod tests {
         };
         const BACKLOG: u64 = 32;
         const BACKGROUND_METHOD: &str = "Runtime.bindingCalled";
-        const REPLY_ID: u64 = 100;
+        const REPLY_ID: i64 = -100;
         tokio::task::LocalSet::new()
             .run_until(async {
                 for (command_backlog, renderer_backlog, background_backlog, depends_on_another_stream) in [
@@ -2721,11 +2721,11 @@ mod tests {
                     router
                         .register_browser_frontend(1, "browser-session".into(), sink)
                         .unwrap();
-                    let command = ParsedCdpCommand::parse_value(
-                        json!({"id": REPLY_ID, "method": "Browser.getVersion"}),
+                    let request = CdpFrontendRequest::parse_str(
+                        &json!({"id": REPLY_ID, "method": "Browser.getVersion"}).to_string(),
                     );
                     let Some(CdpPreparedFrontendCommand::Command(command)) =
-                        router.prepare_command(1, command)
+                        router.prepare_command(1, request)
                     else {
                         panic!("fixture command has a registered frontend");
                     };
@@ -2766,8 +2766,8 @@ mod tests {
                             command_tx
                                 .try_send(CdpFrontendCommand {
                                     frontend_id: 1,
-                                    command: ParsedCdpCommand::parse_value(
-                                        json!({"id": id, "method": "Browser.getVersion"}),
+                                    command: CdpFrontendRequest::parse_str(
+                                        &json!({"id": id, "method": "Browser.getVersion"}).to_string(),
                                     ),
                                 })
                                 .unwrap_or_else(|_| panic!("fixture command queue has capacity"));
@@ -2973,10 +2973,9 @@ mod tests {
         router
             .register_browser_frontend(1, "browser-session".into(), sink)
             .unwrap();
-        let command =
-            ParsedCdpCommand::parse_str(r#"{"id":42,"method":"Input.dispatchKeyEvent"}"#).unwrap();
-        let Some(CdpPreparedFrontendCommand::Command(command)) =
-            router.prepare_command(1, Ok(command))
+        let request =
+            CdpFrontendRequest::parse_str(r#"{"id":42,"method":"Input.dispatchKeyEvent"}"#);
+        let Some(CdpPreparedFrontendCommand::Command(command)) = router.prepare_command(1, request)
         else {
             panic!("frontend command must be admitted");
         };
