@@ -146,7 +146,7 @@ impl DomHost {
             self.prune_disconnected_hovered_elements();
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
             if let Some(snapshots) = option_owners_before_remove {
-                self.normalize_selected_options_after_owner_select_changes(&snapshots);
+                self.normalize_selected_options_after_owner_select_changes(&snapshots, &[]);
             }
             let mut effects = DomMutationEffects::changed();
             effects.record_textarea_value_change(
@@ -407,6 +407,12 @@ impl DomHost {
             self.checked_radio_form_owner_snapshots_in_subtrees(&inserted_roots);
         let inserted_option_owner_snapshots =
             self.option_owner_snapshots_in_subtrees(&inserted_roots);
+        let option_selections_before_move =
+            if is_atomic_move && !inserted_option_owner_snapshots.is_empty() {
+                self.selected_options_before_move(parent, child)
+            } else {
+                Vec::new()
+            };
         let inserted_shadow_slot_assignment_snapshots =
             self.slot_assignment_snapshots_for_inserted_shadow_tree_slots(parent, &inserted_roots);
         let previous_shadow_root = self.containing_shadow_root(child);
@@ -461,6 +467,7 @@ impl DomHost {
             );
             self.normalize_selected_options_after_owner_select_changes(
                 &inserted_option_owner_snapshots,
+                &option_selections_before_move,
             );
             self.normalize_checked_radio_groups_after_form_owner_changes(
                 &checked_radio_form_owners_before_insert,
@@ -513,6 +520,20 @@ impl DomHost {
             }
             let mut effects =
                 self.tree_insertion_effects(parent, child, &inserted_fragment_children);
+            for (select, previous_selection) in option_selections_before_move {
+                let selection = self
+                    .select_selected_option_elements(select)
+                    .first()
+                    .copied();
+                if selection != previous_selection {
+                    if let Some(option) = selection {
+                        let _ = self.set_option_selectedness_preserving_dirty(option, true);
+                    }
+                    for option in previous_selection.into_iter().chain(selection) {
+                        effects.mark_option_selectedness_change(option);
+                    }
+                }
+            }
             effects.extend_stylesheet_candidate_changes(candidate_changes);
             effects.extend_stylesheet_owner_changes(shadow_stylesheet_owner_changes);
             if let Some((old_parent, before, after)) = removed_textarea_value {
@@ -675,7 +696,15 @@ impl DomHost {
     fn normalize_selected_options_after_owner_select_changes(
         &mut self,
         snapshots: &[(DomHandle, Option<DomHandle>, bool)],
+        option_selections_before_move: &[(DomHandle, Option<DomHandle>)],
     ) {
+        // A single select can expose an implicitly selected option. Materialize
+        // it once the move succeeds so a reorder cannot pick a different option.
+        for &(_, selection) in option_selections_before_move {
+            if let Some(option) = selection {
+                let _ = self.set_option_selectedness_preserving_dirty(option, true);
+            }
+        }
         for &(option, previous_select, was_selected) in snapshots {
             let current_select = self.option_nearest_ancestor_select(option);
             if previous_select == current_select {
@@ -695,6 +724,10 @@ impl DomHost {
             let Some(select) = current_select else {
                 continue;
             };
+            let was_selected = option_selections_before_move
+                .iter()
+                .find(|(select, _)| Some(*select) == previous_select)
+                .map_or(was_selected, |(_, selection)| *selection == Some(option));
             if !was_selected
                 || self
                     .node(select)
@@ -704,14 +737,37 @@ impl DomHost {
                 continue;
             }
             for peer in self.select_option_elements(select) {
-                let Some(peer_element) = self.node(peer).and_then(Node::as_element) else {
-                    continue;
-                };
-                let dirty = peer_element.selected_dirty();
-                let _ = self.set_selected_state_with_dirty(peer, peer == option, dirty);
+                let _ = self.set_option_selectedness_preserving_dirty(peer, peer == option);
             }
             let _ = self.set_select_explicit_none_state(select, false);
         }
+    }
+
+    fn selected_options_before_move(
+        &self,
+        parent: DomHandle,
+        child: DomHandle,
+    ) -> Vec<(DomHandle, Option<DomHandle>)> {
+        let old_select = self
+            .parent_node(child)
+            .and_then(|old_parent| self.inclusive_ancestor_select(old_parent));
+        let new_select = self.inclusive_ancestor_select(parent);
+        old_select
+            .into_iter()
+            .chain(new_select.filter(|&select| Some(select) != old_select))
+            .filter(|&select| {
+                self.node(select)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| !element.has_attribute_ns("", "multiple"))
+            })
+            .map(|select| {
+                let selection = self
+                    .select_selected_option_elements(select)
+                    .first()
+                    .copied();
+                (select, selection)
+            })
+            .collect()
     }
 
     pub fn text_content(&self, handle: DomHandle) -> Option<String> {

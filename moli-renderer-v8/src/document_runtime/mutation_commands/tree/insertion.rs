@@ -417,7 +417,11 @@ impl DocumentRuntime {
             host_ptr,
             TreeInsertionPlanOptions::insert(
                 reference_child,
-                TreeInsertionSelectednessPolicy::CaptureAndRestore,
+                if is_atomic_move {
+                    TreeInsertionSelectednessPolicy::Skip
+                } else {
+                    TreeInsertionSelectednessPolicy::CaptureAndRestore
+                },
             ),
         );
         let was_connected = insertion_plan.was_lifecycle_connected_before_insert();
