@@ -100,15 +100,14 @@ use super::inspector_task_runner::WorkerInspectorTaskRunner;
 #[cfg(feature = "devtools")]
 use super::inspector_task_runner::{WorkerInspectorTask, WorkerInspectorTaskMode};
 use super::module_runtime::{
-    WorkerBootstrapError, WorkerModuleBootstrapResume, WorkerModuleBootstrapStart,
-    WorkerModuleEvaluationCompletion, WorkerModuleFetchedSource, WorkerModuleGraphFetchCompletion,
+    WorkerBootstrapError, WorkerBootstrapEvaluationResult, WorkerModuleBootstrapResume,
+    WorkerModuleBootstrapStart, WorkerModuleFetchedSource, WorkerModuleGraphFetchCompletion,
     WorkerModuleGraphFetchCspSource, WorkerModuleGraphFetchRequest, WorkerModulePendingBootstrap,
     WorkerModuleSource, complete_worker_module_graph_fetch,
     evaluate_module_worker_bootstrap_source, install_classic_worker_dynamic_module_runtime,
-    resume_worker_dynamic_module_evaluation, resume_worker_module_trees,
-    retire_worker_module_runtime, run_next_worker_dynamic_module_import,
-    take_worker_module_graph_fetches, worker_has_pending_dynamic_module_imports,
-    worker_has_runnable_dynamic_module_imports,
+    resume_worker_module_trees, retire_worker_module_runtime,
+    run_next_worker_dynamic_module_import, take_worker_module_graph_fetches,
+    worker_has_pending_dynamic_module_imports, worker_has_runnable_dynamic_module_imports,
 };
 
 pub(crate) use moli_webapi::worker_options::WorkerScriptKind;
@@ -1659,7 +1658,7 @@ async fn worker_main(
     let (module_graph_fetch_tx, mut module_graph_fetch_rx) =
         mpsc::unbounded_channel::<WorkerModuleGraphFetchCompletion>();
     let (module_evaluation_tx, mut module_evaluation_rx) =
-        mpsc::unbounded_channel::<WorkerModuleEvaluationCompletion>();
+        mpsc::unbounded_channel::<WorkerBootstrapEvaluationResult>();
     let (websocket_event_tx, mut websocket_event_rx) =
         tokio::sync::mpsc::channel::<moli_websocket::Event>(1);
     let (webcrypto_completion_tx, mut webcrypto_completion_rx) =
@@ -2016,7 +2015,7 @@ async fn worker_main(
 
         enum WorkerModuleCompletion {
             GraphFetch(Box<WorkerModuleGraphFetchCompletion>),
-            Evaluation(WorkerModuleEvaluationCompletion),
+            Evaluation(WorkerBootstrapEvaluationResult),
         }
 
         enum WorkerLoopWake {
@@ -3019,15 +3018,11 @@ async fn worker_main(
                             resume
                         }
                         WorkerModuleCompletion::Evaluation(completion) => {
-                            if resume_worker_dynamic_module_evaluation(scope, &completion) {
-                                return true;
-                            }
                             let Some(bootstrap) = pending_module_bootstrap.as_mut() else {
                                 trace!(
                                     url = %script_url,
-                                    evaluation_id = completion.evaluation_id(),
-                                    result = ?completion.result(),
-                                    "worker module evaluation completion received without active job"
+                                    result = ?completion,
+                                    "worker module evaluation completion received without pending bootstrap"
                                 );
                                 return false;
                             };
@@ -3252,7 +3247,7 @@ fn evaluate_worker_bootstrap_script(
     module_static_import_initiator_url: Option<url::Url>,
     module_credentials_mode: RequestCredentialsMode,
     referrer_policy: Option<String>,
-    module_evaluation_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
+    module_evaluation_tx: mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>,
 ) -> WorkerBootstrapStart {
     match script_kind {
         WorkerScriptKind::Classic => match script_source.text_source() {
