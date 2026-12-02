@@ -24,7 +24,9 @@ impl PageTaskSchedulingInfo {
 
 #[derive(Debug)]
 pub(crate) struct ReadyPageTask<T> {
+    /// The source's ready time or the scheduled wake deadline.
     pub(crate) ready_at: Instant,
+    /// Assigned once the task enters a ready queue.
     order: Option<u64>,
     pub(crate) value: T,
     kind: TaskQueueKind,
@@ -32,8 +34,12 @@ pub(crate) struct ReadyPageTask<T> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RendererPageTaskReadyMetadata {
+    /// Scheduled page tasks retain the original wake deadline.
+    /// Timer descriptors record the time of ready-queue entry.
     pub(crate) ready_at: Instant,
+    /// Enqueue sequence used to order ready tasks within a priority.
     pub(crate) order: u64,
+    /// Immediate or delayed queue used for fairness between ready tasks.
     pub(crate) kind: TaskQueueKind,
 }
 

@@ -30,8 +30,11 @@ pub struct ReadyTimer<T> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadyTimerHead {
     pub id: TimerId,
+    /// Original deadline used by the owner wake index.
     pub deadline: Instant,
+    /// Time the timer entered its ready queue.
     pub ready_at: Instant,
+    /// Enqueue sequence assigned on entry to the ready queue.
     pub order: u64,
     pub kind: TaskQueueKind,
 }
