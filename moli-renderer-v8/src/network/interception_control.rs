@@ -25,7 +25,7 @@ pub(crate) enum InterceptionPhase {
 pub struct ResourceInterceptionPause {
     #[cfg(any(test, feature = "devtools"))]
     internal_id: u64,
-    worker_network: bool,
+    native_network_observation: bool,
     phase: InterceptionPhase,
     #[cfg(feature = "devtools")]
     target_policy: crate::network::PageNetworkPolicy,
@@ -92,7 +92,7 @@ impl ResourceInterceptionPause {
             Self {
                 #[cfg(any(test, feature = "devtools"))]
                 internal_id,
-                worker_network: false,
+                native_network_observation: false,
                 phase,
                 #[cfg(feature = "devtools")]
                 target_policy,
@@ -113,12 +113,12 @@ impl ResourceInterceptionPause {
         self
     }
 
-    pub(crate) fn with_worker_network(mut self, worker: bool) -> Self {
-        self.worker_network = worker;
+    pub(crate) fn with_native_network_observation(mut self, native: bool) -> Self {
+        self.native_network_observation = native;
         self
     }
-    pub fn observes_worker_network(&self) -> bool {
-        self.worker_network
+    pub fn observes_native_network(&self) -> bool {
+        self.native_network_observation
     }
     pub fn request_redirect(&self) -> Option<&moli_fetch::RedirectInfo> {
         self.request_redirect.as_deref()

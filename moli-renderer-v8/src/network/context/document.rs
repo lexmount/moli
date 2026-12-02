@@ -57,6 +57,8 @@ pub(crate) struct DocumentResourceLoaderAuthority {
 struct DocumentResourceLoaderLifecycle {
     state: DocumentResourceLoaderState,
     context: DocumentFetchContext,
+    interception: Option<crate::network::interception_output::ResourceInterceptionContext>,
+    frame_id: Option<String>,
 }
 
 impl DocumentResourceLoaderAuthority {
@@ -136,6 +138,36 @@ pub(crate) enum DocumentResourceAuthoritySource {
 }
 
 impl DocumentResourceLoader {
+    pub(crate) fn from_authority(
+        request_client: ResourceRequestClient,
+        authority: Arc<DocumentResourceLoaderAuthority>,
+    ) -> Self {
+        Self {
+            request_client,
+            authority,
+        }
+    }
+
+    pub(crate) fn bind_interception_context(
+        &self,
+        interception: Option<crate::network::interception_output::ResourceInterceptionContext>,
+        frame_id: Option<String>,
+    ) {
+        let mut lifecycle = self.authority.lifecycle.lock();
+        lifecycle.interception = interception;
+        lifecycle.frame_id = frame_id;
+    }
+
+    pub(crate) fn interception_context(
+        &self,
+    ) -> (
+        Option<crate::network::interception_output::ResourceInterceptionContext>,
+        Option<String>,
+    ) {
+        let lifecycle = self.authority.lifecycle.lock();
+        (lifecycle.interception.clone(), lifecycle.frame_id.clone())
+    }
+
     pub(crate) fn identity(&self) -> DocumentResourceLoaderIdentity {
         DocumentResourceLoaderIdentity(self.authority.id)
     }
@@ -172,6 +204,8 @@ impl DocumentResourceLoader {
             lifecycle: Mutex::new(DocumentResourceLoaderLifecycle {
                 state: DocumentResourceLoaderState::Active,
                 context,
+                interception: None,
+                frame_id: None,
             }),
             loads,
             allows_local_files,

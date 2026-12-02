@@ -41,6 +41,59 @@ fn resource_task_runner() -> crate::network::RendererResourceTaskRunner {
         .expect("resource authority test must own a Tokio runtime")
 }
 
+#[tokio::test]
+async fn retired_document_request_clients_cannot_start_script_transport() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let requests = hits.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            requests.fetch_add(1, Ordering::SeqCst);
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            let body = b"globalThis.completed=true;";
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            stream.write_all(body).await.unwrap();
+        }
+    });
+    let transport = ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+    for (index, drop_owner) in [false, true].into_iter().enumerate() {
+        let loader = document_loader(
+            transport.clone(),
+            index as u64 + 1,
+            &format!("http://{addr}/page"),
+        );
+        let client = loader.frozen_request_client();
+        if drop_owner {
+            drop(loader);
+        } else {
+            loader.begin_detach();
+            loader.finish_detach();
+        }
+        let result = client
+            .fetch_resource_text(
+                moli_fetch::Request::new("GET", &format!("http://{addr}/app.js"), None, vec![])
+                    .unwrap(),
+                crate::types::SubresourceResourceType::Script,
+                crate::types::SubresourceRequestInitiatorType::Script,
+                None,
+            )
+            .await;
+        assert_eq!(result.response.unwrap_err().to_string(), "net::ERR_ABORTED");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+    server.abort();
+}
+
 fn document_loader(
     request_client: ResourceRequestClient,
     document_id: u64,

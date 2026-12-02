@@ -37,11 +37,13 @@ fn image_is_small_for_priority_boost(element: &crate::dom::native::Element) -> b
 // the document state accessors, current-script/parser visibility
 // bookkeeping, and pending resource-load delivery that feed DCL/load decisions.
 impl DocumentRuntime {
-    pub(crate) fn bind_stylesheet_interception_context(
+    pub(crate) fn bind_resource_interception_context(
         &mut self,
         context: Option<crate::network::interception_output::ResourceInterceptionContext>,
     ) {
-        self.stylesheet_lifecycle.interception_context = context;
+        if let Some(loader) = self.current_document_resource_loader() {
+            loader.bind_interception_context(context, None);
+        }
     }
 
     pub(crate) fn retire_v8_execution_state_for_context_teardown(&mut self) {
@@ -149,7 +151,6 @@ impl DocumentRuntime {
                 .map(|document| document.quirks_mode())
                 .unwrap_or(style::context::QuirksMode::NoQuirks),
         )
-        .with_interception(self.stylesheet_lifecycle.interception_context.clone(), None)
     }
 
     pub(super) fn stylesheet_fetcher_for_owner(
@@ -181,7 +182,7 @@ impl DocumentRuntime {
             .expect("stylesheet owner must retain its Document authority");
         let client_id = host.service_worker_client_id_for_subresource_owner(scope);
         crate::stylesheet_blocking::RendererStylesheetFetcher::new(
-            loader.clone(),
+            loader,
             Some(
                 crate::stylesheet_blocking::ServiceWorkerStylesheetFetchContext {
                     browser_context_runtime: host.browser_context_runtime(),
@@ -196,11 +197,6 @@ impl DocumentRuntime {
                 .and_then(Node::as_document)
                 .map(|document| document.quirks_mode())
                 .unwrap_or(style::context::QuirksMode::NoQuirks),
-        )
-        .with_interception(
-            self.stylesheet_lifecycle.interception_context.clone(),
-            host.subresource_request_environment(&loader, scope)
-                .and_then(|environment| environment.frame_id),
         )
         .with_request_initiator_type(request_initiator_type)
     }
@@ -219,7 +215,6 @@ impl DocumentRuntime {
             request_resource_type,
             link_preload,
         )
-        .with_interception(self.stylesheet_lifecycle.interception_context.clone(), None)
     }
 
     fn stylesheet_service_worker_fetch_context(

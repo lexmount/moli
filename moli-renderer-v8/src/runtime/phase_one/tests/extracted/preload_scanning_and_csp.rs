@@ -880,12 +880,7 @@ fn response_csp_owner_admission_allows_self_and_blocks_none() {
             page_vm
                 .vm_mut()
                 .set_response_content_security_policies(&["script-src 'self'".to_owned()]);
-            admit_pending_preloads(
-                &mut page_vm,
-                &mut state.buffered_document_preloads,
-                loader,
-                None,
-            );
+            admit_pending_preloads(&mut page_vm, &mut state.buffered_document_preloads, None);
             assert!(
                 state
                     .buffered_document_preloads
@@ -904,12 +899,7 @@ fn response_csp_owner_admission_allows_self_and_blocks_none() {
             page_vm
                 .vm_mut()
                 .set_response_content_security_policies(&["script-src 'none'".to_owned()]);
-            admit_pending_preloads(
-                &mut page_vm,
-                &mut state.buffered_document_preloads,
-                loader,
-                None,
-            );
+            admit_pending_preloads(&mut page_vm, &mut state.buffered_document_preloads, None);
             assert!(
                 !state
                     .buffered_document_preloads

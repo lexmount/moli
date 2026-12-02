@@ -12,12 +12,8 @@ use std::{
 use crate::diagnostics::{
     DiagnosticEmitter, DiagnosticEvent, DiagnosticSource, WorkerExceptionDiagnostic,
 };
-use crate::planning::{
-    PreparedScript, SharedScriptSourceLoadCompleter,
-    external_script_source_load_outcome_from_result, load_external_script_source_outcome,
-};
+
 use crate::shared_worker_runtime::RendererSharedWorkerRuntimeDiagnostics;
-use moli_fetch::{Request, RequestOverrides, ResponseBody, ResponseHead};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -205,7 +201,6 @@ struct RendererBrowserContextRuntimeInner {
     service_worker_runtime: service_worker_runtime::LazyServiceWorkerRuntime,
     storage_partition_identity: RendererStoragePartitionIdentity,
     next_child_document_loader_id: AtomicU64,
-    next_detached_parser_script_fetch_id: AtomicU64,
     next_dedicated_worker_instance_id: Arc<AtomicU64>,
     dedicated_worker_targets: Mutex<HashMap<u64, DedicatedWorkerTarget>>,
     #[cfg(feature = "devtools")]
@@ -229,143 +224,6 @@ enum DedicatedWorkerTarget {
         #[cfg(feature = "devtools")]
         output_journal: Option<super::RendererTurnOutputJournal>,
     },
-}
-
-#[derive(Debug)]
-struct DetachedParserScriptFetchContinuationInner {
-    script: PreparedScript,
-    request: Request,
-    request_origin: moli_url::WebOrigin,
-    request_client: crate::network::ResourceRequestClient,
-    task_runner: crate::network::RendererResourceTaskRunner,
-    document_character_set: Option<String>,
-    completer: SharedScriptSourceLoadCompleter,
-}
-
-#[derive(Clone, Debug)]
-pub struct DetachedParserScriptFetchContinuation {
-    inner: Arc<Mutex<Option<DetachedParserScriptFetchContinuationInner>>>,
-}
-
-impl PartialEq for DetachedParserScriptFetchContinuation {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
-    }
-}
-
-impl DetachedParserScriptFetchContinuation {
-    fn new(
-        script: PreparedScript,
-        request: Request,
-        request_origin: moli_url::WebOrigin,
-        request_client: crate::network::ResourceRequestClient,
-        task_runner: crate::network::RendererResourceTaskRunner,
-        document_character_set: Option<String>,
-        completer: SharedScriptSourceLoadCompleter,
-    ) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(Some(
-                DetachedParserScriptFetchContinuationInner {
-                    script,
-                    request,
-                    request_origin,
-                    request_client,
-                    task_runner,
-                    document_character_set,
-                    completer,
-                },
-            ))),
-        }
-    }
-
-    fn take(&self) -> Option<DetachedParserScriptFetchContinuationInner> {
-        self.inner.lock().take()
-    }
-
-    fn take_with_overrides(
-        &self,
-        overrides: RequestOverrides,
-    ) -> Option<DetachedParserScriptFetchContinuationInner> {
-        let mut inner = self.take()?;
-        overrides.apply(&mut inner.request);
-        inner.script.url.clone_from(&inner.request.url);
-        Some(inner)
-    }
-
-    pub fn fail(&self, error_text: String) -> bool {
-        let Some(inner) = self.take() else {
-            return false;
-        };
-        inner
-            .completer
-            .finish(external_script_source_load_outcome_from_result(
-                &inner.script,
-                &inner.request_origin,
-                Err(error_text),
-                inner.document_character_set.as_deref(),
-                inner.request_client.web_security_disabled(),
-            ));
-        true
-    }
-
-    pub fn fulfill(
-        &self,
-        overrides: RequestOverrides,
-        response_code: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
-        response_body: Vec<u8>,
-    ) -> bool {
-        let Some(inner) = self.take_with_overrides(overrides) else {
-            return false;
-        };
-        let text = String::from_utf8_lossy(&response_body).into_owned();
-        let response = crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
-            ResponseHead {
-                status_text: None,
-                final_url: inner.request.url,
-                status: response_code,
-                headers: response_headers,
-                request_cookie_report: None,
-                cookie_set_reports: Vec::new(),
-                redirected: false,
-                redirect_chain: Vec::new(),
-                from_cache: false,
-                cache_state: Default::default(),
-                negotiated_http_version: None,
-            },
-            ResponseBody::materialized_text(text, response_body),
-        );
-        inner
-            .completer
-            .finish(external_script_source_load_outcome_from_result(
-                &inner.script,
-                &inner.request_origin,
-                Ok(response),
-                inner.document_character_set.as_deref(),
-                inner.request_client.web_security_disabled(),
-            ));
-        true
-    }
-
-    pub fn continue_request(&self, overrides: RequestOverrides) -> bool {
-        let Some(inner) = self.take_with_overrides(overrides) else {
-            return false;
-        };
-        let task_runner = inner.task_runner.clone();
-        task_runner.spawn(async move {
-            let outcome = load_external_script_source_outcome(
-                &inner.script,
-                &inner.request_origin,
-                &inner.request_client,
-                inner.document_character_set.as_deref(),
-                inner.request,
-                None,
-            )
-            .await;
-            inner.completer.finish(outcome);
-        });
-        true
-    }
 }
 
 impl Drop for RendererBrowserContextRuntimeInner {
@@ -633,7 +491,6 @@ impl RendererBrowserContextRuntime {
                 service_worker_runtime,
                 storage_partition_identity,
                 next_child_document_loader_id: AtomicU64::default(),
-                next_detached_parser_script_fetch_id: AtomicU64::default(),
                 next_dedicated_worker_instance_id,
                 dedicated_worker_targets: Mutex::new(HashMap::new()),
                 #[cfg(feature = "devtools")]
@@ -893,41 +750,6 @@ impl RendererBrowserContextRuntime {
             .expect("browser-context child Document loader id space exhausted");
         // Collectors share a connection-wide request namespace across BrowserContexts.
         format!("LID-CHILD-{}-{next_id:010}", self.id().as_u64())
-    }
-
-    pub(crate) fn prepare_detached_parser_script_fetch(
-        &self,
-        mut info: crate::protocol_types::PendingSubresourceFetchInfo,
-        script: PreparedScript,
-        request: Request,
-        request_origin: moli_url::WebOrigin,
-        request_client: crate::network::ResourceRequestClient,
-        task_runner: crate::network::RendererResourceTaskRunner,
-        document_character_set: Option<String>,
-        completer: SharedScriptSourceLoadCompleter,
-    ) -> (
-        crate::protocol_types::PendingSubresourceFetchInfo,
-        DetachedParserScriptFetchContinuation,
-    ) {
-        info.internal_id = self
-            .inner
-            .next_detached_parser_script_fetch_id
-            .fetch_add(1, Ordering::Relaxed)
-            .saturating_add(1);
-        let handle = crate::network::interception_control::next_subresource_network_handle();
-        info.network_request_handle = Some(handle);
-        (
-            info,
-            DetachedParserScriptFetchContinuation::new(
-                script,
-                request,
-                request_origin,
-                request_client,
-                task_runner,
-                document_character_set,
-                completer.with_network_request_handle(handle),
-            ),
-        )
     }
 
     pub fn set_javascript_dialog_handler_enabled(&self, enabled: bool) {

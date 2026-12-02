@@ -8,8 +8,8 @@ use crate::{
     },
 };
 
-pub(crate) enum ControlledXhrCompletion {
-    Buffered(Box<super::XhrLoadResult>),
+pub(crate) enum ControlledResourceCompletion {
+    Buffered(Box<super::ResourceLoadResult>),
     Streamed {
         internal_id: u64,
         body_source_id: NetworkBodySourceId,

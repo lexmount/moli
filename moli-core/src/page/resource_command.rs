@@ -92,10 +92,10 @@ impl super::PageDocumentCommandTarget {
         }
     }
 
-    pub fn observes_worker_network(&self) -> bool {
+    pub fn observes_native_network(&self) -> bool {
         self.network_pause
             .as_ref()
-            .is_some_and(ResourceInterceptionPause::observes_worker_network)
+            .is_some_and(ResourceInterceptionPause::observes_native_network)
     }
 
     pub fn has_native_network_pause(&self) -> bool {

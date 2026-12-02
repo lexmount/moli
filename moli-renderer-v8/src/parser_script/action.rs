@@ -461,7 +461,6 @@ pub(crate) struct ParserPendingClassicScriptSourceResultAction<'a> {
     notification: ParserPendingClassicScriptNotification,
     network_result: Option<&'a SharedNavigationResponseResult>,
     network_record_urls: Option<ParserClassicScriptNetworkRecordUrls>,
-    network_request_handle: Option<crate::types::SubresourceNetworkRequestHandle>,
 }
 
 impl<'a> ParserPendingClassicScriptSourceResultAction<'a> {
@@ -469,24 +468,16 @@ impl<'a> ParserPendingClassicScriptSourceResultAction<'a> {
         notification: ParserPendingClassicScriptNotification,
         network_result: Option<&'a SharedNavigationResponseResult>,
         network_record_urls: Option<ParserClassicScriptNetworkRecordUrls>,
-        network_request_handle: Option<crate::types::SubresourceNetworkRequestHandle>,
     ) -> Self {
         Self {
             notification,
             network_result,
             network_record_urls,
-            network_request_handle,
         }
     }
 
     pub(crate) fn notification(&self) -> ParserPendingClassicScriptNotification {
         self.notification
-    }
-
-    pub(crate) fn network_request_handle(
-        &self,
-    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
-        self.network_request_handle
     }
 
     pub(crate) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {

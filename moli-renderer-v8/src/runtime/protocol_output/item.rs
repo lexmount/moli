@@ -5,9 +5,8 @@ use crate::protocol_types::{
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomMutationEventBatch;
 use crate::runtime::{
-    DetachedParserScriptFetchContinuation, RendererDedicatedWorkerTargetEvent,
-    RendererDocumentLifecycleEvent, RendererDocumentLifecycleIdentity,
-    RendererDocumentSourcedSameDocumentNavigation,
+    RendererDedicatedWorkerTargetEvent, RendererDocumentLifecycleEvent,
+    RendererDocumentLifecycleIdentity, RendererDocumentSourcedSameDocumentNavigation,
     RendererDocumentSourcedTopLevelLocationNavigation, RendererMainDocumentCommit,
     RendererPendingDownloadActivation, RendererPendingFileChooserActivation,
     RendererPendingJavaScriptDialog, RendererPendingPopupActivation,
@@ -90,11 +89,6 @@ pub enum RendererOwnerAction {
         network_pause: Option<crate::network::ResourceInterceptionPause>,
         source_document: RendererDocumentLifecycleIdentity,
         event: Box<PendingSubresourceContinueEvent>,
-    },
-    DetachedParserScriptFetchPause {
-        source_document: RendererDocumentLifecycleIdentity,
-        info: Box<PendingSubresourceFetchInfo>,
-        continuation: DetachedParserScriptFetchContinuation,
     },
     SharedWorkerTargetLifecycle(RendererSharedWorkerTargetEvent),
     ServiceWorkerTargetLifecycle(RendererServiceWorkerTargetEvent),

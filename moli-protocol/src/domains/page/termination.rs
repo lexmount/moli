@@ -118,9 +118,6 @@ fn fail_crashed_subresource_fetches_background_events(
         };
 
     for (_, pending) in pending_subresource_fetches {
-        if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
-            let _ = continuation.fail(error_text.to_owned());
-        }
         emit_failure(
             &pending.network_request_id,
             &pending.frame_id,

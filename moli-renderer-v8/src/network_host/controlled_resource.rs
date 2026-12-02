@@ -6,9 +6,9 @@ mod result;
 mod service_worker;
 mod stream;
 pub(crate) use context::{ControlledXhrContext, XhrInterceptionRoute};
-use result::BufferedXhrResponse;
-pub(crate) use result::{XhrLoadResult, start_buffered_xhr};
-pub(crate) use stream::{ControlledResourceStream, ControlledXhrCompletion};
+use result::BufferedResourceResponse;
+pub(crate) use result::{ResourceLoadResult, start_buffered_xhr};
+pub(crate) use stream::{ControlledResourceCompletion, ControlledResourceStream};
 
 #[cfg(any(test, feature = "devtools"))]
 use moli_fetch::ResponseHead;
@@ -39,8 +39,9 @@ enum ResourceResponsePolicy {
 
 pub(crate) struct ControlledResourceLoad {
     response_policy: ResourceResponsePolicy,
-    service_worker: Option<service_worker::WorkerServiceWorkerFetch>,
-    response_filter: Option<crate::types::AsyncSubresourceFetchResponseFilter>,
+    observe_request: bool,
+    service_worker: Option<service_worker::ServiceWorkerResourceFetch>,
+    response_source: crate::network::ResourceResponseSource,
     request: Request,
     info: PendingSubresourceFetchInfo,
     load: ResourceLoadLease,
@@ -61,7 +62,7 @@ impl LoadedResponse {
         info: &PendingSubresourceFetchInfo,
         stream: Option<&mut ControlledResourceStream>,
         network_request_headers: Option<Vec<(String, String)>>,
-    ) -> Result<Option<BufferedXhrResponse>, String> {
+    ) -> Result<Option<BufferedResourceResponse>, String> {
         if let Some(stream) = stream {
             stream.start(
                 info,
@@ -88,11 +89,16 @@ impl LoadedResponse {
             return Ok(None);
         }
         let (response, body) = self.materialize().await?;
-        Ok(Some(BufferedXhrResponse { response, body }))
+        Ok(Some(BufferedResourceResponse { response, body }))
     }
 }
 
 impl ControlledResourceLoad {
+    pub(crate) fn with_request_observation(mut self) -> Self {
+        self.observe_request = true;
+        self
+    }
+
     pub(crate) fn with_fetch_policy(
         mut self,
         policy: crate::types::SubresourcePolicyContext,
@@ -111,8 +117,9 @@ impl ControlledResourceLoad {
     ) -> Self {
         Self {
             response_policy: ResourceResponsePolicy::Xhr,
+            observe_request: interception.is_worker(),
             service_worker: None,
-            response_filter: None,
+            response_source: crate::network::ResourceResponseSource::Network,
             request,
             info,
             load,
@@ -135,10 +142,10 @@ impl ControlledResourceLoad {
         self.interception.request_action(self.info.clone(), pause)
     }
 
-    pub(crate) async fn run(self) -> XhrLoadResult {
+    pub(crate) async fn run(self) -> ResourceLoadResult {
         match self.run_with_stream(None).await {
-            ControlledXhrCompletion::Buffered(completed) => *completed,
-            ControlledXhrCompletion::Streamed { .. } => {
+            ControlledResourceCompletion::Buffered(completed) => *completed,
+            ControlledResourceCompletion::Streamed { .. } => {
                 unreachable!("buffered XHR has no streaming sink")
             }
         }
@@ -147,13 +154,13 @@ impl ControlledResourceLoad {
     pub(crate) async fn run_with_stream(
         mut self,
         mut stream: Option<ControlledResourceStream>,
-    ) -> ControlledXhrCompletion {
+    ) -> ControlledResourceCompletion {
         let result = self.run_inner(stream.as_mut()).await;
         let result = self.normalize_cancellation(result);
         self.load.finish();
         if let Some(body_source_id) = stream.as_ref().and_then(|stream| stream.body_source_id()) {
             self.publish_completed();
-            return ControlledXhrCompletion::Streamed {
+            return ControlledResourceCompletion::Streamed {
                 internal_id: self.info.internal_id,
                 body_source_id,
                 result: result.map(|_| ()),
@@ -166,7 +173,8 @@ impl ControlledResourceLoad {
             }
             Err(error) => (Err(error), None),
         };
-        let mut completed = XhrLoadResult::new(self.info.clone(), result, network_headers);
+        let mut completed = ResourceLoadResult::new(self.info.clone(), result, network_headers);
+        completed.response_source = self.response_source.clone();
         completed.csp_violations = std::mem::take(&mut self.csp_violations);
         completed.network_record = completed
             .network_record
@@ -178,7 +186,7 @@ impl ControlledResourceLoad {
                 .record_subresource_network(completed.network_record.clone());
         }
         self.publish_completed();
-        ControlledXhrCompletion::Buffered(Box::new(completed))
+        ControlledResourceCompletion::Buffered(Box::new(completed))
     }
 
     fn normalize_cancellation<T>(&self, result: Result<T, String>) -> Result<T, String> {
@@ -215,7 +223,7 @@ impl ControlledResourceLoad {
             .flatten();
         (
             pause
-                .with_worker_network(self.interception.is_worker())
+                .with_native_network_observation(self.observe_request)
                 .with_request_redirect(redirect)
                 .with_request_initiator_type(self.request_initiator_type),
             rx,
@@ -266,24 +274,24 @@ impl ControlledResourceLoad {
             self.preflight_headers = self.request.request_headers.to_byte_strings();
         }
         self.sync_info();
-        if request_changed && self.interception.is_worker() {
+        if request_changed && self.observe_request {
             self.interception.publish_network(
                 crate::types::ScriptNetworkOutputItem::SubresourceRequestUpdated(Box::new(
-                    self.worker_request_snapshot(None),
+                    self.request_snapshot(None),
                 )),
             );
         }
     }
 
-    fn publish_worker_request(&self, redirect: Option<crate::types::NavigationRedirect>) {
+    fn publish_request_observation(&self, redirect: Option<crate::types::NavigationRedirect>) {
         self.interception.publish_network(
             crate::types::ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(
-                self.worker_request_snapshot(redirect),
+                self.request_snapshot(redirect),
             )),
         );
     }
 
-    fn worker_request_snapshot(
+    fn request_snapshot(
         &self,
         redirect: Option<crate::types::NavigationRedirect>,
     ) -> crate::types::SubresourceRequestSnapshot {
@@ -405,7 +413,13 @@ impl ControlledResourceLoad {
     async fn run_inner(
         &mut self,
         mut stream: Option<&mut ControlledResourceStream>,
-    ) -> Result<(Option<BufferedXhrResponse>, Option<Vec<(String, String)>>), String> {
+    ) -> Result<
+        (
+            Option<BufferedResourceResponse>,
+            Option<Vec<(String, String)>>,
+        ),
+        String,
+    > {
         use ResourceInterceptionDecision as D;
         let mut next_request_pause = self.initial_decision.is_some()
             || self
@@ -413,7 +427,7 @@ impl ControlledResourceLoad {
                 .request_client()
                 .page_network_policy()
                 .should_intercept_subresource(self.info.resource_type);
-        let mut announce_request = self.interception.is_worker();
+        let mut announce_request = self.observe_request;
         let mut intercept_response = false;
         let mut handle_auth_requests = false;
         let mut synthetic = None;
@@ -429,7 +443,7 @@ impl ControlledResourceLoad {
             }
             if announce_request {
                 self.sync_info();
-                self.publish_worker_request(
+                self.publish_request_observation(
                     self.request
                         .redirect_chain()
                         .last()
@@ -509,7 +523,7 @@ impl ControlledResourceLoad {
                     .map_err(|error| error.to_string())?,
                 );
             }
-            self.response_filter = None;
+            self.response_source = crate::network::ResourceResponseSource::Network;
             if synthetic.is_none()
                 && let Some(source) = self.service_worker.clone()
                 && let Some(response) = self.fetch_service_worker_hop(source).await?
@@ -681,7 +695,7 @@ impl ControlledResourceLoad {
                         response = LoadedResponse::from_response(
                             self.fulfilled_response(status, headers, body)?,
                         );
-                        self.response_filter = None;
+                        self.response_source = crate::network::ResourceResponseSource::Network;
                         is_synthetic = true;
                     }
                     #[cfg(any(test, feature = "devtools"))]
@@ -701,7 +715,7 @@ impl ControlledResourceLoad {
                     .iter()
                     .any(|(name, _)| name.eq_ignore_ascii_case("location"))
             {
-                if self.response_filter.is_none()
+                if self.response_source.filter().is_none()
                     && !self.load.request_client().web_security_disabled()
                 {
                     self.request.validate_cors_response_for_url(
@@ -710,7 +724,7 @@ impl ControlledResourceLoad {
                     )?;
                 }
                 SubresourceResponseTransition::FinalResponse
-            } else if self.response_filter.is_some() {
+            } else if self.response_source.filter().is_some() {
                 super::response_hop::advance_validated_subresource_response(
                     &mut self.request,
                     response.head.clone(),
@@ -737,7 +751,7 @@ impl ControlledResourceLoad {
                 response.head.redirected = !response.head.redirect_chain.is_empty();
                 // Client-provided responses have the same CORS obligations as
                 // transport responses. Validate before any success is published.
-                if self.response_filter.is_none()
+                if self.response_source.filter().is_none()
                     && self.request.request_mode == moli_fetch::RequestMode::Cors
                 {
                     super::validate_cors_response_chain(
@@ -798,7 +812,7 @@ impl ControlledResourceLoad {
                 .request_client()
                 .page_network_policy()
                 .should_intercept_subresource(self.info.resource_type);
-            announce_request = self.interception.is_worker();
+            announce_request = self.observe_request;
         }
     }
 }

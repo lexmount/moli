@@ -127,9 +127,6 @@ impl PreparedFetchCleanup {
                 if resume_navigations
                     && pending.owner_kind.drains_on_fetch_disable()
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
-                        || pending
-                            .detached_parser_script_fetch_continuation()
-                            .is_some()
                         || pending.residence.has_native_network_pause())
                 {
                     CleanupSubresource::ContinueRequest {
@@ -477,15 +474,6 @@ fn admit_subresource_cleanup(
         } => {
             let (url, method, body, headers) =
                 request.accumulated_request_stage_continue_modifications();
-            if let Some(continuation) = request.detached_parser_script_fetch_continuation() {
-                continuation.continue_request(moli_fetch::RequestOverrides {
-                    url,
-                    method,
-                    body,
-                    headers,
-                });
-                return None;
-            }
             (
                 Some(&request.residence),
                 RendererPageCommand::DevTools(
@@ -501,21 +489,15 @@ fn admit_subresource_cleanup(
                 ),
             )
         }
-        CleanupSubresource::Request(request) => {
-            if let Some(continuation) = request.detached_parser_script_fetch_continuation() {
-                continuation.fail(reason.to_owned());
-                return None;
-            }
-            (
-                Some(&request.residence),
-                RendererPageCommand::DevTools(
-                    RendererDevToolsPageCommand::FailPendingSubresourceFetch {
-                        internal_id: request.internal_id,
-                        error_text: reason.to_owned(),
-                    },
-                ),
-            )
-        }
+        CleanupSubresource::Request(request) => (
+            Some(&request.residence),
+            RendererPageCommand::DevTools(
+                RendererDevToolsPageCommand::FailPendingSubresourceFetch {
+                    internal_id: request.internal_id,
+                    error_text: reason.to_owned(),
+                },
+            ),
+        ),
         CleanupSubresource::Auth(request) => (
             Some(&request.residence),
             RendererPageCommand::DevTools(
@@ -599,8 +581,7 @@ fn admit_subresource_cleanup(
     if matches!(
         &pending,
         moli_core::page::PendingResourceCommand::Network(Ok(_))
-    ) && target.page_owner().is_some()
-        && !target.observes_worker_network()
+    ) && target.source_document().is_some()
     {
         // Retiring a Document must publish its admitted cancellation before
         // that Document's networking tasks become ineligible. The load's

@@ -461,7 +461,6 @@ impl ConcurrentParseTimeRuntime {
         admit_pending_preloads(
             &mut self.page_vm,
             &mut self.state.buffered_document_preloads,
-            &self.loader,
             service_worker_context,
         );
         self.state.parser_session.queue_arrived_chunk(chunk);

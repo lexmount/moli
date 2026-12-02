@@ -14,7 +14,6 @@ use {
 
 mod document_completion;
 mod fetch_dispatch;
-mod intercepted_fetch;
 mod intercepted_redirects;
 mod pending_fetch;
 mod streaming;
@@ -36,10 +35,9 @@ use crate::types::{
     ChildDocumentLoadCompletion, ChildModuleDependencyFetchCompletion,
     ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion, NetworkBodySourceId,
     PendingSubresourceAuthInfo, PendingSubresourceAuthState, PendingSubresourceContinuation,
-    PendingSubresourceContinueEvent, PendingSubresourceFetchInfo, PendingSubresourceFetchState,
-    PendingSubresourceResponseInfo, PendingSubresourceResponseState,
-    PopupClassicScriptLoadCompletion, PopupDocumentLoadCompletion, RunningSubresourceFetchState,
-    StreamingSubresourceFetchState, SubresourceNetworkRequestHandle,
+    PendingSubresourceContinueEvent, PendingSubresourceFetchState, PendingSubresourceResponseInfo,
+    PendingSubresourceResponseState, PopupClassicScriptLoadCompletion, PopupDocumentLoadCompletion,
+    RunningSubresourceFetchState, StreamingSubresourceFetchState, SubresourceNetworkRequestHandle,
     SubresourceRequestInitiatorType, SubresourceResourceType, SubresourceResponseBody,
 };
 use crate::util::v8_string;

@@ -318,6 +318,13 @@ impl CdpConnection {
         residence: &crate::conn::PendingSubresourceFetchResidence,
     ) -> bool {
         match residence {
+            crate::conn::PendingSubresourceFetchResidence::NativeDocument {
+                owner,
+                source_document,
+                ..
+            } => self
+                .runtime_session_owner_slot_for_owner(owner)
+                .is_some_and(|slot| slot.accepts_resource_fetch_source(*source_document)),
             crate::conn::PendingSubresourceFetchResidence::Worker {
                 browser_context_id,
                 target_id,
@@ -337,6 +344,19 @@ impl CdpConnection {
         residence: &crate::conn::PendingSubresourceFetchResidence,
         command: moli_core::RendererPageCommand,
     ) -> Result<moli_core::page::PendingResourceCommand> {
+        if let crate::conn::PendingSubresourceFetchResidence::NativeDocument {
+            owner: source_owner,
+            ..
+        } = residence
+        {
+            anyhow::ensure!(
+                self.target_owner_identity_for_owner(owner)
+                    == self.target_owner_identity_for_owner(source_owner)
+                    && self.subresource_residence_is_current(residence),
+                "RequestNotFound"
+            );
+            return residence.start_resource_command(command);
+        }
         if let crate::conn::PendingSubresourceFetchResidence::Worker {
             browser_context_id,
             target_id,
@@ -417,20 +437,30 @@ impl CdpConnection {
         &mut self,
         owner: &CommandOwnerScope,
         expected_page_owner: Option<&crate::conn::TargetPageResidenceIdentity>,
+        source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
         internal_id: u64,
         allow_pending_completion: bool,
     ) -> Option<crate::conn::ClaimedSubresourceContinueRequest> {
-        if expected_page_owner
-            .is_some_and(|page| !self.target_page_output_residence_is_current(page))
+        if let Some(source) = source_document
+            && !self
+                .runtime_session_owner_slot_for_owner(owner)
+                .is_some_and(|slot| slot.accepts_resource_fetch_source(source))
+        {
+            return None;
+        }
+        if source_document.is_none()
+            && expected_page_owner
+                .is_some_and(|page| !self.target_page_output_residence_is_current(page))
         {
             return None;
         }
         let state = self.resource_target_state_mut_for_owner(owner)?;
-        if expected_page_owner.is_none() && !state.is_worker() {
+        if expected_page_owner.is_none() && source_document.is_none() && !state.is_worker() {
             return None;
         }
         state.fetch_owner.claim_subresource_continue_request(
             expected_page_owner,
+            source_document,
             internal_id,
             owner.session_id(),
             allow_pending_completion,
@@ -1395,17 +1425,9 @@ impl ResourceTargetStateMut<'_> {
             } = pending;
             let targets = requests
                 .iter()
-                .filter_map(|(_, request)| request.document_command_target())
-                .chain(
-                    auths
-                        .iter()
-                        .filter_map(|(_, request)| request.residence.document_command_target()),
-                )
-                .chain(
-                    responses
-                        .iter()
-                        .filter_map(|(_, request)| request.residence.document_command_target()),
-                );
+                .map(|(_, request)| &request.residence)
+                .chain(auths.iter().map(|(_, request)| &request.residence))
+                .chain(responses.iter().map(|(_, request)| &request.residence));
             let mut updated = false;
             for target in targets {
                 updated |= target.update_native_interception_policy(classes);

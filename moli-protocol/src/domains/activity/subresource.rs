@@ -25,6 +25,7 @@ use crate::domains::network::{
 #[derive(Debug)]
 pub(crate) struct PreparedSubresourceContinueAction {
     owner: Option<TargetPageResidenceIdentity>,
+    source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
     event: PendingSubresourceContinueEvent,
     request: Option<ClaimedSubresourceContinueRequest>,
 }
@@ -42,6 +43,7 @@ impl PreparedSubresourceContinueAction {
         conn: &mut CdpConnection,
         command_owner: &CommandOwnerScope,
         owner: Option<TargetPageResidenceIdentity>,
+        source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
         event: PendingSubresourceContinueEvent,
         network_pause: Option<moli_core::network::ResourceInterceptionPause>,
         response_body: Option<moli_core::network::ResourceInterceptionBody>,
@@ -50,6 +52,7 @@ impl PreparedSubresourceContinueAction {
         let mut request = conn.claim_subresource_continue_request_for_owner(
             command_owner,
             owner.as_ref(),
+            source_document,
             internal_id,
             matches!(&event, PendingSubresourceContinueEvent::Completed { .. }),
         );
@@ -74,6 +77,7 @@ impl PreparedSubresourceContinueAction {
         }
         Self {
             owner,
+            source_document,
             event,
             request,
         }
@@ -91,6 +95,7 @@ impl PreparedSubresourceContinueAction {
             conn,
             &command_owner,
             Some(owner),
+            None,
             event,
             None,
             None,
@@ -106,13 +111,24 @@ pub(in crate::domains) fn prepare_subresource_continue_action_for_renderer_recor
     network_pause: Option<moli_core::network::ResourceInterceptionPause>,
     response_body: Option<moli_core::network::ResourceInterceptionBody>,
 ) -> Option<PreparedSubresourceContinueAction> {
-    let binding =
-        conn.target_root_document_output_identity_for_owner(command_owner, source_document)?;
-    let owner = binding.attachment().page_owner().clone();
+    let owner = if let Some(binding) =
+        conn.target_root_document_output_identity_for_owner(command_owner, source_document)
+    {
+        Some(binding.attachment().page_owner().clone())
+    } else {
+        if !conn
+            .runtime_session_owner_slot_for_owner(command_owner)
+            .is_some_and(|slot| slot.accepts_resource_fetch_source(source_document))
+        {
+            return None;
+        }
+        None
+    };
     Some(PreparedSubresourceContinueAction::capture(
         conn,
         command_owner,
-        Some(owner),
+        owner,
+        Some(source_document),
         event,
         network_pause,
         response_body,
@@ -125,10 +141,18 @@ pub(crate) fn prepare_subresource_continue_action(
     command_owner: &CommandOwnerScope,
     action: PreparedSubresourceContinueAction,
 ) -> Option<PreparedSubresourceContinuation> {
-    if action
-        .owner
-        .as_ref()
-        .is_some_and(|owner| !conn.target_page_output_residence_is_current(owner))
+    if action.source_document.is_some_and(|source| {
+        !conn
+            .runtime_session_owner_slot_for_owner(command_owner)
+            .is_some_and(|slot| slot.accepts_resource_fetch_source(source))
+    }) {
+        return None;
+    }
+    if action.source_document.is_none()
+        && action
+            .owner
+            .as_ref()
+            .is_some_and(|owner| !conn.target_page_output_residence_is_current(owner))
     {
         return None;
     }
@@ -792,5 +816,5 @@ pub(in crate::domains) fn prepare_worker_subresource_continue_action(
     event: PendingSubresourceContinueEvent,
     pause: Option<moli_core::network::ResourceInterceptionPause>,
 ) -> PreparedSubresourceContinueAction {
-    PreparedSubresourceContinueAction::capture(conn, owner, None, event, pause, None)
+    PreparedSubresourceContinueAction::capture(conn, owner, None, None, event, pause, None)
 }

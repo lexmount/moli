@@ -244,6 +244,22 @@ impl CdpConnection {
         })
     }
 
+    /// Native resources belong to the target, independently of attached sessions.
+    pub(crate) fn document_resource_owner_for_owner(
+        &self,
+        owner: &CommandOwnerScope,
+    ) -> Option<CommandOwnerScope> {
+        let target = self.resource_target_state_for_owner(owner)?;
+        if target.is_worker {
+            return None;
+        }
+        Some(CommandOwnerScope::for_route(CdpSessionRoute::PageTarget {
+            browser_context_id: target.browser_context_id.to_owned(),
+            target_id: target.target_id.to_owned(),
+            session_key: DevToolsSessionKey::Primary,
+        }))
+    }
+
     pub(crate) fn owner_has_worker_resource_target(&self, owner: &CommandOwnerScope) -> bool {
         self.resource_target_state_for_owner(owner)
             .is_some_and(|target| target.is_worker)

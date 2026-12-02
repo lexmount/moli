@@ -299,20 +299,6 @@ fn start_devtools_continue_intercepted_request_command(
                 snapshot.has_response_stage_candidate(pending.resource_type.into())
             });
         let intercept_response = command.intercept_response || configured_response_stage;
-        if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
-            if !continuation.continue_request(moli_fetch::RequestOverrides {
-                url: parsed_url,
-                method,
-                body: post_data,
-                headers,
-            }) {
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32000,
-                    "RequestNotFound",
-                ));
-            }
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::success());
-        }
         let handle_auth_requests = conn.target_fetch_handle_auth_requests_for_owner(owner);
         let should_register =
             pending.resource_type != SubresourceResourceType::WebSocket || intercept_response;
@@ -602,17 +588,6 @@ fn start_devtools_fail_intercepted_request_command(
         &request_id,
     ) {
         let pending = pending;
-        if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
-            if !continuation.fail(error_text.clone()) {
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32000,
-                    "RequestNotFound",
-                ));
-            }
-            // The parser owner publishes the correlated failure, including
-            // all Network observers, through the normal completion path.
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::success());
-        }
         let pending_page = match conn.start_subresource_command(
             owner,
             &pending.residence,
@@ -882,23 +857,6 @@ fn start_devtools_fulfill_intercepted_request_command(
                     headers,
                 },
             );
-        if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
-            let body = decoded_body
-                .unwrap_or_else(RendererSyntheticResponseBody::empty)
-                .into_body_bytes();
-            if !continuation.fulfill(
-                request_overrides.unwrap_or_default(),
-                response_code,
-                response_headers,
-                body,
-            ) {
-                return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
-                    -32000,
-                    "RequestNotFound",
-                ));
-            }
-            return FetchCommandTaskStep::Complete(CommandOutputPlan::success());
-        }
         let network_request_id = pending.network_request_id.clone();
         let websocket_socket_id = pending.websocket_socket_id;
         let register_synthetic_websocket =

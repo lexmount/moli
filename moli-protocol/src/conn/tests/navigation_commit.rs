@@ -435,7 +435,7 @@ let slot = conn
                         .runtime_session_owner_slot_for_owner(&navigation.owner)
                         .unwrap();
                     assert!(
-                        slot.accepts_parser_script_fetch_source(source),
+                        slot.accepts_resource_fetch_source(source),
                         "the original parser retains progress authority until binding handoff"
                     );
                     let (page, binding) = slot

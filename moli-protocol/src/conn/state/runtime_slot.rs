@@ -828,13 +828,13 @@ impl TargetRuntimeSlot {
         // protocol Page reply was waiting; adoption must retain that prefix.
     }
 
-    pub(crate) fn accepts_parser_script_fetch_source(
+    pub(crate) fn accepts_resource_fetch_source(
         &self,
         source: moli_core::RendererDocumentLifecycleIdentity,
     ) -> bool {
         // Started and the frozen main Document commit are ordered on the same
         // native FIFO. Their conjunction identifies the unadopted Document;
-        // it grants only its detached parser continuation progress.
+        // it grants native resource pauses progress without a Page command.
         self.page_slot
             .accepts_prepared_parser_script_source(
                 self.devtools_renderer_channel

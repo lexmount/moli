@@ -304,11 +304,10 @@ pub(crate) use self::browser_context_runtime::{
     RendererStoragePartitionIdentity, RendererWorkerContextRuntime,
 };
 pub use self::browser_context_runtime::{
-    DetachedParserScriptFetchContinuation, RendererAuxiliaryNavigationKind,
-    RendererAuxiliaryWindow, RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
-    RendererBrowserContextRuntimeOwnerAccess, RendererBrowsingContextGroup,
-    RendererBrowsingContextName, RendererPageWindowIdentity, RendererReservedServiceWorkerClient,
-    RendererServiceWorkerMainResourceFetch,
+    RendererAuxiliaryNavigationKind, RendererAuxiliaryWindow, RendererBrowserContextRuntime,
+    RendererBrowserContextRuntimeOwner, RendererBrowserContextRuntimeOwnerAccess,
+    RendererBrowsingContextGroup, RendererBrowsingContextName, RendererPageWindowIdentity,
+    RendererReservedServiceWorkerClient, RendererServiceWorkerMainResourceFetch,
 };
 pub(crate) use self::document_lifecycle::{
     RendererDocumentLifecycleDriveAdmission, RendererDocumentLifecycleJournalHandle,
