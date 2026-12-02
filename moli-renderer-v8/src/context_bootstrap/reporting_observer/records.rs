@@ -115,16 +115,18 @@ pub(in crate::context_bootstrap) fn install_body_template<'s>(
     }
 }
 
-pub(super) fn initialize_snapshot(
-    scope: &mut v8::PinScope<'_, '_>,
-    record: v8::Local<'_, v8::Object>,
-    url: &str,
-    body: &serde_json::Value,
-) {
-    let url = v8_string(scope, url).expect("report URL should allocate");
-    let body = v8_string(scope, &body.to_string()).expect("report body should serialize");
+pub(super) fn create_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    report: &BufferedReport,
+) -> v8::Local<'s, v8::Object> {
+    let record = crate::util::new_null_prototype_object(scope);
+    let kind = v8_string(scope, &report.kind).expect("report type should allocate");
+    let url = v8_string(scope, &report.url).expect("report URL should allocate");
+    let body = v8_string(scope, &report.body_json).expect("report body should allocate");
+    set_private_value(scope, record, REPORT_TYPE, kind.into());
     set_private_value(scope, record, REPORT_URL, url.into());
     set_private_value(scope, record, BODY_JSON, body.into());
+    record
 }
 
 fn report_prototype<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Object> {
