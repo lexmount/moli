@@ -7,7 +7,7 @@ use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
     AlignItemsKeyword, CoreStyle, ExpandedDimension, LayoutInput, LayoutOutput, LayoutPartialTree,
-    OofItemStyle, Point, SizingMode, SizingPurpose,
+    OofItemStyle, Point, SizingMode, SizingPurpose, round_layout_with_origin,
 };
 
 use crate::{
@@ -18,8 +18,9 @@ use crate::{
 
 use super::{
     DocumentLayoutMode, NumericTree, PositionedStaticSource, finish_inline_positioned_layout,
-    original_parent_uses_block_layout, rebuild_numeric_tree, round_layout_to_css_subpixels,
+    original_parent_uses_block_layout, rebuild_numeric_tree,
 };
+use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundaryKind {
@@ -549,24 +550,19 @@ fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: 
         ancestors.push(item.unrounded_layout.location);
         parent = item.layout_parent;
     }
-    let viewport = &mut world.viewport_layout;
-    let origin =
-        ancestors
-            .into_iter()
-            .rev()
-            .fold(viewport.unrounded_layout.location, |origin, location| {
-                Point {
-                    x: origin.x + location.x,
-                    y: origin.y + location.y,
-                }
-            });
-    // Taffy rounds cumulative edges in ancestor order. Use the viewport as
-    // a pass-local rounding parent at the scope's unchanged parent origin.
-    let location = std::mem::replace(&mut viewport.unrounded_layout.location, origin);
-    let children = std::mem::replace(&mut viewport.children, vec![root]);
-    round_layout_to_css_subpixels(world, world.viewport_taffy_node());
-    world.viewport_layout.unrounded_layout.location = location;
-    world.viewport_layout.children = children;
+    let origin = ancestors.into_iter().rev().fold(
+        world.viewport_layout.unrounded_layout.location,
+        |origin, location| Point {
+            x: origin.x + location.x,
+            y: origin.y + location.y,
+        },
+    );
+    round_layout_with_origin(
+        world,
+        root.to_taffy(),
+        origin,
+        LAYOUT_SUBPIXELS_PER_CSS_PIXEL,
+    );
 }
 
 impl BoundaryKind {
@@ -682,9 +678,9 @@ fn record_boundary_layout<N: Copy + Debug + Eq + Hash>(
 #[cfg(test)]
 mod tests {
     use super::{
-        BoundaryKind, RelayoutRejection, has_independent_size, round_layout_to_css_subpixels,
-        round_subtree, validate_scope_member,
+        BoundaryKind, RelayoutRejection, has_independent_size, round_subtree, validate_scope_member,
     };
+    use crate::taffy_tree::round_layout_to_css_subpixels;
     use crate::{LayoutBoxKind, LayoutDisplay, LayoutWorld, PaintColor, ResolvedLayoutStyle};
     use taffy::{AlignSelf, Dimension, Layout, LengthPercentageAuto, Rect, Size, Style};
 

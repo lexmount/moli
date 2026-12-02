@@ -143,10 +143,10 @@ stylo_traits = { git = "https://github.com/lexmount/stylo", rev = "2dda6aa11c17b
 svgtypes = { git = "https://github.com/lexmount/svgtypes", rev = "520374d714d69f8e2dc93c81a9d6be559ecde3ff" }
 # Preserve original SVG selector inputs and collect unclipped source geometry.
 usvg = { git = "https://github.com/lexmount/resvg", rev = "a137793a5749c27862b724eef60c4734526b14a0" }
-taffy = { git = "https://github.com/ldm0/taffy", rev = "561ad976de97e764399cd8b4007aae0a082a64a9" }
+taffy = { git = "https://github.com/ldm0/taffy", rev = "0f486fc22fcaed67d006fd600084627241542aff" }
 
 [patch."https://github.com/DioxusLabs/taffy"]
-taffy = { git = "https://github.com/ldm0/taffy", rev = "561ad976de97e764399cd8b4007aae0a082a64a9" }
+taffy = { git = "https://github.com/ldm0/taffy", rev = "0f486fc22fcaed67d006fd600084627241542aff" }
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"
