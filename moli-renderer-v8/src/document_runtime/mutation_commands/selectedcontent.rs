@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{
     finish_runtime_mutation_effects, finish_runtime_script_start_candidate,
     tree::{TreeInsertionPlan, TreeInsertionPostConnectionStep, TreeReactionDispatchPolicy},
@@ -12,6 +14,12 @@ use crate::{
     native_bridge::PageScriptHost,
     util::context_host_ptr_from_global_bridge,
 };
+
+pub(super) struct OptionOwnerSelection {
+    option: DomHandle,
+    select: DomHandle,
+    was_selected: bool,
+}
 
 fn selectedcontent_update_microtask_callback(
     scope: &mut v8::PinScope<'_, '_>,
@@ -48,24 +56,24 @@ impl DocumentRuntime {
         run_post_connection_steps: bool,
         prepublished_removals: Vec<super::devtools_mutations::DevToolsDomPrepublishedRemoval>,
     ) -> bool {
+        if effects.did_change() {
+            self.queue_selectedcontent_updates_for_tree_insertion(
+                scope,
+                host_ptr,
+                insertion_plan,
+                !run_post_connection_steps,
+            );
+        }
         if !run_post_connection_steps
             || !insertion_plan.requires_interleaved_post_connection_steps()
         {
-            let changed = self.apply_runtime_mutation_effects_with_prepublished_removals(
+            return self.apply_runtime_mutation_effects_with_prepublished_removals(
                 scope,
                 host_ptr,
                 effects,
                 options,
                 prepublished_removals,
             );
-            if changed && run_post_connection_steps {
-                self.queue_selectedcontent_updates_after_selected_option_owner_change(
-                    scope,
-                    host_ptr,
-                    &insertion_plan.selected_option_owners_before_insert,
-                );
-            }
-            return changed;
         }
 
         let run_script_steps = matches!(
@@ -86,11 +94,6 @@ impl DocumentRuntime {
             prepublished_removals,
         );
         if result.did_change() {
-            self.queue_selectedcontent_updates_after_selected_option_owner_change(
-                scope,
-                host_ptr,
-                &insertion_plan.selected_option_owners_before_insert,
-            );
             self.run_tree_insertion_post_connection_steps(
                 scope,
                 host_ptr,
@@ -109,6 +112,12 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
     ) {
         if insertion_plan.requires_interleaved_post_connection_steps() {
+            self.queue_selectedcontent_updates_for_tree_insertion(
+                scope,
+                host_ptr,
+                insertion_plan,
+                false,
+            );
             self.run_tree_insertion_post_connection_steps(
                 scope,
                 host_ptr,
@@ -181,7 +190,7 @@ impl DocumentRuntime {
             if !self.dom_host.is_connected(handle) {
                 continue;
             }
-            match step {
+            let select = match step {
                 TreeInsertionPostConnectionStep::Script(script) => {
                     let Some(index) = subtree_script_requests
                         .iter()
@@ -191,17 +200,22 @@ impl DocumentRuntime {
                     };
                     let request = subtree_script_requests.remove(index);
                     self.run_script_start_request(scope, host_ptr, request);
+                    continue;
                 }
-                TreeInsertionPostConnectionStep::SelectedContent(selectedcontent) => {
-                    let _ = self.sync_selectedcontent_after_post_connection(
-                        scope,
-                        host_ptr,
-                        selectedcontent,
-                    );
+                TreeInsertionPostConnectionStep::SelectedContent { .. } => self
+                    .dom_host
+                    .selectedcontent_nearest_ancestor_select(handle),
+                TreeInsertionPostConnectionStep::OptionElement { .. } => {
+                    self.dom_host.option_nearest_ancestor_select(handle)
                 }
-                TreeInsertionPostConnectionStep::SelectedOption(option) => {
-                    let _ = self.sync_selectedcontents_for_selected_option(scope, host_ptr, option);
-                }
+            };
+            // Earlier post-connection steps can queue or consume the update.
+            if let Some(select) = select
+                && unsafe { &mut *host_ptr }.take_pending_selectedcontent_update(select)
+            {
+                let _ = self.sync_selectedcontents_for_select_appending_to_current_reaction_queue(
+                    scope, host_ptr, select,
+                );
             }
         }
     }
@@ -277,40 +291,69 @@ impl DocumentRuntime {
         )
     }
 
-    fn sync_selectedcontent_after_post_connection(
+    fn queue_selectedcontent_updates_for_tree_insertion(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        selectedcontent: DomHandle,
-    ) -> bool {
-        let Some(select) = self
-            .dom_host
-            .selectedcontent_nearest_ancestor_select(selectedcontent)
-        else {
-            return false;
-        };
-        if self
-            .dom_host
-            .node(select)
-            .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute("multiple"))
-        {
-            return false;
-        }
-        let selected_option = self
-            .dom_host
-            .select_selected_option_elements(select)
-            .first()
-            .copied();
-        self.clone_selected_option_contents_into_selectedcontent(
+        insertion_plan: &TreeInsertionPlan<'_>,
+        is_atomic_move: bool,
+    ) {
+        self.queue_selectedcontent_updates_after_option_owner_change(
             scope,
             host_ptr,
-            selectedcontent,
-            selected_option,
-        )
+            &insertion_plan.option_owner_selections,
+        );
+        let mut selected_options = HashMap::new();
+        for &step in &insertion_plan.post_connection_steps {
+            if !self.dom_host.is_connected(step.handle()) {
+                continue;
+            }
+            let select = match step {
+                TreeInsertionPostConnectionStep::SelectedContent {
+                    handle,
+                    previous_select,
+                } => self
+                    .dom_host
+                    .selectedcontent_nearest_ancestor_select(handle)
+                    .filter(|&select| !is_atomic_move || previous_select != Some(select)),
+                TreeInsertionPostConnectionStep::OptionElement {
+                    handle,
+                    previous_select,
+                } => self
+                    .dom_host
+                    .option_nearest_ancestor_select(handle)
+                    .filter(|&select| {
+                        if is_atomic_move && previous_select == Some(select) {
+                            return false;
+                        }
+                        let selected_option =
+                            *selected_options.entry(select).or_insert_with(|| {
+                                if self
+                                    .dom_host
+                                    .select_selectedcontent_elements(select)
+                                    .is_empty()
+                                {
+                                    return None;
+                                }
+                                self.dom_host
+                                    .select_selected_option_elements(select)
+                                    .first()
+                                    .copied()
+                            });
+                        selected_option == Some(handle)
+                            || (insertion_plan.cleared_select_before_insert == Some(select)
+                                && previous_select != Some(select)
+                                && selected_option.is_some())
+                    }),
+                TreeInsertionPostConnectionStep::Script(_) => None,
+            };
+            if let Some(select) = select {
+                self.queue_selectedcontent_update_microtask(scope, host_ptr, select);
+            }
+        }
     }
 
-    pub(super) fn queue_selectedcontent_update_microtask(
+    fn queue_selectedcontent_update_microtask(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
@@ -330,67 +373,66 @@ impl DocumentRuntime {
         scope.enqueue_microtask(callback);
     }
 
-    pub(super) fn queue_selectedcontent_updates_after_tree_removal(
+    pub(super) fn queue_selectedcontent_updates_after_option_owner_change(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        selected_option_owners_before_remove: &[(DomHandle, DomHandle)],
+        option_owner_selections: &[OptionOwnerSelection],
     ) {
-        self.queue_selectedcontent_updates_after_selected_option_owner_change(
-            scope,
-            host_ptr,
-            selected_option_owners_before_remove,
-        );
-    }
-
-    fn queue_selectedcontent_updates_after_selected_option_owner_change(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        selected_option_owners_before_change: &[(DomHandle, DomHandle)],
-    ) {
-        for &(option, previous_select) in selected_option_owners_before_change {
-            if self.dom_host.option_nearest_ancestor_select(option) != Some(previous_select) {
-                self.queue_selectedcontent_update_microtask(scope, host_ptr, previous_select);
+        for &OptionOwnerSelection {
+            option,
+            select,
+            was_selected,
+        } in option_owner_selections
+        {
+            if self.dom_host.option_nearest_ancestor_select(option) != Some(select)
+                && (was_selected
+                    || !self
+                        .dom_host
+                        .select_selected_option_elements(select)
+                        .is_empty())
+            {
+                self.queue_selectedcontent_update_microtask(scope, host_ptr, select);
             }
         }
     }
 
-    pub(super) fn selected_option_owners_in_subtrees(
+    pub(super) fn option_owner_selections_in_subtrees(
         &self,
         roots: &[DomHandle],
-    ) -> Vec<(DomHandle, DomHandle)> {
-        let options = roots
-            .iter()
-            .flat_map(|root| {
-                self.dom_host
-                    .collect_matching_elements(*root, true, |handle| {
-                        self.dom_host.is_html_element_named(handle, "option")
-                    })
-            })
-            .collect::<Vec<_>>();
-        let mut selected_option_by_select = Vec::new();
+    ) -> Vec<OptionOwnerSelection> {
+        let options = roots.iter().flat_map(|root| {
+            self.dom_host
+                .collect_matching_elements(*root, true, |handle| {
+                    self.dom_host.is_html_element_named(handle, "option")
+                })
+        });
+        let mut selected_options = HashMap::new();
         let mut owners = Vec::new();
         for option in options {
             let Some(select) = self.dom_host.option_nearest_ancestor_select(option) else {
                 continue;
             };
-            let selected_option = if let Some((_, selected_option)) = selected_option_by_select
-                .iter()
-                .find(|(cached_select, _)| *cached_select == select)
-            {
-                *selected_option
-            } else {
-                let selected_option = self
-                    .dom_host
+            let selected_option = *selected_options.entry(select).or_insert_with(|| {
+                self.dom_host
                     .select_selected_option_elements(select)
                     .first()
-                    .copied();
-                selected_option_by_select.push((select, selected_option));
-                selected_option
-            };
-            if selected_option == Some(option) {
-                owners.push((option, select));
+                    .copied()
+            });
+            let was_selected = selected_option == Some(option);
+            if was_selected
+                || (selected_option.is_none()
+                    && self
+                        .dom_host
+                        .node(select)
+                        .and_then(Node::as_element)
+                        .is_some_and(|element| element.select_explicit_none()))
+            {
+                owners.push(OptionOwnerSelection {
+                    option,
+                    select,
+                    was_selected,
+                });
             }
         }
         owners
@@ -408,6 +450,7 @@ impl DocumentRuntime {
         if !select_element.is_html_select() || select_element.has_attribute("multiple") {
             return false;
         }
+        let _ = unsafe { &mut *host_ptr }.take_pending_selectedcontent_update(select);
 
         let targets = self.dom_host.select_selectedcontent_elements(select);
         if targets.is_empty() {
