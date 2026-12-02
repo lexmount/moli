@@ -80,7 +80,11 @@ impl NativeDom {
             return None;
         }
 
-        self.nearest_ancestor_select(option_id, OptionNearestSelectTraversal::default())
+        self.option_select_for_parent(self.parent_node(option_id)?)
+    }
+
+    pub(super) fn option_select_for_parent(&self, parent: NativeNodeId) -> Option<NativeNodeId> {
+        self.nearest_ancestor_select(parent, OptionNearestSelectTraversal::default())
     }
 
     pub fn optgroup_nearest_ancestor_select(
@@ -96,7 +100,7 @@ impl NativeDom {
         }
 
         self.nearest_ancestor_select(
-            optgroup_id,
+            self.parent_node(optgroup_id)?,
             OptionNearestSelectTraversal::starting_at_optgroup(),
         )
     }
@@ -152,10 +156,10 @@ impl NativeDom {
 
     fn nearest_ancestor_select(
         &self,
-        element_id: NativeNodeId,
+        parent: NativeNodeId,
         mut traversal: OptionNearestSelectTraversal,
     ) -> Option<NativeNodeId> {
-        let mut current = self.parent_node(element_id);
+        let mut current = Some(parent);
         while let Some(parent) = current {
             let Some(element) = self.node(parent).and_then(Node::as_element) else {
                 current = self.parent_node(parent);
