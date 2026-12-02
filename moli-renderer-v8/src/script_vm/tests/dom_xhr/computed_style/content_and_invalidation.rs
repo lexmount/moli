@@ -29,6 +29,40 @@ fn hidden_inert_content_reflection() {
 }
 
 #[test]
+fn removing_multiple_normalizes_option_selection_for_any_attribute_api() {
+    let mut vm = new_parsed_test_vm(
+        "https://select-multiple-removal.test/",
+        "<!doctype html><style>option { color: red } option:checked { color: green }</style>",
+    );
+    let result = vm
+        .eval(
+            r#"
+        const observe = remove => {
+          const select = document.createElement('select');
+          select.multiple = true;
+          select.innerHTML = '<option>A</option><option>B</option>';
+          document.body.append(select);
+          const [first, second] = select.options;
+          first.selected = second.selected = true;
+          const before = getComputedStyle(first).color;
+          remove(select);
+          const selected = select.value;
+          const after = getComputedStyle(first).color;
+          select.multiple = true;
+          return [before, selected, after, first.selected, second.selected];
+        };
+        JSON.stringify([observe(select => { select.multiple = false; }),
+                        observe(select => select.removeAttribute('multiple'))]);
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"[["rgb(0, 128, 0)","B","rgb(255, 0, 0)",false,true],["rgb(0, 128, 0)","B","rgb(255, 0, 0)",false,true]]"#
+    );
+}
+
+#[test]
 fn content_alt_counters_compute_from_stylesheets_variables_and_cssom_updates() {
     let mut vm = new_parsed_test_vm(
         "https://content-alt-counter-computed.test/",

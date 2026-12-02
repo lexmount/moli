@@ -1389,6 +1389,13 @@ impl DocumentRuntime {
         policy: AttributeChangedReactionPolicy,
     ) {
         if namespace.is_none() {
+            if name.eq_ignore_ascii_case("multiple")
+                && old_value.is_some()
+                && new_value.is_none()
+                && self.dom_host.is_html_element_named(handle, "select")
+            {
+                self.normalize_single_select_selectedness(scope, host_ptr, handle);
+            }
             native_bridge::element::invalidate_event_handler_content_attribute(
                 scope, host_ptr, handle, name,
             );
@@ -1404,6 +1411,38 @@ impl DocumentRuntime {
                     scope, host_ptr, handle, name, namespace, old_value, new_value,
                 );
             }
+        }
+    }
+
+    fn normalize_single_select_selectedness(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        select: DomHandle,
+    ) {
+        let options = self.dom_host.select_option_elements(select);
+        let selected = options.iter().rev().copied().find(|&option| {
+            self.dom_host
+                .node(option)
+                .and_then(Node::as_element)
+                .is_some_and(Element::selected)
+        });
+        if let Some(selected) = selected {
+            for option in options {
+                let dirty = self
+                    .dom_host
+                    .node(option)
+                    .and_then(Node::as_element)
+                    .is_some_and(Element::selected_dirty);
+                let _ = self.set_selected_state_with_dirty(
+                    scope,
+                    host_ptr,
+                    option,
+                    option == selected,
+                    dirty,
+                );
+            }
+            let _ = self.set_select_explicit_none(scope, host_ptr, select, false);
         }
     }
 
