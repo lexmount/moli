@@ -3,6 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::{TaskQueueKind, next_task_enqueue_order};
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TimerId(u32);
 
@@ -22,22 +24,33 @@ pub struct ReadyTimer<T> {
     pub delay_ms: u64,
     pub payload: T,
     deadline: Instant,
+    ready_at: Instant,
 }
 
-type QueueKey = (Instant, u64);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReadyTimerHead {
+    pub id: TimerId,
+    pub deadline: Instant,
+    pub ready_at: Instant,
+    pub order: u64,
+    pub kind: TaskQueueKind,
+}
+
+type DeadlineKey = (Instant, u64);
+type ReadyKey = (TaskQueueKind, u64);
 
 #[derive(Clone, Copy, Debug)]
 enum TimerLocation {
-    Delayed(QueueKey),
-    Ready(QueueKey),
+    Delayed(DeadlineKey),
+    Ready(ReadyKey),
 }
 
 /// Deadlines and admitted timers have separate queues. The owner promotes
 /// delayed timers at a task boundary, giving them their ready-queue order.
 #[derive(Debug)]
 pub struct TimerScheduler<T> {
-    delayed: BTreeMap<QueueKey, ReadyTimer<T>>,
-    ready: BTreeMap<QueueKey, ReadyTimer<T>>,
+    delayed: BTreeMap<DeadlineKey, ReadyTimer<T>>,
+    ready: BTreeMap<ReadyKey, ReadyTimer<T>>,
     pending: HashMap<TimerId, TimerLocation>,
     // The owner deadline index also covers advertised timers. Promotion
     // changes their queue position without changing their wake deadline.
@@ -88,17 +101,17 @@ impl<T> TimerScheduler<T> {
         F: FnMut(&T) -> bool,
     {
         let before = self.pending.len();
-        for queue in [&mut self.delayed, &mut self.ready] {
-            queue.retain(|_, timer| {
-                if predicate(&timer.payload) {
-                    self.pending.remove(&timer.id);
-                    self.pending_deadlines.remove(&(timer.deadline, timer.id));
-                    false
-                } else {
-                    true
-                }
-            });
-        }
+        let mut keep = |timer: &ReadyTimer<T>| {
+            if predicate(&timer.payload) {
+                self.pending.remove(&timer.id);
+                self.pending_deadlines.remove(&(timer.deadline, timer.id));
+                false
+            } else {
+                true
+            }
+        };
+        self.delayed.retain(|_, timer| keep(timer));
+        self.ready.retain(|_, timer| keep(timer));
         before - self.pending.len()
     }
 
@@ -127,14 +140,20 @@ impl<T> TimerScheduler<T> {
         self.take_next_ready_matching(|_| true)
     }
 
-    pub fn take_next_ready_matching<F>(&mut self, mut predicate: F) -> Option<ReadyTimer<T>>
+    pub fn take_next_ready_matching<F>(&mut self, predicate: F) -> Option<ReadyTimer<T>>
     where
         F: FnMut(&T) -> bool,
     {
-        let (&key, _) = self
-            .ready
-            .iter()
-            .find(|(_, timer)| predicate(&timer.payload))?;
+        let head = self.ready_head_matching(None, predicate)?;
+        self.take_ready(head)
+    }
+
+    /// Claim the exact admission selected by the event loop.
+    pub fn take_ready(&mut self, head: ReadyTimerHead) -> Option<ReadyTimer<T>> {
+        let key = (head.kind, head.order);
+        if self.ready.get(&key)?.id != head.id {
+            return None;
+        }
         let timer = self.ready.remove(&key)?;
         self.pending.remove(&timer.id);
         self.pending_deadlines.remove(&(timer.deadline, timer.id));
@@ -142,15 +161,37 @@ impl<T> TimerScheduler<T> {
         Some(timer)
     }
 
-    /// The matching ready timer's deadline and ready-queue admission time.
-    pub fn peek_ready_matching<F>(&self, mut predicate: F) -> Option<(Instant, Instant)>
-    where
-        F: FnMut(&T) -> bool,
-    {
-        self.ready
-            .iter()
-            .find(|(_, timer)| predicate(&timer.payload))
-            .map(|(&(ready_at, _), timer)| (timer.deadline, ready_at))
+    /// Read the oldest matching admission from one work queue, or from both.
+    pub fn ready_head_matching(
+        &self,
+        kind: Option<TaskQueueKind>,
+        mut predicate: impl FnMut(&T) -> bool,
+    ) -> Option<ReadyTimerHead> {
+        let mut first_matching = |kind| {
+            self.ready
+                .range((kind, 0)..=(kind, u64::MAX))
+                .find(|(_, timer)| predicate(&timer.payload))
+                .map(|(&(_, order), timer)| ReadyTimerHead {
+                    id: timer.id,
+                    deadline: timer.deadline,
+                    ready_at: timer.ready_at,
+                    order,
+                    kind,
+                })
+        };
+        match kind {
+            Some(kind) => first_matching(kind),
+            None => [TaskQueueKind::Immediate, TaskQueueKind::Delayed]
+                .into_iter()
+                .filter_map(first_matching)
+                .min_by_key(|head| head.order),
+        }
+    }
+
+    #[cfg(test)]
+    fn peek_ready_matching(&self, predicate: impl FnMut(&T) -> bool) -> Option<(Instant, Instant)> {
+        self.ready_head_matching(None, predicate)
+            .map(|head| (head.deadline, head.ready_at))
     }
 
     pub fn has_ready_timer(&self) -> bool {
@@ -216,6 +257,7 @@ impl<T> TimerScheduler<T> {
             delay_ms,
             payload,
             deadline,
+            ready_at: deadline,
         };
         if delay_ms == 0 {
             self.enqueue_ready(timer, now);
@@ -226,13 +268,19 @@ impl<T> TimerScheduler<T> {
         }
     }
 
-    fn enqueue_ready(&mut self, timer: ReadyTimer<T>, ready_at: Instant) {
-        let key = self.next_key(ready_at);
+    fn enqueue_ready(&mut self, mut timer: ReadyTimer<T>, ready_at: Instant) {
+        let kind = if timer.delay_ms == 0 {
+            TaskQueueKind::Immediate
+        } else {
+            TaskQueueKind::Delayed
+        };
+        timer.ready_at = ready_at;
+        let key = (kind, next_task_enqueue_order());
         self.pending.insert(timer.id, TimerLocation::Ready(key));
         self.ready.insert(key, timer);
     }
 
-    fn next_key(&mut self, time: Instant) -> QueueKey {
+    fn next_key(&mut self, time: Instant) -> DeadlineKey {
         let sequence = self.next_sequence;
         self.next_sequence += 1;
         (time, sequence)

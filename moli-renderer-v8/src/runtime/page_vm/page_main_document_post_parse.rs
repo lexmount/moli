@@ -1,18 +1,14 @@
 //! Shared task-completion coordinator for main-Document post-parse work.
 //!
 //! Lifecycle residence, parse-time execution, and the main-Document runtime
-//! source keep their own scheduling authority. Once one of the eight generic
+//! source keep their own scheduling authority. Once one of the generic
 //! bodies has executed, every carrier submits the same typed fact here. This
 //! component owns exactly one task-end, Page report/journal publication, and
 //! lifecycle priming; it never selects another Page task.
 
 use anyhow::Result;
 
-use crate::{
-    frame_owner_model::MainDocumentLoadCompletionState,
-    page_task_queue::MainDocumentPostParseExecution,
-    runtime::{RendererDocumentLifecycleMilestone, RendererDocumentLifecycleTransition},
-};
+use crate::page_task_queue::MainDocumentPostParseExecution;
 
 use super::PageVm;
 
@@ -26,7 +22,6 @@ impl PageVm {
         let callback = execution.callback();
         let task_end = execution.task_end();
         let applied = target.applied_to_selected_owner();
-        let lifecycle_identity = self.document_lifecycle.identity();
 
         self.vm_mut()
             .finish_main_document_post_parse_task_end(task_end)?;
@@ -60,34 +55,6 @@ impl PageVm {
                     release = ?effect.release(),
                     "completed main-document script load-delay settlement task"
                 );
-            }
-            MainDocumentPostParseExecution::CheckMainDocumentCompletion(execution) => {
-                let (target, effect) = execution.into_parts();
-                tracing::debug!(
-                    ?target,
-                    owner = ?effect.owner(),
-                    readiness = ?effect.readiness(),
-                    load_completion = ?effect.load_completion(),
-                    "completed main document completion recheck task"
-                );
-                if target.applied_to_selected_owner()
-                    && effect.load_completion() == Some(MainDocumentLoadCompletionState::Completed)
-                    && self.document_lifecycle.identity() == lifecycle_identity
-                    && self.vm().current_main_document_task_owner() == Some(effect.owner())
-                {
-                    let transition = self.document_lifecycle.complete_pending_milestone(
-                        lifecycle_identity,
-                        RendererDocumentLifecycleMilestone::Load,
-                    );
-                    if !matches!(transition, RendererDocumentLifecycleTransition::Recorded(_)) {
-                        tracing::debug!(
-                            owner = ?effect.owner(),
-                            ?lifecycle_identity,
-                            ?transition,
-                            "renderer lifecycle journal rejected descendant-completed load milestone"
-                        );
-                    }
-                }
             }
             MainDocumentPostParseExecution::RecordDetachedPostParseRuns(execution) => {
                 let (target, runs) = execution.into_parts();

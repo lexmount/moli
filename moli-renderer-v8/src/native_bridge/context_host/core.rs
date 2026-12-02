@@ -825,9 +825,11 @@ impl PageScriptHost {
     }
 
     pub(crate) fn install_page_task_capabilities(
-        &self,
+        &mut self,
         capabilities: super::PageScriptHostTaskCapabilities,
     ) {
+        self.frame_owner_store
+            .install_document_completion_route(capabilities.dom_manipulation().clone());
         assert!(
             self.page_task_capabilities.set(capabilities).is_ok(),
             "PageVm must install its complete Page task capability set exactly once"

@@ -1,6 +1,7 @@
 use crate::{
     page_resource_completion::RendererPageResourceCompletionSender,
-    resource_ready::RendererPageTaskReadyMetadata, runtime::RendererDocumentToken,
+    resource_ready::{PageTaskPriority, PageTaskSchedulingInfo, RendererPageTaskReadyMetadata},
+    runtime::RendererDocumentToken,
 };
 
 #[cfg(test)]
@@ -260,7 +261,9 @@ pub(crate) enum RendererPageTimerSelection {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageReadyDescriptor {
     #[cfg(any(test, feature = "devtools"))]
-    ActionWindow { deadline: Instant },
+    ActionWindow {
+        deadline: Instant,
+    },
     DomManipulation {
         ready: RendererPageTaskReadyMetadata,
         owner: RendererPageDomManipulationOwner,
@@ -383,9 +386,7 @@ pub(crate) enum RendererPageReadyDescriptor {
         readiness: RendererPageWebSocketReadiness,
     },
     Timer {
-        deadline: Instant,
-        ready_at: Instant,
-        selection: RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     },
 }
 
@@ -424,180 +425,42 @@ impl RendererPageReadyDescriptor {
             | Self::WebSocket { ready, .. } => Some(ready),
             #[cfg(any(test, feature = "devtools"))]
             Self::ActionWindow { .. } => None,
-            Self::Timer { .. } => None,
+            Self::Timer { head } => Some(RendererPageTaskReadyMetadata {
+                ready_at: head.ready_at,
+                order: head.order,
+                kind: head.kind,
+            }),
         }
     }
 
-    pub(crate) const fn source_kind(self) -> RendererPageTaskSourceKind {
-        match self {
-            Self::DomManipulation { .. } => RendererPageTaskSourceKind::DomManipulation,
-            Self::UserInteraction { .. } => RendererPageTaskSourceKind::UserInteraction,
-            Self::FileReading { .. } => RendererPageTaskSourceKind::FileReading,
-            Self::MiscPlatformApi { .. } => RendererPageTaskSourceKind::MiscPlatformApi,
-            Self::IntersectionObserver { .. } => RendererPageTaskSourceKind::IntersectionObserver,
-            Self::FontLoading { .. } => RendererPageTaskSourceKind::FontLoading,
-            Self::NavigationAndTraversal { .. } => {
-                RendererPageTaskSourceKind::NavigationAndTraversal
-            }
-            Self::RenderingUpdate { .. } => RendererPageTaskSourceKind::RenderingUpdate,
-            Self::MediaElementEvent { .. } => RendererPageTaskSourceKind::MediaElementEvent,
-            Self::DedicatedWorkerClientEvent { .. } => {
-                RendererPageTaskSourceKind::DedicatedWorkerClientEvent
-            }
-            Self::SharedWorkerClientEvent { .. } => {
-                RendererPageTaskSourceKind::SharedWorkerClientEvent
-            }
-            Self::ServiceWorkerInternal { .. } => RendererPageTaskSourceKind::ServiceWorkerInternal,
-            Self::ServiceWorkerClientMessage { .. } => {
-                RendererPageTaskSourceKind::ServiceWorkerClientMessage
-            }
-            Self::WebCryptoTask { .. } => RendererPageTaskSourceKind::WebCryptoTask,
-            Self::IndexedDbTask { .. } => RendererPageTaskSourceKind::IndexedDbTask,
-            Self::OpfsTask { .. } => RendererPageTaskSourceKind::OpfsTask,
-            Self::InternalLoading { .. } => RendererPageTaskSourceKind::InternalLoading,
-            Self::MainDocumentRuntime { .. } => RendererPageTaskSourceKind::MainDocumentRuntime,
-            Self::ChildModuleDependencyFetchStart { .. } => {
-                RendererPageTaskSourceKind::ChildModuleDependencyFetchStart
-            }
-            Self::ChildModuleScriptTerminal { .. } => {
-                RendererPageTaskSourceKind::ChildModuleScriptTerminal
-            }
-            Self::ChildModulepreloadEventAction { .. } => {
-                RendererPageTaskSourceKind::ChildModulepreloadEventAction
-            }
-            Self::ChildFrameTask { .. } => RendererPageTaskSourceKind::ChildFrameTask,
-            Self::V8ForegroundTask { .. } => RendererPageTaskSourceKind::V8ForegroundTask,
-            Self::ModuleReaction { .. } => RendererPageTaskSourceKind::ModuleReaction,
-            Self::WindowMessage { .. } => RendererPageTaskSourceKind::WindowMessage,
-            Self::MessagePortDelivery { .. } => RendererPageTaskSourceKind::MessagePortDelivery,
-            Self::DynamicImportOwnerAction { .. } => {
-                RendererPageTaskSourceKind::DynamicImportOwnerAction
-            }
-            Self::ModulepreloadStart { .. } => RendererPageTaskSourceKind::ModulepreloadStart,
-            Self::Networking { .. } | Self::WebSocket { .. } => {
-                RendererPageTaskSourceKind::Networking
-            }
-            #[cfg(any(test, feature = "devtools"))]
-            Self::ActionWindow { .. } => RendererPageTaskSourceKind::ActionWindow,
-            Self::Timer { .. } => RendererPageTaskSourceKind::Timer,
-        }
-    }
-
+    #[cfg(test)]
     pub(crate) const fn runnable_since(self) -> Instant {
         match self {
-            Self::DomManipulation { ready, .. }
-            | Self::UserInteraction { ready, .. }
-            | Self::FileReading { ready, .. }
-            | Self::MiscPlatformApi { ready, .. }
-            | Self::IntersectionObserver { ready, .. }
-            | Self::FontLoading { ready, .. }
-            | Self::NavigationAndTraversal { ready, .. }
-            | Self::RenderingUpdate { ready, .. }
-            | Self::MediaElementEvent { ready, .. }
-            | Self::DedicatedWorkerClientEvent { ready, .. }
-            | Self::SharedWorkerClientEvent { ready, .. }
-            | Self::ServiceWorkerInternal { ready, .. }
-            | Self::ServiceWorkerClientMessage { ready, .. }
-            | Self::WebCryptoTask { ready, .. }
-            | Self::IndexedDbTask { ready, .. }
-            | Self::OpfsTask { ready, .. }
-            | Self::InternalLoading { ready, .. }
-            | Self::MainDocumentRuntime { ready, .. }
-            | Self::ChildModuleDependencyFetchStart { ready, .. }
-            | Self::ChildModuleScriptTerminal { ready, .. }
-            | Self::ChildModulepreloadEventAction { ready, .. }
-            | Self::ChildFrameTask { ready, .. }
-            | Self::V8ForegroundTask { ready, .. }
-            | Self::ModuleReaction { ready, .. }
-            | Self::WindowMessage { ready, .. }
-            | Self::MessagePortDelivery { ready, .. }
-            | Self::DynamicImportOwnerAction { ready }
-            | Self::ModulepreloadStart { ready }
-            | Self::Networking { ready, .. }
-            | Self::WebSocket { ready, .. } => ready.ready_at,
             #[cfg(any(test, feature = "devtools"))]
             Self::ActionWindow { deadline } => deadline,
-            Self::Timer { ready_at, .. } => ready_at,
+            _ => self.ready_metadata().expect("ready task metadata").ready_at,
         }
     }
 
-    pub(crate) const fn enqueue_order(self) -> Option<u64> {
-        match self.ready_metadata() {
-            Some(ready) => Some(ready.order),
-            None => None,
+    pub(crate) const fn scheduling_info(self) -> PageTaskSchedulingInfo {
+        match self {
+            // The input batching window is renderer control work.
+            #[cfg(any(test, feature = "devtools"))]
+            Self::ActionWindow { .. } => PageTaskSchedulingInfo {
+                priority: PageTaskPriority::Control,
+                order: 0,
+                kind: moli_time::TaskQueueKind::Immediate,
+            },
+            _ => {
+                let ready = self.ready_metadata().expect("ready task metadata");
+                PageTaskSchedulingInfo {
+                    priority: PageTaskPriority::Normal,
+                    order: ready.order,
+                    kind: ready.kind,
+                }
+            }
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(crate) enum RendererPageTaskSourceKind {
-    ActionWindow,
-    Timer,
-    DomManipulation,
-    UserInteraction,
-    FileReading,
-    MiscPlatformApi,
-    IntersectionObserver,
-    FontLoading,
-    NavigationAndTraversal,
-    RenderingUpdate,
-    MediaElementEvent,
-    DedicatedWorkerClientEvent,
-    SharedWorkerClientEvent,
-    ServiceWorkerInternal,
-    ServiceWorkerClientMessage,
-    WebCryptoTask,
-    IndexedDbTask,
-    OpfsTask,
-    InternalLoading,
-    MainDocumentRuntime,
-    ChildModuleDependencyFetchStart,
-    ChildModuleScriptTerminal,
-    ChildModulepreloadEventAction,
-    ChildFrameTask,
-    V8ForegroundTask,
-    ModuleReaction,
-    WindowMessage,
-    MessagePortDelivery,
-    DynamicImportOwnerAction,
-    ModulepreloadStart,
-    Networking,
-}
-
-impl RendererPageTaskSourceKind {
-    pub(crate) const ALL: [Self; 31] = [
-        Self::ActionWindow,
-        Self::Timer,
-        Self::DomManipulation,
-        Self::UserInteraction,
-        Self::FileReading,
-        Self::MiscPlatformApi,
-        Self::IntersectionObserver,
-        Self::FontLoading,
-        Self::NavigationAndTraversal,
-        Self::RenderingUpdate,
-        Self::MediaElementEvent,
-        Self::DedicatedWorkerClientEvent,
-        Self::SharedWorkerClientEvent,
-        Self::ServiceWorkerInternal,
-        Self::ServiceWorkerClientMessage,
-        Self::WebCryptoTask,
-        Self::IndexedDbTask,
-        Self::OpfsTask,
-        Self::InternalLoading,
-        Self::MainDocumentRuntime,
-        Self::ChildModuleDependencyFetchStart,
-        Self::ChildModuleScriptTerminal,
-        Self::ChildModulepreloadEventAction,
-        Self::ChildFrameTask,
-        Self::V8ForegroundTask,
-        Self::ModuleReaction,
-        Self::WindowMessage,
-        Self::MessagePortDelivery,
-        Self::DynamicImportOwnerAction,
-        Self::ModulepreloadStart,
-        Self::Networking,
-    ];
 }
 
 /// The one concrete ordinary task selected for an admitted Page turn.
@@ -644,8 +507,7 @@ pub(crate) enum RendererPageSchedulerTask {
     Networking(RendererPageNetworkingTask),
     WebSocket(RendererPageWebSocketTask),
     Timer {
-        deadline: Instant,
-        selection: RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     },
 }
 
@@ -1060,15 +922,10 @@ impl RendererPageOwnedTaskSources {
                     .expect("ready OPFS task must retain its exact owner"),
             }
         });
-        let internal_loading = self.internal_loading.next_ready_metadata().map(|ready| {
-            RendererPageReadyDescriptor::InternalLoading {
-                ready,
-                owner: self
-                    .internal_loading
-                    .next_ready_owner()
-                    .expect("ready internal-loading task must retain its exact Document owner"),
-            }
-        });
+        let internal_loading = self
+            .internal_loading
+            .next_ready()
+            .map(|(ready, owner)| RendererPageReadyDescriptor::InternalLoading { ready, owner });
         let main_document_runtime = self
             .main_document_runtime
             .next_ready_metadata()
@@ -1611,14 +1468,9 @@ impl RendererPageOwnedTaskSources {
                 );
                 RendererPageSchedulerTask::WebSocket(task)
             }
-            RendererPageReadyDescriptor::Timer {
-                deadline,
-                selection,
-                ..
-            } => RendererPageSchedulerTask::Timer {
-                deadline,
-                selection,
-            },
+            RendererPageReadyDescriptor::Timer { head } => {
+                RendererPageSchedulerTask::Timer { head }
+            }
         }
     }
 
@@ -2095,13 +1947,7 @@ impl RendererPageOwnedTaskSourcesTestHarness {
             .ready_descriptors()
             .into_iter()
             .filter(|descriptor| select(*descriptor))
-            .min_by_key(|descriptor| {
-                (
-                    descriptor.runnable_since(),
-                    descriptor.enqueue_order().unwrap_or(0),
-                    descriptor.source_kind(),
-                )
-            })?;
+            .min_by_key(|descriptor| descriptor.scheduling_info().order_key())?;
         let mut sources = self.sources.borrow_mut();
         Some(sources.take_task(descriptor))
     }

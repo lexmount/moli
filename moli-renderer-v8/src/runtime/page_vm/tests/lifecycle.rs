@@ -185,6 +185,24 @@ fn post_parse_detached_runs_work(runs: Vec<ScriptRun>) -> PostParsePageOwnedWork
     ))
 }
 
+async fn run_ready_lifecycle_page_task(
+    page_vm: &mut PageVm,
+    pending: &mut Option<PendingDocumentLifecycleTurn>,
+) -> anyhow::Result<bool> {
+    let loader = page_vm.main_document_resource_loader();
+    let snapshot = page_vm.document_replacement_lifecycle_action_snapshot();
+    if !page_vm
+        .run_one_oldest_ready_page_task_on_owner_lane_for_test(loader.request_client())
+        .await?
+    {
+        return Ok(false);
+    }
+    page_vm
+        .reconcile_document_replacement_lifecycle_after_owner_action(snapshot, pending)
+        .await?;
+    Ok(true)
+}
+
 async fn advance_unblocked_exact_lifecycle_to_stage(
     page_vm: &mut PageVm,
     pending: &mut Option<PendingDocumentLifecycleTurn>,
@@ -209,9 +227,14 @@ async fn advance_unblocked_exact_lifecycle_to_stage(
                     },
                 ..
             } => assert_eq!(*runnable_document, document),
-            _ => panic!(
-                "unblocked exact lifecycle should remain runnable before {stage:?}: {outcome:?}"
+            DocumentLifecycleTurnOutcome {
+                readiness: DocumentLifecycleTurnReadiness::Blocked { .. },
+                ..
+            } => assert!(
+                run_ready_lifecycle_page_task(page_vm, pending).await?,
+                "no ready Page task before {stage:?}"
             ),
+            _ => panic!("unexpected lifecycle outcome before {stage:?}: {outcome:?}"),
         }
     }
     panic!("bounded exact lifecycle fixture should reach {stage:?}")
@@ -331,6 +354,10 @@ async fn exact_lifecycle_turn_reaches_handler_navigation(
                         readiness: DocumentLifecycleTurnReadiness::Runnable { .. },
                         ..
                     } => {}
+                    DocumentLifecycleTurnOutcome {
+                        readiness: DocumentLifecycleTurnReadiness::Blocked { .. },
+                        ..
+                    } => assert!(run_ready_lifecycle_page_task(&mut page_vm, &mut pending).await?),
                     outcome => panic!(
                         "handler navigation should be surfaced by its exact lifecycle action: {outcome:?}"
                     ),
@@ -410,7 +437,26 @@ async fn exact_lifecycle_turn_publishes_document_open_replacement(
                     DocumentLifecycleTurnOutcome {
                         readiness: DocumentLifecycleTurnReadiness::Blocked { .. },
                         ..
-                    } => panic!("replacement fixture has no external lifecycle blocker"),
+                    } => {
+                        assert!(
+                            run_ready_lifecycle_page_task(
+                                &mut page_vm,
+                                &mut pending_document_lifecycle_turn,
+                            )
+                            .await?
+                        );
+                        let current = page_vm.document_lifecycle.identity();
+                        if current != initial_document {
+                            assert_eq!(
+                                pending_document_lifecycle_turn
+                                    .as_ref()
+                                    .map(|pending| pending.document),
+                                Some(current),
+                                "the selected Page task must install the replacement lifecycle"
+                            );
+                            return Ok(());
+                        }
+                    }
                     DocumentLifecycleTurnOutcome {
                         action,
                         readiness: DocumentLifecycleTurnReadiness::Idle,
@@ -643,10 +689,20 @@ fn load_stage_non_replacing_javascript_navigation_resumes_exact_lifecycle() {
                                 );
                                 return Ok::<_, anyhow::Error>(());
                             }
-                            assert!(matches!(
+                            if matches!(
                                 resumed.readiness,
-                                DocumentLifecycleTurnReadiness::Runnable { .. }
-                            ));
+                                DocumentLifecycleTurnReadiness::Blocked { .. }
+                            ) {
+                                assert!(
+                                    run_ready_lifecycle_page_task(&mut page_vm, &mut pending)
+                                        .await?
+                                );
+                            } else {
+                                assert!(matches!(
+                                    resumed.readiness,
+                                    DocumentLifecycleTurnReadiness::Runnable { .. }
+                                ));
+                            }
                         }
                         panic!("retained lifecycle did not reach Load after javascript: follow");
                     }
@@ -2394,9 +2450,10 @@ fn domcontentloaded_turn_transitions_same_exact_document_to_load_residence() {
                             .await?;
                         match outcome {
                             DocumentLifecycleTurnOutcome {
-                                action: DocumentLifecycleTurnAction::ReachedStage(
-                                    PageVmInitStage::DomContentLoaded,
-                                ),
+                                action:
+                                    DocumentLifecycleTurnAction::ReachedStage(
+                                        PageVmInitStage::DomContentLoaded,
+                                    ),
                                 readiness:
                                     DocumentLifecycleTurnReadiness::Runnable {
                                         document: runnable_document,
@@ -2445,33 +2502,17 @@ fn domcontentloaded_turn_transitions_same_exact_document_to_load_residence() {
                     assert_eq!(pending.document, document);
                     assert_eq!(pending.stage, PageVmInitStage::Load);
 
-                    loop {
-                        match page_vm
-                            .advance_post_parse_lifecycle_one_owner_turn(
-                                &mut pending_document_lifecycle_turn,
-                                document,
-                            )
-                            .await?
-                        {
-                            DocumentLifecycleTurnOutcome {
-                                action:
-                                    DocumentLifecycleTurnAction::ReachedStage(
-                                        PageVmInitStage::Load,
-                                    ),
-                                readiness: DocumentLifecycleTurnReadiness::Idle,
-                            } => break,
-                            DocumentLifecycleTurnOutcome {
-                                readiness:
-                                    DocumentLifecycleTurnReadiness::Runnable {
-                                        document: runnable_document,
-                                    },
-                                ..
-                            } => assert_eq!(runnable_document, document),
-                            outcome => panic!(
-                                "unblocked load fixture should stay runnable until load: {outcome:?}"
-                            ),
-                        }
-                    }
+                    let load_outcome = advance_unblocked_exact_lifecycle_to_stage(
+                        &mut page_vm,
+                        &mut pending_document_lifecycle_turn,
+                        document,
+                        PageVmInitStage::Load,
+                    )
+                    .await?;
+                    assert!(matches!(
+                        load_outcome.readiness,
+                        DocumentLifecycleTurnReadiness::Idle
+                    ));
 
                     assert!(pending_document_lifecycle_turn.is_none());
                     assert!(matches!(
@@ -3635,9 +3676,17 @@ fn top_level_http_location_navigation_reserves_service_worker_client_until_commi
                                         ),
                                     readiness: DocumentLifecycleTurnReadiness::Idle,
                                 } => break,
-                                _ => panic!(
-                                    "unblocked navigation lifecycle should complete without parking or replacement"
+                                DocumentLifecycleTurnOutcome {
+                                    readiness: DocumentLifecycleTurnReadiness::Blocked { .. },
+                                    ..
+                                } => assert!(
+                                    run_ready_lifecycle_page_task(
+                                        &mut page_vm,
+                                        &mut pending_document_lifecycle_turn,
+                                    )
+                                    .await?
                                 ),
+                                _ => panic!("unblocked navigation lifecycle should complete"),
                             }
                         }
                     }
@@ -4589,7 +4638,7 @@ async fn child_frame_load_waits_for_nested_url_frames() {
 }
 
 #[test]
-fn drive_post_parse_lifecycle_loop_returns_at_load_after_boundary_task() {
+fn drive_post_parse_lifecycle_loop_returns_after_queued_load_check() {
     run_page_vm_local_runtime_async_test("page-vm-load-boundary-task", || async move {
         let mut page_vm = test_page_vm();
         let local_executor = page_vm.local_executor.clone();
@@ -4620,6 +4669,11 @@ fn drive_post_parse_lifecycle_loop_returns_at_load_after_boundary_task() {
                         lifecycle_driver,
                     )
                     .await?;
+                assert!(matches!(
+                    page_vm
+                        .document_lifecycle_wait_outcome(RendererDocumentLifecycleMilestone::Load),
+                    RendererDocumentLifecycleWaitOutcome::Reached(_)
+                ));
                 Ok::<_, anyhow::Error>((
                     completion,
                     page_vm.report.runs.len(),
@@ -4631,12 +4685,12 @@ fn drive_post_parse_lifecycle_loop_returns_at_load_after_boundary_task() {
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("Load")
+            PostParseLifecycleCompletionAction::Finalize(_)
         ));
         assert_eq!(detached_runs, 1);
         assert!(
             task_queue_empty,
-            "load boundary task should run before returning at Load"
+            "the Document completion check should run before returning at Load"
         );
     });
 }

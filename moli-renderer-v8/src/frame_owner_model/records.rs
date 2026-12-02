@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document_runtime::{DocumentPolicyContainer, DomHandle};
+use crate::page_task_queue::RendererPageDocumentCompletionSender;
 use crate::service_worker_runtime::ServiceWorkerClientId;
 use crate::types::SubresourcePolicyContext;
 #[cfg(test)]
@@ -408,7 +409,7 @@ pub(crate) enum FrameDocumentDescendantLoadParent {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FrameDocumentDescendantLoadCompletion {
-    pub(crate) parent: FrameDocumentDescendantLoadParent,
+    pub(crate) parent_child_handle: DomHandle,
     pub(crate) parent_owner: FrameDocumentTaskOwner,
     pub(crate) child_frame_id: FrameId,
 }
@@ -614,6 +615,12 @@ pub(crate) struct DocumentRecord {
     pub(crate) active_requests: BTreeMap<FrameRequestId, FrameRequestRecord>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MainDocumentCompletionCheck {
+    DispatchWindowLoad,
+    FinishLoad,
+}
+
 #[derive(Debug)]
 pub(crate) struct DocumentLifecycleRecord {
     load_delivery_kind: DocumentLoadDeliveryKind,
@@ -626,6 +633,8 @@ pub(crate) struct DocumentLifecycleRecord {
     readiness: Option<DocumentReadinessState>,
     load: DocumentLoadEventProgress,
     child_load_delivery_admission: Option<FrameDocumentLoadDeliveryAdmissionId>,
+    completion_sender: Option<RendererPageDocumentCompletionSender>,
+    completion_check_queued: bool,
     unload: DocumentUnloadEventProgress,
 }
 
@@ -646,6 +655,8 @@ impl DocumentLifecycleRecord {
             readiness: Some(DocumentReadinessState::Loading),
             load: DocumentLoadEventProgress::Pending,
             child_load_delivery_admission: None,
+            completion_sender: None,
+            completion_check_queued: false,
             unload: DocumentUnloadEventProgress::Pending,
         }
     }
@@ -770,8 +781,54 @@ impl DocumentLifecycleRecord {
             return false;
         }
         self.domcontentloaded_transition_token = None;
-        self.readiness = Some(DocumentReadinessState::DomContentLoaded);
+        self.readiness = Some(match self.load_delivery_kind {
+            DocumentLoadDeliveryKind::Main => DocumentReadinessState::DispatchingDomContentLoaded,
+            DocumentLoadDeliveryKind::Child => DocumentReadinessState::DomContentLoaded,
+        });
         true
+    }
+
+    pub(super) fn finish_main_domcontentloaded_dispatch(&mut self) -> bool {
+        if self.readiness != Some(DocumentReadinessState::DispatchingDomContentLoaded) {
+            return false;
+        }
+        self.readiness = Some(DocumentReadinessState::DomContentLoaded);
+        self.post_completion_check_if_ready();
+        true
+    }
+
+    pub(super) fn bind_completion_sender(&mut self, sender: RendererPageDocumentCompletionSender) {
+        debug_assert_eq!(self.load_delivery_kind, DocumentLoadDeliveryKind::Main);
+        self.completion_sender = Some(sender);
+        self.post_completion_check_if_ready();
+    }
+
+    fn can_finish_main_load(&self) -> bool {
+        self.load == DocumentLoadEventProgress::MainWindowLoadDispatched
+            && !self.has_incomplete_child_frames()
+    }
+
+    fn post_completion_check_if_ready(&mut self) {
+        if let Some(sender) = self.completion_sender.as_ref()
+            && !self.completion_check_queued
+            && (self.can_prepare_complete_transition() || self.can_finish_main_load())
+        {
+            self.completion_check_queued = sender.post_check().is_ok();
+        }
+    }
+
+    pub(super) fn take_main_completion_check(&mut self) -> Option<MainDocumentCompletionCheck> {
+        if !std::mem::take(&mut self.completion_check_queued) {
+            return None;
+        }
+        if self.can_prepare_complete_transition() {
+            return Some(MainDocumentCompletionCheck::DispatchWindowLoad);
+        }
+        if self.can_finish_main_load() {
+            self.load = DocumentLoadEventProgress::Dispatched;
+            return Some(MainDocumentCompletionCheck::FinishLoad);
+        }
+        None
     }
 
     pub(super) fn domcontentloaded_transition_is_pending(
@@ -1005,19 +1062,6 @@ impl DocumentLifecycleRecord {
         Some(MainDocumentLoadCompletionState::Completed)
     }
 
-    pub(super) fn finish_main_load_after_descendant_completion(
-        &mut self,
-    ) -> Option<MainDocumentLoadCompletionState> {
-        if self.load != DocumentLoadEventProgress::MainWindowLoadDispatched {
-            return None;
-        }
-        if self.has_incomplete_child_frames() {
-            return Some(MainDocumentLoadCompletionState::WaitingForDescendants);
-        }
-        self.load = DocumentLoadEventProgress::Dispatched;
-        Some(MainDocumentLoadCompletionState::Completed)
-    }
-
     pub(super) fn main_load_has_dispatched(&self) -> bool {
         self.load_delivery_kind == DocumentLoadDeliveryKind::Main
             && matches!(
@@ -1156,6 +1200,8 @@ impl DocumentLifecycleRecord {
         self.readiness = None;
         self.load = DocumentLoadEventProgress::Retired;
         self.child_load_delivery_admission = None;
+        self.completion_sender = None;
+        self.completion_check_queued = false;
         self.unload = DocumentUnloadEventProgress::Retired;
     }
 
@@ -1184,7 +1230,11 @@ impl DocumentLifecycleRecord {
     }
 
     pub(super) fn mark_descendant_complete(&mut self, child_frame_id: &FrameId) -> bool {
-        self.incomplete_child_frames.remove(child_frame_id)
+        let removed = self.incomplete_child_frames.remove(child_frame_id);
+        if removed {
+            self.post_completion_check_if_ready();
+        }
+        removed
     }
 
     pub(super) fn has_incomplete_child_frames(&self) -> bool {
@@ -1223,7 +1273,11 @@ impl DocumentLifecycleRecord {
         token: DocumentLoadDelayTokenId,
         expected_reason: DocumentLoadDelayReason,
     ) -> DocumentLoadDelaySettlement {
-        self.blockers.settle(token, expected_reason)
+        let settlement = self.blockers.settle(token, expected_reason);
+        if settlement.settled() {
+            self.post_completion_check_if_ready();
+        }
+        settlement
     }
 
     pub(super) fn release_window_load_delay(
@@ -1231,7 +1285,11 @@ impl DocumentLifecycleRecord {
         token: DocumentLoadDelayTokenId,
         expected_reason: DocumentLoadDelayReason,
     ) -> DocumentLoadGateRelease {
-        self.blockers.release_window_load(token, expected_reason)
+        let release = self.blockers.release_window_load(token, expected_reason);
+        if release == DocumentLoadGateRelease::BecameUnblocked {
+            self.post_completion_check_if_ready();
+        }
+        release
     }
 
     pub(super) fn owns_load_delay(
@@ -1242,6 +1300,7 @@ impl DocumentLifecycleRecord {
         self.blockers.owns(token, reason)
     }
 
+    #[cfg(test)]
     pub(super) fn has_load_delay_reason(&self, reason: DocumentLoadDelayReason) -> bool {
         self.blockers.has_reason(reason)
     }
@@ -1271,7 +1330,11 @@ impl DocumentLifecycleRecord {
     }
 
     pub(super) fn release_all_document_script_delays(&mut self) -> usize {
-        self.blockers.release_all_document_script_delays()
+        let released = self.blockers.release_all_document_script_delays();
+        if released > 0 {
+            self.post_completion_check_if_ready();
+        }
+        released
     }
 
     fn has_domcontentloaded_delay_tokens(&self) -> bool {
@@ -1284,6 +1347,7 @@ impl DocumentLifecycleRecord {
             Some(
                 DocumentReadinessState::Interactive
                     | DocumentReadinessState::DomContentLoadedPending
+                    | DocumentReadinessState::DispatchingDomContentLoaded
                     | DocumentReadinessState::DomContentLoaded
             )
         )
@@ -1373,6 +1437,7 @@ enum DocumentReadinessState {
     InteractivePending,
     Interactive,
     DomContentLoadedPending,
+    DispatchingDomContentLoaded,
     DomContentLoaded,
     CompletePending,
     Complete,

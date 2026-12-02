@@ -56,29 +56,6 @@ fn take_main_document_runtime_work(
     Some(work.into_post_parse_work())
 }
 
-#[test]
-fn main_document_completion_recheck_reservation_coalesces_until_its_turn_begins() {
-    let queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-    let mut scripts = page_bound_script_scheduler(&queue);
-    let owner = test_main_document_owner();
-
-    assert!(scripts.enqueue_main_document_completion_recheck(owner));
-    assert!(scripts.enqueue_main_document_completion_recheck(owner));
-    assert!(matches!(
-        take_main_document_runtime_work(&queue)
-            .as_ref()
-            .and_then(PostParsePageOwnedWork::as_lifecycle_work),
-        Some(crate::page_task_queue::PostParseLifecycleWork::CheckMainDocumentCompletion {
-            owner: queued_owner,
-        }) if *queued_owner == owner
-    ));
-    assert!(take_main_document_runtime_work(&queue).is_none());
-
-    scripts.begin_main_document_completion_recheck_turn();
-    assert!(scripts.enqueue_main_document_completion_recheck(owner));
-    assert!(take_main_document_runtime_work(&queue).is_some());
-}
-
 fn preparation(url: &str, _document: NodeId) -> RuntimeScriptPreparationContext {
     let document_url = Url::parse(url).expect("test url should parse");
     RuntimeScriptPreparationContext {

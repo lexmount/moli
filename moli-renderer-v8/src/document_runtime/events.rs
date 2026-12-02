@@ -311,9 +311,9 @@ impl DocumentRuntime {
     pub(crate) fn run_next_timeout_body(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        selection: crate::page_task_queue::RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     ) -> HostTimeoutRunResult {
-        self.timeouts.run_next_body(scope, selection)
+        self.timeouts.run_next_body(scope, head)
     }
 
     #[cfg(test)]
@@ -327,9 +327,10 @@ impl DocumentRuntime {
 
     pub(crate) fn peek_ready_timeout(
         &self,
+        kind: Option<moli_time::TaskQueueKind>,
         selection: crate::page_task_queue::RendererPageTimerSelection,
-    ) -> Option<(std::time::Instant, std::time::Instant)> {
-        self.timeouts.peek_ready_timer(selection)
+    ) -> Option<moli_time::ReadyTimerHead> {
+        self.timeouts.peek_ready_timer(kind, selection)
     }
 
     pub(crate) fn ms_to_next_timeout(&self) -> Option<u64> {

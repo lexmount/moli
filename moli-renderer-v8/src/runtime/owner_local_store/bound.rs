@@ -1,5 +1,3 @@
-use crate::runtime::page_turn_scheduler::include_timer_in_window_load_order;
-
 use super::*;
 
 pub(in crate::runtime) struct RenderRuntimeOwnerLocalStoreBinding;
@@ -784,37 +782,30 @@ pub(super) fn page_ready_descriptor_snapshot(
         descriptors.push(action_window);
         due_deadline_was_ready = true;
     }
-    // An idle callback is eligible only when no ordinary task is ready,
-    // including non-idle work elsewhere in the ready timer queue.
-    let timer = entry
-        .page_vm()
-        .ready_page_timer_descriptor(
-            crate::page_task_queue::RendererPageTimerSelection::ExcludeUnexpiredIdleCallbacks,
-        )
-        .or_else(|| {
-            // A javascript: navigation can be waiting for its owner handoff
-            // rather than a typed source. Its pending slot is runnable work
-            // even before the handoff wake has been consumed.
-            if descriptors.is_empty() && entry.pending_javascript_navigation_handoff().is_none() {
-                entry.page_vm().ready_page_timer_descriptor(
-                    crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-                )
-            } else {
-                None
-            }
-        });
-    if let Some(timer) = timer {
-        include_timer_in_window_load_order(
-            &mut descriptors,
-            timer,
-            entry
-                .page_vm()
-                .vm()
-                .document_runtime
-                .queued_main_document_window_load(),
-        );
-        due_deadline_was_ready = true;
+    // A matured timer and an immediate timer expose separate queue heads.
+    let previous_count = descriptors.len();
+    descriptors.extend(
+        [
+            moli_time::TaskQueueKind::Immediate,
+            moli_time::TaskQueueKind::Delayed,
+        ]
+        .into_iter()
+        .filter_map(|kind| {
+            entry.page_vm().peek_page_timer_descriptor(
+                Some(kind),
+                crate::page_task_queue::RendererPageTimerSelection::ExcludeUnexpiredIdleCallbacks,
+            )
+        }),
+    );
+    // An unexpired idle callback may run once ordinary sources and pending
+    // JavaScript navigation yield.
+    if descriptors.is_empty() && entry.pending_javascript_navigation_handoff().is_none() {
+        descriptors.extend(entry.page_vm().peek_page_timer_descriptor(
+            None,
+            crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+        ));
     }
+    due_deadline_was_ready |= descriptors.len() != previous_count;
     PageReadyDescriptorSnapshot {
         eligible: descriptors,
         stable_source_was_ready,
@@ -918,16 +909,12 @@ pub(in crate::runtime) async fn advance_page_owner_one_turn_via_local_task(
             let reconciliation = {
                 let (page_vm, pending_document_lifecycle_turn) =
                     entry.page_vm_and_document_lifecycle_turn_mut();
-                let reconciliation = page_vm
+                page_vm
                     .reconcile_document_replacement_lifecycle_after_owner_action(
                         replacement_lifecycle_snapshot,
                         pending_document_lifecycle_turn,
                     )
-                    .await;
-                page_vm.enqueue_ready_main_document_load_check(
-                    pending_document_lifecycle_turn.as_ref(),
-                );
-                reconciliation
+                    .await
             };
 
             match (application, reconciliation) {
@@ -960,7 +947,7 @@ pub(in crate::runtime) async fn advance_document_lifecycle_one_page_turn_via_loc
             let (page_vm, pending_document_lifecycle_turn) =
                 entry.page_vm_and_document_lifecycle_turn_mut();
             let outcome = page_vm
-                .advance_scheduled_post_parse_lifecycle_one_owner_turn(
+                .advance_post_parse_lifecycle_one_owner_turn(
                     pending_document_lifecycle_turn,
                     document,
                 )
@@ -971,8 +958,6 @@ pub(in crate::runtime) async fn advance_document_lifecycle_one_page_turn_via_loc
                     DocumentLifecycleTurnReadiness::Runnable { .. }
                 );
             }
-            page_vm
-                .enqueue_ready_main_document_load_check(pending_document_lifecycle_turn.as_ref());
             Ok(outcome)
         })
     })

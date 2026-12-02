@@ -21,7 +21,6 @@ use crate::{
     {
         module_runtime::ModuleOwnerState,
         planning::{PreparedScript, ScriptSource},
-        resource_ready::RendererPageTaskReadyMetadata,
         types::{ScriptErrorConstructorKind, ScriptKind, ScriptMode, ScriptSourceKind},
     },
 };
@@ -55,8 +54,6 @@ pub(crate) struct HostScriptScheduler {
     pending_failed_dynamic_scripts: VecDeque<FailedDynamicScript>,
     page_task_tx: Option<PageTaskSender>,
     main_document_runtime_producer: Option<RendererPageMainDocumentRuntimeProducer>,
-    main_document_completion_recheck_turn_queued: bool,
-    queued_main_document_window_load: Option<RendererPageTaskReadyMetadata>,
     dynamic_module_job_turn_queued: bool,
     native_module_owner_event_turn_queued: bool,
     module_owner: ModuleOwnerState,
@@ -302,8 +299,6 @@ impl Default for HostScriptScheduler {
             pending_failed_dynamic_scripts: VecDeque::new(),
             page_task_tx: None,
             main_document_runtime_producer: None,
-            main_document_completion_recheck_turn_queued: false,
-            queued_main_document_window_load: None,
             dynamic_module_job_turn_queued: false,
             native_module_owner_event_turn_queued: false,
             module_owner: ModuleOwnerState::default(),
@@ -429,8 +424,6 @@ impl HostScriptScheduler {
             self.pending_failed_dynamic_scripts.clear();
         }
         self.main_document_runtime_producer = None;
-        self.main_document_completion_recheck_turn_queued = false;
-        self.queued_main_document_window_load = None;
         self.dynamic_module_job_turn_queued = false;
         self.native_module_owner_event_turn_queued = false;
         self.module_owner.clear_for_document_replacement();
@@ -1218,14 +1211,6 @@ impl HostScriptScheduler {
         &mut self,
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     ) -> bool {
-        if self
-            .main_document_runtime_producer
-            .as_ref()
-            .is_none_or(|producer| producer.document_owner() != owner)
-        {
-            self.main_document_completion_recheck_turn_queued = false;
-            self.queued_main_document_window_load = None;
-        }
         self.main_document_runtime_producer = self
             .page_task_tx
             .as_ref()
@@ -1296,68 +1281,6 @@ impl HostScriptScheduler {
             false,
             "exact main-Document runtime producer must be bound before post-DCL enqueue"
         );
-    }
-
-    pub(crate) fn enqueue_main_document_window_load(
-        &mut self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> bool {
-        let Some(producer) = self
-            .main_document_runtime_producer
-            .as_ref()
-            .filter(|producer| producer.document_owner() == owner)
-        else {
-            return false;
-        };
-        if self.queued_main_document_window_load.is_none() {
-            self.queued_main_document_window_load = producer.send_window_load().ok();
-        }
-        self.queued_main_document_window_load.is_some()
-    }
-
-    /// The actual Page task's enqueue metadata, including while it waits
-    /// behind an earlier main-runtime task in the same source.
-    pub(crate) fn queued_main_document_window_load(&self) -> Option<RendererPageTaskReadyMetadata> {
-        self.queued_main_document_window_load
-    }
-
-    pub(crate) fn begin_main_document_window_load_turn(&mut self) {
-        self.queued_main_document_window_load = None;
-    }
-
-    pub(crate) fn enqueue_main_document_completion_recheck(
-        &mut self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> bool {
-        if self
-            .main_document_runtime_producer
-            .as_ref()
-            .is_none_or(|producer| producer.document_owner() != owner)
-        {
-            return false;
-        }
-        if self.main_document_completion_recheck_turn_queued {
-            return true;
-        }
-        let Some(producer) = self.main_document_runtime_producer.as_ref() else {
-            debug_assert!(
-                false,
-                "main-Document runtime producer must be bound before completion recheck enqueue"
-            );
-            return false;
-        };
-        if producer
-            .send_lifecycle_work(PostParseLifecycleWork::CheckMainDocumentCompletion { owner })
-            .is_err()
-        {
-            return false;
-        }
-        self.main_document_completion_recheck_turn_queued = true;
-        true
-    }
-
-    pub(crate) fn begin_main_document_completion_recheck_turn(&mut self) {
-        self.main_document_completion_recheck_turn_queued = false;
     }
 
     pub(crate) fn enqueue_script_event_lifecycle_work(

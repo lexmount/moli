@@ -1594,7 +1594,6 @@ parent.__childModuleTlaHostLoadEvents.push("module-after");
             events_after_pending_evaluation,
             host_load_source_while_tla_pending,
             events_after_host_load,
-            parent_completion_recheck_source,
             events_after_module_reaction,
             evaluation_completion_source,
             final_events,
@@ -1632,6 +1631,27 @@ parent.__childModuleTlaHostLoadEvents.push("module-after");
 }})()
 "#
                 ))?;
+
+                let owner = page_vm.vm().current_main_document_task_owner().expect("main Document");
+                let interactive = page_vm
+                    .vm_mut()
+                    .finish_current_main_document_parsing(owner)
+                    .expect("main parser should finish");
+                page_vm
+                    .execute_post_parse_page_owned_task_on_named_owner_lane(
+                        &loader,
+                        PostParsePageOwnedWork::main_document_interactive(interactive),
+                    )
+                    .await?;
+                page_vm
+                    .execute_post_parse_page_owned_task_on_named_owner_lane(
+                        &loader,
+                        PostParsePageOwnedWork::main_document_domcontentloaded(owner),
+                    )
+                    .await?;
+                assert!(!page_vm.has_ready_dom_manipulation_family_for_test(
+                    PageDomManipulationTestFamily::DocumentCompletion
+                ));
 
                 let mut pre_completion_sources = Vec::new();
                 let mut events_before_completion = String::new();
@@ -1692,10 +1712,23 @@ parent.__childModuleTlaHostLoadEvents.push("module-after");
                 let events_after_host_load = page_vm
                     .vm_mut()
                     .eval("__childModuleTlaHostLoadEvents.join('|')")?;
-                let parent_completion_recheck = page_vm
-                    .run_page_main_document_runtime_body_for_test(loader.request_client())
-                    .await?
-                    .expect("child HostLoad must publish one typed parent completion recheck");
+                let parent_check = page_vm
+                    .take_dom_manipulation_body_task_for_test(
+                        PageDomManipulationTestFamily::DocumentCompletion,
+                    )
+                    .expect("the last child must unblock the main Document");
+                page_vm
+                    .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                        parent_check,
+                        loader.request_client(),
+                    )
+                    .await?;
+                assert!(matches!(
+                    page_vm.document_lifecycle_wait_outcome(
+                        crate::runtime::RendererDocumentLifecycleMilestone::Load,
+                    ),
+                    crate::runtime::RendererDocumentLifecycleWaitOutcome::Reached(_)
+                ));
 
                 page_vm
                     .vm_mut()
@@ -1729,7 +1762,6 @@ parent.__childModuleTlaHostLoadEvents.push("module-after");
                     events_after_pending_evaluation,
                     host_load_source_while_tla_pending,
                     events_after_host_load,
-                    parent_completion_recheck.action,
                     events_after_module_reaction,
                     evaluation_completion_source,
                     final_events,
@@ -1777,16 +1809,6 @@ parent.__childModuleTlaHostLoadEvents.push("module-after");
             events_after_host_load,
             "before:true|after:undefined|module-start:true|module-pending|script-load|frame-load",
             "iframe load should run after the static module execution turn while TLA remains pending"
-        );
-        assert_eq!(
-            parent_completion_recheck_source.kind(),
-            crate::page_task_queue::PageMainDocumentRuntimeActionKind::PostParseWork,
-            "child HostLoad completion should publish one concrete parent completion recheck task"
-        );
-        assert_eq!(
-            parent_completion_recheck_source.target_effect(),
-            crate::page_task_queue::PageMainDocumentRuntimeTargetEffect::AppliedToCurrentOwner,
-            "the exact parent completion recheck must apply through the main-Document arbiter"
         );
         assert_eq!(
             events_after_module_reaction,

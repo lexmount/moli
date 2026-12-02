@@ -159,9 +159,9 @@ fn final_script_load_order(query: &str) -> Result<Vec<String>> {
                     } else {
                         finishMessages();
                     }
-                    setTimeout(() => {
+                    const queueTimer = () => setTimeout(() => {
                         events.push('timer');
-                        if (['?new-blocker', '?descendant-recheck', '?messages'].includes(scenario)) {
+                        if (['?new-blocker', '?descendant-recheck', '?messages', '?script-micro-timer'].includes(scenario)) {
                             const script = document.createElement('script');
                             script.src = '/another.js';
                             document.head.append(script);
@@ -169,6 +169,11 @@ fn final_script_load_order(query: &str) -> Result<Vec<String>> {
                             finishTimerWork();
                         }
                     }, scenario === '' || scenario === '?messages' ? 40 : 0);
+                    if (scenario === '?script-micro-timer') {
+                        queueMicrotask(queueTimer);
+                    } else {
+                        queueTimer();
+                    }
                     const until = performance.now() + 80;
                     while (performance.now() < until) {}
                     events.push('script');"#,
@@ -213,6 +218,10 @@ fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()>
         ("", ["script", "load", "timer"].as_slice()),
         ("?immediate", &["script", "timer", "load"]),
         ("?new-blocker", &["script", "timer", "another", "load"]),
+        (
+            "?script-micro-timer",
+            &["script", "timer", "another", "load"],
+        ),
     ] {
         assert_eq!(final_script_load_order(query)?, order, "{query}");
     }
@@ -220,28 +229,11 @@ fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()>
 }
 
 #[test]
-fn source_fairness_keeps_load_ahead_of_newly_ready_timer() -> Result<()> {
-    let order = final_script_load_order("?messages")?;
-    let messages: Vec<_> = order
-        .iter()
-        .filter(|event| event.starts_with("message"))
-        .cloned()
-        .collect();
-    assert_eq!(
-        messages,
-        (1..=9).map(|i| format!("message{i}")).collect::<Vec<_>>(),
-        "{order:?}"
-    );
-    let lifecycle_and_timer: Vec<_> = order
-        .iter()
-        .filter(|event| !event.starts_with("message"))
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        lifecycle_and_timer,
-        ["script", "load", "timer", "another"],
-        "{order:?}"
-    );
+fn queued_messages_and_load_keep_ready_order_before_newly_ready_timer() -> Result<()> {
+    let mut expected = vec!["script".to_owned()];
+    expected.extend((1..=9).map(|i| format!("message{i}")));
+    expected.extend(["load", "timer", "another"].map(str::to_owned));
+    assert_eq!(final_script_load_order("?messages")?, expected);
     Ok(())
 }
 

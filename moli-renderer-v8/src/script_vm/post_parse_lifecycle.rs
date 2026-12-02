@@ -968,15 +968,6 @@ impl ScriptVm {
             && self.has_pending_runtime_script_work()
     }
 
-    pub(crate) fn check_main_document_completion(
-        &self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> Option<bool> {
-        self._context_host
-            .borrow()
-            .current_main_document_complete_transition_is_ready(owner)
-    }
-
     #[cfg(test)]
     pub(crate) fn execute_post_parse_lifecycle_work_best_effort(
         &mut self,
@@ -1052,15 +1043,9 @@ impl ScriptVm {
                 Ok(NonScriptPageTaskExecutionOutcome::None)
             }
             PostParseLifecycleWork::ApplyMainDocumentInteractive(_)
-            | PostParseLifecycleWork::DispatchDomContentLoaded { .. }
-            | PostParseLifecycleWork::DispatchWindowLoad { .. } => unreachable!(
+            | PostParseLifecycleWork::DispatchDomContentLoaded { .. } => unreachable!(
                 "main-document lifecycle work must retain its typed body execution fact"
             ),
-            PostParseLifecycleWork::CheckMainDocumentCompletion { owner } => {
-                unreachable!(
-                    "main document completion rechecks must not enter the V8 lifecycle executor: {owner:?}"
-                )
-            }
             PostParseLifecycleWork::RecordDetachedPostParseRuns(_) => {
                 Ok(NonScriptPageTaskExecutionOutcome::None)
             }
@@ -1790,15 +1775,10 @@ impl ScriptVm {
         &mut self,
         page_task_queue: &mut PageTaskQueue,
     ) -> PostParseDriverStep {
-        let has_post_domcontentloaded_load_delaying_runtime_work =
-            self.has_post_domcontentloaded_load_delaying_runtime_work();
         self.prime_document_lifecycle_and_publish_stylesheets();
         let owner_step = self
             .document_runtime
-            .poll_next_post_parse_owner_driver_step(
-                page_task_queue,
-                has_post_domcontentloaded_load_delaying_runtime_work,
-            );
+            .poll_next_post_parse_owner_driver_step(page_task_queue);
         self.publish_ready_stylesheet_results();
         if let PostParseOwnerDriverStep::Ready(action) = owner_step {
             return self.select_ready_owner_post_parse_driver_step(*action, page_task_queue);
@@ -1812,22 +1792,9 @@ impl ScriptVm {
         action: DocumentProcessingAction,
         page_task_queue: &mut PageTaskQueue,
     ) -> PostParseDriverStep {
-        let PostParseProcessingAction {
-            work,
-            reached_boundary,
-            invalidation_policy,
-        } = PostParseProcessingAction::from_document_processing_action(action);
-        if !(work.is_domcontentloaded_task() || work.is_window_load_task()) {
-            return PostParseDriverStep::Ready(Box::new(ReadyPostParseAction::Processing(
-                Box::new(PostParseProcessingAction {
-                    work,
-                    reached_boundary,
-                    invalidation_policy,
-                }),
-            )));
-        }
-        if work.is_domcontentloaded_task()
-            && let Some(owner) = work.main_document_lifecycle_owner()
+        let action = PostParseProcessingAction::from_document_processing_action(action);
+        if action.work.is_domcontentloaded_task()
+            && let Some(owner) = action.work.main_document_lifecycle_owner()
             && self
                 ._context_host
                 .borrow()
@@ -1838,68 +1805,10 @@ impl ScriptVm {
                 ?owner,
                 "main DOMContentLoaded delivery remains blocked by document lifecycle"
             );
-            page_task_queue.enqueue_front_post_parse_work_preserving_order(vec![work]);
-            return self.select_runtime_post_parse_step_while_owner_is_blocked(page_task_queue);
+            page_task_queue.enqueue_front_post_parse_work_preserving_order([action.work]);
+            return PostParseDriverStep::AwaitProgress;
         }
-        let is_window_load_task = work.is_window_load_task();
-        if is_window_load_task
-            && let Some(owner) = work.main_document_lifecycle_owner()
-            && self
-                ._context_host
-                .borrow()
-                .current_main_document_complete_transition_is_ready(owner)
-                == Some(false)
-        {
-            tracing::debug!(
-                ?owner,
-                "main window-load delivery remains blocked by document lifecycle"
-            );
-            page_task_queue.enqueue_front_post_parse_work_preserving_order(vec![work]);
-            return self.select_runtime_post_parse_step_while_owner_is_blocked(page_task_queue);
-        }
-        let runtime_step = if is_window_load_task {
-            self.poll_post_parse_load_delaying_runtime_driver_step(page_task_queue)
-        } else {
-            self.poll_post_parse_runtime_driver_step(page_task_queue)
-        };
-        match runtime_step {
-            PostParseRuntimeDriverStep::PendingBacklog if is_window_load_task => {
-                page_task_queue.enqueue_front_post_parse_work_preserving_order(vec![work]);
-                PostParseDriverStep::AwaitProgress
-            }
-            PostParseRuntimeDriverStep::PendingBacklog | PostParseRuntimeDriverStep::Idle => {
-                PostParseDriverStep::Ready(Box::new(ReadyPostParseAction::Processing(Box::new(
-                    PostParseProcessingAction {
-                        work,
-                        reached_boundary,
-                        invalidation_policy,
-                    },
-                ))))
-            }
-        }
-    }
-
-    fn select_runtime_post_parse_step_while_owner_is_blocked(
-        &mut self,
-        page_task_queue: &mut PageTaskQueue,
-    ) -> PostParseDriverStep {
-        match self.poll_post_parse_runtime_driver_step(page_task_queue) {
-            PostParseRuntimeDriverStep::PendingBacklog | PostParseRuntimeDriverStep::Idle => {
-                PostParseDriverStep::AwaitProgress
-            }
-        }
-    }
-
-    fn poll_post_parse_load_delaying_runtime_driver_step(
-        &mut self,
-        page_task_queue: &mut PageTaskQueue,
-    ) -> PostParseRuntimeDriverStep {
-        let _ = page_task_queue;
-        if self.has_post_domcontentloaded_load_delaying_runtime_work() {
-            PostParseRuntimeDriverStep::PendingBacklog
-        } else {
-            PostParseRuntimeDriverStep::Idle
-        }
+        PostParseDriverStep::Ready(Box::new(ReadyPostParseAction::Processing(Box::new(action))))
     }
 
     pub(super) async fn next_post_parse_processing_step(
@@ -2025,22 +1934,13 @@ impl ScriptVm {
                 && self.has_pending_runtime_script_work())
     }
 
-    fn has_post_domcontentloaded_load_delaying_runtime_work(&mut self) -> bool {
-        if !self.document_runtime.dom_content_loaded_dispatched() {
-            return false;
-        }
-        self.refresh_script_vm_local_document_state();
-        self.current_main_document_task_owner()
-            .and_then(|owner| self.current_main_document_has_async_script_load_delay(owner))
-            .unwrap_or(false)
-    }
-
     pub(super) fn has_pending_runtime_script_work(&mut self) -> bool {
         self.document_runtime
             .runtime_script_work_mut()
             .has_pending_work()
     }
 
+    #[cfg(test)]
     pub(crate) fn current_main_document_has_async_script_load_delay(
         &self,
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,

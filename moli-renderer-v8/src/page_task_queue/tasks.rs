@@ -177,14 +177,7 @@ pub(crate) enum PageTask {
     //
     DispatchDomContentLoaded,
     DispatchConnectedStyleLoad(ReadyConnectedStyleLoad),
-    // `load` is the next lifecycle boundary after post-DCL async fallback.
-    // Like DOMContentLoaded above, keep it explicit so:
-    // - lifecycle dispatch stays on the same owner lane as script turns
-    // - `waitUntil=Load` can stop on a real queued task boundary
-    // - microtask/checkpoint behavior remains attached to one owner-lane turn
     RecordDetachedPostParseRuns(Vec<ScriptRun>),
-    CheckMainDocumentCompletion { owner: FrameDocumentTaskOwner },
-    DispatchWindowLoad,
 }
 
 impl PageTask {
@@ -203,8 +196,6 @@ impl PageTask {
             Self::DispatchDomContentLoaded => "domcontentloaded task",
             Self::DispatchConnectedStyleLoad(_) => "connected style load task",
             Self::RecordDetachedPostParseRuns(_) => "detached post-parse runs task",
-            Self::CheckMainDocumentCompletion { .. } => "main document completion recheck task",
-            Self::DispatchWindowLoad => "window load task",
         }
     }
 
@@ -217,14 +208,8 @@ impl PageTask {
             Self::ReportWindowScriptFailure(_) => None,
             Self::DispatchDomContentLoaded
             | Self::DispatchConnectedStyleLoad(_)
-            | Self::RecordDetachedPostParseRuns(_)
-            | Self::CheckMainDocumentCompletion { .. }
-            | Self::DispatchWindowLoad => None,
+            | Self::RecordDetachedPostParseRuns(_) => None,
         }
-    }
-
-    pub(crate) fn is_window_load_task(&self) -> bool {
-        matches!(self, Self::DispatchWindowLoad)
     }
 
     #[cfg(test)]

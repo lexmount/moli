@@ -823,12 +823,14 @@ pub(crate) use dedicated_worker_client_event_body::DedicatedWorkerClientEventBod
 #[cfg(test)]
 pub(crate) use indexed_db_task_body::IndexedDbStaleTaskCleanupEffect;
 pub(crate) use indexed_db_task_body::IndexedDbTaskBodyEffect;
+#[cfg(test)]
+pub(crate) use main_document_lifecycle::MainDocumentLifecycleTargetEffect;
 pub(crate) use main_document_lifecycle::{
     MainDocumentLifecycleBody, MainDocumentLifecycleBodyKind, MainDocumentLifecycleCallbackEffect,
     MainDocumentLifecycleCheckpoint, MainDocumentLifecycleCompletion,
     MainDocumentLifecycleEventDispatch, MainDocumentLifecycleExecution,
     MainDocumentLifecycleFailure, MainDocumentLifecycleFollowup, MainDocumentLifecycleStep,
-    MainDocumentLifecycleTargetEffect, MainDocumentLifecycleTargetRejection,
+    MainDocumentLifecycleTargetRejection,
 };
 pub(crate) use native_module::{
     MainDynamicImportGraphFetchBodySettlement, MainNativeModuleSelectedTaskApplication,

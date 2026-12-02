@@ -26,6 +26,7 @@ use super::{
     FrameDocumentLoadDeliveryProgress, FrameDocumentLoadDeliveryTask,
 };
 use crate::document_runtime::DomHandle;
+use crate::page_task_queue::RendererPageDomManipulationSender;
 use moli_fetch::RequestCredentialsMode;
 use url::Url;
 
@@ -40,6 +41,7 @@ pub(crate) struct FrameOwnerStore {
     pub(crate) documents: BTreeMap<DocumentId, DocumentRecord>,
     pub(crate) realms: BTreeMap<FrameRealmId, FrameRealmRecord>,
     frame_ids_by_child_handle: HashMap<DomHandle, FrameId>,
+    document_completion_route: Option<RendererPageDomManipulationSender>,
     pending_main_document_owner_transitions: VecDeque<MainDocumentOwnerTransition>,
     pending_child_document_owner_retirements: VecDeque<FrameDocumentOwnerTransition>,
     pending_parent_document_descendant_completions: VecDeque<FrameDocumentDescendantLoadCompletion>,
@@ -76,6 +78,39 @@ impl CurrentFrameOwner<'_> {
 }
 
 impl FrameOwnerStore {
+    pub(crate) fn install_document_completion_route(
+        &mut self,
+        route: RendererPageDomManipulationSender,
+    ) {
+        assert!(self.document_completion_route.replace(route).is_none());
+        if let Some(owner) = self.current_main_document_task_owner() {
+            self.bind_main_document_completion(owner);
+        }
+    }
+
+    fn bind_main_document_completion(&mut self, owner: FrameDocumentTaskOwner) {
+        if let Some(route) = &self.document_completion_route {
+            self.documents
+                .get_mut(&owner.document_id)
+                .expect("current main Document must retain its lifecycle")
+                .lifecycle_progress
+                .bind_completion_sender(route.bind_document_completion(owner));
+        }
+    }
+
+    pub(crate) fn take_main_document_completion_check(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<MainDocumentCompletionCheck> {
+        if !self.main_document_task_owner_is_current(owner) {
+            return None;
+        }
+        self.documents
+            .get_mut(&owner.document_id)?
+            .lifecycle_progress
+            .take_main_completion_check()
+    }
+
     fn new_loading_document_lifecycle(
         &mut self,
         load_delivery_kind: DocumentLoadDeliveryKind,
@@ -203,6 +238,11 @@ impl FrameOwnerStore {
                 lifecycle: FrameRealmLifecycleState::Materialized,
             },
         );
+        self.bind_main_document_completion(FrameDocumentTaskOwner::new(
+            scheduler_lane_id,
+            local_window_id,
+            document_id,
+        ));
         realm_id
     }
 
@@ -464,6 +504,7 @@ impl FrameOwnerStore {
                 .document_id = document_id;
         }
 
+        self.bind_main_document_completion(transition.current_owner());
         tracing::debug!(
             ?retired_owner,
             current_owner = ?transition.current_owner(),
@@ -1545,6 +1586,21 @@ impl FrameOwnerStore {
             })
     }
 
+    pub(crate) fn finish_current_main_document_domcontentloaded_dispatch(
+        &mut self,
+        owner: FrameDocumentTaskOwner,
+    ) -> bool {
+        self.main_document_task_owner_is_current(owner)
+            && self
+                .documents
+                .get_mut(&owner.document_id)
+                .is_some_and(|document| {
+                    document
+                        .lifecycle_progress
+                        .finish_main_domcontentloaded_dispatch()
+                })
+    }
+
     pub(crate) fn prepare_current_main_document_complete_transition(
         &mut self,
         owner: FrameDocumentTaskOwner,
@@ -1561,6 +1617,7 @@ impl FrameOwnerStore {
         prepared.then(|| MainDocumentCompleteLifecycleAction::new(owner, transition_token))
     }
 
+    #[cfg(test)]
     pub(crate) fn current_main_document_complete_transition_is_ready(
         &self,
         owner: FrameDocumentTaskOwner,
@@ -1632,22 +1689,6 @@ impl FrameOwnerStore {
         self.documents
             .get_mut(&owner.document_id)
             .and_then(|document| document.lifecycle_progress.finish_main_load_dispatch())
-    }
-
-    pub(crate) fn finish_current_main_document_load_after_descendant_completion(
-        &mut self,
-        owner: FrameDocumentTaskOwner,
-    ) -> Option<MainDocumentLoadCompletionState> {
-        if !self.main_document_task_owner_is_current(owner) {
-            return None;
-        }
-        self.documents
-            .get_mut(&owner.document_id)
-            .and_then(|document| {
-                document
-                    .lifecycle_progress
-                    .finish_main_load_after_descendant_completion()
-            })
     }
 
     pub(crate) fn current_main_document_load_has_dispatched(
@@ -2658,25 +2699,18 @@ impl FrameOwnerStore {
         if !released {
             return None;
         }
-        let parent_frame_id = self
+        let parent_frame_id = &self
             .scheduler_lanes
-            .get(&binding.parent_owner.scheduler_lane_id)
-            .map(|lane| lane.frame_id.clone());
-        let parent = parent_frame_id.as_ref().and_then(|parent_frame_id| {
-            if self.current_frame_document_task_owner(parent_frame_id) != Some(binding.parent_owner)
-            {
-                return None;
-            }
-            let frame = self.frames.get(parent_frame_id)?;
-            match frame.kind {
-                FrameKind::Main => Some(FrameDocumentDescendantLoadParent::MainDocument),
-                FrameKind::ChildIframe => frame
-                    .owner_element_handle
-                    .map(FrameDocumentDescendantLoadParent::ChildDocument),
-            }
-        })?;
+            .get(&binding.parent_owner.scheduler_lane_id)?
+            .frame_id;
+        if self.current_frame_document_task_owner(parent_frame_id) != Some(binding.parent_owner) {
+            return None;
+        }
+        let parent = self.frames.get(parent_frame_id)?;
+        // The main Document posts its own check when its blocker is released.
+        let parent_child_handle = parent.owner_element_handle?;
         Some(FrameDocumentDescendantLoadCompletion {
-            parent,
+            parent_child_handle,
             parent_owner: binding.parent_owner,
             child_frame_id: binding.child_frame_id,
         })
@@ -3033,6 +3067,7 @@ impl FrameOwnerStore {
         self.release_document_load_delay(binding.owner(), token, DocumentLoadDelayReason::Media)
     }
 
+    #[cfg(test)]
     pub(crate) fn current_main_document_has_async_script_load_delay(
         &self,
         owner: FrameDocumentTaskOwner,

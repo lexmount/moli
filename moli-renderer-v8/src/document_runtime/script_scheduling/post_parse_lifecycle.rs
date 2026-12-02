@@ -15,10 +15,7 @@ impl DocumentRuntime {
         debug_assert!(
             !work.iter().any(|item| matches!(
                 item.as_lifecycle_work(),
-                Some(
-                    PostParseLifecycleWork::DispatchDomContentLoaded { .. }
-                        | PostParseLifecycleWork::DispatchWindowLoad { .. }
-                )
+                Some(PostParseLifecycleWork::DispatchDomContentLoaded { .. })
             )),
             "post-parse lifecycle boundary tasks should be injected by document runtime, not pre-seeded"
         );
@@ -30,7 +27,6 @@ impl DocumentRuntime {
             domcontentloaded_index,
             PostParsePageOwnedWork::main_document_domcontentloaded(owner),
         );
-        work.push(PostParsePageOwnedWork::main_document_window_load(owner));
     }
 
     pub(crate) fn prepare_post_parse_lifecycle_page_owned_work(

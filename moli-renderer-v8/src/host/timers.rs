@@ -236,13 +236,13 @@ pub(crate) enum HostTimeoutRunResult {
 }
 
 impl HostTimeoutRunResult {
-    /// Whether one ready heap head was removed from the timer source.
+    /// Whether one admitted timer was removed from the timer source.
     ///
     /// `Consumed` deliberately does not claim that JavaScript ran: an exact
     /// LocalWindow or callback-function Realm may retire after the timer becomes due.
     /// The selected Page timer task still owns that consumed turn and its
     /// task-end completion.
-    pub(crate) fn consumed_heap_head(&self) -> bool {
+    pub(crate) fn consumed_ready_timer(&self) -> bool {
         !matches!(self, Self::Idle)
     }
 }
@@ -791,13 +791,9 @@ impl HostTimeoutScheduler {
     pub(crate) fn run_next_body(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        selection: RendererPageTimerSelection,
+        head: moli_time::ReadyTimerHead,
     ) -> HostTimeoutRunResult {
-        let now_ms = crate::window_host::current_time_ms();
-        let Some(timer) = self
-            .scheduler
-            .take_next_ready_matching(|task| task.matches_selection(selection, now_ms))
-        else {
+        let Some(timer) = self.scheduler.take_ready(head) else {
             return HostTimeoutRunResult::Idle;
         };
         self.run_timer(scope, timer)
@@ -816,11 +812,12 @@ impl HostTimeoutScheduler {
 
     pub(crate) fn peek_ready_timer(
         &self,
+        kind: Option<moli_time::TaskQueueKind>,
         selection: RendererPageTimerSelection,
-    ) -> Option<(Instant, Instant)> {
+    ) -> Option<moli_time::ReadyTimerHead> {
         let now_ms = crate::window_host::current_time_ms();
         self.scheduler
-            .peek_ready_matching(|task| task.matches_selection(selection, now_ms))
+            .ready_head_matching(kind, |task| task.matches_selection(selection, now_ms))
     }
 
     fn run_timer(

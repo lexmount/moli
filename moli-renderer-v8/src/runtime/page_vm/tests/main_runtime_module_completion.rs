@@ -765,11 +765,10 @@ document.getElementById("runtime-module-failure").onerror = () => {
             "the same terminal action must consume the exact Window-load lease"
         );
         assert!(
-            !page_vm
-                .page_task_queue
-                .post_parse_front()
-                .is_some_and(PostParsePageOwnedWork::is_window_load_task),
-            "the body must return lifecycle-unblock authority instead of priming load before the checkpoint"
+            !page_vm.has_ready_dom_manipulation_family_for_test(
+                PageDomManipulationTestFamily::DocumentCompletion,
+            ),
+            "the Document cannot request completion before DOMContentLoaded"
         );
 
         server

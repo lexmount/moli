@@ -103,6 +103,7 @@ impl DocumentLoadGate {
         self.entries.contains_key(&token)
     }
 
+    #[cfg(test)]
     pub(super) fn has_reason(&self, reason: DocumentLoadDelayReason) -> bool {
         self.entries.values().any(|candidate| *candidate == reason)
     }

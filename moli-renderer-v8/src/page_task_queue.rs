@@ -218,9 +218,9 @@ pub(crate) use self::dedicated_worker_client_event::{
 pub(crate) use self::dom_manipulation::RendererPageDomManipulationOwner;
 pub(crate) use self::dom_manipulation::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
-    RendererPageDomManipulationRoute, RendererPageDomManipulationSender,
-    RendererPageDomManipulationTask, RendererPagePromiseRejectionTask,
-    RendererPagePromiseRejectionTaskId,
+    RendererPageDocumentCompletionSender, RendererPageDomManipulationRoute,
+    RendererPageDomManipulationSender, RendererPageDomManipulationTask,
+    RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId,
 };
 pub(crate) use self::dynamic_import_owner_action::{
     PageDynamicImportOwnerActionDocumentEffect, PageDynamicImportOwnerActionTurnAction,
@@ -287,11 +287,10 @@ pub(crate) use self::intersection_observer::{
     RendererPageIntersectionObserverTaskId, RendererPageIntersectionObserverTaskKind,
 };
 pub(crate) use self::main_document_post_parse::{
-    MainDocumentCompletionRecheckEffect, MainDocumentPostParseCallbackExecution,
-    MainDocumentPostParseCallbackSettlement, MainDocumentPostParseExecution,
-    MainDocumentPostParseOwner, MainDocumentPostParseStateExecution,
-    MainDocumentPostParseTargetEffect, MainDocumentPostParseTaskEnd, MainDocumentPostParseWork,
-    MainDocumentScriptLoadDelayEffect,
+    MainDocumentPostParseCallbackExecution, MainDocumentPostParseCallbackSettlement,
+    MainDocumentPostParseExecution, MainDocumentPostParseOwner,
+    MainDocumentPostParseStateExecution, MainDocumentPostParseTargetEffect,
+    MainDocumentPostParseTaskEnd, MainDocumentPostParseWork, MainDocumentScriptLoadDelayEffect,
 };
 #[cfg(test)]
 pub(crate) use self::main_document_runtime::PageMainDocumentRuntimeActionKind;
@@ -379,7 +378,7 @@ pub(crate) use self::owner_sources::{
 };
 pub(crate) use self::owner_sources::{
     RendererPageOwnedTaskSources, RendererPageReadyDescriptor, RendererPageSchedulerTask,
-    RendererPageTaskProducerRoutes, RendererPageTaskSourceKind, RendererPageTimerSelection,
+    RendererPageTaskProducerRoutes, RendererPageTimerSelection,
 };
 pub(crate) use self::parser_async_module_admission::{
     PageParserAsyncModuleAdmissionTargetEffect, PageParserAsyncModuleAdmissionTurnAction,
@@ -953,7 +952,7 @@ mod tests {
         let mut resource_queue = RendererResourceCompletionTestHarness::new();
         let sender = resource_queue.sender();
 
-        page_queue.enqueue_parser_boundary(PageTask::DispatchWindowLoad);
+        page_queue.enqueue_parser_boundary(PageTask::DispatchDomContentLoaded);
         sender
             .send_async_subresource(async_subresource_completion(11))
             .expect("resource completion should send");
@@ -1043,7 +1042,6 @@ mod tests {
                 DocumentScriptExecutionLane::AsyncPhase,
                 prepared_script(2).with_loaded_source("ready".to_owned()),
             ),
-            PostParsePageOwnedWork::lifecycle_work(PostParseLifecycleWork::test_window_load()),
         ]);
 
         assert!(
@@ -1076,7 +1074,6 @@ mod tests {
                 DocumentScriptExecutionLane::AsyncPhase,
                 prepared_script(2).with_loaded_source("ready".to_owned()),
             ),
-            PostParsePageOwnedWork::lifecycle_work(PostParseLifecycleWork::test_window_load()),
         ]);
 
         let first = queue
@@ -1097,7 +1094,6 @@ mod tests {
                 .allows_parse_time_scheduler_followup_turn()
         );
         assert!(!PageTask::DispatchDomContentLoaded.allows_parse_time_scheduler_followup_turn());
-        assert!(!PageTask::DispatchWindowLoad.allows_parse_time_scheduler_followup_turn());
     }
 
     #[test]
@@ -1132,12 +1128,12 @@ mod tests {
         let sender = queue.parser_boundary_sender();
 
         assert!(queue.parse_time_pop_front().is_none());
-        let _ = sender.send(PageTask::DispatchWindowLoad);
+        let _ = sender.send(PageTask::DispatchDomContentLoaded);
         queue.accept_ready_parse_time_wakes();
 
         assert!(matches!(
             queue.parse_time_pop_front(),
-            Some(PageTask::DispatchWindowLoad)
+            Some(PageTask::DispatchDomContentLoaded)
         ));
     }
 
@@ -1344,7 +1340,6 @@ mod tests {
             PageTask::SeedDocumentOwnedBlockingStylesheets(Vec::new()),
             record_document_script_run_task(1),
             PageTask::DispatchDomContentLoaded,
-            PageTask::DispatchWindowLoad,
         ] {
             parser_boundary.send(task).expect("parser-boundary task");
         }
@@ -1371,7 +1366,7 @@ mod tests {
             ParseTimeDocumentScriptEvent::AsyncCompletion(_)
         ));
         let lifecycle = queue.take_parse_time_lifecycle_work();
-        assert_eq!(lifecycle.len(), 4);
+        assert_eq!(lifecycle.len(), 3);
         assert!(lifecycle.iter().any(|work| {
             matches!(
                 work.as_lifecycle_work(),

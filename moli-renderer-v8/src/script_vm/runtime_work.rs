@@ -15,17 +15,6 @@ pub(crate) enum PreparedScriptFinishBehavior {
     QueueRuntimeContinuation,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PostParseStageBoundary {
-    DomContentLoaded,
-    WindowLoad,
-}
-
-pub(crate) enum PostParseDrainResult {
-    Idle,
-    ReachedBoundary(PostParseStageBoundary),
-}
-
 pub(crate) enum PostParseLifecycleAdvance {
     PageOwnedTask(Box<PostParsePageOwnedTask>),
     NeedsContinuation,
@@ -50,7 +39,7 @@ pub(crate) struct PostParseLifecycleRound {
 #[derive(Clone, Copy)]
 pub(crate) struct PostParseLifecycleDriver {
     pub(super) round: PostParseLifecycleRound,
-    pub(super) target_boundary: PostParseStageBoundary,
+    pub(super) stop_at_domcontentloaded: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -90,15 +79,6 @@ impl PostParseLifecycleFinalization {
     }
 }
 
-impl PostParseStageBoundary {
-    pub(crate) fn completion_label(self) -> &'static str {
-        match self {
-            Self::DomContentLoaded => "DOMContentLoaded",
-            Self::WindowLoad => "Load",
-        }
-    }
-}
-
 impl PostParseLifecycleDriver {
     pub(crate) fn new(
         stage: crate::renderer::PageVmInitStage,
@@ -106,34 +86,14 @@ impl PostParseLifecycleDriver {
     ) -> Self {
         Self {
             round,
-            target_boundary: Self::target_boundary_for_stage(stage),
+            stop_at_domcontentloaded: stage == crate::renderer::PageVmInitStage::DomContentLoaded,
         }
-    }
-
-    pub(crate) fn target_boundary_for_stage(
-        stage: crate::renderer::PageVmInitStage,
-    ) -> PostParseStageBoundary {
-        match stage {
-            crate::renderer::PageVmInitStage::DomContentLoaded => {
-                PostParseStageBoundary::DomContentLoaded
-            }
-            crate::renderer::PageVmInitStage::Load => PostParseStageBoundary::WindowLoad,
-        }
-    }
-
-    pub(crate) fn completion_action_for_reached_boundary(
-        self,
-        reached_boundary: Option<PostParseStageBoundary>,
-    ) -> Option<PostParseLifecycleCompletionAction> {
-        reached_boundary
-            .filter(|boundary| *boundary == self.target_boundary)
-            .map(|boundary| {
-                PostParseDrainResult::ReachedBoundary(boundary).into_completion_action(self.round)
-            })
     }
 
     pub(crate) fn idle_completion_action(self) -> PostParseLifecycleCompletionAction {
-        PostParseDrainResult::Idle.into_completion_action(self.round)
+        PostParseLifecycleCompletionAction::Finalize(PostParseLifecycleFinalization::from_round(
+            self.round,
+        ))
     }
 
     pub(crate) fn task_execution_for_action(
@@ -141,8 +101,11 @@ impl PostParseLifecycleDriver {
         action: PostParseProcessingAction,
     ) -> PostParseTaskExecution {
         let token = PostParseTaskExecutionToken {
-            boundary_completion: self
-                .completion_action_for_reached_boundary(action.reached_boundary),
+            boundary_completion: (self.stop_at_domcontentloaded
+                && action.work.is_domcontentloaded_task())
+            .then_some(PostParseLifecycleCompletionAction::ReturnAtStage(
+                "DOMContentLoaded",
+            )),
             invalidation_policy: action.invalidation_policy,
             requires_runtime_followup_publication: action.requires_runtime_followup_publication(),
         };
@@ -153,25 +116,8 @@ impl PostParseLifecycleDriver {
     }
 }
 
-impl PostParseDrainResult {
-    pub(crate) fn into_completion_action(
-        self,
-        round: PostParseLifecycleRound,
-    ) -> PostParseLifecycleCompletionAction {
-        match self {
-            Self::ReachedBoundary(boundary) => {
-                PostParseLifecycleCompletionAction::ReturnAtStage(boundary.completion_label())
-            }
-            Self::Idle => PostParseLifecycleCompletionAction::Finalize(
-                PostParseLifecycleFinalization::from_round(round),
-            ),
-        }
-    }
-}
-
 pub(crate) struct PostParseProcessingAction {
     pub(super) work: PostParsePageOwnedWork,
-    pub(super) reached_boundary: Option<PostParseStageBoundary>,
     pub(super) invalidation_policy: PostParseTaskInvalidationPolicy,
 }
 
@@ -262,13 +208,6 @@ impl PostParseTaskExecution {
 }
 
 impl PostParsePageOwnedTask {
-    pub(crate) fn window_load_owner(&self) -> Option<FrameDocumentTaskOwner> {
-        self.work
-            .as_ref()
-            .filter(|work| work.is_window_load_task())
-            .and_then(PostParsePageOwnedWork::main_document_lifecycle_owner)
-    }
-
     pub(crate) fn take_work_for_execution(&mut self) -> PostParsePageOwnedWork {
         self.work
             .take()
@@ -300,16 +239,8 @@ impl PostParseProcessingAction {
     }
 
     pub(crate) fn from_page_owned_work(work: PostParsePageOwnedWork) -> Self {
-        let reached_boundary = if work.is_domcontentloaded_task() {
-            Some(PostParseStageBoundary::DomContentLoaded)
-        } else if work.is_window_load_task() {
-            Some(PostParseStageBoundary::WindowLoad)
-        } else {
-            None
-        };
         Self {
             work,
-            reached_boundary,
             invalidation_policy: PostParseTaskInvalidationPolicy::RestartIfInvalidated,
         }
     }
@@ -317,7 +248,6 @@ impl PostParseProcessingAction {
     pub(crate) fn without_invalidation_restart(work: PostParseLifecycleWork) -> Self {
         Self {
             work: PostParsePageOwnedWork::lifecycle_work(work),
-            reached_boundary: None,
             invalidation_policy: PostParseTaskInvalidationPolicy::KeepCurrentTask,
         }
     }

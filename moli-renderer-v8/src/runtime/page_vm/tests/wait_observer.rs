@@ -112,21 +112,18 @@ setTimeout(() => {
 "#,
         )?;
 
-        let deadline = match page_vm
+        let head = match page_vm
             .ready_page_timer_descriptor(
                 crate::page_task_queue::RendererPageTimerSelection::AnyReady,
             )
             .expect("the zero-delay timer should be scheduler-visible")
         {
-            RendererPageReadyDescriptor::Timer { deadline, .. } => deadline,
+            RendererPageReadyDescriptor::Timer { head } => head,
             other => panic!("expected a timer descriptor, got {other:?}"),
         };
         page_vm
             .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-                RendererPageSchedulerTask::Timer {
-                    deadline,
-                    selection: crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-                },
+                RendererPageSchedulerTask::Timer { head },
                 loader,
             )
             .await?;

@@ -1,8 +1,7 @@
 use std::time::Instant;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 
-use crate::page_task_queue::RendererPageTimerSelection;
 use crate::runtime::PageOwnerTurnOutcome;
 
 use super::PageVm;
@@ -10,17 +9,11 @@ use super::PageVm;
 /// Result of executing the ready timer selected by the Page scheduler.
 ///
 /// The ready queue retains the exact Document/realm-bound payload. The descriptor
-/// carries only the observed head deadline, which is revalidated immediately
-/// before execution so a stale deadline wake cannot consume a different timer.
+/// carries the exact ready admission and revalidates it before taking the payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum PageTimerTurnAction {
-    Consumed {
-        deadline: Instant,
-    },
-    NoLongerRunnable {
-        expected_deadline: Instant,
-        actual_deadline: Option<Instant>,
-    },
+    Consumed { deadline: Instant },
+    NoLongerRunnable { expected: moli_time::ReadyTimerHead },
 }
 
 impl PageVm {
@@ -33,27 +26,15 @@ impl PageVm {
     /// consumed timer turn.
     pub(in crate::runtime) fn apply_selected_page_timer_turn(
         &mut self,
-        expected_deadline: Instant,
-        selection: RendererPageTimerSelection,
+        expected: moli_time::ReadyTimerHead,
     ) -> Result<PageOwnerTurnOutcome<PageTimerTurnAction>> {
-        let actual_deadline = self
-            .vm()
-            .peek_ready_timeout(selection)
-            .map(|(deadline, _)| deadline);
-        let action = if actual_deadline == Some(expected_deadline) {
-            let body = self.vm_mut().run_next_due_timer_callback_body(selection)?;
-            ensure!(
-                body.consumed_heap_head(),
-                "a validated due timer descriptor must consume its selected ready timer"
-            );
+        let body = self.vm_mut().run_next_due_timer_callback_body(expected)?;
+        let action = if body.consumed_ready_timer() {
             PageTimerTurnAction::Consumed {
-                deadline: expected_deadline,
+                deadline: expected.deadline,
             }
         } else {
-            PageTimerTurnAction::NoLongerRunnable {
-                expected_deadline,
-                actual_deadline,
-            }
+            PageTimerTurnAction::NoLongerRunnable { expected }
         };
         Ok(PageOwnerTurnOutcome::new(action))
     }

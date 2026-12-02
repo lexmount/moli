@@ -1147,6 +1147,7 @@ async fn window_timer_delay_uses_webidl_long_conversion() {
 async fn page_timer_turn_propagates_host_driver_failure() {
     let mut vm = new_storage_test_vm("https://example.com/");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    vm.eval("setTimeout(() => {}, 0)").expect("schedule timer");
     vm.fail_next_timeout_for_testing("host timeout driver failed for test");
 
     let error = match vm.run_next_due_timer_callback_for_test(&loader).await {
@@ -1167,7 +1168,7 @@ async fn page_timer_turn_propagates_host_driver_failure() {
 }
 
 #[tokio::test]
-async fn post_parse_round_injects_lifecycle_boundary_tasks_around_trailing_work() {
+async fn post_parse_round_injects_domcontentloaded_before_trailing_work() {
     let _js_runtime = crate::JsRuntime::initialize();
     let document = HtmlParser::SCRIPTING_ENABLED.parse(
         Url::parse("https://example.com/").unwrap(),
@@ -1218,10 +1219,6 @@ async fn post_parse_round_injects_lifecycle_boundary_tasks_around_trailing_work(
     assert!(matches!(
         pop_post_parse_page_task(&mut page_task_queue),
         Some(PageTask::RecordDetachedPostParseRuns(_))
-    ));
-    assert!(matches!(
-        pop_post_parse_page_task(&mut page_task_queue),
-        Some(PageTask::DispatchWindowLoad)
     ));
     assert!(page_task_queue.is_empty());
 }
@@ -2282,52 +2279,6 @@ fn session_storage_does_not_cross_browsing_context_handle_boundaries() {
 }
 
 #[tokio::test]
-async fn poll_next_post_parse_driver_step_requests_wait_when_owner_progress_is_pending_but_not_ready()
- {
-    let _js_runtime = crate::JsRuntime::initialize();
-    let document = HtmlParser::SCRIPTING_ENABLED.parse(
-            Url::parse("https://example.com/").unwrap(),
-            "<!doctype html><html><head><link rel=stylesheet href='/app.css'></head><body></body></html>"
-                .to_owned(),
-        );
-    let mut page_task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-    let post_domcontentloaded_page_task_sender =
-        page_task_queue.owner_attached_runtime_page_task_sender_for_test();
-    let script_event_parser_boundary_sender = page_task_queue.parser_boundary_sender();
-    let mut vm = ScriptVmDefaultWorldBootstrap::standalone_from_dom_host_for_test(
-        DomHost::from_dom(document),
-        post_domcontentloaded_page_task_sender,
-        script_event_parser_boundary_sender,
-    )
-    .expect("script vm bootstrap")
-    .finish()
-    .expect("script vm finish");
-    let snapshot = vm.document_runtime.snapshot_document();
-    let head = snapshot.document_head_handle().expect("head handle");
-    let link = snapshot
-        .child_nodes(head)
-        .expect("head children")
-        .into_iter()
-        .find(|handle| {
-            snapshot
-                .node(*handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| element.is_html_element("link"))
-        })
-        .expect("stylesheet link");
-    vm.document_runtime
-        .enqueue_pending_connected_style_load_for_test(link);
-    vm.document_runtime.note_dom_content_loaded_dispatched();
-    page_task_queue.extend_post_parse_work([post_parse_lifecycle_work(
-        PostParseLifecycleWork::test_window_load(),
-    )]);
-
-    let step = vm.poll_next_post_parse_driver_step(&mut page_task_queue);
-
-    assert!(matches!(step, PostParseDriverStep::AwaitProgress));
-}
-
-#[tokio::test]
 async fn poll_next_post_parse_driver_step_prefers_owner_action_over_runtime_continuation() {
     let _js_runtime = crate::JsRuntime::initialize();
     let document = HtmlParser::SCRIPTING_ENABLED.parse(
@@ -2477,20 +2428,6 @@ async fn pre_domcontentloaded_runtime_source_wait_yields_to_stable_page_continua
 }
 
 #[test]
-fn post_parse_lifecycle_driver_targets_page_vm_stage_boundaries() {
-    assert_eq!(
-        PostParseLifecycleDriver::target_boundary_for_stage(
-            crate::renderer::PageVmInitStage::DomContentLoaded,
-        ),
-        PostParseStageBoundary::DomContentLoaded
-    );
-    assert_eq!(
-        PostParseLifecycleDriver::target_boundary_for_stage(crate::renderer::PageVmInitStage::Load,),
-        PostParseStageBoundary::WindowLoad
-    );
-}
-
-#[test]
 fn post_parse_task_execution_captures_only_the_requested_lifecycle_boundary() {
     let dcl_execution =
         test_post_parse_lifecycle_driver_for(crate::renderer::PageVmInitStage::DomContentLoaded)
@@ -2515,16 +2452,6 @@ fn post_parse_task_execution_captures_only_the_requested_lifecycle_boundary() {
             .boundary_completion
             .is_none()
     );
-
-    let load_execution =
-        test_post_parse_lifecycle_driver_for(crate::renderer::PageVmInitStage::Load)
-            .task_execution_for_action(post_parse_lifecycle_action(
-                PostParseLifecycleWork::test_window_load(),
-            ));
-    assert!(matches!(
-        load_execution.token.boundary_completion,
-        Some(PostParseLifecycleCompletionAction::ReturnAtStage("Load"))
-    ));
 }
 
 #[test]
@@ -2532,7 +2459,7 @@ fn post_parse_lifecycle_driver_marks_only_host_event_tasks_for_runtime_followup_
     let driver = test_post_parse_lifecycle_driver_for(crate::renderer::PageVmInitStage::Load);
 
     let lifecycle_execution = driver.task_execution_for_action(post_parse_lifecycle_action(
-        PostParseLifecycleWork::test_window_load(),
+        PostParseLifecycleWork::test_domcontentloaded(),
     ));
     assert!(
         lifecycle_execution
@@ -2571,7 +2498,7 @@ fn post_parse_lifecycle_driver_task_execution_preserves_explicit_invalidation_po
     ));
 
     let lifecycle_execution = driver.task_execution_for_action(post_parse_lifecycle_action(
-        PostParseLifecycleWork::test_window_load(),
+        PostParseLifecycleWork::test_domcontentloaded(),
     ));
     assert!(matches!(
         lifecycle_execution.token.invalidation_policy,
@@ -2580,9 +2507,9 @@ fn post_parse_lifecycle_driver_task_execution_preserves_explicit_invalidation_po
 }
 
 #[test]
-fn post_parse_selector_keeps_window_load_ahead_of_generic_runtime_backlog() {
+fn post_parse_selector_keeps_domcontentloaded_ahead_of_generic_runtime_backlog() {
     let selected = select_post_parse_driver_step(
-        post_parse_owner_step_for_lifecycle_work(PostParseLifecycleWork::test_window_load()),
+        post_parse_owner_step_for_lifecycle_work(PostParseLifecycleWork::test_domcontentloaded()),
         PostParseRuntimeDriverStep::PendingBacklog,
     );
 
@@ -2590,7 +2517,7 @@ fn post_parse_selector_keeps_window_load_ahead_of_generic_runtime_backlog() {
         selected,
         PostParseDriverStep::Ready(action) if matches!(
             action.as_ref(),
-            ReadyPostParseAction::Processing(action) if action.work.is_window_load_task()
+            ReadyPostParseAction::Processing(action) if action.work.is_domcontentloaded_task()
         )
     ));
 }
@@ -2606,7 +2533,7 @@ fn post_parse_lifecycle_driver_idle_completion_preserves_round_stats() {
             },
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::WindowLoad,
+        stop_at_domcontentloaded: false,
     };
 
     let PostParseLifecycleCompletionAction::Finalize(finalization) =
@@ -2646,7 +2573,7 @@ async fn next_post_parse_lifecycle_advance_from_driver_returns_complete_when_dri
             queue_stats: PostParseLifecycleQueueStats::default(),
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::WindowLoad,
+        stop_at_domcontentloaded: false,
     };
 
     let advance = vm
@@ -2692,7 +2619,7 @@ async fn next_post_parse_lifecycle_advance_from_driver_returns_page_owned_task_f
             queue_stats: PostParseLifecycleQueueStats::default(),
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::WindowLoad,
+        stop_at_domcontentloaded: false,
     };
 
     vm.document_runtime.note_dom_content_loaded_dispatched();
@@ -2798,7 +2725,7 @@ async fn advance_post_parse_lifecycle_returns_completion_from_completed_boundary
             queue_stats: PostParseLifecycleQueueStats::default(),
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::DomContentLoaded,
+        stop_at_domcontentloaded: true,
     };
     let completed_task = PostParsePageOwnedTask {
         work: None,
@@ -2858,7 +2785,7 @@ async fn advance_post_parse_lifecycle_continues_to_driver_after_non_boundary_com
             queue_stats: PostParseLifecycleQueueStats::default(),
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::WindowLoad,
+        stop_at_domcontentloaded: false,
     };
     let completed_task = PostParsePageOwnedTask {
         work: None,
@@ -2925,7 +2852,7 @@ async fn advance_post_parse_lifecycle_restarts_invalidated_round_after_completed
             queue_stats: PostParseLifecycleQueueStats::default(),
             phase_started: Instant::now(),
         },
-        target_boundary: PostParseStageBoundary::WindowLoad,
+        stop_at_domcontentloaded: false,
     };
     let completed_task = PostParsePageOwnedTask {
         work: None,
@@ -3880,7 +3807,7 @@ async fn queued_pre_domcontentloaded_runtime_tasks_are_backfilled_ahead_of_domco
 
     assert!(matches!(
         vm.document_runtime
-            .poll_next_post_parse_owner_driver_step(&mut page_task_queue, false),
+            .poll_next_post_parse_owner_driver_step(&mut page_task_queue),
         PostParseOwnerDriverStep::Ready(action)
             if matches!(
                 action.as_ref(),
@@ -3945,43 +3872,6 @@ fn selected_post_parse_action_keeps_pending_dynamic_source_out_of_pre_dcl_lane_a
         take_main_document_runtime_action(&page_task_queue).is_none(),
         "an unresolved source must not manufacture a runnable continuation before its producer completes"
     );
-}
-
-#[test]
-fn post_parse_owner_readiness_does_not_block_window_load_for_generic_post_dcl_pause_state() {
-    let _js_runtime = crate::JsRuntime::initialize();
-    let document = HtmlParser::SCRIPTING_ENABLED.parse(
-        Url::parse("https://example.com/").unwrap(),
-        "<!doctype html><html><head></head><body></body></html>".to_owned(),
-    );
-    let mut page_task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
-    let post_domcontentloaded_page_task_sender =
-        page_task_queue.owner_attached_runtime_page_task_sender_for_test();
-    let script_event_parser_boundary_sender = page_task_queue.parser_boundary_sender();
-    let mut vm = ScriptVmDefaultWorldBootstrap::standalone_from_dom_host_for_test(
-        DomHost::from_dom(document),
-        post_domcontentloaded_page_task_sender,
-        script_event_parser_boundary_sender,
-    )
-    .expect("script vm bootstrap")
-    .finish()
-    .expect("script vm finish");
-    vm.document_runtime.note_dom_content_loaded_dispatched();
-    vm.enqueue_test_pending_runtime_source_load();
-    vm.arm_runtime_script_work_continuation_if_needed();
-    page_task_queue.extend_post_parse_work([post_parse_lifecycle_work(
-        PostParseLifecycleWork::test_window_load(),
-    )]);
-
-    let has_post_domcontentloaded_runtime_backlog =
-        vm.has_post_domcontentloaded_runtime_backlog(&mut page_task_queue);
-    assert!(has_post_domcontentloaded_runtime_backlog);
-    let readiness = vm
-        .document_runtime
-        .post_parse_owner_readiness(&mut page_task_queue, false);
-
-    assert!(!readiness.blocks_page_task_pop);
-    assert!(!readiness.has_pending_progress_source);
 }
 
 #[test]

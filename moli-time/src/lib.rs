@@ -1,12 +1,28 @@
 //! Shared browser clocks, timer scheduling, and timestamp formatting.
 //! Date parsing, Intl and timezone rules belong to native V8/ICU.
 use std::{
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 mod timers;
-pub use timers::{ReadyTimer, TimerId, TimerScheduler};
+pub use timers::{ReadyTimer, ReadyTimerHead, TimerId, TimerScheduler};
+
+/// Whether a task became runnable immediately or through deadline admission.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum TaskQueueKind {
+    Immediate,
+    Delayed,
+}
+
+/// Shared ready order for tasks entering an event loop's work queues.
+pub fn next_task_enqueue_order() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 pub fn unix_epoch_millis() -> f64 {
     SystemTime::now()

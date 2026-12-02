@@ -2876,15 +2876,12 @@ impl RendererOwnerLocalStore {
         let replacement_lifecycle = {
             let (page_vm, pending_document_lifecycle_turn) =
                 entry.page_vm_and_document_lifecycle_turn_mut();
-            let reconciliation = page_vm
+            page_vm
                 .reconcile_document_replacement_lifecycle_after_owner_action(
                     replacement_lifecycle_snapshot,
                     pending_document_lifecycle_turn,
                 )
-                .await;
-            page_vm
-                .enqueue_ready_main_document_load_check(pending_document_lifecycle_turn.as_ref());
-            reconciliation
+                .await
         };
         let runtime_command_completion = if replacement_lifecycle.is_ok()
             && entry.page_vm().has_pending_runtime_command_lifecycle()

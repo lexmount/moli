@@ -1,58 +1,90 @@
-use std::{
-    sync::atomic::{AtomicU64, Ordering},
-    time::Instant,
-};
+use std::time::Instant;
 
-static NEXT_PAGE_TASK_READY_ORDER: AtomicU64 = AtomicU64::new(1);
+use moli_time::{TaskQueueKind, next_task_enqueue_order};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum PageTaskPriority {
+    #[cfg(any(test, feature = "devtools"))]
+    Control,
+    Normal,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PageTaskSchedulingInfo {
+    pub(crate) priority: PageTaskPriority,
+    pub(crate) order: u64,
+    pub(crate) kind: TaskQueueKind,
+}
+
+impl PageTaskSchedulingInfo {
+    pub(crate) const fn order_key(self) -> (PageTaskPriority, u64) {
+        (self.priority, self.order)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct ReadyPageTask<T> {
-    // Immediate queues are separate task sources. This ticket gives the Page
-    // scheduler one deterministic enqueue order; it is not a Web ordering
-    // guarantee. `ready_at` is retained for arbitration against delayed tasks
-    // such as timers.
     pub(crate) ready_at: Instant,
-    pub(crate) order: u64,
+    order: Option<u64>,
     pub(crate) value: T,
+    kind: TaskQueueKind,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RendererPageTaskReadyMetadata {
     pub(crate) ready_at: Instant,
     pub(crate) order: u64,
+    pub(crate) kind: TaskQueueKind,
 }
 
 impl RendererPageTaskReadyMetadata {
     pub(crate) fn at(ready_at: Instant) -> Self {
         Self {
             ready_at,
-            order: NEXT_PAGE_TASK_READY_ORDER.fetch_add(1, Ordering::Relaxed),
+            order: next_task_enqueue_order(),
+            kind: TaskQueueKind::Immediate,
         }
     }
 }
 
 impl<T> ReadyPageTask<T> {
     pub(crate) fn new(value: T) -> Self {
-        Self::at(value, Instant::now())
+        Self::with_ready_metadata(value, RendererPageTaskReadyMetadata::at(Instant::now()))
     }
 
-    /// Creates a task whose source does not expose it before `ready_at`.
-    ///
-    /// The ticket is allocated when the delayed task is posted, while
-    /// arbitration uses the instant at which it actually becomes runnable.
-    pub(crate) fn at(value: T, ready_at: Instant) -> Self {
-        let ready = RendererPageTaskReadyMetadata::at(ready_at);
+    pub(crate) fn with_ready_metadata(value: T, ready: RendererPageTaskReadyMetadata) -> Self {
         Self {
             ready_at: ready.ready_at,
-            order: ready.order,
+            order: Some(ready.order),
             value,
+            kind: ready.kind,
         }
+    }
+
+    /// Store the deadline without reserving a position in the ready queue.
+    pub(crate) fn scheduled_at(value: T, deadline: Instant) -> Self {
+        Self {
+            ready_at: deadline,
+            order: None,
+            value,
+            kind: TaskQueueKind::Delayed,
+        }
+    }
+
+    /// Assign runnable order once at the owner boundary, keeping the deadline
+    /// unchanged for the owner's wake index.
+    pub(crate) fn admit_if_due(&mut self, now: Instant) -> bool {
+        if self.order.is_none() && self.ready_at <= now {
+            self.order = Some(next_task_enqueue_order());
+        }
+        self.order.is_some()
     }
 
     pub(crate) fn metadata(&self) -> RendererPageTaskReadyMetadata {
         RendererPageTaskReadyMetadata {
             ready_at: self.ready_at,
-            order: self.order,
+            order: self.order.expect("task has entered a ready queue"),
+            kind: self.kind,
         }
     }
 

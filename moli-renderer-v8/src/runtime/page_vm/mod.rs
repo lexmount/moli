@@ -22,9 +22,7 @@ use crate::page_task_queue::{
     RendererResourceCompletionSender,
 };
 use crate::script_vm::{
-    MainDocumentLifecycleBody, MainDocumentLifecycleCallbackEffect,
-    MainDocumentLifecycleCompletion, MainDocumentLifecycleFollowup,
-    MainDocumentLifecycleTargetEffect, PostParseLifecycleCompletionAction,
+    MainDocumentLifecycleBody, MainDocumentLifecycleCompletion, PostParseLifecycleCompletionAction,
 };
 use crate::script_vm::{
     ParserModuleTerminalDisposition, ParserOwnedClassicScriptCompletion,
@@ -973,38 +971,7 @@ async fn execute_page_owned_work_on_script_execution_lane(
     let task_phase = lifecycle_work.phase_label();
     let cdp_nav_timing_enabled = moli_trace::cdp_nav_timing_enabled();
     if let Some(body) = MainDocumentLifecycleBody::from_post_parse_work(&lifecycle_work) {
-        let task_started = Instant::now();
-        let run = main_document_lifecycle_completion::execute_main_document_lifecycle_on_owner_local_task(
-            page_vm,
-            body,
-        )
-        .await?;
-        let execution = run.completion;
-        let target: MainDocumentLifecycleTargetEffect = execution.target();
-        let callback: MainDocumentLifecycleCallbackEffect = execution.callback();
-        tracing::debug!(
-            kind = ?execution.kind(),
-            owner = ?execution.owner(),
-            ?target,
-            ?callback,
-            "reconciled typed main-document lifecycle execution"
-        );
-        match execution.into_followup() {
-            MainDocumentLifecycleFollowup::None => {}
-            MainDocumentLifecycleFollowup::ScheduleInternalLoading { task, ready_at } => {
-                page_vm
-                    .vm()
-                    .schedule_page_internal_loading_task(task, ready_at)?;
-            }
-        }
-        tracing::debug!(
-            phase = task_phase,
-            total_elapsed_ms = task_started.elapsed().as_millis(),
-            checkpoint_elapsed_ms = run.checkpoint_elapsed_ms,
-            lifecycle_task_elapsed_ms = run.lifecycle_task_elapsed_ms,
-            lifecycle_elapsed_ms = run.lifecycle_elapsed_ms,
-            "main-document lifecycle task completed"
-        );
+        page_vm.execute_main_document_lifecycle_task(body).await?;
         return Ok(parser_continuation::PostParsePageOwnedExecution::ordinary(
             None,
         ));
@@ -3038,21 +3005,15 @@ impl PageVm {
         loader: &ResourceRequestClient,
     ) -> Result<bool> {
         self.promote_due_page_timers();
-        let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer {
-            deadline,
-            selection,
-            ..
-        }) = self.ready_page_timer_descriptor(
-            crate::page_task_queue::RendererPageTimerSelection::AnyReady,
-        )
+        let Some(crate::page_task_queue::RendererPageReadyDescriptor::Timer { head }) = self
+            .ready_page_timer_descriptor(
+                crate::page_task_queue::RendererPageTimerSelection::AnyReady,
+            )
         else {
             return Ok(false);
         };
         Box::pin(self.apply_selected_page_scheduler_task(
-            crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                deadline,
-                selection,
-            },
+            crate::page_task_queue::RendererPageSchedulerTask::Timer { head },
             loader,
         ))
         .await?;
@@ -3443,6 +3404,26 @@ impl PageVm {
                     completed_task = *task;
                 }
                 PostParseLifecycleLoopAdvance::Complete(completion_action) => {
+                    let milestone = renderer_document_lifecycle_milestone_for_stage(stage);
+                    while !matches!(
+                        completion_action,
+                        PostParseLifecycleCompletionAction::TriggeredNavigation
+                    ) && matches!(
+                        self.document_lifecycle_wait_outcome(milestone),
+                        RendererDocumentLifecycleWaitOutcome::Pending
+                    ) {
+                        let request_client = self.request_client.clone();
+                        anyhow::ensure!(
+                            self.run_one_oldest_ready_page_task_on_owner_lane_for_test(
+                                &request_client
+                            )
+                            .await?,
+                            "standalone post-parse fixture has no task to reach {milestone:?}"
+                        );
+                        if self.vm().has_pending_location_navigation() {
+                            return Ok(PostParseLifecycleCompletionAction::TriggeredNavigation);
+                        }
+                    }
                     break Ok(completion_action);
                 }
             }

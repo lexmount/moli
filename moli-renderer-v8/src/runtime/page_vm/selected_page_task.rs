@@ -24,7 +24,7 @@ impl PageVm {
                 self.apply_selected_page_action_window_turn(deadline)
             }
             RendererPageSchedulerTask::DomManipulation(task) => {
-                let outcome = self.apply_selected_page_dom_manipulation_turn(task)?;
+                let outcome = self.apply_selected_page_dom_manipulation_turn(task).await?;
                 self.finish_selected_page_dom_manipulation_task(outcome.action, loader)
                     .await?;
                 Ok(())
@@ -386,11 +386,8 @@ impl PageVm {
                 .await?;
                 Ok(())
             }
-            RendererPageSchedulerTask::Timer {
-                deadline,
-                selection,
-            } => {
-                let outcome = self.apply_selected_page_timer_turn(deadline, selection)?;
+            RendererPageSchedulerTask::Timer { head } => {
+                let outcome = self.apply_selected_page_timer_turn(head)?;
                 if matches!(outcome.action, PageTimerTurnAction::Consumed { .. }) {
                     self.finish_selected_page_callback_task(loader).await?;
                 }

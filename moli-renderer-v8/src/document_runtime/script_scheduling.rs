@@ -181,7 +181,6 @@ mod tests {
                 PostParsePageOwnedWork::lifecycle_work(
                     PostParseLifecycleWork::RecordDetachedPostParseRuns(vec![detached_run.clone()]),
                 ),
-                PostParsePageOwnedWork::lifecycle_work(PostParseLifecycleWork::test_window_load()),
             ],
             &mut report,
         );
@@ -214,16 +213,12 @@ mod tests {
             task_queue.post_parse_pop_front(),
             Some(work) if work.detached_run_count() == 1
         ));
-        assert!(matches!(
-            task_queue.post_parse_pop_front(),
-            Some(work) if work.is_window_load_task()
-        ));
         assert!(task_queue.is_empty());
         assert!(report.runs().is_empty());
     }
 
     #[test]
-    fn prepare_post_parse_lifecycle_page_owned_work_injects_boundaries_around_trailing_work() {
+    fn prepare_post_parse_lifecycle_page_owned_work_puts_domcontentloaded_before_trailing_work() {
         let document = HtmlParser::SCRIPTING_ENABLED.parse(
             Url::parse("https://example.com/").unwrap(),
             "<!doctype html><html><body></body></html>".to_owned(),
@@ -253,7 +248,7 @@ mod tests {
             work.get(1),
             Some(work) if work.detached_run_count() == 1
         ));
-        assert!(work.get(2).is_some_and(|work| work.is_window_load_task()));
+        assert_eq!(work.len(), 2);
     }
 
     #[test]
@@ -299,7 +294,7 @@ mod tests {
             work.get(3)
                 .is_some_and(|work| work.is_async_phase_document_script())
         );
-        assert!(work.get(4).is_some_and(|work| work.is_window_load_task()));
+        assert_eq!(work.len(), 4);
     }
     #[tokio::test]
     async fn blocking_stylesheets_gate_defer_like_post_parse_work_by_snapshot() {
