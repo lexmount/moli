@@ -9,6 +9,7 @@ use std::{collections::HashMap, num::NonZeroU64, path::PathBuf, sync::Arc};
 
 mod buckets;
 mod io_queue;
+mod opfs_executor;
 mod opfs_leases;
 mod quota;
 
@@ -57,11 +58,9 @@ struct OpfsUniqueIdKey {
 /// an OPFS backend key. Backend host paths never cross this boundary.
 #[derive(Clone, Debug)]
 pub struct StorageService {
-    opfs: Opfs,
-    io_queue: io_queue::StorageIoQueue,
+    opfs: opfs_executor::OpfsExecutor,
     maintenance_queue: io_queue::StorageIoQueue,
     quota_queue: io_queue::StorageIoQueue,
-    io_sequence: io_queue::StorageIoSequence,
     quota_coordinator: quota::StorageQuotaCoordinator,
     opfs_unique_ids: Arc<Mutex<HashMap<OpfsUniqueIdKey, String>>>,
 }
@@ -73,9 +72,10 @@ impl StorageService {
     /// After renderer/network producers join, finish accepted quota and bucket
     /// maintenance jobs before shutting down the SQL service they may use.
     pub fn drain_maintenance(&self) -> Result<(), StorageServiceDispatchError> {
-        if [&self.io_queue, &self.maintenance_queue, &self.quota_queue]
-            .into_iter()
-            .any(|queue| queue.is_worker_thread())
+        if self.opfs.is_worker_thread()
+            || [&self.maintenance_queue, &self.quota_queue]
+                .into_iter()
+                .any(|queue| queue.is_worker_thread())
         {
             return Err(StorageServiceDispatchError::ReentrantDrain);
         }
@@ -88,17 +88,15 @@ impl StorageService {
 
     /// After SQL shutdown, finish accepted OPFS work before releasing a profile.
     pub fn drain_io(&self) -> Result<(), StorageServiceDispatchError> {
-        self.io_queue.drain()
+        self.opfs.drain()
     }
 
     /// Create an ephemeral partition storage service.
     pub fn in_memory() -> SharedStorageService {
         Arc::new(Self {
-            opfs: Opfs::in_memory(),
-            io_queue: io_queue::StorageIoQueue::default(),
+            opfs: opfs_executor::OpfsExecutor::new(Opfs::in_memory()),
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
-            io_sequence: io_queue::StorageIoSequence::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         })
@@ -107,11 +105,9 @@ impl StorageService {
     /// Create a profile-backed partition storage service.
     pub fn on_disk(opfs_root: impl Into<PathBuf>) -> OpfsResult<SharedStorageService> {
         Ok(Arc::new(Self {
-            opfs: Opfs::on_disk(opfs_root)?,
-            io_queue: io_queue::StorageIoQueue::default(),
+            opfs: opfs_executor::OpfsExecutor::new(Opfs::on_disk(opfs_root)?),
             maintenance_queue: io_queue::StorageIoQueue::default(),
             quota_queue: io_queue::StorageIoQueue::default(),
-            io_sequence: io_queue::StorageIoSequence::default(),
             quota_coordinator: quota::StorageQuotaCoordinator::default(),
             opfs_unique_ids: Arc::new(Mutex::new(HashMap::new())),
         }))
@@ -123,7 +119,7 @@ impl StorageService {
     /// so host filesystem IO does not block the renderer owner. This method is
     /// retained for synchronous Web APIs and migration of existing callers.
     pub fn with_opfs<T>(&self, operation: impl FnOnce(&Opfs) -> T) -> T {
-        self.io_sequence.run(|| operation(&self.opfs))
+        self.opfs.run_sync(operation)
     }
 
     /// Run an OPFS operation on this partition's serial IO sequence.
@@ -141,9 +137,7 @@ impl StorageService {
         Operation: FnOnce(&Opfs) -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
-        let opfs = self.opfs.clone();
-        self.io_queue
-            .dispatch_sequenced(&self.io_sequence, move || operation(&opfs), completion)
+        self.opfs.dispatch(operation, completion)
     }
 
     /// Exclusively reserve one bucket's aggregate quota commit window.
@@ -219,26 +213,23 @@ impl StorageService {
         Operation: FnOnce(&Opfs) -> T + Send + 'static,
         Completion: FnOnce(Result<T, StorageServiceTaskError>) + Send + 'static,
     {
-        let opfs = self.opfs.clone();
         let quota_coordinator = self.quota_coordinator.clone();
         if let Some(quota) = quota_coordinator.try_reserve(&locator) {
-            return self.io_queue.dispatch_sequenced(
-                &self.io_sequence,
-                move || {
+            return self.opfs.dispatch(
+                move |opfs| {
                     let _quota = quota;
-                    operation(&opfs)
+                    operation(opfs)
                 },
                 completion,
             );
         }
 
-        let io_sequence = self.io_sequence.clone();
+        let opfs = self.opfs.clone();
         self.dispatch_quota_commit(
             locator,
             move |quota| {
                 let _quota = quota;
-                let _turn = io_sequence.reserve().enter();
-                operation(&opfs)
+                opfs.run_sync(operation)
             },
             completion,
         )
