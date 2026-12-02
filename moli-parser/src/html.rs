@@ -2244,6 +2244,13 @@ impl DocumentSink {
     {
         html5ever::tree_builder::ContentPatching {
             parent_node: Self::parser_node_parent,
+            is_html_template: |sink, node| {
+                node.dom_node_id().is_some_and(|id| {
+                    sink.target
+                        .borrow()
+                        .read_is_html_element_named(id, "template")
+                })
+            },
             prepare: Self::prepare_content_patch,
             insertion_location: |sink, template| {
                 sink.target
