@@ -179,7 +179,6 @@ fn spawn_parser_blocking_script_source_load(
         );
     };
 
-    let document_url = page_vm.vm().document_runtime.document_url().clone();
     crate::planning::spawn_service_worker_aware_external_script_source_load(
         script,
         resource_loader.fetch_context().request_origin(),
@@ -187,9 +186,7 @@ fn spawn_parser_blocking_script_source_load(
         resource_task_runner,
         Some(document_character_set),
         Some(request_resource_type),
-        browser_context_runtime,
-        client_id,
-        document_url,
+        resource_loader.service_worker_context(browser_context_runtime, client_id),
         None,
     )
 }

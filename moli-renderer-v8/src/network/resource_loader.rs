@@ -43,11 +43,11 @@ impl ResourceResponseSource {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ResourceServiceWorkerContext {
     pub(crate) browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
     pub(crate) client_id: crate::service_worker_runtime::ServiceWorkerClientId,
     pub(crate) document_url: url::Url,
-    pub(crate) task_runner: super::RendererResourceTaskRunner,
 }
 
 impl ResourceRequestClient {
@@ -186,7 +186,6 @@ impl ResourceRequestClient {
                     .service_worker_runtime_if_initialized()
             {
                 controlled = controlled
-                    .with_fetch_policy(Default::default())
                     .with_service_worker_from_request(Some(runtime), Some(context.client_id));
             }
             let result = controlled.run().await;
@@ -198,10 +197,17 @@ impl ResourceRequestClient {
         }
         // The request retains its lease and a weak authority binding; it must
         // not extend the owning Document's lifetime while awaiting transport.
+        let service_worker = service_worker.map(|context| {
+            let runner = authority.as_ref().map_or_else(
+                || self.resource_task_runner(),
+                |authority| authority.task_runner(),
+            );
+            (context, runner)
+        });
         drop(authority);
-        if let Some(context) = service_worker {
+        if let Some((context, task_runner)) = service_worker {
             let fetch = context.browser_context_runtime.fetch_service_worker_subresource_for_client_with_metadata(
-                context.client_id, context.document_url, &request, self, context.task_runner,
+                context.client_id, context.document_url, &request, self, task_runner,
                 crate::service_worker_runtime::ServiceWorkerRequestDestination::for_subresource_resource_type(resource_type)
                     .unwrap_or(crate::service_worker_runtime::ServiceWorkerRequestDestination::Empty),
                 resource_type,

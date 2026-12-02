@@ -239,9 +239,10 @@ impl super::ControlledResourceLoad {
         // Network/CDP correlation follows redirects; Resource Timing names
         // the original request, including when interception rewrites its URL.
         let request_url = Arc::new(self.info.url.clone());
-        let super::ResourceResponsePolicy::Fetch(policy) = self.response_policy else {
+        let super::ResourceResponsePolicy::Fetch = self.response_policy else {
             panic!("Worker fetch requires Fetch response policy");
         };
+        let policy = self.policy_context;
         let request_origin = self
             .request
             .browser_origin()

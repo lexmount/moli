@@ -138,6 +138,18 @@ pub(crate) enum DocumentResourceAuthoritySource {
 }
 
 impl DocumentResourceLoader {
+    pub(crate) fn service_worker_context(
+        &self,
+        browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
+        client_id: crate::service_worker_runtime::ServiceWorkerClientId,
+    ) -> crate::network::ResourceServiceWorkerContext {
+        crate::network::ResourceServiceWorkerContext {
+            browser_context_runtime,
+            client_id,
+            document_url: self.fetch_context().document_url().clone(),
+        }
+    }
+
     pub(crate) fn from_authority(
         request_client: ResourceRequestClient,
         authority: Arc<DocumentResourceLoaderAuthority>,

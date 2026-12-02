@@ -34,11 +34,12 @@ use crate::{
 #[derive(Clone, Copy)]
 enum ResourceResponsePolicy {
     Xhr,
-    Fetch(crate::types::SubresourcePolicyContext),
+    Fetch,
 }
 
 pub(crate) struct ControlledResourceLoad {
     response_policy: ResourceResponsePolicy,
+    policy_context: crate::types::SubresourcePolicyContext,
     observe_request: bool,
     service_worker: Option<service_worker::ServiceWorkerResourceFetch>,
     response_source: crate::network::ResourceResponseSource,
@@ -103,7 +104,8 @@ impl ControlledResourceLoad {
         mut self,
         policy: crate::types::SubresourcePolicyContext,
     ) -> Self {
-        self.response_policy = ResourceResponsePolicy::Fetch(policy);
+        self.response_policy = ResourceResponsePolicy::Fetch;
+        self.policy_context = policy;
         self
     }
 
@@ -117,6 +119,7 @@ impl ControlledResourceLoad {
     ) -> Self {
         Self {
             response_policy: ResourceResponsePolicy::Xhr,
+            policy_context: Default::default(),
             observe_request: interception.is_worker(),
             service_worker: None,
             response_source: crate::network::ResourceResponseSource::Network,
@@ -367,7 +370,7 @@ impl ControlledResourceLoad {
                 )
                 .map_err(|error| error.to_string())?;
         }
-        if matches!(self.response_policy, ResourceResponsePolicy::Fetch(_))
+        if matches!(self.response_policy, ResourceResponsePolicy::Fetch)
             && matches!(self.request.url.scheme(), "blob" | "data")
         {
             return Ok(());
@@ -706,7 +709,7 @@ impl ControlledResourceLoad {
             use super::response_hop::{
                 SubresourceResponseTransition, advance_subresource_response,
             };
-            let transition = if matches!(self.response_policy, ResourceResponsePolicy::Fetch(_))
+            let transition = if matches!(self.response_policy, ResourceResponsePolicy::Fetch)
                 && is_synthetic
                 && self.request.redirect_mode() == moli_fetch::RequestRedirectMode::Error
                 && !response
@@ -771,17 +774,16 @@ impl ControlledResourceLoad {
                 }
                 // Whole-body security checks are needed for opaque responses,
                 // not for every request authored with mode: "no-cors".
-                let opaque_response =
-                    matches!(self.response_policy, ResourceResponsePolicy::Fetch(_))
-                        && super::network_response_filter(
-                            self.request
-                                .browser_origin()
-                                .expect("native Fetch has a requesting origin"),
-                            &response.head,
-                            self.request.request_mode,
-                            self.load.request_client().web_security_disabled(),
-                        )
-                        .is_some();
+                let opaque_response = matches!(self.response_policy, ResourceResponsePolicy::Fetch)
+                    && super::network_response_filter(
+                        self.request
+                            .browser_origin()
+                            .expect("native Fetch has a requesting origin"),
+                        &response.head,
+                        self.request.request_mode,
+                        self.load.request_client().web_security_disabled(),
+                    )
+                    .is_some();
                 let delivered = response
                     .deliver(
                         &self.info,

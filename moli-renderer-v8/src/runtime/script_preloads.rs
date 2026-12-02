@@ -177,9 +177,7 @@ impl DocumentScriptPreloadStore {
 
 #[derive(Clone)]
 pub(super) struct ServiceWorkerScriptPreloadContext {
-    browser_context_runtime: RendererBrowserContextRuntime,
-    client_id: ServiceWorkerClientId,
-    document_url: Url,
+    resource: crate::network::ResourceServiceWorkerContext,
     owner_wake: Option<RendererOwnerWakeSender>,
 }
 
@@ -191,9 +189,11 @@ impl ServiceWorkerScriptPreloadContext {
         owner_wake: Option<RendererOwnerWakeSender>,
     ) -> Self {
         Self {
-            browser_context_runtime,
-            client_id,
-            document_url,
+            resource: crate::network::ResourceServiceWorkerContext {
+                browser_context_runtime,
+                client_id,
+                document_url,
+            },
             owner_wake,
         }
     }
@@ -267,9 +267,7 @@ impl BufferedDocumentPreloadState {
                     resource_task_runner.clone(),
                     Some(document_character_set),
                     Some(request.resource_type_hint),
-                    context.browser_context_runtime.clone(),
-                    context.client_id,
-                    context.document_url.clone(),
+                    context.resource.clone(),
                     context.owner_wake.clone(),
                 )
             } else {

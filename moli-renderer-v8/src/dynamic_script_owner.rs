@@ -35,7 +35,6 @@ use crate::module_script_continuation::{
 };
 use crate::network::{RendererResourceTaskRunner, ResourceRequestClient};
 use moli_owner_queue::{OwnerTaskSource, OwnerWakeQueue};
-use url::Url;
 
 mod script_lanes;
 
@@ -375,13 +374,6 @@ pub(super) enum DynamicScriptOwnerPoll {
     StalledWithoutInflightLoads,
 }
 
-#[derive(Clone)]
-pub(crate) struct DynamicScriptServiceWorkerContext {
-    pub(crate) browser_context_runtime: crate::runtime::RendererBrowserContextRuntime,
-    pub(crate) client_id: crate::service_worker_runtime::ServiceWorkerClientId,
-    pub(crate) document_url: Url,
-}
-
 impl DynamicScriptOwner {
     pub(super) fn with_event_sender(
         owner_event_tx: tokio::sync::mpsc::UnboundedSender<DynamicScriptOwnerEvent>,
@@ -468,7 +460,7 @@ impl DynamicScriptOwner {
         task_runner: RendererResourceTaskRunner,
         admission: RuntimeScriptAdmission,
         document_character_set: Option<&str>,
-        service_worker_context: Option<&DynamicScriptServiceWorkerContext>,
+        service_worker_context: Option<&crate::network::ResourceServiceWorkerContext>,
     ) {
         let (payload, binding) = admission.into_parts();
         let id = self.reserve_script_id();
@@ -1478,7 +1470,7 @@ impl DynamicScriptOwner {
         queue_kind: DynamicScriptQueueKind,
         script: PreparedScript,
         document_character_set: Option<&str>,
-        service_worker_context: Option<&DynamicScriptServiceWorkerContext>,
+        service_worker_context: Option<&crate::network::ResourceServiceWorkerContext>,
         load_delay_binding: Option<MainDocumentScriptLoadDelayLease>,
     ) {
         let ready_state = match script.source_kind {
@@ -1488,7 +1480,6 @@ impl DynamicScriptOwner {
                 let script_for_load = script.clone();
                 let document_character_set = document_character_set.map(str::to_owned);
                 let service_worker_context = service_worker_context.cloned();
-                let fetch_task_runner = task_runner.clone();
                 self.in_flight_loads += 1;
                 task_runner.spawn(async move {
                     let outcome = if let Some(context) = service_worker_context {
@@ -1496,12 +1487,9 @@ impl DynamicScriptOwner {
                             &script_for_load,
                             &request_origin,
                             &loader,
-                            fetch_task_runner,
                             document_character_set.as_deref(),
                             None,
-                            context.browser_context_runtime,
-                            context.client_id,
-                            context.document_url,
+                            context,
                             None,
                         )
                         .await

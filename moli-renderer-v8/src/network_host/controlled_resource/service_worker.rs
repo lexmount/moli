@@ -56,9 +56,6 @@ impl ControlledResourceLoad {
             return Ok(None);
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let ResourceResponsePolicy::Fetch(policy_context) = self.response_policy else {
-            return Ok(None);
-        };
         let dispatch = ServiceWorkerFetchDispatch {
             internal_id: self.info.internal_id,
             request: ServiceWorkerFetchRequest {
@@ -94,7 +91,7 @@ impl ControlledResourceLoad {
                     .map_err(|e| e.to_string())?
                     .clone(),
                 resource_type: self.info.resource_type,
-                policy_context,
+                policy_context: self.policy_context,
             },
             completion_tx:
                 crate::page_task_queue::RendererResourceCompletionSender::direct_completion_only(),

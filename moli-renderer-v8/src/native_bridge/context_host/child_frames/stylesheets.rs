@@ -7,7 +7,7 @@ use crate::{
     native_bridge::{OwnerDispatchScope, WindowExecutionContextOwner},
     stylesheet_blocking::{
         DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
-        RendererStylesheetFetcher, ServiceWorkerStylesheetFetchContext, StylesheetFetcher,
+        RendererStylesheetFetcher, StylesheetFetcher,
     },
     types::{ChildBlockingStylesheetLoadCompletion, SubresourceResourceType},
 };
@@ -37,14 +37,9 @@ impl PageScriptHost {
                 let client_id = self.service_worker_client_id_for_subresource_owner(
                     crate::native_bridge::context_host::OwnerDispatchScope::Child(child_handle),
                 );
-                RendererStylesheetFetcher::new(
-                    loader,
-                    Some(ServiceWorkerStylesheetFetchContext {
-                        browser_context_runtime: self.browser_context_runtime.clone(),
-                        client_id,
-                    }),
-                )
-                .with_quirks_mode(
+                let service_worker =
+                    loader.service_worker_context(self.browser_context_runtime.clone(), client_id);
+                RendererStylesheetFetcher::new(loader, Some(service_worker)).with_quirks_mode(
                     self.child_browsing_context_document_handle(child_handle)
                         .and_then(|document| self.dom_host().node(document))
                         .and_then(crate::dom::native::Node::as_document)
