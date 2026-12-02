@@ -114,6 +114,7 @@ pub(crate) use interaction_batch::PendingScrollObservableEffects;
 mod font_loading;
 mod intersection_observer_tasks;
 mod layout;
+mod performance_observer_tasks;
 pub(crate) use layout::LayoutQueryMode;
 mod layout_snapshot;
 #[cfg(feature = "devtools")]
@@ -1034,6 +1035,7 @@ pub(crate) struct PageScriptHost {
     misc_platform_api_tasks: misc_platform_api_tasks::MiscPlatformApiTaskState,
     intersection_observer_tasks:
         Option<Box<intersection_observer_tasks::IntersectionObserverTaskState>>,
+    performance_observer_tasks: Option<Box<performance_observer_tasks::PerformanceObserverTasks>>,
     file_entry_file_callbacks: file_entry_file_callbacks::FileEntryFileCallbackState,
     user_interaction_tasks: user_interaction_tasks::UserInteractionTaskState,
     image_loaders: HashMap<DomHandle, ImageLoader>,

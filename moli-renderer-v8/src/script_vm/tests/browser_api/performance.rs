@@ -360,10 +360,18 @@ fn resource_timing_added_during_full_event_stays_in_secondary_buffer() {
     );
 }
 
-#[test]
-fn resource_timing_dropped_count_survives_recovery_resize_and_clear() {
-    let mut vm = new_storage_test_vm("https://resource-drop-count.test/");
+#[tokio::test]
+async fn resource_timing_dropped_count_survives_recovery_resize_and_clear() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://resource-drop-count.test/");
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     install_test_resource_recorder(&mut vm);
+    let deliver = async |vm: &mut crate::runtime::PageVmTaskExecutorTestHarness| {
+        assert!(
+            vm.run_one_performance_timeline_task_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    };
     vm.eval(
         r#"
         globalThis.__dropReports = [];
@@ -382,8 +390,10 @@ fn resource_timing_dropped_count_survives_recovery_resize_and_clear() {
         "#,
     )
     .unwrap();
+    deliver(&mut vm).await;
     assert_eq!(vm.eval("JSON.stringify(__dropReports)").unwrap(), "[1]");
     vm.run_next_timeout_for_test().unwrap();
+    deliver(&mut vm).await;
     assert_eq!(
         vm.eval("JSON.stringify([__dropReports,performance.getEntriesByType('resource').length])")
             .unwrap(),
@@ -396,6 +406,7 @@ fn resource_timing_dropped_count_survives_recovery_resize_and_clear() {
         "__dropObserver.observe({entryTypes:['mark']});performance.mark('marks-only');",
     ] {
         vm.eval(script).unwrap();
+        deliver(&mut vm).await;
     }
     assert_eq!(
         vm.eval("JSON.stringify(__dropReports)").unwrap(),

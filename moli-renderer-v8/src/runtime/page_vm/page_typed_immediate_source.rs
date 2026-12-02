@@ -148,6 +148,7 @@ impl PageVm {
             | RendererPageReadyDescriptor::FileReading { .. }
             | RendererPageReadyDescriptor::MiscPlatformApi { .. }
             | RendererPageReadyDescriptor::IntersectionObserver { .. }
+            | RendererPageReadyDescriptor::PerformanceTimeline { .. }
             | RendererPageReadyDescriptor::FontLoading { .. }
             | RendererPageReadyDescriptor::DedicatedWorkerClientEvent { .. }
             | RendererPageReadyDescriptor::SharedWorkerClientEvent { .. }

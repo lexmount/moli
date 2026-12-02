@@ -57,6 +57,7 @@ pub(crate) enum PageSelectedTaskTestSelector {
     FileReading,
     MiscPlatformApi,
     IntersectionObserver,
+    PerformanceTimeline,
     FontLoading,
     HistoryTraversal,
     IndexedDbTask,
@@ -283,6 +284,12 @@ impl PageSelectedTaskTestSelector {
                     RendererPageReadyDescriptor::MiscPlatformApi { .. }
                 )
             }
+            Self::PerformanceTimeline => {
+                matches!(
+                    descriptor,
+                    RendererPageReadyDescriptor::PerformanceTimeline { .. }
+                )
+            }
             Self::IntersectionObserver => {
                 matches!(
                     descriptor,
@@ -390,6 +397,7 @@ impl PageSelectedTaskTestSelector {
             | (Self::FileReading, RendererPageSchedulerTask::FileReading(_))
             | (Self::MiscPlatformApi, RendererPageSchedulerTask::MiscPlatformApi(_))
             | (Self::IntersectionObserver, RendererPageSchedulerTask::IntersectionObserver(_))
+            | (Self::PerformanceTimeline, RendererPageSchedulerTask::PerformanceTimeline(_))
             | (Self::FontLoading, RendererPageSchedulerTask::FontLoading(_))
             | (Self::IndexedDbTask, RendererPageSchedulerTask::IndexedDbTask(_))
             | (Self::InternalLoading, RendererPageSchedulerTask::InternalLoading(_))

@@ -121,6 +121,10 @@ use super::{
         RendererPageOpfsTask, RendererPageOpfsTaskOwner, RendererPageOpfsTaskRoute,
         RendererPageOpfsTaskSender, RendererPageOpfsTaskSource,
     },
+    performance_timeline::{
+        RendererPagePerformanceTimelineRoute, RendererPagePerformanceTimelineSender,
+        RendererPagePerformanceTimelineSource, RendererPagePerformanceTimelineTask,
+    },
     rendering_update::{
         RendererPageRenderingUpdateHead, RendererPageRenderingUpdateRoute,
         RendererPageRenderingUpdateSender, RendererPageRenderingUpdateSource,
@@ -181,6 +185,7 @@ pub(crate) struct RendererPageOwnedTaskSources {
     file_reading: RendererPageFileReadingSource,
     misc_platform_api: RendererPageMiscPlatformApiSource,
     intersection_observer: RendererPageIntersectionObserverSource,
+    performance_timeline: RendererPagePerformanceTimelineSource,
     font_loading: RendererPageFontLoadingSource,
     navigation_and_traversal: RendererPageNavigationAndTraversalSource,
     rendering_update: RendererPageRenderingUpdateSource,
@@ -219,6 +224,7 @@ pub(crate) struct RendererPageTaskProducerRoutes {
     file_reading: RendererPageFileReadingRoute,
     misc_platform_api: RendererPageMiscPlatformApiRoute,
     intersection_observer: RendererPageIntersectionObserverRoute,
+    performance_timeline: RendererPagePerformanceTimelineRoute,
     font_loading: RendererPageFontLoadingRoute,
     navigation_and_traversal: RendererPageNavigationAndTraversalRoute,
     rendering_update: RendererPageRenderingUpdateRoute,
@@ -279,6 +285,9 @@ pub(crate) enum RendererPageReadyDescriptor {
     MiscPlatformApi {
         ready: RendererPageTaskReadyMetadata,
         owner: RendererPageMiscPlatformApiOwner,
+    },
+    PerformanceTimeline {
+        ready: RendererPageTaskReadyMetadata,
     },
     IntersectionObserver {
         ready: RendererPageTaskReadyMetadata,
@@ -398,6 +407,7 @@ impl RendererPageReadyDescriptor {
             | Self::FileReading { ready, .. }
             | Self::MiscPlatformApi { ready, .. }
             | Self::IntersectionObserver { ready, .. }
+            | Self::PerformanceTimeline { ready }
             | Self::FontLoading { ready, .. }
             | Self::NavigationAndTraversal { ready, .. }
             | Self::RenderingUpdate { ready, .. }
@@ -478,6 +488,7 @@ pub(crate) enum RendererPageSchedulerTask {
     FileReading(RendererPageFileReadingTask),
     MiscPlatformApi(RendererPageMiscPlatformApiTask),
     IntersectionObserver(RendererPageIntersectionObserverTask),
+    PerformanceTimeline(RendererPagePerformanceTimelineTask),
     FontLoading(RendererPageFontLoadingTask),
     NavigationAndTraversal(RendererPageNavigationAndTraversalTask),
     RenderingUpdate(RendererPageRenderingUpdateTask),
@@ -528,6 +539,10 @@ impl RendererPageOwnedTaskSources {
         let misc_platform_api = RendererPageMiscPlatformApiSource::new(
             owner_wake.clone(),
             RendererOwnerWakeSource::MiscPlatformApiTask,
+        );
+        let performance_timeline = RendererPagePerformanceTimelineSource::new(
+            owner_wake.clone(),
+            RendererOwnerWakeSource::PerformanceTimelineTask,
         );
         let intersection_observer = RendererPageIntersectionObserverSource::new(
             owner_wake.clone(),
@@ -583,6 +598,7 @@ impl RendererPageOwnedTaskSources {
             file_reading: file_reading.route(),
             misc_platform_api: misc_platform_api.route(),
             intersection_observer: intersection_observer.route(),
+            performance_timeline: performance_timeline.route(),
             font_loading: font_loading.route(),
             navigation_and_traversal: navigation_and_traversal.route(),
             rendering_update: rendering_update.route(),
@@ -616,6 +632,7 @@ impl RendererPageOwnedTaskSources {
                 file_reading,
                 misc_platform_api,
                 intersection_observer,
+                performance_timeline,
                 font_loading,
                 navigation_and_traversal,
                 rendering_update,
@@ -659,6 +676,9 @@ impl RendererPageOwnedTaskSources {
             && self
                 .intersection_observer
                 .route_matches(&routes.intersection_observer)
+            && self
+                .performance_timeline
+                .route_matches(&routes.performance_timeline)
             && self.font_loading.route_matches(&routes.font_loading)
             && self
                 .navigation_and_traversal
@@ -758,6 +778,7 @@ impl RendererPageOwnedTaskSources {
             file_reading: self.file_reading.route(),
             misc_platform_api: self.misc_platform_api.route(),
             intersection_observer: self.intersection_observer.route(),
+            performance_timeline: self.performance_timeline.route(),
             font_loading: self.font_loading.route(),
             navigation_and_traversal: self.navigation_and_traversal.route(),
             rendering_update: self.rendering_update.route(),
@@ -823,6 +844,10 @@ impl RendererPageOwnedTaskSources {
                     .expect("ready miscellaneous-platform task must retain its exact owner"),
             }
         });
+        let performance_timeline = self
+            .performance_timeline
+            .next_ready_metadata()
+            .map(|ready| RendererPageReadyDescriptor::PerformanceTimeline { ready });
         let intersection_observer = self
             .intersection_observer
             .next_ready_metadata()
@@ -1087,6 +1112,7 @@ impl RendererPageOwnedTaskSources {
             file_reading,
             misc_platform_api,
             intersection_observer,
+            performance_timeline,
             font_loading,
             navigation_and_traversal,
             rendering_update,
@@ -1170,6 +1196,17 @@ impl RendererPageOwnedTaskSources {
                     "selected miscellaneous-platform head changed before dequeue"
                 );
                 RendererPageSchedulerTask::MiscPlatformApi(task)
+            }
+            RendererPageReadyDescriptor::PerformanceTimeline { ready } => {
+                let (actual, task) = self
+                    .performance_timeline
+                    .pop_front()
+                    .expect("selected performance timeline task must remain queued");
+                assert_eq!(
+                    actual, ready,
+                    "selected performance timeline head changed before dequeue"
+                );
+                RendererPageSchedulerTask::PerformanceTimeline(task)
             }
             RendererPageReadyDescriptor::IntersectionObserver { ready, .. } => {
                 let (actual, task) = self
@@ -1485,6 +1522,7 @@ impl RendererPageOwnedTaskSources {
             || self.file_reading.has_ready_task()
             || self.misc_platform_api.has_ready_task()
             || self.intersection_observer.has_ready_task()
+            || self.performance_timeline.has_ready_task()
             || self.font_loading.has_ready_task()
             || self.navigation_and_traversal.has_ready_task()
             || self.rendering_update.has_ready_task()
@@ -1531,6 +1569,7 @@ impl RendererPageOwnedTaskSources {
         self.file_reading.clear();
         self.misc_platform_api.clear();
         self.intersection_observer.clear();
+        self.performance_timeline.clear();
         self.font_loading.clear();
         self.navigation_and_traversal.clear();
         self.rendering_update.clear();
@@ -1598,6 +1637,13 @@ impl RendererPageTaskProducerRoutes {
     ) -> RendererPageMiscPlatformApiSender {
         self.misc_platform_api.sender(root_document)
     }
+    pub(crate) fn performance_timeline_sender(
+        &self,
+        root_document: RendererDocumentToken,
+    ) -> RendererPagePerformanceTimelineSender {
+        self.performance_timeline.sender(root_document)
+    }
+
     pub(crate) fn intersection_observer_sender(
         &self,
         root_document: RendererDocumentToken,

@@ -1,12 +1,14 @@
 (() => new Promise((resolve, reject) => {
   const batches = [];
   const taken = [];
+  let microtaskRan = false;
   let proxyCalls = 0;
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
   };
   const callback = new Proxy(function(list, deliveredObserver, options) {
     try {
+      check(microtaskRan, 'the current task finishes its microtasks before observer delivery');
       check(this === observer && deliveredObserver === observer, 'callback receiver and observer');
       check(arguments.length === 3, 'callback argument count');
       check(list instanceof PerformanceObserverEntryList, 'native entry list');
@@ -47,4 +49,5 @@
   observer.observe({ type: 'mark' });
   performance.mark('first');
   performance.mark('second');
+  queueMicrotask(() => { microtaskRan = true; });
 }))()

@@ -29,21 +29,25 @@ fn performance_observer_drop_reporting_preserves_flags_and_callback_realms() {
 
 #[test]
 fn performance_observer_delivery_follows_registration_order_after_reobserve() {
-    let mut vm = new_storage_test_vm("https://performance-observer-registration-order.test/");
+    let mut vm = new_storage_page_task_executor_test_vm(
+        "https://performance-observer-registration-order.test/",
+    );
     let source = format!(
         "({}).then(result => globalThis.__registrationOrder = result, error => globalThis.__registrationOrder = {{ error: String(error) }});",
         include_str!("../../../tests/fixtures/performance-observer-registration-order.js"),
     );
     vm.eval(&source).expect("queue registered observers");
     assert_eq!(
-        vm.eval("JSON.stringify(__registrationOrder)").unwrap(),
+        vm.eval_after_selected_page_tasks("JSON.stringify(__registrationOrder)")
+            .unwrap(),
         r#"["second:initial","first:initial","first:reobserved","second:reobserved"]"#,
     );
 }
 
 #[test]
 fn performance_observer_delivery_preserves_batches_and_reentrant_registration() {
-    let mut vm = new_storage_test_vm("https://performance-observer-delivery.test/");
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://performance-observer-delivery.test/");
     let source = format!(
         "({}).then(result => globalThis.__performanceDeliveryResult = result, error => globalThis.__performanceDeliveryResult = {{ error: String(error) }});",
         include_str!("../../../tests/fixtures/performance-observer-delivery.js"),
@@ -51,7 +55,7 @@ fn performance_observer_delivery_preserves_batches_and_reentrant_registration() 
     vm.eval(&source)
         .expect("queue PerformanceObserver delivery");
     assert_eq!(
-        vm.eval("JSON.stringify(__performanceDeliveryResult)")
+        vm.eval_after_selected_page_tasks("JSON.stringify(__performanceDeliveryResult)")
             .unwrap(),
         r#"{"batches":[["first","second"],["after-reobserve"]],"taken":["taken-during-callback"],"proxyCalls":2}"#,
     );
