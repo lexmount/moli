@@ -62,6 +62,22 @@ fn performance_observer_delivery_preserves_batches_and_reentrant_registration() 
 }
 
 #[test]
+fn performance_observer_callbacks_complete_microtasks_before_next_observer() {
+    let mut vm =
+        new_storage_page_task_executor_test_vm("https://performance-observer-cleanup.test/");
+    let source = format!(
+        "({}).then(result => globalThis.__observerCallbackOrder = result);",
+        include_str!("../../../tests/fixtures/performance-observer-callback-cleanup.js"),
+    );
+    vm.eval(&source).expect("queue observer callbacks");
+    assert_eq!(
+        vm.eval_after_selected_page_tasks("JSON.stringify(__observerCallbackOrder)")
+            .unwrap(),
+        r#"["A","microtask"]"#,
+    );
+}
+
+#[test]
 fn performance_observer_options_and_modes_follow_webidl_and_timeline_algorithms() {
     let mut vm = new_storage_page_task_executor_test_vm("https://observer-contract.test/");
     vm.eval("document.body.innerHTML = '<iframe id=child></iframe>'")

@@ -234,16 +234,45 @@ impl PreparedWebIdlCallbackExecution {
         receiver: v8::Local<'s, v8::Value>,
         arguments: &[v8::Local<'s, v8::Value>],
     ) -> bool {
+        self.invoke_and_report_impl(scope, event_type, callback_name, receiver, arguments, false)
+    }
+
+    /// Run script cleanup after one notification callback before continuing
+    /// the task's delivery loop.
+    pub(crate) fn invoke_and_report_with_cleanup<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        event_type: &str,
+        callback_name: &str,
+        receiver: v8::Local<'s, v8::Value>,
+        arguments: &[v8::Local<'s, v8::Value>],
+    ) -> bool {
+        self.invoke_and_report_impl(scope, event_type, callback_name, receiver, arguments, true)
+    }
+
+    fn invoke_and_report_impl<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        event_type: &str,
+        callback_name: &str,
+        receiver: v8::Local<'s, v8::Value>,
+        arguments: &[v8::Local<'s, v8::Value>],
+        script_cleanup: bool,
+    ) -> bool {
         // No registry borrow survives preparation. Author code may reenter
         // the API or register another callback synchronously.
-        match self.invoke_with_report(
+        let outcome = self.invoke_with_report(
             scope,
             "callback",
             "Web IDL callback threw",
             callback_name,
             receiver,
             arguments,
-        ) {
+        );
+        if script_cleanup && !matches!(&outcome, WebIdlCallbackExecutionOutcome::Unavailable) {
+            crate::script_execution::perform_callback_cleanup_microtask_checkpoint(scope);
+        }
+        match outcome {
             WebIdlCallbackExecutionOutcome::Returned(_) => true,
             WebIdlCallbackExecutionOutcome::Failed(report) => {
                 self.report_exception(scope, event_type, report);

@@ -4385,6 +4385,7 @@ impl PageVm {
                 initial_document_loader_bootstrap,
                 env,
                 renderer_document_isolate_bootstrap,
+                page_task_capabilities.performance_timeline(),
             )
             .map_err(|error| Box::new((error, bootstrap_document)))?;
             vm

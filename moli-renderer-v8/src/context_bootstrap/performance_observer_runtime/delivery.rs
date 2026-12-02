@@ -8,11 +8,11 @@ use super::registration::{
     performance_observer_callback_is_current,
 };
 use super::*;
+use crate::v8_execution_watchdog::V8ExecutionWatchdog;
 use moli_webapi::performance::observer::build_performance_observer_callback_options;
 
-pub(crate) fn deliver_performance_observer_task(scope: &mut v8::PinScope<'_, '_>) -> bool {
-    let context = scope.get_current_context();
-    let global = context.global(scope);
+pub(crate) fn clear_performance_observer_task_queued(scope: &mut v8::PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
     let queued = v8::Boolean::new(scope, false);
     set_private_value(
         scope,
@@ -20,9 +20,17 @@ pub(crate) fn deliver_performance_observer_task(scope: &mut v8::PinScope<'_, '_>
         PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT,
         queued.into(),
     );
+}
+
+pub(crate) fn deliver_performance_observer_task(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    let context = scope.get_current_context();
+    clear_performance_observer_task_queued(scope);
     let mut invoked = false;
     for observer in active_performance_observers(scope, context) {
-        if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+        if scope.is_execution_terminating()
+            || V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
+            || crate::worker::worker_termination_requested(scope)
+        {
             break;
         }
         invoked |= deliver_performance_observer(scope, observer);
@@ -63,7 +71,7 @@ fn deliver_performance_observer<'s>(
         (list, options)
     };
     let observer_value: v8::Local<'_, v8::Value> = observer.into();
-    delivery.invoke_and_report(
+    delivery.invoke_and_report_with_cleanup(
         scope,
         "performanceobserver",
         "PerformanceObserver callback",
