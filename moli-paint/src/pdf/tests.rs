@@ -992,7 +992,10 @@ fn draw_cached_text(
         Rect::new(0.0, 0.0, 300.0, 600.0),
         Rect::new(0.0, top, 300.0, top + 300.0),
         &[],
-        300.0,
+        &PdfPages::Uniform {
+            height: 300.0,
+            count: 2,
+        },
         page_index,
         invisible,
     )

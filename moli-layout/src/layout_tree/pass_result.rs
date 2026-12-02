@@ -2,7 +2,7 @@
 
 use std::{fmt::Debug, hash::Hash, ops::Deref, time::Duration};
 
-use crate::{LayoutError, PaintDiagnostic, PaintSnapshot};
+use crate::{LayoutError, PaintDiagnostic, PaintSnapshot, PrintBreaks};
 
 use super::{
     query::{LayoutAnswers, LayoutQueryBatch},
@@ -102,6 +102,7 @@ where
     pub diagnostics: Vec<PaintDiagnostic>,
     pub metrics: LayoutPassMetrics,
     paint_snapshot: Option<PaintSnapshot>,
+    pub print_breaks: Option<Box<PrintBreaks>>,
     css_image_references: Vec<LayoutCssImageReference<N>>,
     retained_layout: Option<Box<crate::RetainedLayoutWorld<N>>>,
 }
@@ -216,6 +217,7 @@ where
         diagnostics: Vec<PaintDiagnostic>,
         metrics: LayoutPassMetrics,
         paint_snapshot: Option<PaintSnapshot>,
+        print_breaks: Option<Box<PrintBreaks>>,
         css_image_references: Vec<LayoutCssImageReference<N>>,
         retained_layout: Option<Box<crate::RetainedLayoutWorld<N>>>,
     ) -> Self {
@@ -224,6 +226,7 @@ where
             diagnostics,
             metrics,
             paint_snapshot,
+            print_breaks,
             css_image_references,
             retained_layout,
         }

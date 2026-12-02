@@ -15,7 +15,7 @@ use moli_layout::{
 };
 use peniko::kurbo::{Affine, PathEl, Rect, Shape};
 
-use super::{PdfError, text::FontCache};
+use super::{PdfError, PdfPages, text::FontCache};
 
 pub(super) fn transform(affine: Affine) -> Transform {
     let [a, b, c, d, e, f] = affine.as_coeffs().map(|v| v as f32);
@@ -113,7 +113,7 @@ pub(super) struct PdfPainter<'a, 's> {
     pub surface: &'a mut Surface<'s>,
     snapshot: &'a PaintSnapshot,
     pub source: Rect,
-    page_height: f64,
+    pages: &'a PdfPages,
     page_index: usize,
     fonts: &'a mut FontCache,
     images: &'a mut HashMap<(usize, bool), Image>,
@@ -126,7 +126,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
         surface: &'a mut Surface<'s>,
         snapshot: &'a PaintSnapshot,
         source: Rect,
-        page_height: f64,
+        pages: &'a PdfPages,
         page_index: usize,
         fonts: &'a mut FontCache,
         images: &'a mut HashMap<(usize, bool), Image>,
@@ -135,7 +135,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
             surface,
             snapshot,
             source,
-            page_height,
+            pages,
             page_index,
             fonts,
             images,
@@ -298,7 +298,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
             *self.clips.last().unwrap(),
             self.source,
             &self.clip_shapes,
-            self.page_height,
+            self.pages,
             self.page_index,
             invisible,
         )

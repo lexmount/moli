@@ -104,15 +104,21 @@ pinned upstream Git revision use usvg 0.47, while Moli owns usvg 0.48 trees.
 Basic SVG geometry reuses the existing AnyRender lowering; more complex SVGs
 use a bounded image fallback.
 
-Pagination retains the previous fit-to-printable-width behavior and slices the
-continuous print layout. Each text cluster is assigned by the center of its visible, transformed ink
-bounds after document clipping. It has one semantic owner page; ink that
-crosses onto a neighboring page is outlined there. This prevents off-page runs and
-replayed slices from duplicating the extracted document. Device pixel ratio does
-not affect PDF page geometry. Page ranges still refer to original document pages.
+Print layout uses the printable area of the paper. Document-wide `@page` rules
+set the paper size and margins. CLI PDF export and CDP `preferCSSPageSize: true`
+use the authored paper size. The default CDP mode fits the CSS page onto the
+requested paper. Pagination honors forced breaks in normal block flow
+(`break-before/after: page` and their legacy aliases) and keeps
+`break-inside: avoid` blocks together when they fit on a page.
 
-This does not implement CSS fragmentation (`break-inside`, repeated table headers,
-`@page`), tagged PDF or document outlines. HTML anchor links are retained as PDF
+Each text cluster has one semantic owner page based on the center of its visible,
+transformed ink bounds. Ink crossing a page boundary is outlined on the adjacent
+page to avoid duplicating extracted text. Page ranges refer to the document's
+original page numbers. Device pixel ratio does not affect the PDF page geometry.
+
+Named pages, per-page selectors, repeated table headers, header and footer
+templates, tagged PDFs and document outlines remain outside this support.
+HTML anchor links are retained as PDF
 annotations, including resolved relative URLs, wrapped lines, transforms, overflow
 and clip-path clipping, embedded frames and page boundaries. Same-document IDs and
 legacy named anchors become PDF destinations; omitted destination pages fall back

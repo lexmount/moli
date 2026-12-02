@@ -61,7 +61,7 @@ def capture(binary, output, name, html, url=None):
         raise RuntimeError(f"{name} failed: {stderr}")
     seconds = time.perf_counter() - started
     document = pymupdf.open(path)
-    text = " ".join(" ".join(page.get_text().split()) for page in document)
+    text = " ".join(word for page in document for word in page.get_text().split())
     (output / f"{name}.txt").write_text(text)
     document[0].get_pixmap(matrix=pymupdf.Matrix(1.5, 1.5)).save(output / f"{name}.png")
     links = [{"page": page.number, "kind": link["kind"],
@@ -95,9 +95,9 @@ def check_button_backgrounds(binary, output, html):
     reference = screenshot(binary, output, "backgrounds", html)
     with pymupdf.open(output / "backgrounds.pdf") as document:
         page = document[0]
-        # CLI PDF fits the viewport width inside the default 1 cm margins.
+        # Print geometry uses 72 points per 96 CSS pixels.
         margin = 72 / 2.54
-        scale = (page.rect.width - 2 * margin) / reference.width
+        scale = 72 / 96
         clip = pymupdf.Rect(margin, margin, page.rect.width - margin,
                             margin + reference.height * scale)
         rendered = page.get_pixmap(matrix=pymupdf.Matrix(1 / scale, 1 / scale), clip=clip)
@@ -151,7 +151,7 @@ def check_links(binary, output, style):
     # Explicit geometry avoids dependence on system fonts and viewport guesses.
     # Text uses bundled fonts; the child uses a vector icon without font lookup.
     html = style + """<base href="/fixtures/"><style>
-body{margin:0;height:3600px} a{color:#174ac0}
+body{margin:0;height:1700px} a{color:#174ac0}
 .box{position:absolute;display:block;width:100px;height:30px;line-height:30px}
 #relative{left:40px;top:40px;background:#c2d8ff}
 #wrap{position:absolute;left:40px;top:100px;width:100px;line-height:30px}
@@ -159,10 +159,10 @@ body{margin:0;height:3600px} a{color:#174ac0}
 #clip{position:absolute;left:40px;top:230px;width:70px;height:30px;overflow:hidden}
 #clip a{display:block;width:150px;height:30px;background:#c2d8ff}
 #internal{left:40px;top:300px} #named{left:170px;top:300px}
-#destination{position:absolute;left:40px;top:3200px;width:300px;height:30px;background:#5ac88c}
+#destination{position:absolute;left:40px;top:1400px;width:300px;height:30px;background:#5ac88c}
 iframe{position:absolute;left:300px;top:230px;width:180px;height:90px;border:0}
 #hidden{opacity:0;left:500px;top:40px}
-#spanning{position:absolute;left:600px;top:1600px;width:80px;height:1600px;background:#d0e6f8}
+#spanning{position:absolute;left:600px;top:820px;width:80px;height:360px;background:#d0e6f8}
 </style>
 <a class=box id=relative href="../target?q=1&amp;x=2">Relative</a>
 <div id=wrap><a href="https://links.example/wrapped">First Second</a></div>
@@ -183,7 +183,7 @@ display:block;width:100px;height:30px;background:#c2d8ff}</style><a href="child-
         with pymupdf.open(output / "links.pdf") as document:
             page = document[0]
             margin = 72 / 2.54
-            scale = (page.rect.width - margin * 2) / reference.width
+            scale = 72 / 96
             links = page.get_links()
             by_uri = {}
             for link in links:
@@ -230,20 +230,20 @@ display:block;width:100px;height:30px;background:#c2d8ff}</style><a href="child-
             assert min(reference.pixel(45, 45)[:3]) < 220
             assert min(reference.pixel(120, 250)[:3]) > 250, "overflow clip must hide content"
             internal = [link for link in links if link["kind"] == pymupdf.LINK_GOTO]
-            destination_page = int(3200 * scale / (page.rect.height - margin * 2))
+            destination_page = int(1400 * scale / (page.rect.height - margin * 2))
             assert destination_page > 0
             assert len(internal) == 2 and all(link["page"] == destination_page for link in internal), internal
             target = next(link for link in internal if abs(link["to"].x - (margin + 40 * scale)) < 1)
             near(target["to"], (margin + 40 * scale,
-                               margin + 3200 * scale - destination_page * (page.rect.height - margin * 2)))
+                               margin + 1400 * scale - destination_page * (page.rect.height - margin * 2)))
             assert all(margin <= link["to"].x <= margin + 340 * scale for link in internal), internal
             assert all("hidden" not in str(link) for page in document for link in page.get_links())
             assert len(document) == 2
             page_height = (page.rect.height - margin * 2) / scale
-            near(css_rect(by_uri["https://links.example/paged"][0]), (600, 1600, 680, page_height))
+            near(css_rect(by_uri["https://links.example/paged"][0]), (600, 820, 680, page_height))
             second = document[1].get_links()
             assert len(second) == 1 and second[0].get("uri") == "https://links.example/paged", second
-            near(css_rect(second[0]), (600, 0, 680, 3200 - page_height))
+            near(css_rect(second[0]), (600, 0, 680, 1180 - page_height))
             preview = document[1].get_pixmap()
             preview.save(output / "links-page-2.png")
             x, y = second[0]["from"].tl
@@ -355,6 +355,26 @@ color:white;background:#325dff;border:0;border-radius:12px;font:20px PDFTest}
     check_button_backgrounds(args.moli.resolve(), args.output_dir, html)
 
     results["links"] = check_links(args.moli.resolve(), args.output_dir, style)
+
+    html = "<!doctype html>" + style + """<style>
+@page { size: A4; margin: 20mm }
+html, body { margin: 0 }
+section { break-after: page }
+section + section { margin-top: 16px }
+a { display: block; width: 120px; height: 24px }
+</style>
+<section><a href="https://example.com/first">Page one</a></section>
+<section><a href="https://example.com/second">Page two</a></section>"""
+    _, results["pagination"] = capture(args.moli.resolve(), args.output_dir, "pagination", html)
+    with pymupdf.open(args.output_dir / "pagination.pdf") as document:
+        assert [page.get_text().strip() for page in document] == ["Page one", "Page two"]
+        width, height, margin = (mm * 72 / 25.4 for mm in (210, 297, 20))
+        for page in document:
+            assert abs(page.rect.width - width) < 0.02
+            assert abs(page.rect.height - height) < 0.02
+            link = page.get_links()[0]["from"]
+            assert abs(link.x0 - margin) < 0.02
+            assert abs(link.y0 - (margin + page.number * 12)) < 0.02
 
     expected = ["Font Text 123 中文", "office fi ffi á", "Second page a", "abc אבג xyz",
                 "Color ★", "Weight 650", "Italic"]

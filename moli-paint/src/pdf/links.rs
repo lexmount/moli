@@ -193,7 +193,7 @@ fn deduplicate(regions: Vec<LinkRegion>) -> Vec<LinkRegion> {
 pub(super) struct PageLinks<'a> {
     pub regions: &'a [LinkRegion],
     pub selected: &'a BTreeMap<usize, usize>,
-    pub page_height: f64,
+    pub pages: &'a super::PdfPages,
     pub scale: f64,
     pub options: &'a PdfOptions,
 }
@@ -223,13 +223,13 @@ impl PageLinks<'_> {
                 }
             }
             let destination = region.target.destination.and_then(|p| {
-                let original = (f64::from(p.y).max(0.0) / self.page_height).floor() as usize;
+                let y = f64::from(p.y).max(0.0);
+                let original = self.pages.at(y);
                 let output = *self.selected.get(&original)?;
                 let point = PdfPoint::from_xy(
                     (self.options.margin_left + f64::from(p.x) * self.scale) as f32,
-                    (self.options.margin_top
-                        + (f64::from(p.y).max(0.0) - original as f64 * self.page_height)
-                            * self.scale) as f32,
+                    (self.options.margin_top + (y - self.pages.band(original).start) * self.scale)
+                        as f32,
                 );
                 Some(Target::Destination(Destination::Xyz(XyzDestination::new(
                     output, point,

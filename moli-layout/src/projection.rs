@@ -111,6 +111,15 @@ where
     projection.assign_clip_and_paint_order();
 
     let content_size = projection.document_content_size();
+    let print_breaks = paint_capture
+        .is_some_and(|capture| capture.region == crate::PaintCaptureRegion::PrintDocument)
+        .then(|| {
+            Box::new(crate::PrintBreaks::collect(
+                &world,
+                &projection.boxes,
+                &projection.fragments,
+            ))
+        });
     let mut embedded_frames = HashMap::new();
     let mut embedded_frame_elapsed = std::time::Duration::ZERO;
     let inline_svg_images = RefCell::new(HashMap::new());
@@ -311,6 +320,7 @@ where
         diagnostics,
         metrics,
         paint_snapshot,
+        print_breaks,
         css_image_references,
         retained_layout,
     ))

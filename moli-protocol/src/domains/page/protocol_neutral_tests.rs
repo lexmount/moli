@@ -473,6 +473,7 @@ fn devtools_page_entry_validates_print_to_pdf_target_before_unsupported() {
         margin_right: None,
         page_ranges: None,
         shrink_to_fit: None,
+        prefer_css_page_size: None,
         transfer_mode: None,
     };
 

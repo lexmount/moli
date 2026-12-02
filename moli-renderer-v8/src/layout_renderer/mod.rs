@@ -15,6 +15,7 @@ mod source_view;
 pub(crate) use source_view::native_replaced_image;
 pub(crate) use source_view::native_scroll_offset;
 mod style_resolver;
+pub(crate) use style_resolver::layout_style_read_scope;
 mod working_sets;
 #[cfg(test)]
 pub(crate) use working_sets::NativeLayoutWorkingSetMetrics;
@@ -147,7 +148,8 @@ fn build_native_layout_pass_recursive(
         .owner_document_handle(root)
         .unwrap_or_else(|| runtime.document_handle());
     let request = request.with_environment(moli_layout::LayoutEnvironment {
-        scrollbars_hidden: runtime.scrollbars_hidden(),
+        scrollbars_hidden: request.reason == moli_layout::LayoutFlushReason::Print
+            || runtime.scrollbars_hidden(),
     });
     document_stack.push(document);
     let source = source_view::NativeLayoutSourceView::with_paint_resources(

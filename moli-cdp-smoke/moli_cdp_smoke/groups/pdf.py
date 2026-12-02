@@ -79,8 +79,8 @@ async def _open_fixture_target(client: RawCdpClient, fixture: str) -> tuple[str,
             "expression": """
               (() => {
                 document.documentElement.style.cssText = 'margin:0;background:white';
-                document.body.style.cssText = 'margin:0;min-height:1800px;background:#123456';
-                document.body.innerHTML = [20, 820, 1620].map((top, i) =>
+                document.body.style.cssText = 'margin:0;min-height:1000px;background:#123456';
+                document.body.innerHTML = [20, 420, 820].map((top, i) =>
                   `<p style="position:absolute;top:${top}px;margin:0">Font Text 123 page ${i + 1}</p>`
                 ).join('');
                 const style = document.createElement('style');

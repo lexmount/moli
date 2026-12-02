@@ -355,7 +355,8 @@ fn realtime_native_pdf_preserves_screen_state_and_pending_animation_work() {
                 .is_empty()
         );
         let mut invalid = RendererPrintToPdfRequest::default();
-        invalid.options.width = 0.0;
+        // A missing page fails after the transient print layout has run.
+        invalid.options.page_ranges.push(50..=50);
         assert!(matches!(
             page.print_to_pdf(invalid).unwrap(),
             RendererPrintToPdfReply::Failed(_)

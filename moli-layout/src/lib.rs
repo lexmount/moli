@@ -28,6 +28,7 @@ mod overflow;
 mod paint;
 mod pass;
 mod positioned;
+mod print;
 mod projection;
 mod replaced;
 mod scrollbar;
@@ -81,6 +82,7 @@ pub use pass::{
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,
 };
+pub use print::PrintBreaks;
 pub use scrollbar::{
     LayoutControlSurfaceHit, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarCornerHit,
     LayoutScrollbarGeometry, LayoutScrollbarGutter, LayoutScrollbarHit, LayoutScrollbarPart,

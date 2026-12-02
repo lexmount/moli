@@ -1756,6 +1756,92 @@ async fn get_layout_metrics_targets_inactive_loaded_owner_without_activation() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn print_to_pdf_respects_css_page_geometry_and_forced_breaks() {
+    let html = r##"<!doctype html><style>
+html, body { margin: 0 }
+section { height: 60px }
+a { display: block; width: 40px; height: 20px }
+@media print {
+    @page { size: A4; margin: 20mm }
+    @page unused { size: A5; margin: 0 }
+    #first, #last { break-after: page }
+    #third { page-break-before: always }
+    #last { margin-top: 16px }
+    .separator { page-break-after: always }
+}
+</style>
+<section id="first"><a href="#last">First</a></section>
+<section>Second</section>
+<section id="third">Third</section>
+<div class="separator"></div>
+<section id="last">Fourth</section>"##;
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(html));
+    let mut ctx = TestContext::new();
+    install_active_screenshot_page(
+        &mut ctx,
+        "BID-PDF-PAGED",
+        "TID-PDF-PAGED",
+        "SID-PDF-PAGED",
+        &url,
+    )
+    .await;
+
+    let a4 = (210.0 * 72.0 / 25.4, 297.0 * 72.0 / 25.4);
+    let margin = 20.0 * 72.0 / 25.4;
+    for (id, prefer, ranges, paper, first_page_margin, expected) in [
+        (
+            1310,
+            true,
+            "",
+            a4,
+            Some((margin, margin)),
+            &["First", "Second", "Third", "Fourth"][..],
+        ),
+        (
+            1311,
+            false,
+            "",
+            (612.0, 792.0),
+            None,
+            &["First", "Second", "Third", "Fourth"][..],
+        ),
+        (1312, true, "2", a4, None, &["Second"][..]),
+    ] {
+        ctx.process_async(json!({
+            "id": id, "method": "Page.printToPDF", "sessionId": "SID-PDF-PAGED",
+            "params": {"preferCSSPageSize": prefer, "pageRanges": ranges}
+        }))
+        .await;
+        let bytes = screenshot_bytes(&take_response_by_id(&mut ctx, id));
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), expected.len());
+        for (&number, &expected) in pages.keys().zip(expected) {
+            assert_eq!(pdf.extract_text(&[number]).unwrap().trim(), expected);
+        }
+        let first = pdf.get_dictionary(pages[&1]).unwrap();
+        let media_box = first.get(b"MediaBox").unwrap().as_array().unwrap();
+        let near = |value: &lopdf::Object, expected: f32| {
+            let actual = value.as_float().unwrap();
+            assert!((actual - expected).abs() < 0.02, "{actual} != {expected}");
+        };
+        near(&media_box[2], paper.0);
+        near(&media_box[3], paper.1);
+        if let Some((left, top)) = first_page_margin {
+            let annot = &first.get(b"Annots").unwrap().as_array().unwrap()[0];
+            let annot = pdf.get_dictionary(annot.as_reference().unwrap()).unwrap();
+            let rect = annot.get(b"Rect").unwrap().as_array().unwrap();
+            near(&rect[0], left);
+            near(&rect[3], paper.1 - top);
+            let (_, destination) = pdf.dereference(annot.get(b"Dest").unwrap()).unwrap();
+            let destination = destination.as_array().unwrap();
+            assert_eq!(destination[0].as_reference().unwrap(), pages[&4]);
+            near(&destination[3], paper.1 - top - 12.0);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn print_to_pdf_preserves_shaped_text_webfonts_and_selected_pages() {
     let latin = BASE64_STANDARD.encode(include_bytes!(
         "../../../../../moli-paint/tests/fixtures/moli-pdf.ttf"
@@ -1768,7 +1854,7 @@ async fn print_to_pdf_preserves_shaped_text_webfonts_and_selected_pages() {
 @font-face{{font-family:Latin;font-weight:400 900;src:url(data:font/ttf;base64,{latin})}}
 @font-face{{font-family:CJK;src:url(data:font/ttf;base64,{cjk})}}
 html,body{{margin:0}} body{{font:650 20px Latin,CJK;white-space:nowrap}}
-.first{{position:absolute;top:20px}} .second{{position:absolute;top:900px}}
+.first{{position:absolute;top:20px}} .second{{position:absolute;top:420px}}
 </style><div class=first>Font <span style="color:red">Text</span> 123 中文 office fi</div><div class=second>Second page</div>"#
     );
     let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(html));

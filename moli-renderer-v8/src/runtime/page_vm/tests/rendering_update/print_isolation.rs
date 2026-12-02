@@ -82,7 +82,7 @@ async fn native_pdf_preserves_live_fonts_and_screencast_input_identity() {
         ));
 
         let mut invalid = RendererPrintToPdfRequest::default();
-        invalid.options.width = 0.0;
+        invalid.options.page_ranges.push(50..=50);
         assert!(matches!(page.print_to_pdf(invalid)?, RendererPrintToPdfReply::Failed(_)));
         assert_eq!(screen_token(&page), original);
         assert_eq!(page.vm_mut().document_web_font_counts_for_test(), fonts);
