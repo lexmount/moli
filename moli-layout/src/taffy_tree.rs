@@ -2472,12 +2472,6 @@ where
                 display.is_flex_container() || display.is_grid_container()
             }),
         });
-        if numeric_inputs.is_some() {
-            // Populate the facts on the owning style before cloning it for the leaf.
-            self.boxes[id].style.numeric.comparison_lengths();
-        }
-        let numeric = self.boxes[id].style.numeric.clone();
-        let style = numeric.view();
         let measurement_inputs = numeric_inputs
             .filter(|_| inputs.run_mode == RunMode::ComputeSize)
             .map(|numeric| InlineMeasurementInputs {
@@ -2486,7 +2480,8 @@ where
             });
         if let Some(measurement_inputs) = measurement_inputs
             && let Some(reuse) = self.inline_numeric_reuse.as_mut()
-            && let Some(output) = reuse.lookup_measurement(id, measurement_inputs, &numeric)
+            && let Some(output) =
+                reuse.lookup_measurement(id, measurement_inputs, &self.boxes[id].style.numeric)
         {
             // The size cache preserves the effective constraints, purpose, and
             // baseline mode independently of the owner's accepted lines.
@@ -2500,7 +2495,8 @@ where
                 .is_some_and(|context| context.laid_out.is_some());
             if let Some(numeric_inputs) = final_numeric_inputs
                 && has_accepted_output
-                && let Some(output) = reuse.lookup(id, numeric_inputs, &numeric)
+                && let Some(output) =
+                    reuse.lookup(id, numeric_inputs, &self.boxes[id].style.numeric)
             {
                 // Pure-text results contain only local geometry. With no
                 // floats, the normal algorithm neither reads BFC offsets
@@ -2512,6 +2508,13 @@ where
             // old key must not survive an ineligible or changed request.
             reuse.remove(id);
         }
+        let source = &self.boxes[id].style.numeric;
+        if numeric_inputs.is_some() {
+            // Share the classification with the snapshot stored on a cache miss.
+            source.comparison_lengths();
+        }
+        let numeric = source.clone();
+        let style = numeric.view();
         // The 0.15 leaf contract takes space after margins. Both the native
         // block parent and the IFC float parent already supply that space.
         let leaf_inputs = inputs;
@@ -2677,25 +2680,17 @@ where
         inline_context.content_widths = content_widths;
 
         if let Some(reuse) = self.inline_numeric_reuse.as_mut() {
-            let snapshot = || {
-                let source = &mut self.boxes[id].style.numeric;
-                if source.same_snapshot(&numeric) {
-                    source.share_snapshot()
-                } else {
-                    numeric.into_snapshot()
-                }
-            };
             if let Some(measurement_inputs) = measurement_inputs
                 && measurement_was_produced
             {
                 // A known-size shortcut does no text work. Storing it would
                 // allocate and charge a cache to avoid a few scalar operations.
-                reuse.store_measurement(id, measurement_inputs, snapshot(), output.clone());
+                reuse.store_measurement(id, measurement_inputs, numeric, output.clone());
             } else if final_layout_requested
                 && measurement_was_produced
                 && let Some(numeric_inputs) = final_numeric_inputs
             {
-                reuse.store(id, numeric_inputs, snapshot(), output.clone());
+                reuse.store(id, numeric_inputs, numeric, output.clone());
             }
         }
         self.boxes[id].inline_layout = Some(inline_context);
