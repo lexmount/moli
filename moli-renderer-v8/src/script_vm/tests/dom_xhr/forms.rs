@@ -8,6 +8,56 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn selectedcontent_clones_upgrade_in_the_selection_reaction_scope() {
+    let mut vm = new_parsed_test_vm("https://selectedcontent-reactions.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.createElement('select');
+  const log = [];
+  let reenter = false;
+  customElements.define('option-reaction', class extends HTMLElement {
+    constructor() {
+      super();
+      if (this.parentElement?.localName === 'selectedcontent') {
+        log.push('construct ' + this.textContent);
+      }
+    }
+    connectedCallback() {
+      this.isClone = this.parentElement?.localName === 'selectedcontent';
+      if (!this.isClone) return;
+      log.push('connect ' + this.textContent);
+      if (reenter && this.textContent === 'B') {
+        select.selectedIndex = 0;
+        log.push('inner returned');
+      }
+    }
+    disconnectedCallback() {
+      if (this.isClone) log.push('disconnect ' + this.textContent);
+    }
+  });
+  select.innerHTML = '<button><selectedcontent></selectedcontent></button>' +
+    '<option><option-reaction>A</option-reaction></option>' +
+    '<option><option-reaction>B</option-reaction></option>';
+  document.body.append(select);
+  log.length = 0;
+  reenter = true;
+  select.selectedIndex = 1;
+  log.push('outer returned');
+  log.push(select.querySelector('selectedcontent').textContent);
+  return log.join('|');
+})()
+"#,
+        )
+        .expect("selection changes should invoke clone reactions");
+    assert_eq!(
+        result,
+        "construct B|connect B|construct A|connect A|disconnect B|inner returned|disconnect A|outer returned|A"
+    );
+}
+
+#[test]
 fn form_submission_target_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-form-submission-target-reflection.test/");
     let result = vm
