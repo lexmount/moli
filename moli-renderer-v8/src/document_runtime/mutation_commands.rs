@@ -2178,6 +2178,8 @@ pub(crate) struct RuntimeMutationApplyResult {
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
     connected_style_csp_roots: Vec<DomHandle>,
     changed_text_controls: Vec<(DomHandle, bool)>,
+    selectedcontent_updates: Vec<DomHandle>,
+    option_selectedness_changes: Vec<DomHandle>,
     media_selection_resumes: Vec<DomHandle>,
     number_list_attribute_projections:
         Vec<context_bootstrap::svg_runtime::NumberListAttributeProjection>,
@@ -2229,6 +2231,8 @@ pub(super) fn finish_runtime_mutation_effects(
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
         changed_text_controls,
+        selectedcontent_updates,
+        option_selectedness_changes,
         media_selection_resumes,
         number_list_attribute_projections,
         svg_animation_documents,
@@ -2272,6 +2276,23 @@ pub(super) fn finish_runtime_mutation_effects(
     unsafe { &mut *host_ptr }.retire_disconnected_svg_use_clients(disconnected_svg_use_roots);
     for handle in runtime.reconcile_svg_use_mutations(svg_use_mutations) {
         unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
+    }
+
+    for option in option_selectedness_changes {
+        unsafe { &mut *host_ptr }.note_element_state_style_activity_with_old_state(
+            option,
+            StyloElementState::CHECKED,
+            None,
+        );
+    }
+    for select in selectedcontent_updates {
+        let mut validity_impacts = vec![(select, StyloElementState::VALIDITY_STATES)];
+        runtime.push_validity_container_impacts(select, &mut validity_impacts);
+        for (element, state) in validity_impacts {
+            unsafe { &mut *host_ptr }
+                .note_element_state_style_activity_with_old_state(element, state, None);
+        }
+        let _ = runtime.sync_selectedcontents_for_select_in_reaction_scope(scope, host_ptr, select);
     }
 
     if !document_followups_deferred_to_parser_owner {
@@ -2677,6 +2698,8 @@ pub(super) fn prepare_runtime_mutation_effects(
         inline_style_attribute_csp_mutations,
         connected_style_csp_roots,
         changed_text_controls: Vec::new(),
+        selectedcontent_updates: effects.selectedcontent_updates().to_vec(),
+        option_selectedness_changes: effects.style().option_selectedness_changes().to_vec(),
         media_selection_resumes: Vec::new(),
         number_list_attribute_projections: Vec::new(),
         svg_animation_documents: PageScriptHost::svg_animation_mutation_documents(
