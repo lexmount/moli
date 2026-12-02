@@ -114,7 +114,9 @@ fn no_content_navigation_from_response(
     network_observation_journal: NetworkObservationJournal,
     body_progress_source: &MainDocumentBodyProgressSource,
 ) -> NavigationLoadOutcome {
-    let network_extra_info_available = !network_observation_journal.is_empty();
+    let network_extra_info_available = network_observation_journal
+        .response_observation_for_redirect_hop(head.redirect_chain.len())
+        .is_some();
     let network_events = CompletedMainDocumentNetworkEvents::new(
         head.request_cookie_report,
         head.status,
@@ -1597,7 +1599,9 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
 ) -> Result<NavigationLoadOutcome> {
     let timing_enabled = moli_trace::cdp_nav_timing_enabled();
     let timing_started = std::time::Instant::now();
-    let network_extra_info_available = !network_observation_journal.is_empty();
+    let network_extra_info_available = network_observation_journal
+        .response_observation_for_redirect_hop(response.redirect_chain.len())
+        .is_some();
     let response_status = response_code.unwrap_or(response.status);
     let has_header_override = !response_headers_override.is_empty();
     let response_headers = if has_header_override {
@@ -3270,15 +3274,16 @@ impl CdpConnection {
             .and_then(|slot| slot.document_navigation_cancellation_handle(token))
             .ok_or(moli_fetch::FetchCancelled)?
             .child_for_subrequest();
-        let request = build_navigation_network_request(
+        ensure_url_not_blocked_for_load_inputs(&load_inputs, navigation.requested_url.as_str())?;
+        let mut request = navigation_request(
             &load_inputs,
             &navigation.request_method,
-            navigation.requested_url.as_str(),
+            navigation.requested_url.clone(),
             navigation.clone_request_body_bytes(),
             navigation.request_headers.clone(),
-            auth,
-        )?
+        )
         .with_body_text(navigation.request_body.as_deref().map(Arc::from));
+        request.set_auth(auth.map(Into::into));
         let client = self
             .ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)?
             .frozen_request_client();
@@ -3353,9 +3358,11 @@ impl CdpConnection {
         let load_inputs = self.navigation_load_inputs_for_session_owner(session_id);
         let (response, network_observation_journal) =
             response.into_parts_with_observation_journal();
-        let network_extra_info_available = !network_observation_journal.is_empty();
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let (response_head, response_body, response_body_bytes) = response.into_parts();
+        let network_extra_info_available = network_observation_journal
+            .response_observation_for_redirect_hop(response_head.redirect_chain.len())
+            .is_some();
         let final_url = response_head.final_url.clone();
         let response_status = response_head.status;
         let response_headers = response_head.headers.clone();
@@ -3520,8 +3527,10 @@ impl CdpConnection {
         network_observation_journal: NetworkObservationJournal,
         body_progress_source: &MainDocumentBodyProgressSource,
     ) -> DownloadNavigation {
-        let network_extra_info_available = !network_observation_journal.is_empty();
         let (head, body) = response.into_body();
+        let network_extra_info_available = network_observation_journal
+            .response_observation_for_redirect_hop(head.redirect_chain.len())
+            .is_some();
         let body = body
             .try_into_materialized_bytes()
             .expect("RawResponse body should remain materialized at the download boundary");
@@ -3569,7 +3578,9 @@ async fn prepare_navigation_from_captured_raw_response_with_engine_async(
     synthetic_body: bool,
     reply_boundary: RendererReplyBoundary,
 ) -> Result<ResponseCommitReady> {
-    let network_extra_info_available = !network_observation_journal.is_empty();
+    let network_extra_info_available = network_observation_journal
+        .response_observation_for_redirect_hop(head.redirect_chain.len())
+        .is_some();
     if network_error_page.is_none()
         && response_status_may_use_http_error_page(head.status)
         && body.len() == 0

@@ -1,16 +1,60 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    error::Error,
+    fmt,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use anyhow::{Result, anyhow};
 use moli_fetch::{Request, RequestCacheMode, url_pattern_matches};
 use parking_lot::Mutex;
+use url::Url;
 
 use crate::{
     protocol_types::OptionalResourceFetchMask,
     types::{SubresourceInterceptionClasses, SubresourceResourceType},
 };
+
+/// Network policy failures produced by the navigation request loaders.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavigationNetworkErrorKind {
+    InternetDisconnected,
+}
+
+impl NavigationNetworkErrorKind {
+    pub fn error_text(self) -> &'static str {
+        match self {
+            Self::InternetDisconnected => "net::ERR_INTERNET_DISCONNECTED",
+        }
+    }
+}
+
+/// A navigation request rejected by emulated offline network policy.
+///
+/// Transport failures retain `moli_fetch::NetworkFetchFailureContext` and use
+/// their existing handling paths; this cause currently represents offline
+/// enforcement only.
+///
+/// This is an error cause rather than display context, so callers can recover
+/// its request identity through `anyhow::Error::downcast_ref` after adding
+/// diagnostic context along the navigation pipeline.
+#[derive(Debug)]
+pub struct NavigationNetworkError {
+    pub kind: NavigationNetworkErrorKind,
+    pub unreachable_url: Url,
+    pub request_method: String,
+    pub request_headers: moli_fetch::RequestHeaders,
+}
+
+impl fmt::Display for NavigationNetworkError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.kind.error_text())
+    }
+}
+
+impl Error for NavigationNetworkError {}
 
 const BLOCKED_BY_CLIENT_ERROR_TEXT: &str = "net::ERR_BLOCKED_BY_CLIENT";
 static NEXT_MEMORY_CACHE_PARTITION_ID: AtomicU64 = AtomicU64::new(0);
@@ -515,6 +559,15 @@ impl PageNetworkPolicySnapshot {
         }
 
         if self.network_offline {
+            if request.network_cookie_context().is_top_level_navigation() {
+                return Err(anyhow::Error::new(NavigationNetworkError {
+                    kind: NavigationNetworkErrorKind::InternetDisconnected,
+                    unreachable_url: request.url,
+                    request_method: request.method,
+                    request_headers: request.request_headers,
+                })
+                .context("Network emulation offline"));
+            }
             return Err(anyhow!("Network emulation offline"));
         }
         if self.blocks_url(&request.url) {

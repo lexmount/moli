@@ -159,7 +159,11 @@ impl NavigationInterception {
 
     /// Returns the next hop to its owner before any transport is started.
     /// Synthetic and network responses use exactly the same redirect rules.
-    pub fn follow_redirect(&mut self, head: &ResponseHead) -> Result<Option<RedirectInfo>> {
+    pub fn follow_redirect(
+        &mut self,
+        head: &ResponseHead,
+        network_extra_info_available: bool,
+    ) -> Result<Option<RedirectInfo>> {
         self.request.observe_redirect_requests(&head.redirect_chain);
         if !self.manual_redirects {
             return Ok(None);
@@ -180,7 +184,7 @@ impl NavigationInterception {
         let redirect = head.clone().into_redirect(
             next_url.clone(),
             moli_fetch::RedirectSource::Network,
-            false,
+            network_extra_info_available,
         );
         self.request.follow_redirect(redirect.clone())?;
         self.loader.restart_after_response()?;
@@ -193,7 +197,7 @@ impl NavigationInterception {
         head: &ResponseHead,
     ) -> Result<Option<RedirectInfo>> {
         self.loader.note_external_response_ready()?;
-        self.follow_redirect(head)
+        self.follow_redirect(head, false)
     }
 }
 

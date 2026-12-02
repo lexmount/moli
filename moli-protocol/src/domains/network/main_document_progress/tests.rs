@@ -89,12 +89,12 @@ fn completed_events() -> CompletedMainDocumentNetworkEvents {
 }
 
 fn observation_journal(
-    exchanges: Vec<(Vec<(String, String)>, u16, Vec<(String, String)>)>,
+    exchanges: Vec<(usize, Vec<(String, String)>, u16, Vec<(String, String)>)>,
 ) -> NetworkObservationJournal {
     NetworkObservationJournal::from_exchanges(
         exchanges
             .into_iter()
-            .map(|(request_headers, status, response_headers)| {
+            .map(|(hop, request_headers, status, response_headers)| {
                 NetworkExchangeObservation::new(
                     NetworkRequestObservation::new(request_headers),
                     Some(NetworkResponseObservation::new(
@@ -102,6 +102,7 @@ fn observation_journal(
                         moli_fetch::headers_from_byte_strings(&response_headers).unwrap(),
                     )),
                 )
+                .with_redirect_hop(hop)
             })
             .collect(),
     )
@@ -307,7 +308,8 @@ fn failed_redirect_transport_emits_completed_hop_and_final_request_extra_info() 
         NetworkExchangeObservation::new(
             NetworkRequestObservation::new(vec![("X-Request-Hop".to_owned(), "final".to_owned())]),
             None,
-        ),
+        )
+        .with_redirect_hop(1),
     ]);
 
     source.emit_failed_request_progress(&[redirect], &journal);
@@ -576,11 +578,13 @@ fn live_progress_source_serializes_through_progress_emissions() {
     };
     let journal = observation_journal(vec![
         (
+            0,
             vec![("Host".to_owned(), "example.test".to_owned())],
             302,
             vec![("Location".to_owned(), final_url.to_string())],
         ),
         (
+            1,
             vec![("Host".to_owned(), "example.test".to_owned())],
             200,
             vec![("Content-Type".to_owned(), "text/html".to_owned())],
@@ -745,6 +749,7 @@ fn completed_body_extra_info_uses_transport_observed_headers() {
     let mut events = completed_events();
     events.network_extra_info_available = true;
     events = events.with_network_observation_journal(observation_journal(vec![(
+        0,
         vec![
             ("Host".to_owned(), "example.test".to_owned()),
             ("Accept-Encoding".to_owned(), "gzip, deflate".to_owned()),
@@ -787,6 +792,7 @@ fn completed_body_auth_retry_uses_initial_request_and_final_response_observation
     events.network_extra_info_available = true;
     events = events.with_network_observation_journal(observation_journal(vec![
         (
+            0,
             vec![
                 ("Host".to_owned(), "example.test".to_owned()),
                 ("X-Auth-Attempt".to_owned(), "initial".to_owned()),
@@ -798,6 +804,7 @@ fn completed_body_auth_retry_uses_initial_request_and_final_response_observation
             )],
         ),
         (
+            0,
             vec![
                 ("Host".to_owned(), "example.test".to_owned()),
                 ("Proxy-Authorization".to_owned(), "Basic secret".to_owned()),
@@ -845,6 +852,7 @@ fn completed_body_revalidation_keeps_raw_304_extra_info() {
     events.response_status = 200;
     events.response_headers = vec![("X-Merged-Response".to_owned(), b"cached".to_vec())];
     events = events.with_network_observation_journal(observation_journal(vec![(
+        0,
         vec![("If-None-Match".to_owned(), "\"v1\"".to_owned())],
         304,
         vec![("ETag".to_owned(), "\"v1\"".to_owned())],
@@ -1021,11 +1029,13 @@ fn completed_body_http_redirect_emits_correlated_no_cookie_extra_info() {
     }];
     events = events.with_network_observation_journal(observation_journal(vec![
         (
+            0,
             vec![("X-Request-Hop".to_owned(), "initial".to_owned())],
             302,
             vec![("X-Response-Hop".to_owned(), "redirect".to_owned())],
         ),
         (
+            1,
             vec![("X-Request-Hop".to_owned(), "final".to_owned())],
             200,
             vec![("X-Response-Hop".to_owned(), "final".to_owned())],
@@ -1153,6 +1163,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
     let navigation_url = Url::parse("http://example.test/start").unwrap();
     let journal = observation_journal(vec![
         (
+            0,
             vec![("Sec-CH-UA".to_owned(), "\"Chromium\";v=\"145\"".to_owned())],
             403,
             vec![
@@ -1161,6 +1172,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
             ],
         ),
         (
+            1,
             vec![
                 ("Sec-CH-UA".to_owned(), "\"Chromium\";v=\"145\"".to_owned()),
                 ("Sec-CH-UA-Arch".to_owned(), "\"x86\"".to_owned()),

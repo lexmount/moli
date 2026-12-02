@@ -363,6 +363,22 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     session_id: Option<&str>,
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
+    fetch_initial_request_network_events(session_id, output, true)
+}
+
+pub(crate) fn fetch_navigation_redirect_request_network_events(
+    session_id: Option<&str>,
+    output: &TargetSubresourceFetchPauseNetworkOutput,
+) -> Vec<BackgroundProtocolEvent> {
+    // The main navigation will publish observed ExtraInfo from its journal.
+    fetch_initial_request_network_events(session_id, output, false)
+}
+
+fn fetch_initial_request_network_events(
+    session_id: Option<&str>,
+    output: &TargetSubresourceFetchPauseNetworkOutput,
+    emit_redirect_extra_info: bool,
+) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
     // Child Document redirects publish their response metadata through navigation.
     let redirect_with_extra_info = output
@@ -427,7 +443,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
     emit_network_before_request_sent(&mut events, event, session_id, false);
-    if let Some(redirect) = redirect_with_extra_info {
+    if emit_redirect_extra_info && let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
             session_id,

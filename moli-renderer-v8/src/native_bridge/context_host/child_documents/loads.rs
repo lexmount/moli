@@ -1367,7 +1367,7 @@ impl ChildDocumentFetch {
         body: moli_fetch::ResponseBody,
     ) -> Result<Option<ChildDocumentLoadOutcome>, String> {
         if let Some(redirect) = request
-            .follow_redirect(&head)
+            .follow_redirect(&head, false)
             .map_err(|error| error.to_string())?
         {
             self.discard_response_body();

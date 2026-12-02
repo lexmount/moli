@@ -311,7 +311,9 @@ fn prepare_response_stage_navigation_progress(
         &head.headers,
         &head.cookie_set_reports,
         journal,
-        !journal.is_empty(),
+        journal
+            .response_observation_for_redirect_hop(head.redirect_chain.len())
+            .is_some(),
     );
     out.extend_background_events_after_messages(events);
     progress

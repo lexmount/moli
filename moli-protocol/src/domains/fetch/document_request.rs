@@ -186,12 +186,20 @@ impl PreparedInterceptedNavigationRequest {
             };
             let head = match &response {
                 Ok(FetchNavigationResponse::Streaming(response)) => {
-                    Some(response.response().head())
+                    Some((response.response().head(), response.observation_journal()))
                 }
-                Ok(FetchNavigationResponse::Captured(response)) => Some(response.response().head()),
+                Ok(FetchNavigationResponse::Captured(response)) => {
+                    Some((response.response().head(), response.observation_journal()))
+                }
                 Err(_) => None,
             };
-            match head.as_ref().map(|head| request.follow_redirect(head)) {
+            match head.map(|(head, journal)| {
+                let has_extra_info = !head.from_cache
+                    && journal
+                        .response_observation_for_redirect_hop(head.redirect_chain.len())
+                        .is_some();
+                request.follow_redirect(&head, has_extra_info)
+            }) {
                 Some(Ok(Some(_))) => {}
                 Some(Err(error)) => break Err(error),
                 _ => break response,
@@ -576,13 +584,10 @@ fn append_redirect_request_events(
             nav.requested_url.clone(),
             &info,
         )
-        .with_child_document(Some(moli_core::page::ChildDocumentFetchRequest {
-            loader_id: nav.loader_id.clone(),
-            redirect: Some(redirect.clone().into()),
-        }));
+        .with_redirect(Some(redirect.clone().into()));
         for session in conn.network_event_session_ids_for_owner(&nav.owner) {
             plan.extend_background_events(
-                network::fetch_subresource_initial_request_network_events(
+                network::fetch_navigation_redirect_request_network_events(
                     session.as_deref(),
                     &output,
                 ),
