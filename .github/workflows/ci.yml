@@ -301,15 +301,9 @@ jobs:
           uv sync --project moli-webdriver-smoke --locked
 
       - name: Test benchmark harness
-        shell: bash
-        run: |
-          set -euo pipefail
-          for test_file in moli-benchmark/tests/test_*.py; do
-            case "$test_file" in
-              */test_wpt_cross*.py) continue ;;
-            esac
-            uv run --project moli-benchmark --no-sync python "$test_file"
-          done
+        run: >-
+          uv run --project moli-benchmark --no-sync python -m unittest discover
+          --start-directory moli-benchmark/tests
 
       - name: Test frontend differential harness
         run: uv run --project moli-frontend-smoke --no-sync pytest moli-frontend-smoke/tests

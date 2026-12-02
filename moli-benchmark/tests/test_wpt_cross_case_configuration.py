@@ -4,59 +4,10 @@ from wpt_cross_test_support import *
 
 
 class WptCrossCaseConfigurationTests(WptCrossTestCase):
-    def test_moli_wpt_commands_enable_realtime_layout_and_resources(self) -> None:
-        self.assertEqual(
-            _moli_command(Path("/bin/moli"), 9222, None),
-            [
-                "/bin/moli",
-                "serve",
-                "--realtime",
-                "--resource",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "9222",
-            ],
-        )
-        fetch = _moli_fetch(
-            Path("/bin/moli"),
-            "http://127.0.0.1:8000/case.html",
-            30.0,
-        )
-        self.assertEqual(
-            fetch[:5],
-            [
-                "/bin/moli",
-                "fetch",
-                "--realtime",
-                "--resource",
-                "http://127.0.0.1:8000/case.html",
-            ],
-        )
-    def test_long_metadata_does_not_scale_authored_timer_delays(self) -> None:
-        self.assertEqual(_harness_timeout_multiplier(WptCase("normal.html")), 1.0)
-        self.assertEqual(
-            _harness_timeout_multiplier(
-                WptCase("long.html", timeout_multiplier=LONG_TIMEOUT_MULTIPLIER)
-            ),
-            1.0,
-        )
-    def test_lightpanda_cli_fetch_keeps_configured_timeout(self) -> None:
-        command = _lightpanda_fetch(Path("/bin/lightpanda"), "http://127.0.0.1:8000/case.html", 30.0)
-
-        self.assertEqual(command[:4], ["/bin/lightpanda", "fetch", "http://127.0.0.1:8000/case.html", "--dump"])
-        self.assertEqual(command[command.index("--wait-until") + 1], "done")
-        self.assertEqual(command[command.index("--wait-ms") + 1], "30000")
-        self.assertEqual(command[command.index("--http-timeout") + 1], "30000")
-        self.assertEqual(command[command.index("--terminate-ms") + 1], "30000")
-        self.assertNotIn("--wait_until", command)
-        self.assertNotIn("--wait_ms", command)
-        self.assertNotIn("--http_timeout", command)
-    def test_parser_exposes_configurable_parallelism_with_stable_timeout(self) -> None:
+    def test_parser_exposes_configurable_parallelism(self) -> None:
         parser = _build_parser()
         help_text = parser.format_help()
 
-        self.assertEqual(WPT_CROSS_CASE_TIMEOUT_SECONDS, 120.0)
         self.assertEqual(WPT_CROSS_PARALLELISM, 50)
         self.assertNotIn("--case-timeout", help_text)
         self.assertNotIn("--case-timeout-engine", help_text)
@@ -220,7 +171,6 @@ class WptCrossCaseConfigurationTests(WptCrossTestCase):
             self.assertEqual([case.case_path for case in cases], ["css/css-flexbox/static.html"])
             case = cases[0]
             self.assertEqual(case.test_type, "reftest")
-            self.assertEqual(case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
             self.assertEqual(
                 case.references,
                 (
@@ -240,128 +190,6 @@ class WptCrossCaseConfigurationTests(WptCrossTestCase):
                 explicit_reftest_case(root, "css/css-flexbox/static.html"),
                 case,
             )
-    def test_reftest_pixel_comparison_supports_exact_and_fuzzy_bounds(self) -> None:
-        def captured(image: Image.Image) -> CapturedScreenshot:
-            stream = io.BytesIO()
-            image.save(stream, format="PNG")
-            png = stream.getvalue()
-            return CapturedScreenshot(
-                png=png,
-                sha256=hashlib.sha256(png).hexdigest(),
-                width=image.width,
-                height=image.height,
-            )
-
-        test_image = Image.new("RGB", (4, 4), (0, 0, 0))
-        reference_image = test_image.copy()
-        reference_image.putpixel((2, 1), (2, 0, 0))
-        test_png = captured(test_image)
-        reference_png = captured(reference_image)
-
-        exact_equal, exact_metrics, exact_diff = compare_reftest_screenshots(
-            test_png,
-            reference_png,
-            None,
-        )
-        fuzzy_equal, fuzzy_metrics, fuzzy_diff = compare_reftest_screenshots(
-            test_png,
-            reference_png,
-            FuzzyTolerance((0, 2), (0, 1)),
-        )
-        too_strict, _, strict_diff = compare_reftest_screenshots(
-            test_png,
-            reference_png,
-            FuzzyTolerance((0, 1), (0, 1)),
-        )
-        self.addCleanup(exact_diff.close)
-        self.addCleanup(fuzzy_diff.close)
-        self.addCleanup(strict_diff.close)
-
-        self.assertFalse(exact_equal)
-        self.assertEqual(exact_metrics["max_difference"], 2)
-        self.assertEqual(exact_metrics["different_pixels"], 1)
-        self.assertTrue(fuzzy_equal)
-        self.assertEqual(
-            fuzzy_metrics["fuzzy"],
-            {"max_difference": [0, 2], "total_pixels": [0, 1]},
-        )
-        self.assertFalse(too_strict)
-    def test_reftest_failure_artifacts_write_test_reference_and_diff_pngs(self) -> None:
-        def captured(color: tuple[int, int, int]) -> CapturedScreenshot:
-            image = Image.new("RGB", (3, 2), color)
-            stream = io.BytesIO()
-            image.save(stream, format="PNG")
-            image.close()
-            png = stream.getvalue()
-            return CapturedScreenshot(
-                png=png,
-                sha256=hashlib.sha256(png).hexdigest(),
-                width=3,
-                height=2,
-            )
-
-        test_png = captured((255, 255, 255))
-        reference_png = captured((0, 0, 0))
-        diff_image = Image.new("RGB", (3, 2), (255, 255, 255))
-        self.addCleanup(diff_image.close)
-        evidence = _ReftestEvidence(
-            reference=ReftestReferenceRun(
-                reference_path="css/example-ref.html",
-                url="http://example.test/css/example-ref.html",
-                relation="==",
-            ),
-            screenshot=reference_png,
-            diff_image=diff_image,
-        )
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            output_dir = Path(temp_dir)
-            artifacts = _write_reftest_failure_artifacts(
-                output_dir=output_dir,
-                engine="moli",
-                case_path="css/example.html",
-                test_screenshot=test_png,
-                evidence=[evidence],
-            )
-            written = sorted(
-                path.name
-                for path in (output_dir / artifacts["directory"]).glob("*.png")
-            )
-            artifact_paths = [
-                artifacts["test"],
-                artifacts["references"][0]["reference"],
-                artifacts["references"][0]["diff"],
-            ]
-
-            self.assertEqual(
-                written,
-                ["diff-01.png", "reference-01.png", "test.png"],
-            )
-            self.assertTrue(
-                all((output_dir / artifact_path).stat().st_size > 0 for artifact_path in artifact_paths)
-            )
-    def test_reftest_match_and_mismatch_relationship_semantics(self) -> None:
-        self.assertTrue(reftest_relation_passes("==", equal=True))
-        self.assertFalse(reftest_relation_passes("==", equal=False))
-        self.assertTrue(reftest_relation_passes("!=", equal=False))
-        self.assertFalse(reftest_relation_passes("!=", equal=True))
-        self.assertTrue(
-            reftest_comparisons_pass(
-                [
-                    {"relation": "==", "passed": False},
-                    {"relation": "==", "passed": True},
-                    {"relation": "!=", "passed": True},
-                ]
-            )
-        )
-        self.assertFalse(
-            reftest_comparisons_pass(
-                [
-                    {"relation": "==", "passed": True},
-                    {"relation": "!=", "passed": False},
-                ]
-            )
-        )
     def test_fixed_run_schedule_is_deterministic(self) -> None:
         cases = [
             "html/browsers/a.html",

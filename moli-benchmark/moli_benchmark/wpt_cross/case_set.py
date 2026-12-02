@@ -70,7 +70,6 @@ from .any_js import (
     normalize_script_js_case_path,
 )
 
-LONG_TIMEOUT_MULTIPLIER = 5.0
 ANY_JS_WINDOW_QUERY_NAME = "__wpt_cross_any"
 ANY_JS_WINDOW_QUERY_VALUE = "window"
 ANY_JS_WINDOW_QUERY = f"{ANY_JS_WINDOW_QUERY_NAME}={ANY_JS_WINDOW_QUERY_VALUE}"
@@ -378,7 +377,6 @@ class ReftestReference:
 @dataclass
 class WptCase:
     case_path: str  # relative to wpt root, e.g. "dom/nodes/Node-textContent.html"
-    timeout_multiplier: float = 1.0
     test_type: str = "testharness"
     references: tuple[ReftestReference, ...] = ()
 
@@ -388,7 +386,6 @@ class AnyJsMeta:
     variants: list[str]
     scripts: list[str]
     titles: list[str]
-    timeout_multiplier: float
     globals: set[str]
 
 
@@ -526,7 +523,6 @@ class _CaseHtmlParser(HTMLParser):
         self.variants: list[str] = []
         self.script_srcs: list[str] = []
         self.element_tags: set[str] = set()
-        self.long_timeout = False
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_name = tag.lower()
@@ -541,12 +537,6 @@ class _CaseHtmlParser(HTMLParser):
                 if raw_content is None
                 else _decode_raw_html_attribute_value(raw_content)
             )
-        elif (
-            tag_name == "meta"
-            and name == "timeout"
-            and values.get("content", "").lower() == "long"
-        ):
-            self.long_timeout = True
         elif tag_name == "script":
             src = values.get("src", "")
             if src:
@@ -588,19 +578,6 @@ def _has_layout_dynamic_dependency(
     return LAYOUT_ANIMATION_SOURCE_RE.search(HTML_COMMENT_RE.sub("", source)) is not None
 
 
-def _script_timeout_multiplier(source: str) -> float:
-    for line in source.splitlines():
-        line = line.lstrip()
-        if not line.startswith("//"):
-            break
-        meta = line.removeprefix("//").lstrip()
-        if not meta.startswith("META:"):
-            break
-        if meta.removeprefix("META:").strip() == "timeout=long":
-            return LONG_TIMEOUT_MULTIPLIER
-    return 1.0
-
-
 def _case_paths_for_variants(rel: str, parser: _CaseHtmlParser | AnyJsMeta) -> list[str]:
     if not parser.variants:
         return [rel]
@@ -634,7 +611,6 @@ def parse_any_js_meta(source: str) -> AnyJsMeta:
     scripts: list[str] = []
     titles: list[str] = []
     globals: set[str] = set()
-    long_timeout = False
     for line in source.splitlines():
         match = ANY_JS_META_RE.match(line)
         if match is None:
@@ -647,8 +623,6 @@ def parse_any_js_meta(source: str) -> AnyJsMeta:
             scripts.append(value)
         elif name == "title":
             titles.append(value)
-        elif name == "timeout" and value.lower() == "long":
-            long_timeout = True
         elif name == "global":
             globals.update(
                 part.strip().lower()
@@ -659,7 +633,6 @@ def parse_any_js_meta(source: str) -> AnyJsMeta:
         variants=variants,
         scripts=scripts,
         titles=titles,
-        timeout_multiplier=LONG_TIMEOUT_MULTIPLIER if long_timeout else 1.0,
         globals=globals,
     )
 
@@ -1277,11 +1250,9 @@ def enumerate_cases(
                 continue
             if layout_static_only and _has_layout_dynamic_dependency(rel, head, parser):
                 continue
-            timeout_multiplier = LONG_TIMEOUT_MULTIPLIER if parser.long_timeout else 1.0
             found.extend(
                 WptCase(
                     case_path=case_path,
-                    timeout_multiplier=timeout_multiplier,
                     test_type="crashtest" if crashtest else "testharness",
                 )
                 for case_path in ([rel] if crashtest else _case_paths_for_variants(rel, parser))
@@ -1329,7 +1300,6 @@ def enumerate_cases(
                     found.append(
                         WptCase(
                             case_path=case_path,
-                            timeout_multiplier=meta.timeout_multiplier,
                         )
                     )
         for pattern in ("*.window.js", "*.worker.js"):
@@ -1371,7 +1341,6 @@ def enumerate_cases(
                     found.append(
                         WptCase(
                             case_path=normalize_script_js_case_path(variant_path),
-                            timeout_multiplier=meta.timeout_multiplier,
                         )
                     )
 
@@ -1644,8 +1613,8 @@ def _manifest_fuzzy_tolerance(
 def _layout_document_is_static(
     wpt_root: Path,
     document_url: str,
-    cache: dict[str, tuple[bool, float]],
-) -> tuple[bool, float]:
+    cache: dict[str, bool],
+) -> bool:
     document_path = urlsplit(document_url).path.lstrip("/")
     cached = cache.get(document_path)
     if cached is not None:
@@ -1655,21 +1624,21 @@ def _layout_document_is_static(
         or ".h2." in document_path.lower()
         or document_path.endswith(".py")
     ):
-        cache[document_path] = (False, 1.0)
+        cache[document_path] = False
         return cache[document_path]
     file_path = (wpt_root / document_path).resolve()
     try:
         file_path.relative_to(wpt_root)
     except ValueError:
-        cache[document_path] = (False, 1.0)
+        cache[document_path] = False
         return cache[document_path]
     if not file_path.is_file() or file_path.with_suffix(".py").exists():
-        cache[document_path] = (False, 1.0)
+        cache[document_path] = False
         return cache[document_path]
     try:
         source = file_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
-        cache[document_path] = (False, 1.0)
+        cache[document_path] = False
         return cache[document_path]
     parser = _parse_case_html(source)
     supported = not (
@@ -1677,8 +1646,7 @@ def _layout_document_is_static(
         or _references_unsupported_server_feature(wpt_root, file_path, source, parser)
         or _has_layout_dynamic_dependency(document_url, source, parser)
     )
-    timeout_multiplier = LONG_TIMEOUT_MULTIPLIER if parser.long_timeout else 1.0
-    cache[document_path] = (supported, timeout_multiplier)
+    cache[document_path] = supported
     return cache[document_path]
 
 
@@ -1695,7 +1663,7 @@ def enumerate_reftest_cases(
     if not wpt_root.exists():
         raise RuntimeError(f"wpt root does not exist: {wpt_root}")
     reftest_manifest = _load_reftest_manifest(wpt_root)
-    document_cache: dict[str, tuple[bool, float]] = {}
+    document_cache: dict[str, bool] = {}
     found: list[WptCase] = []
 
     for source_rel, leaf in _iter_manifest_leaves(reftest_manifest):
@@ -1721,12 +1689,11 @@ def enumerate_reftest_cases(
                 continue
             if not include_tentative and ".tentative." in test_url:
                 continue
-            test_supported, source_timeout_multiplier = _layout_document_is_static(
+            if not _layout_document_is_static(
                 wpt_root,
                 test_url,
                 document_cache,
-            )
-            if not test_supported:
+            ):
                 continue
 
             references: list[ReftestReference] = []
@@ -1743,12 +1710,11 @@ def enumerate_reftest_cases(
                 if reference_url is None:
                     references_supported = False
                     break
-                reference_supported, _ = _layout_document_is_static(
+                if not _layout_document_is_static(
                     wpt_root,
                     reference_url,
                     document_cache,
-                )
-                if not reference_supported:
+                ):
                     references_supported = False
                     break
                 references.append(
@@ -1765,15 +1731,9 @@ def enumerate_reftest_cases(
                 )
             if not references_supported or not references:
                 continue
-            timeout_multiplier = (
-                LONG_TIMEOUT_MULTIPLIER
-                if raw_extras.get("timeout") == "long"
-                else source_timeout_multiplier
-            )
             found.append(
                 WptCase(
                     case_path=test_url,
-                    timeout_multiplier=timeout_multiplier,
                     test_type="reftest",
                     references=tuple(references),
                 )
@@ -1818,15 +1778,7 @@ def explicit_case(wpt_root: Path, case_path: str) -> WptCase:
         raise RuntimeError(f"invalid WPT case path: {case_path}") from exc
     if not file_path.exists() or not file_path.is_file():
         raise RuntimeError(f"WPT case does not exist: {case_path}")
-    source = file_path.read_text(encoding="utf-8", errors="ignore")[:200_000]
-    normalized_case_path = case_path.lstrip("/")
-    if is_any_js_case_path(source_case_path) or is_script_js_case_path(source_case_path):
-        timeout_multiplier = _script_timeout_multiplier(source)
-    else:
-        parser = _parse_case_html(source)
-        timeout_multiplier = LONG_TIMEOUT_MULTIPLIER if parser.long_timeout else 1.0
     return WptCase(
-        case_path=normalized_case_path,
-        timeout_multiplier=timeout_multiplier,
+        case_path=case_path.lstrip("/"),
         test_type="crashtest" if _is_crashtest_path(source_case_path) else "testharness",
     )
