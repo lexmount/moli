@@ -16,7 +16,7 @@ use crate::{
     animation_bindings,
     animation_model::{Effect, KeyframeEffect},
 };
-pub(crate) use promises::publish_animation_playback;
+pub(crate) use promises::PlaybackNotificationPublication;
 pub(super) use wrappers::animation_target_in_realm;
 pub(crate) use wrappers::dispatch_animation_playback;
 

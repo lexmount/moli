@@ -270,6 +270,62 @@ fn realtime_document_open_during_ready_resolution_keeps_the_notification_batch()
 }
 
 #[test]
+fn realtime_ready_resolution_survives_reentrant_cancel_and_replay() {
+    run_page_vm_large_stack_async_test("realtime-playback-ready-reentry", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-ready-reentry").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.firstFrame = null;
+                const motions = [0, 1, 2].map(() => new Animation(new KeyframeEffect(null, [], 1000)));
+                const states = motions.map(() => 'pending');
+                let cancelled, replayed, replacementState = 'pending', newPromise;
+                const originalReady = motions.map((motion, i) => {
+                    motion.play();
+                    const ready = motion.ready;
+                    ready.then(() => { states[i] = 'fulfilled'; }, error => { states[i] = error.name; });
+                    return ready;
+                });
+                motions.forEach((motion, index) => {
+                    Object.defineProperty(motion, 'then', {
+                        get() {
+                            if (!cancelled) {
+                                cancelled = motions[(index + 1) % motions.length];
+                                replayed = motions[(index + 2) % motions.length];
+                                cancelled.cancel();
+                                replayed.cancel();
+                                replayed.play();
+                                const ready = replayed.ready;
+                                newPromise = ready !== originalReady[(index + 2) % motions.length];
+                                ready.then(() => { replacementState = 'fulfilled'; });
+                            }
+                            return undefined;
+                        }
+                    });
+                });
+                requestAnimationFrame(() => {
+                    firstFrame = [states.slice(), cancelled.pending, replayed.pending, newPromise, replacementState];
+                });
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(firstFrame)").unwrap(),
+            r#"[["fulfilled","fulfilled","fulfilled"],false,true,true,"pending"]"#
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("replacementState").unwrap(), "fulfilled");
+    });
+}
+
+#[test]
 fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
     use std::time::Instant;
 
