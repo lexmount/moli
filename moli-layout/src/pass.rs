@@ -8,11 +8,16 @@ use crate::{
     list::prepare_list_markers,
     overflow::OverflowProjection,
     projection::{RetainedPaintData, finish_layout_pass},
-    taffy_tree::{compute_prepared_world_layout, prepare_world_layout},
+    taffy_tree::{
+        compute_prepared_world_layout, positioned_scope::PositionedScope, prepare_world_layout,
+    },
 };
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
+
+#[cfg(test)]
+mod positioned_scope_tests;
 
 /// Owned products for one embedded browsing context in the same synchronous
 /// layout demand as its parent.
@@ -328,6 +333,7 @@ where
     retained_box_count: usize,
     pruned_source_count: usize,
     reuse_numeric_layout: bool,
+    positioned_scope: Option<Box<PositionedScope>>,
 }
 
 /// A complete retained box update includes every changed native and style
@@ -336,7 +342,9 @@ where
 #[derive(Clone, Copy)]
 pub enum LayoutSourceChange<N> {
     Node(N),
+    ElementStyle(N),
     Subtree(N),
+    Scroll(N),
 }
 
 /// Document-owned working tree with optional paint inputs for its publication.
@@ -602,29 +610,50 @@ where
             && retained.can_reuse_layout()
             && retained.world.environment == request.environment
     });
+    let mut positioned_scope = None;
     let reused = if let Some(retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;
-        // Paint metadata indexes the previous publication. Retire it before
-        // updating the world, even when the update later requires a cold pass.
-        let mut world = retained.into_layout_world();
         // DOM damage does not describe media-query or viewport-unit changes.
-        // Revalidate every style while preserving boxes whose inputs still match.
         let changes = if viewport_changed { None } else { changes };
-        if viewport_changed {
-            // Shaped IFC inputs can survive; measured sizes and line placement
-            // must be checked against the new viewport constraints.
-            world.inline_numeric_reuse = None;
+        let scope = changes
+            .filter(|_| !request.requests_paint())
+            .and_then(|changes| {
+                crate::builder::select_positioned_scope(source, styles, &retained.world, changes)
+                    .map(|scope| (scope, changes))
+            });
+        if let Some(((scope, previous_members), changes)) = scope {
+            // Keep the accepted line fragments of the other formatting contexts.
+            let mut world = retained.world;
+            crate::builder::refresh_positioned_scope(
+                source,
+                styles,
+                &mut world,
+                scope.root,
+                previous_members,
+                changes,
+            )?
+            .map(|(count, pruned)| {
+                positioned_scope = Some(scope);
+                (world, count, pruned, false)
+            })
+        } else {
+            // Paint metadata indexes the previous publication.
+            let mut world = retained.into_layout_world();
+            if viewport_changed {
+                // Shaped inputs can survive. Recheck sizes and line placement.
+                world.inline_numeric_reuse = None;
+            }
+            crate::builder::update_layout_world(source, styles, &mut world, changes)?.map(
+                |(count, pruned, reuse_numeric_layout)| {
+                    (
+                        world,
+                        count,
+                        pruned,
+                        reuse_numeric_layout && !viewport_changed,
+                    )
+                },
+            )
         }
-        crate::builder::update_layout_world(source, styles, &mut world, changes)?.map(
-            |(count, pruned, reuse_numeric_layout)| {
-                (
-                    world,
-                    count,
-                    pruned,
-                    reuse_numeric_layout && !viewport_changed,
-                )
-            },
-        )
     } else {
         None
     };
@@ -647,10 +676,13 @@ where
         "viewport policy must retain only a live pass-local body box identity"
     );
     let phase_started = Instant::now();
-    let changed_retained_marker_text = prepare_list_markers(&mut world)?;
+    let changed_retained_marker_text =
+        positioned_scope.is_none() && prepare_list_markers(&mut world)?;
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
-    prepare_form_controls(&mut world, styles)?;
+    if positioned_scope.is_none() {
+        prepare_form_controls(&mut world, styles)?;
+    }
     let form_control_elapsed = phase_started.elapsed();
     Ok(PreparedLayoutPass {
         world,
@@ -662,6 +694,7 @@ where
         retained_box_count,
         pruned_source_count,
         reuse_numeric_layout: reuse_numeric_layout && !changed_retained_marker_text,
+        positioned_scope,
     })
 }
 
@@ -704,6 +737,13 @@ where
     let world = &mut prepared.world;
     let retain_inline = prepared.request.retains_layout_world();
     if retain_inline {
+        if world.environment.scrollbars_hidden {
+            world
+                .positioned_layouts
+                .get_or_insert_with(Default::default);
+        } else {
+            world.positioned_layouts = None;
+        }
         let fonts = services.font_inputs();
         if world.retained_inline_fonts.as_deref() != Some(&fonts) {
             for layout_box in world.boxes.values_mut() {
@@ -712,6 +752,7 @@ where
             world.inline_numeric_reuse = None;
             world.retained_inline_fonts = Some(Box::new(fonts));
             prepared.reuse_numeric_layout = false;
+            prepared.positioned_scope = None;
         }
         if let Some(numeric) = &mut world.inline_numeric_reuse {
             numeric.begin_pass();
@@ -719,6 +760,64 @@ where
             world.inline_numeric_reuse = Some(Box::new(crate::inline::InlineNumericReuse::new()));
         }
     }
+    world.validate_invariants()?;
+    if let Some(scope) = prepared.positioned_scope.take() {
+        return measure_positioned_scope(prepared, services, frozen_scrollbars, *scope);
+    }
+    measure_document_layout(prepared, services, frozen_scrollbars)
+}
+
+#[cold]
+#[inline(never)]
+fn measure_positioned_scope<N>(
+    mut prepared: PreparedLayoutPass<N>,
+    services: &mut DocumentLayoutServices,
+    frozen_scrollbars: &AutoScrollbars<N>,
+    scope: PositionedScope,
+) -> Result<MeasuredLayoutPass<N>, LayoutError>
+where
+    N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
+{
+    let world = &mut prepared.world;
+    let members = crate::taffy_tree::positioned_scope::scope_members(world, scope.root);
+    let phase = Instant::now();
+    let reused_inline_contexts =
+        crate::inline::prepare_inline_contexts_for_boxes(world, services, true, |id| {
+            members.contains(&id)
+        });
+    let inline_preparation_elapsed = phase.elapsed();
+    let phase = Instant::now();
+    let Some((overflow, rebuilt)) = scope.measure(world, &members, prepared.request.viewport)?
+    else {
+        return measure_document_layout(prepared, services, frozen_scrollbars);
+    };
+    let elapsed = phase.elapsed();
+    Ok(MeasuredLayoutPass {
+        prepared,
+        inline_preparation_elapsed,
+        reused_inline_contexts,
+        numeric_layout_elapsed: elapsed,
+        numeric_metrics: NumericLayoutMetrics {
+            pass_count: 1,
+            first_pass_elapsed: elapsed,
+            reused_tree: !rebuilt,
+            reused_overflow_projection: !rebuilt,
+            ..NumericLayoutMetrics::default()
+        },
+        overflow_projection: Some(overflow),
+    })
+}
+
+fn measure_document_layout<N>(
+    mut prepared: PreparedLayoutPass<N>,
+    services: &mut DocumentLayoutServices,
+    frozen_scrollbars: &AutoScrollbars<N>,
+) -> Result<MeasuredLayoutPass<N>, LayoutError>
+where
+    N: Copy + std::fmt::Debug + Eq + std::hash::Hash,
+{
+    let world = &mut prepared.world;
+    let retain_inline = prepared.request.retains_layout_world();
     let mut invalidated = Vec::new();
     if prepared.reuse_numeric_layout {
         // Revisit cached Taffy branches that cover IFC fragments. Their
@@ -727,7 +826,6 @@ where
             layout_box.inline_context_owner.is_some().then_some(id)
         }));
     }
-    world.validate_invariants()?;
     let phase_started = Instant::now();
     let reused_inline_contexts = if retain_inline {
         crate::inline::prepare_inline_contexts_with_retained_inputs(world, services, true)
