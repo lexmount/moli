@@ -10,6 +10,13 @@ struct InputValueAttributeChange {
     current: DomStringValue,
 }
 
+struct SelectAttributeChange {
+    select: DomHandle,
+    previous_selection: Option<DomHandle>,
+    was_multiple: bool,
+    option_selectedness: Option<(DomHandle, bool)>,
+}
+
 #[derive(Default)]
 struct SlotAttributeMutationSnapshots {
     host_child_assignments: Vec<(DomHandle, Vec<DomHandle>)>,
@@ -557,6 +564,13 @@ impl DomHost {
         );
         let focus_before =
             self.focus_before_attribute_change(handle, namespace.as_deref(), &local_name);
+        let select_change = self.select_before_attribute_change(
+            handle,
+            namespace.as_deref(),
+            &local_name,
+            prior_value.is_some(),
+            true,
+        );
         let new_value = Arc::new(
             units
                 .as_deref()
@@ -570,9 +584,6 @@ impl DomHost {
         };
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
-            if namespace.is_none() && prior_value.is_none() {
-                self.sync_select_state_after_option_selected_attribute(handle, &local_name);
-            }
             self.record_attribute_mutation_with_named_lookup(
                 handle,
                 name,
@@ -605,12 +616,13 @@ impl DomHost {
             if let Some(change) = input_value_change {
                 change.record(&mut effects, handle, records_enabled);
             }
+            self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         if prior_value.as_ref() == Some(&new_value) {
-            let effects = self.same_value_attribute_effects(
+            let mut effects = self.same_value_attribute_effects(
                 handle,
                 &local_name,
                 namespace.as_deref(),
@@ -618,6 +630,7 @@ impl DomHost {
                 new_value.clone(),
                 records_enabled,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         DomAttributeMutationOutcome::new(
@@ -646,29 +659,108 @@ impl DomHost {
         }
     }
 
-    fn sync_select_state_after_option_selected_attribute(&mut self, handle: DomHandle, name: &str) {
-        if !name.eq_ignore_ascii_case("selected") || !self.is_html_element_named(handle, "option") {
-            return;
+    fn select_before_attribute_change(
+        &self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        local_name: &str,
+        was_present: bool,
+        is_present: bool,
+    ) -> Option<SelectAttributeChange> {
+        if namespace.is_some()
+            || !matches!(local_name, "size" | "multiple" | "selected" | "disabled")
+            || (local_name != "size" && was_present == is_present)
+        {
+            return None;
         }
-        let Some(select) = self.option_nearest_ancestor_select(handle) else {
+        let element = self.node(handle)?.as_element()?;
+        let select = match local_name {
+            "size" | "multiple" if element.is_html_select() => handle,
+            "selected" | "disabled" if element.is_html_option() => {
+                self.option_nearest_ancestor_select(handle)?
+            }
+            "disabled" if element.is_html_element("optgroup") => {
+                self.optgroup_nearest_ancestor_select(handle)?
+            }
+            _ => return None,
+        };
+        let was_multiple = self
+            .node(select)?
+            .as_element()?
+            .has_attribute_ns("", "multiple");
+        if was_multiple && local_name != "multiple" {
+            return None;
+        }
+        Some(SelectAttributeChange {
+            select,
+            previous_selection: self
+                .select_selected_option_elements(select)
+                .first()
+                .copied(),
+            was_multiple,
+            option_selectedness: (local_name == "selected" && !element.selected_dirty())
+                .then_some((handle, is_present)),
+        })
+    }
+
+    fn finish_select_attribute_change(
+        &mut self,
+        change: Option<SelectAttributeChange>,
+        effects: &mut DomMutationEffects,
+    ) {
+        let Some(change) = change else {
             return;
         };
-        if self
+        let select = change.select;
+        let is_multiple = self
             .node(select)
             .and_then(Node::as_element)
-            .is_some_and(|element| element.has_attribute_ns("", "multiple"))
-        {
+            .is_some_and(|element| element.has_attribute_ns("", "multiple"));
+        // The effective selection can be an implicit fallback. Keep it through
+        // size and disabledness changes unless the mutation deselected it.
+        let preferred = match change.option_selectedness {
+            Some((option, true)) => Some(option),
+            Some((option, false)) => change.previous_selection.filter(|&old| old != option),
+            None => change.previous_selection,
+        };
+        if let Some(preferred) = preferred {
+            let _ = self.set_option_selectedness_preserving_dirty(preferred, true);
+            if !is_multiple
+                && (change.was_multiple || change.option_selectedness == Some((preferred, true)))
+            {
+                for option in self.select_option_elements(select) {
+                    if option != preferred
+                        && self.set_option_selectedness_preserving_dirty(option, false)
+                    {
+                        effects.mark_option_selectedness_change(option);
+                    }
+                }
+            }
+        }
+        if is_multiple {
             return;
         }
-        if self
-            .node(handle)
-            .and_then(Node::as_element)
-            .is_some_and(Element::selected)
-        {
-            for option in self.select_option_elements(select) {
-                let _ = self.set_selected_state_with_dirty(option, option == handle, false);
+
+        let _ = self.set_select_explicit_none_state(select, false);
+        let selected = self
+            .select_selected_option_elements(select)
+            .first()
+            .copied();
+        if let Some(selected) = selected {
+            let _ = self.set_option_selectedness_preserving_dirty(selected, true);
+        }
+        if selected != change.previous_selection {
+            // A previously implicit selection can change without a stored
+            // selected flag to update on the old option.
+            for option in change.previous_selection.into_iter().chain(selected) {
+                effects.mark_option_selectedness_change(option);
             }
-            let _ = self.set_select_explicit_none_state(select, false);
+        }
+        let removed_selection = change
+            .previous_selection
+            .is_some_and(|previous| change.option_selectedness == Some((previous, false)));
+        if change.was_multiple || removed_selection || selected != change.previous_selection {
+            effects.mark_selectedcontent_update(select);
         }
     }
 
@@ -740,6 +832,13 @@ impl DomHost {
         let input_value_change =
             self.input_type_value_attribute_change(handle, namespace, local_name, Some(value));
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let select_change = self.select_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.is_some(),
+            true,
+        );
         let new_value = Arc::new(
             units
                 .as_deref()
@@ -754,9 +853,6 @@ impl DomHost {
         };
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
-            if namespace.is_none_or(str::is_empty) {
-                self.sync_select_state_after_option_selected_attribute(handle, local_name);
-            }
             self.record_attribute_mutation_with_named_lookup(
                 handle, local_name, namespace, local_name,
             );
@@ -786,12 +882,13 @@ impl DomHost {
             if let Some(change) = input_value_change {
                 change.record(&mut effects, handle, records_enabled);
             }
+            self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         if prior_value.as_ref() == Some(&new_value) {
-            let effects = self.same_value_attribute_effects(
+            let mut effects = self.same_value_attribute_effects(
                 handle,
                 local_name,
                 namespace,
@@ -799,6 +896,7 @@ impl DomHost {
                 new_value.clone(),
                 records_enabled,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, Some(new_value));
         }
         DomAttributeMutationOutcome::new(
@@ -874,6 +972,13 @@ impl DomHost {
         }
         let slot_changes = self.slot_attribute_mutation_snapshots(handle, None, name, "");
         let focus_before = self.focus_before_attribute_change(handle, namespace, &local_name);
+        let select_change = self.select_before_attribute_change(
+            handle,
+            namespace,
+            &local_name,
+            prior_value.is_some(),
+            false,
+        );
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
@@ -893,6 +998,7 @@ impl DomHost {
                 None,
                 records_enabled,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, None);
@@ -916,6 +1022,7 @@ impl DomHost {
         namespace: Option<&str>,
         local_name: &str,
     ) -> DomAttributeMutationOutcome {
+        let namespace = namespace.filter(|namespace| !namespace.is_empty());
         let records_enabled = self.mutation_records_enabled();
         let prior_value = self
             .dom
@@ -927,6 +1034,13 @@ impl DomHost {
         let slot_changes =
             self.slot_attribute_mutation_snapshots(handle, namespace, local_name, "");
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
+        let select_change = self.select_before_attribute_change(
+            handle,
+            namespace,
+            local_name,
+            prior_value.is_some(),
+            false,
+        );
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
@@ -948,6 +1062,7 @@ impl DomHost {
                 None,
                 records_enabled,
             );
+            self.finish_select_attribute_change(select_change, &mut effects);
             slot_changes.record(self, &mut effects, handle);
             self.finish_focus_mutation(focus_before, &mut effects);
             return DomAttributeMutationOutcome::new(effects, prior_value, None);
