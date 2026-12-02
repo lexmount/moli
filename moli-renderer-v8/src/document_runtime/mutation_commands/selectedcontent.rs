@@ -487,7 +487,9 @@ impl DocumentRuntime {
         if let Some(option) = selected_option {
             let source_children = self.dom_host.child_handles(option).collect::<Vec<_>>();
             for source_child in source_children {
-                let Some(clone) = self.clone_node(scope, host_ptr, source_child, true) else {
+                let Some(clone) =
+                    self.clone_node_before_upgrade(scope, host_ptr, source_child, true)
+                else {
                     return false;
                 };
                 if !self
@@ -499,6 +501,9 @@ impl DocumentRuntime {
             }
         }
 
+        // Cloning enqueues upgrades before replace-all enqueues reactions for
+        // the removed children. Invoke them after both trees are in place.
+        custom_elements::enqueue_fragment_upgrade_reactions(scope, host_ptr, fragment);
         self.replace_all_children_appending_to_current_reaction_queue(
             scope,
             host_ptr,
