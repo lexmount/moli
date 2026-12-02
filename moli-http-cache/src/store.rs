@@ -1,9 +1,10 @@
 use std::{
     collections::HashMap,
+    ffi::OsString,
     fs::{self, File, OpenOptions},
     io::{self, BufReader},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock, OnceLock, Weak},
 };
 
 #[cfg(test)]
@@ -97,13 +98,20 @@ impl HttpCachedEntryReader {
 pub struct HttpCacheStore {
     root: PathBuf,
     max_bytes: Option<u64>,
-    usage: Option<Arc<Mutex<CacheUsage>>>,
+    usage: Arc<OnceLock<SharedCacheUsage>>,
 }
 
-#[derive(Debug, Default)]
+type SharedCacheUsage = Arc<Mutex<CacheUsage>>;
+type CacheUsageByRoot = HashMap<PathBuf, Weak<Mutex<CacheUsage>>>;
+static CACHE_USAGE_BY_ROOT: LazyLock<Mutex<CacheUsageByRoot>> = LazyLock::new(Mutex::default);
+
+#[derive(Debug)]
 pub(crate) struct CacheUsage {
+    root: PathBuf,
+    _write_lock: File,
     bytes: Option<u64>,
-    pub(crate) active_writers: HashMap<PathBuf, usize>,
+    active_writers: HashMap<OsString, usize>,
+    deferred_trim_limit: Option<u64>,
     #[cfg(test)]
     pub(crate) write_scans: usize,
 }
@@ -125,7 +133,7 @@ impl HttpCacheStore {
         Self {
             root: root.into(),
             max_bytes,
-            usage: max_bytes.map(|_| Arc::default()),
+            usage: Arc::default(),
         }
     }
 
@@ -137,19 +145,27 @@ impl HttpCacheStore {
         self.max_bytes
     }
 
-    pub(crate) fn lock_usage(&self) -> Option<MutexGuard<'_, CacheUsage>> {
-        self.usage.as_ref().map(|usage| usage.lock())
+    pub(crate) fn lock_usage(&self) -> io::Result<MutexGuard<'_, CacheUsage>> {
+        if let Some(usage) = self.usage.get() {
+            return Ok(usage.lock());
+        }
+        let usage = shared_cache_usage(&self.root)?;
+        Ok(self.usage.get_or_init(|| usage).lock())
     }
 
-    pub(crate) fn account_write(&self, entry_dir: &Path, bytes: u64) {
-        let (Some(max_bytes), Some(mut usage)) = (self.max_bytes, self.lock_usage()) else {
+    fn account_write(&self, usage: &mut CacheUsage, entry_dir: &Path, bytes: u64) {
+        // Charge the whole write. The next scan reclaims replaced and deleted
+        // bytes, including files removed outside this process.
+        usage.bytes = usage.bytes.map(|used| used.saturating_add(bytes));
+        let Some(limit) = self
+            .max_bytes
+            .into_iter()
+            .chain(usage.deferred_trim_limit)
+            .min()
+        else {
             return;
         };
-        // Charge the whole write. Replaced and deleted files are reclaimed from
-        // the estimate by the next scan, including out-of-band deletions.
-        let estimated_bytes = usage.bytes.map(|used| used.saturating_add(bytes));
-        if estimated_bytes.is_some_and(|used| used <= max_bytes) {
-            usage.bytes = estimated_bytes;
+        if usage.bytes.is_some_and(|used| used <= limit) {
             return;
         }
         // Leave room for subsequent writes when eviction is needed. A cache
@@ -158,10 +174,45 @@ impl HttpCacheStore {
         {
             usage.write_scans += 1;
         }
-        usage.bytes =
-            prune_cache_to_max_bytes(&self.root, max_bytes, max_bytes - max_bytes / 8, |path| {
-                path == entry_dir || usage.active_writers.contains_key(path)
-            });
+        usage.trim(
+            limit,
+            limit - limit / 8,
+            (bytes <= limit).then_some(entry_dir),
+        );
+        if usage.deferred_trim_limit.is_some() && usage.active_writers.is_empty() {
+            // Metadata can push a single entry over the limit. Once there are
+            // no active writers, allow eviction of the entry we just published.
+            usage.trim(limit, limit, None);
+        }
+    }
+
+    pub(crate) fn release_writer(
+        &self,
+        usage: &mut CacheUsage,
+        entry_dir: &Path,
+        published_bytes: Option<u64>,
+    ) {
+        let name = entry_dir.file_name().expect("cache entry directory name");
+        let writers = usage
+            .active_writers
+            .get_mut(name)
+            .expect("registered cache writer");
+        *writers -= 1;
+        let last_for_entry = *writers == 0;
+        if last_for_entry {
+            usage.active_writers.remove(name);
+        }
+        if let Some(bytes) = published_bytes {
+            self.account_write(usage, entry_dir, bytes);
+        }
+        // Cancellation can leave a previously published body behind. Retry
+        // a blocked trim once its directory is evictable.
+        if published_bytes.is_none()
+            && last_for_entry
+            && let Some(limit) = usage.deferred_trim_limit
+        {
+            usage.trim(limit, limit, None);
+        }
     }
 
     /// Returns the stable cache key used for a request URL.
@@ -226,13 +277,16 @@ impl HttpCacheStore {
         let Some(entry_dir) = self.try_entry_dir(key) else {
             return Ok(());
         };
+        let Ok(mut usage) = self.lock_usage() else {
+            return Ok(());
+        };
         let growth = touch_metadata_last_used_if_body_matches(
             &entry_dir,
             &metadata.body_file,
             unix_now_ms(),
         )?;
         if growth != 0 {
-            self.account_write(&entry_dir, growth);
+            self.account_write(&mut usage, &entry_dir, growth);
         }
         Ok(())
     }
@@ -251,6 +305,9 @@ impl HttpCacheStore {
         let Some(entry_dir) = self.try_entry_dir(key) else {
             return Ok(());
         };
+        let Ok(mut usage) = self.lock_usage() else {
+            return Ok(());
+        };
         let current =
             read_metadata_file(&entry_dir.join(META_FILE)).map_err(|error| match error {
                 ReadMetadataError::Missing => {
@@ -267,13 +324,11 @@ impl HttpCacheStore {
             return Ok(());
         }
         let meta_path = entry_dir.join(META_FILE);
-        let previous_bytes = self.max_bytes.map(|_| file_size(&meta_path));
+        let previous_bytes = file_size(&meta_path);
         write_metadata_file(&entry_dir, metadata)?;
-        if let Some(previous_bytes) = previous_bytes {
-            let growth = file_size(&meta_path).saturating_sub(previous_bytes);
-            if growth != 0 {
-                self.account_write(&entry_dir, growth);
-            }
+        let growth = file_size(&meta_path).saturating_sub(previous_bytes);
+        if growth != 0 {
+            self.account_write(&mut usage, &entry_dir, growth);
         }
         Ok(())
     }
@@ -404,10 +459,13 @@ impl HttpCacheStore {
 
     /// Best-effort trim of existing entries to the configured cache size.
     pub fn trim_to_max_bytes(&self) {
-        if let (Some(max_bytes), Some(mut usage)) = (self.max_bytes, self.lock_usage()) {
-            usage.bytes = prune_cache_to_max_bytes(&self.root, max_bytes, max_bytes, |path| {
-                usage.active_writers.contains_key(path)
-            });
+        if let Some(max_bytes) = self.max_bytes
+            && let Ok(mut usage) = self.lock_usage()
+        {
+            let limit = usage
+                .deferred_trim_limit
+                .map_or(max_bytes, |pending| pending.min(max_bytes));
+            usage.trim(limit, limit, None);
         }
     }
 
@@ -416,7 +474,17 @@ impl HttpCacheStore {
         let entry_dir = self
             .try_entry_dir(key)
             .ok_or_else(|| anyhow!("invalid HTTP cache key `{key}`; keys must be lowercase hex"))?;
-        let mut usage = self.lock_usage();
+        if self.usage.get().is_none() {
+            fs::create_dir_all(&self.root).with_context(|| {
+                format!("failed to create HTTP cache root `{}`", self.root.display())
+            })?;
+        }
+        let mut usage = self.lock_usage().with_context(|| {
+            format!(
+                "failed to acquire HTTP cache write access for `{}`",
+                self.root.display()
+            )
+        })?;
         fs::create_dir_all(&entry_dir).with_context(|| {
             anyhow!(
                 "failed to create HTTP cache entry directory `{}`",
@@ -438,9 +506,8 @@ impl HttpCacheStore {
                 )
             })?;
 
-        if let Some(usage) = usage.as_mut() {
-            *usage.active_writers.entry(entry_dir.clone()).or_default() += 1;
-        }
+        let name = entry_dir.file_name().expect("cache entry directory name");
+        *usage.active_writers.entry(name.to_owned()).or_default() += 1;
         Ok(HttpCacheBodyWriter {
             store: self.clone(),
             entry_dir,
@@ -521,6 +588,54 @@ impl HttpCacheStore {
             entry_size_bytes: directory_size(entry_dir),
         }))
     }
+}
+
+impl CacheUsage {
+    fn trim(&mut self, limit: u64, target: u64, keep: Option<&Path>) {
+        let keep_name = keep.and_then(Path::file_name);
+        self.bytes = prune_cache_to_max_bytes(&self.root, limit, target, |path| {
+            path.file_name().is_some_and(|name| {
+                Some(name) == keep_name || self.active_writers.contains_key(name)
+            })
+        });
+        if let Some(bytes) = self.bytes {
+            self.deferred_trim_limit = (bytes > limit).then_some(limit);
+        }
+    }
+}
+
+fn shared_cache_usage(root: &Path) -> io::Result<SharedCacheUsage> {
+    let root = fs::canonicalize(if root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        root
+    })?;
+    let mut roots = CACHE_USAGE_BY_ROOT.lock();
+    if let Some(usage) = roots.get(&root).and_then(Weak::upgrade) {
+        return Ok(usage);
+    }
+    // Keep an operating-system lock for the lifetime of the directory's
+    // in-memory estimate. Other processes can still read published entries
+    // and fetch from the network while this process has write access.
+    let write_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(".write.lock"))?;
+    write_lock.try_lock()?;
+    let usage = Arc::new(Mutex::new(CacheUsage {
+        root: root.clone(),
+        _write_lock: write_lock,
+        bytes: None,
+        active_writers: HashMap::new(),
+        deferred_trim_limit: None,
+        #[cfg(test)]
+        write_scans: 0,
+    }));
+    roots.retain(|_, usage| usage.strong_count() > 0);
+    roots.insert(root, Arc::downgrade(&usage));
+    Ok(usage)
 }
 
 fn is_cache_entry_directory(entry: &fs::DirEntry) -> Result<bool> {

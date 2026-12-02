@@ -66,6 +66,7 @@ impl HttpCacheBodyWriter {
             file.flush()?;
         }
 
+        let mut usage = self.store.lock_usage()?;
         let previous_body_name = read_published_body_file(&self.entry_dir);
         let metadata = metadata.with_body_file(self.body_name.clone());
         write_metadata_file(&self.entry_dir, &metadata)?;
@@ -75,12 +76,11 @@ impl HttpCacheBodyWriter {
             previous_body_name.as_deref(),
             &self.body_name,
         );
-        if self.store.max_bytes().is_some() {
-            let bytes = self
-                .body_bytes_written
-                .saturating_add(file_size(&self.entry_dir.join(META_FILE)));
-            self.store.account_write(&self.entry_dir, bytes);
-        }
+        let bytes = self
+            .body_bytes_written
+            .saturating_add(file_size(&self.entry_dir.join(META_FILE)));
+        self.store
+            .release_writer(&mut usage, &self.entry_dir, Some(bytes));
 
         self.finished = true;
         Ok(())
@@ -89,19 +89,15 @@ impl HttpCacheBodyWriter {
 
 impl Drop for HttpCacheBodyWriter {
     fn drop(&mut self) {
-        let mut usage = self.store.lock_usage();
-        if !self.finished {
-            let _ = self.file.take();
-            let _ = fs::remove_file(&self.body_path);
-            let _ = fs::remove_dir(&self.entry_dir);
+        if self.finished {
+            return;
         }
-        if let Some(usage) = usage.as_mut()
-            && let Some(writers) = usage.active_writers.get_mut(&self.entry_dir)
-        {
-            *writers -= 1;
-            if *writers == 0 {
-                usage.active_writers.remove(&self.entry_dir);
-            }
+        let mut usage = self.store.lock_usage();
+        let _ = self.file.take();
+        let _ = fs::remove_file(&self.body_path);
+        let _ = fs::remove_dir(&self.entry_dir);
+        if let Ok(usage) = usage.as_mut() {
+            self.store.release_writer(usage, &self.entry_dir, None);
         }
     }
 }
