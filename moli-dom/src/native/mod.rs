@@ -1827,6 +1827,30 @@ mod tests {
     }
 
     #[test]
+    fn selectedcontent_excludes_clones_from_the_select_options() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let select = host.create_element("select");
+        let selected = host.create_element("option");
+        let content = host.create_element("selectedcontent");
+        let clone = host.create_element("option");
+        let foreign = host
+            .create_element_ns(Some("urn:other"), "selectedcontent")
+            .unwrap();
+        let other = host.create_element("option");
+        assert!(host.set_attribute(selected, "selected", ""));
+        assert!(host.set_attribute(clone, "selected", ""));
+        assert!(host.append_child(select, selected));
+        assert!(host.append_child(select, content));
+        assert!(host.append_child(content, clone));
+        assert!(host.append_child(select, foreign));
+        assert!(host.append_child(foreign, other));
+        assert_eq!(host.option_nearest_ancestor_select(clone), None);
+        assert_eq!(host.option_nearest_ancestor_select(other), Some(select));
+        assert_eq!(host.select_option_elements(select), [selected, other]);
+        assert_eq!(host.select_selected_option_elements(select), [selected]);
+    }
+
+    #[test]
     fn select_option_list_uses_option_nearest_ancestor_select() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         let document = host.document_node_id();
