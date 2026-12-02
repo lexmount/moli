@@ -14,9 +14,10 @@ use moli_webapi_declare::WebApiObject;
 
 use crate::context_bootstrap::{
     EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
-    dispatch_message_port_events_for_port_collecting_errors,
-    dispatch_service_worker_controller_change, ensure_message_port_wrapper_for_id,
-    mark_event_trusted, runtime_message_allowed_for_current_target, set_event_internal_flag,
+    MessagePortDeliveryRunResult, current_message_port_registry,
+    dispatch_one_message_port_event_for_port, dispatch_service_worker_controller_change,
+    ensure_message_port_wrapper_for_id, mark_event_trusted,
+    runtime_message_allowed_for_current_target, set_event_internal_flag,
     structured_deserialize_value_for_message_event,
 };
 use crate::diagnostics::ErrorReportOutcome;
@@ -3597,45 +3598,56 @@ pub(super) fn dispatch_message_port_event(
         return true;
     }
     let mut callback_errors = Vec::new();
-    let callback_dispatched = dispatch_message_port_events_for_port_collecting_errors(
-        scope,
-        port_id,
-        Some(&mut callback_errors),
-    );
+    let delivery =
+        dispatch_one_message_port_event_for_port(scope, port_id, Some(&mut callback_errors));
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
         return true;
     }
+    let MessagePortDeliveryRunResult::Consumed {
+        callback_dispatched,
+    } = delivery
+    else {
+        return false;
+    };
     if callback_dispatched {
         perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
     }
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
         return true;
     }
-    if callback_errors.is_empty() {
-        return false;
-    }
-
-    let global = ctx.global(scope);
-    for mut report in callback_errors {
-        let exception_global = report.exception.take();
-        let exception = exception_global
-            .as_ref()
-            .map(|exception| v8::Local::new(scope, exception));
-        dispatch_worker_exception(
-            scope,
-            global,
-            report,
-            exception,
-            WorkerParentErrorEventKind::ErrorEvent,
-            parent_tx,
-            script_url,
-        );
-        if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-            return true;
+    if !callback_errors.is_empty() {
+        let global = ctx.global(scope);
+        for mut report in callback_errors {
+            let exception_global = report.exception.take();
+            let exception = exception_global
+                .as_ref()
+                .map(|exception| v8::Local::new(scope, exception));
+            dispatch_worker_exception(
+                scope,
+                global,
+                report,
+                exception,
+                WorkerParentErrorEventKind::ErrorEvent,
+                parent_tx,
+                script_url,
+            );
+            if scope.is_execution_terminating()
+                || crate::worker::worker_termination_requested(scope)
+            {
+                return true;
+            }
         }
+        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
     }
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope)
+    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+        return true;
+    }
+    if let Some(registry) = current_message_port_registry(scope) {
+        // A start or transfer can expose several queued messages with a single
+        // wake. Post another task after this event and its microtasks complete.
+        registry.wake_message_port_if_pending(port_id);
+    }
+    false
 }
 
 pub(super) fn dispatch_broadcast_channel_event(

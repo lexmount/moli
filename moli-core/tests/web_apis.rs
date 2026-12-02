@@ -1226,6 +1226,53 @@ async fn message_port_ignores_page_tampered_queue_microtask() -> Result<()> {
 }
 
 #[tokio::test]
+async fn shared_worker_message_port_checkpoints_between_queued_messages() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.url("/static")).await?;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        page.evaluate_runtime_expression_with_await_async(
+            r#"
+new Promise(resolve => {
+  const source = `
+    onconnect = ({ports: [client]}) => {
+      client.onmessage = ({ports: [port]}) => {
+        const order = [];
+        port.onmessage = ({data}) => {
+          order.push("message:" + data);
+          Promise.resolve().then(() => {
+            order.push("microtask:" + data);
+            if (data === "second") client.postMessage(order.join("|"));
+          });
+        };
+      };
+    };
+  `;
+  const worker = new SharedWorker("data:text/javascript," + encodeURIComponent(source));
+  worker.port.onmessage = ({data}) => resolve(data);
+  worker.onerror = () => resolve("worker failed");
+  const {port1, port2} = new MessageChannel();
+  port2.postMessage("first");
+  port2.postMessage("second");
+  worker.port.postMessage(null, [port1]);
+})
+"#,
+            true,
+        ),
+    )
+    .await??;
+    assert_eq!(
+        evaluated_string(result).as_deref(),
+        Some("message:first|microtask:first|message:second|microtask:second")
+    );
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn mutation_observer_ignores_page_tampered_queue_microtask() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

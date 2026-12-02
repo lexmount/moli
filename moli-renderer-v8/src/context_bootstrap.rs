@@ -481,8 +481,8 @@ use self::message_ports::schedule_scope_callback;
 pub(crate) use self::message_ports::{
     MessagePortDeliveryRunResult, MessagePortRealmBinding, TransferredMessagePort,
     detach_message_port_owner_for_transfer, detach_transferred_message_port,
-    discard_message_port_channel, dispatch_message_port_events_for_port_collecting_errors,
-    dispatch_one_authorized_message_port_event, ensure_message_port_wrapper_for_id,
+    discard_message_port_channel, dispatch_one_authorized_message_port_event,
+    dispatch_one_message_port_event_for_port, ensure_message_port_wrapper_for_id,
     ensure_message_port_wrapper_for_id_in_realm, message_port_id_from_object,
     message_port_keeps_event_loop_alive, message_port_transfer_from_object,
     new_disconnected_message_port_object,
