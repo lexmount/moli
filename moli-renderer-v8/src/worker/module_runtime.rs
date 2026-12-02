@@ -782,36 +782,18 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
     let work = context
         .get_slot::<RefCell<WorkerModuleTrees>>()
         .expect("worker module tree runtime installed");
-    let url = match resolve_worker_module_specifier(&job.specifier, &job.base_url) {
-        Ok(url) => url,
-        Err(message) => {
-            reject_worker_dynamic_module_import(scope, job, message.into());
-            return true;
-        }
-    };
-    let key = match worker_module_key_for_attributes(&url, &job.attributes) {
-        Ok(key) => key,
-        Err(message) => {
-            let error = WorkerDynamicModuleImportError::type_error(format!(
-                "{message} for dynamic import `{}`",
-                job.specifier,
-            ));
-            reject_worker_dynamic_module_import(scope, job, error);
-            return true;
-        }
-    };
     let referrer_policy = modules.borrow().referrer_policy_for_url(&job.base_url);
     let metadata = tree::fetch_metadata(
         modules.borrow().credentials_mode,
         referrer_policy.as_deref(),
     );
     let root = module_tree::ModuleRootInput::External(module_tree::ModuleExternalRootInput {
-        source_url: url.clone(),
-        base_url: url,
+        source_url: job.key.url.clone(),
+        base_url: job.key.url.clone(),
         initiator_url: job.fetch_initiator_url.clone(),
-        attributes: module_tree::ModuleAttributesKey::from_pairs(job.attributes.pairs().to_vec()),
+        attributes: job.key.attributes.clone(),
         phase: tree::tree_phase(job.phase),
-        kind_hint: Some(tree::tree_key(&key).kind),
+        kind_hint: Some(job.key.kind),
         fetch_metadata: metadata,
         referrer: module_tree::ModuleReferrer::client(),
         position: module_tree::TextPosition::default(),
@@ -1296,10 +1278,9 @@ impl WorkerDynamicModuleResolver {
         &mut self,
         context: v8::Global<v8::Context>,
         resolver: v8::Global<v8::PromiseResolver>,
-        specifier: String,
+        key: module_tree::ModuleMapKey,
         base_url: Url,
         fetch_initiator_url: Url,
-        attributes: ModuleAttributesKey,
         phase: ModuleImportPhase,
         audio_worklet_bootstrap: bool,
     ) {
@@ -1312,10 +1293,9 @@ impl WorkerDynamicModuleResolver {
                 tree_id: module_tree::ModuleTreeId(self.next_import_id),
                 context,
                 resolver,
-                specifier,
+                key,
                 base_url,
                 fetch_initiator_url,
-                attributes,
                 phase,
                 audio_worklet_bootstrap,
             });
@@ -1326,10 +1306,9 @@ struct WorkerDynamicModuleImportJob {
     tree_id: module_tree::ModuleTreeId,
     context: v8::Global<v8::Context>,
     resolver: v8::Global<v8::PromiseResolver>,
-    specifier: String,
+    key: module_tree::ModuleMapKey,
     base_url: Url,
     fetch_initiator_url: Url,
-    attributes: ModuleAttributesKey,
     phase: ModuleImportPhase,
     audio_worklet_bootstrap: bool,
 }
@@ -2597,13 +2576,32 @@ fn queue_worker_dynamic_import<'s>(
         );
         return Some(promise);
     };
+    // Validate the request before returning to the calling script. Its
+    // rejection reactions belong to the current turn even if it calls close().
+    let url = match resolve_worker_module_specifier(&specifier, &base_url) {
+        Ok(url) => url,
+        Err(message) => {
+            reject_worker_dynamic_import_resolver(scope, resolver, &message);
+            return Some(promise);
+        }
+    };
+    let key = match worker_module_key_for_attributes(&url, &attributes) {
+        Ok(key) => tree::tree_key(&key),
+        Err(message) => {
+            reject_worker_dynamic_import_resolver(
+                scope,
+                resolver,
+                &format!("{message} for dynamic import `{specifier}`"),
+            );
+            return Some(promise);
+        }
+    };
     dynamic_imports.borrow_mut().queue_import(
         v8::Global::new(scope, context),
         v8::Global::new(scope, resolver),
-        specifier,
+        key,
         base_url,
         fetch_initiator_url,
-        attributes,
         phase,
         audio_worklet_import == AudioWorkletDynamicImport::Bootstrap,
     );

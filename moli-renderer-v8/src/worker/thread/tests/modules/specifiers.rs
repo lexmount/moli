@@ -150,24 +150,55 @@ async fn worker_static_module_specifiers_fail_before_fetching_including_service_
 #[tokio::test]
 async fn worker_dynamic_import_reports_unhandled_rejection_without_another_task() {
     ensure_v8();
-    let mut handle = spawn_worker(
+    let mut server = SpecifierServer::start().await;
+    let mut handle = server.worker(
         r#"
         self.onunhandledrejection = event => {
           event.preventDefault();
           postMessage(event.reason.name);
           close();
         };
-        import('unmapped-worker-import');
+        import('./outer.js');
         "#
         .into(),
-        "https://worker-import-rejection.test/main.js".into(),
+        WorkerScriptKind::Classic,
     );
+    server
+        .respond(
+            "/worker/outer.js",
+            "200 OK",
+            "text/javascript",
+            "import 'unmapped-worker-import';",
+        )
+        .await;
+    assert_eq!(recv_post_json(&mut handle).await, r#""TypeError""#);
+    handle.terminate_and_join();
+    server.assert_no_more_requests();
+}
 
-    let message = timeout(TIMEOUT, handle.recv())
-        .await
-        .expect("dynamic import rejection task timed out")
-        .expect("worker closed before reporting the rejection");
-    assert_eq!(expect_post_json(message), r#""TypeError""#);
+#[tokio::test]
+async fn worker_invalid_dynamic_imports_reject_before_close_finishes_the_turn() {
+    ensure_v8();
+    for kind in [WorkerScriptKind::Classic, WorkerScriptKind::Module] {
+        let mut server = SpecifierServer::start().await;
+        let mut handle = server.worker(
+            r#"
+            const invalidSpecifier = import('unmapped-worker-import').catch(error => error.name);
+            const invalidType = import('./unused.js', {with: {type: 'invalid'}}).catch(error => error.name);
+            Promise.all([invalidSpecifier, invalidType]).then(results => postMessage(results));
+            close();
+            "#
+            .into(),
+            kind,
+        );
+        assert_eq!(
+            recv_post_json(&mut handle).await,
+            r#"["TypeError","TypeError"]"#,
+            "{kind:?}"
+        );
+        assert!(timeout(TIMEOUT, handle.recv()).await.unwrap().is_none());
+        server.assert_no_more_requests();
+    }
 }
 
 #[tokio::test]
