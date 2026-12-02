@@ -168,6 +168,26 @@ async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborte
         let redirect =
             network_request_announced_before_fetch_pause_for_destination(&ctx, &destination);
         assert_eq!(redirect["params"]["redirectHasExtraInfo"], !synthetic_first);
+        for method in [
+            "Network.requestWillBeSentExtraInfo",
+            "Network.responseReceivedExtraInfo",
+        ] {
+            let count = ctx
+                .sent
+                .iter()
+                .take_while(|event| *event != &paused)
+                .filter(|event| {
+                    event["method"] == method
+                        && event["sessionId"] == "SID-1"
+                        && event["params"]["requestId"] == first["params"]["networkId"]
+                })
+                .count();
+            assert_eq!(
+                count,
+                usize::from(!synthetic_first),
+                "{method} before pause"
+            );
+        }
         let fulfilled_destination = json!({
             "id": 5, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
             "params": {

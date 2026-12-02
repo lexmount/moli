@@ -100,6 +100,7 @@ pub(crate) use main_document_progress::{
     MaterializedDownloadDocumentProgress, MaterializedFailedDocumentProgress,
     MaterializedLoadedDocumentProgress, MaterializedNavigationLoadOutcome,
     StreamingMainDocumentCapture, emit_child_document_navigation_network_background_events,
+    emit_completed_fetch_navigation_hop_background_events,
     emit_fetch_navigation_initial_request_for_pause_background_events,
     emit_fetch_navigation_redirect_request_background_events, failed_navigation_progress_gate,
     fetch_navigation_network_progress, materialize_loaded_navigation_progress,

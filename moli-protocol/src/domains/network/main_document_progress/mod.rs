@@ -848,24 +848,22 @@ impl MainDocumentBodyProgressSource {
         }
 
         let mut output = MainDocumentProgressOutputTarget::background_events(out);
-        live_source.emit_redirect_requests_into_output(
-            &mut output,
+        for event in live_source.redirect_request_events(
             final_request_cookie_report,
             redirect_chain,
             network_observation_journal,
             network_extra_info_available,
-        );
+        ) {
+            output.emit_event(event);
+        }
         if network_extra_info_available {
-            let (response_status, response_headers) = observed_response_metadata(
+            emit_observed_response_extra_info(
+                &mut output,
+                live_source.progress_target(),
                 network_observation_journal,
                 redirect_chain.len(),
                 response_status,
                 response_headers,
-            );
-            live_source.emit_response_received_extra_info_into_output(
-                &mut output,
-                response_status,
-                &response_headers,
                 response_cookie_reports,
             );
         }
@@ -1157,27 +1155,6 @@ impl MainDocumentLiveNetworkProgressSource {
         self.send_progress_events(MainDocumentProgressPhase::RequestStarted, events);
     }
 
-    fn emit_redirect_requests_into_output(
-        &self,
-        output: &mut MainDocumentProgressOutputTarget<'_>,
-        final_request_cookie_report: Option<&StoredCookieQueryReport>,
-        redirect_chain: &[RedirectInfo],
-        network_observation_journal: &NetworkObservationJournal,
-        final_network_extra_info_available: bool,
-    ) {
-        let events = self.redirect_request_events(
-            final_request_cookie_report,
-            redirect_chain,
-            network_observation_journal,
-            final_network_extra_info_available,
-        );
-        self.send_progress_events_into_output(
-            MainDocumentProgressPhase::RequestStarted,
-            events,
-            output,
-        );
-    }
-
     fn redirect_request_events(
         &self,
         final_request_cookie_report: Option<&StoredCookieQueryReport>,
@@ -1259,27 +1236,6 @@ impl MainDocumentLiveNetworkProgressSource {
                 false,
                 network_extra_info_available && !response_from_cache,
             )],
-        );
-    }
-
-    fn emit_response_received_extra_info_into_output(
-        &self,
-        output: &mut MainDocumentProgressOutputTarget<'_>,
-        response_status: u16,
-        response_headers: &[(String, Vec<u8>)],
-        response_cookie_reports: &[StoredCookieSetReport],
-    ) {
-        self.send_progress_events_into_output(
-            MainDocumentProgressPhase::RequestStarted,
-            vec![
-                MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
-                    target: self.progress_target(),
-                    headers: response_headers.to_vec(),
-                    status: response_status,
-                    cookie_set_reports: response_cookie_reports.to_vec(),
-                },
-            ],
-            output,
         );
     }
 
@@ -1429,6 +1385,56 @@ pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
             redirect.redirect_has_extra_info,
             cookie_access_report,
             false,
+        );
+    }
+}
+
+pub(crate) fn emit_completed_fetch_navigation_hop_background_events(
+    conn: &CdpConnection,
+    out: &mut Vec<BackgroundProtocolEvent>,
+    state: &NavigationDispatchState,
+    initial_cookie_report: Option<&StoredCookieQueryReport>,
+    previous_redirects: &[RedirectInfo],
+    redirect: &RedirectInfo,
+    observations: &NetworkObservationJournal,
+) {
+    if !main_document_network_observed(conn, state.session_id.as_deref()) {
+        return;
+    }
+    let Some(request_id) = state.request_id.clone() else {
+        return;
+    };
+    let target = MainDocumentProgressEventTarget {
+        session_ids: main_document_network_event_session_ids(conn, state.session_id.as_deref()),
+        request_id,
+        loader_id: state.loader_id.clone(),
+        frame_id: state.frame_id.clone(),
+        timestamp: state.timestamp,
+    };
+    let hop = previous_redirects.len();
+    let has_response_extra_info = observations.has_response_observation_for_redirect_hop(hop);
+    let mut output = MainDocumentProgressOutputTarget::background_events(out);
+    for event in main_document_hop_progress_events(
+        target.clone(),
+        state.announced_redirects,
+        &state.request_headers.to_byte_strings(),
+        initial_cookie_report,
+        redirect.request_cookie_report.as_ref(),
+        previous_redirects,
+        observations,
+        has_response_extra_info,
+    ) {
+        output.emit_event(event);
+    }
+    if has_response_extra_info {
+        emit_observed_response_extra_info(
+            &mut output,
+            target,
+            observations,
+            hop,
+            redirect.status,
+            &redirect.headers,
+            &redirect.cookie_set_reports,
         );
     }
 }
@@ -1976,6 +1982,26 @@ fn request_extra_info_event(
         request_headers,
         cookie_access_report: cookie_access_report.unwrap_or_default(),
     }
+}
+
+fn emit_observed_response_extra_info(
+    output: &mut MainDocumentProgressOutputTarget<'_>,
+    target: MainDocumentProgressEventTarget,
+    journal: &NetworkObservationJournal,
+    hop: usize,
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    cookie_set_reports: &[StoredCookieSetReport],
+) {
+    let (status, headers) = observed_response_metadata(journal, hop, status, headers);
+    output.emit_event(
+        MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
+            target,
+            headers,
+            status,
+            cookie_set_reports: cookie_set_reports.to_vec(),
+        },
+    );
 }
 
 impl MainDocumentNavigationProgressEventBatches {
