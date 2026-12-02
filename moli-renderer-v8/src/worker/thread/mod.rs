@@ -949,13 +949,16 @@ fn dispatch_worker_inspector_task(
     module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
 ) {
     let (isolate, inspector) = worker_isolate.worker_isolate_and_runtime_inspector();
-    inspector.execute_task(isolate, task);
+    if !inspector.execute_task(isolate, task) {
+        return;
+    }
     let scope = pin!(v8::HandleScope::new(isolate));
     let scope = &mut scope.init();
     let ctx = v8::Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, ctx);
-    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    drain_worker_dynamic_module_imports(scope, state, module_graph_fetch_tx);
+    if runtime_inspector::finish_worker_inspector_dispatch(scope) {
+        drain_worker_dynamic_module_imports(scope, state, module_graph_fetch_tx);
+    }
 }
 
 async fn run_worker_pre_bootstrap_debugger_pause(
