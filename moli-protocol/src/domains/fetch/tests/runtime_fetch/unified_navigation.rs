@@ -24,7 +24,8 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
     let start = format!("http://{addr}/redirect");
     let destination = format!("http://{addr}/destination");
     for (location, offline) in [("/destination", false), (destination.as_str(), true)] {
-        let (mut ctx, first) = pause_main_fetch_navigation(&start).await;
+        let mut ctx = TestContext::new();
+        let first = pause_main_fetch_navigation(&mut ctx, &start).await;
         if offline {
             ctx.process_async(json!({
                 "id": 7, "method": "Network.emulateNetworkConditions", "sessionId": "SID-1",
@@ -126,7 +127,8 @@ async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborte
     let destination = format!("http://{addr}/destination");
 
     for (synthetic_first, abort_destination) in [(true, false), (false, false), (false, true)] {
-        let (mut ctx, first) = pause_main_fetch_navigation(&start).await;
+        let mut ctx = TestContext::new();
+        let first = pause_main_fetch_navigation(&mut ctx, &start).await;
         let expected_wire_hop = if synthetic_first {
             "destination"
         } else {
@@ -225,8 +227,66 @@ async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborte
     server.abort();
 }
 
-async fn pause_main_fetch_navigation(url: &str) -> (TestContext, Value) {
-    let mut ctx = TestContext::new();
+#[tokio::test]
+async fn request_stage_no_content_navigation_publishes_network_metadata_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new()
+        .route("/empty", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/reset", get(|| async { StatusCode::RESET_CONTENT }));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for (path, status) in [("/empty", 204), ("/reset", 205)] {
+                let mut ctx = TestContext::new();
+                ctx.enable_background_navigation_scheduler_for_test();
+                let paused =
+                    pause_main_fetch_navigation(&mut ctx, &format!("http://{addr}{path}")).await;
+                let network_id = &paused["params"]["networkId"];
+                ctx.process_and_wait_for_response_async(json!({
+                    "id": 4, "method": "Fetch.continueRequest", "sessionId": "SID-1",
+                    "params": {"requestId": paused["params"]["requestId"]},
+                }))
+                .await;
+                ctx.expect_result(4, json!({}), Some("SID-1"));
+                wait_until_scheduler_message(
+                    &mut ctx,
+                    "no-content navigation completion",
+                    |event| {
+                        event["method"] == "Network.loadingFailed"
+                            && event["params"]["requestId"] == *network_id
+                    },
+                )
+                .await;
+
+                for (method, status_path) in [
+                    ("Network.requestWillBeSentExtraInfo", None),
+                    (
+                        "Network.responseReceivedExtraInfo",
+                        Some("/params/statusCode"),
+                    ),
+                    ("Network.responseReceived", Some("/params/response/status")),
+                ] {
+                    let events = ctx
+                        .sent
+                        .iter()
+                        .filter(|event| {
+                            event["method"] == method && event["params"]["requestId"] == *network_id
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(events.len(), 1, "HTTP {status}, {method}: {events:?}");
+                    if let Some(path) = status_path {
+                        assert_eq!(events[0].pointer(path), Some(&json!(status)));
+                    }
+                }
+            }
+        })
+        .await;
+    server.abort();
+}
+
+async fn pause_main_fetch_navigation(ctx: &mut TestContext, url: &str) -> Value {
     ctx.with_fixture(|conn| {
         conn.install_browser_context_fixture_for_test(attached_browser_context());
     });
@@ -240,8 +300,7 @@ async fn pause_main_fetch_navigation(url: &str) -> (TestContext, Value) {
         "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
     }))
     .await;
-    let paused = wait_for_request_paused(&mut ctx, url, "original navigation pause").await;
-    (ctx, paused)
+    wait_for_request_paused(ctx, url, "original navigation pause").await
 }
 
 async fn wait_for_main_redirect_pause(ctx: &mut TestContext, destination: &str) -> Value {
