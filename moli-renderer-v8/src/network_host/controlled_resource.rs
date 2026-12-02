@@ -427,7 +427,8 @@ impl ControlledResourceLoad {
                 .request_client()
                 .page_network_policy()
                 .should_intercept_subresource(self.info.resource_type);
-        let mut announce_request = self.observe_request;
+        let mut announce_request =
+            self.observe_request && self.load.recorded_network_request().is_none();
         let mut intercept_response = false;
         let mut handle_auth_requests = false;
         let mut synthetic = None;

@@ -161,7 +161,10 @@ impl ResourceLoadRegistry {
         state
             .loads
             .insert(registration.id, Arc::downgrade(&registration));
-        Some(ResourceLoadLease { registration })
+        Some(ResourceLoadLease {
+            registration,
+            recorded_network_request: None,
+        })
     }
 
     /// Registers a network-only keepalive spawned from an already detached
@@ -187,7 +190,10 @@ impl ResourceLoadRegistry {
         registration
             .browser_runtime
             .register_detached_keepalive_load(registration.id, registration.kind, cancel_handle);
-        ResourceLoadLease { registration }
+        ResourceLoadLease {
+            registration,
+            recorded_network_request: None,
+        }
     }
 
     fn new_registration(
@@ -461,9 +467,25 @@ impl Drop for ResourceLoadRegistration {
 #[derive(Clone)]
 pub(crate) struct ResourceLoadLease {
     registration: Arc<ResourceLoadRegistration>,
+    // Admission may already have published a start before its task is polled.
+    recorded_network_request: Option<crate::types::SubresourceNetworkRequestHandle>,
 }
 
 impl ResourceLoadLease {
+    pub(crate) fn with_recorded_network_request(
+        mut self,
+        handle: crate::types::SubresourceNetworkRequestHandle,
+    ) -> Self {
+        self.recorded_network_request = Some(handle);
+        self
+    }
+
+    pub(crate) fn recorded_network_request(
+        &self,
+    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
+        self.recorded_network_request
+    }
+
     #[cfg(any(test, feature = "devtools"))]
     /// Lease clones and authentication continuations belong to the same request.
     pub(crate) fn try_restart_with_auth(&self) -> bool {
@@ -591,6 +613,7 @@ impl fmt::Debug for ResourceLoadLease {
             .debug_struct("ResourceLoadLease")
             .field("id", &self.registration.id)
             .field("registry_id", &self.registry_id())
+            .field("recorded_network_request", &self.recorded_network_request)
             .field("kind", &self.kind())
             .field("disposition", &self.disposition())
             .field("cancelled", &self.is_cancelled())

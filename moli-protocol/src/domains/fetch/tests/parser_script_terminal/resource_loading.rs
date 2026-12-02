@@ -304,3 +304,142 @@ self.addEventListener('fetch', event => {
         server.abort();
     }).await;
 }
+
+async fn replaced_child_document_intercepts_script_and_stylesheet(via_cdp: bool) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let js_hits = hits.clone();
+    let css_hits = hits.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, Router::new()
+            .route("/page", get(|| async { ([ ("content-type", "text/html") ],
+                "<!doctype html><body><iframe id='frame' srcdoc='<body>old</body>'></iframe>") }))
+            .route("/probe.js", get(move || { js_hits.fetch_add(1, Ordering::SeqCst); async {
+                ([("content-type", "text/javascript")], "parent.replacementScriptRan=true;")
+            }}))
+            .route("/probe.css", get(move || { css_hits.fetch_add(1, Ordering::SeqCst); async {
+                ([("content-type", "text/css")], "#probe { color: rgb(1, 2, 3) }")
+            }}))
+        ).await.unwrap();
+    });
+    let mut ctx = TestContext::new();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context())
+    });
+    ctx.process_async(json!({"id":1,"sessionId":"SID-1","method":"Network.enable"}))
+        .await;
+    ctx.expect_result(1, json!({}), Some("SID-1"));
+    ctx.process_async(json!({"id":2,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/page")}})).await;
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    ctx.process_async(json!({"id":3,"sessionId":"SID-1","method":"Page.getFrameTree"}))
+        .await;
+    let child_frame =
+        take_response_by_id(&mut ctx, 3)["result"]["frameTree"]["childFrames"][0]["frame"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    ctx.process_async(json!({"id":0,"sessionId":"SID-1","method":"Page.setLifecycleEventsEnabled","params":{"enabled":true}})).await;
+    ctx.expect_result(0, json!({}), Some("SID-1"));
+    ctx.process_async(json!({"id":4,"sessionId":"SID-1","method":"Fetch.enable","params":{"patterns":[
+        {"urlPattern":"*","resourceType":"Script"},{"urlPattern":"*","resourceType":"Stylesheet"}
+    ]}})).await;
+    ctx.expect_result(4, json!({}), Some("SID-1"));
+    ctx.sent.clear();
+    let html = format!(
+        "<!doctype html><body><p id='probe'>replacement</p><script src='http://{addr}/probe.js'></script><link rel='stylesheet' href='http://{addr}/probe.css'>"
+    );
+    let command = if via_cdp {
+        json!({"id":5,"sessionId":"SID-1","method":"Page.setDocumentContent","params":{"frameId":child_frame,"html":html}})
+    } else {
+        let source = serde_json::to_string(&html).unwrap();
+        json!({"id":5,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":format!("(()=>{{const d=document.querySelector('iframe').contentDocument;d.open();d.write({source});d.close();}})()")}})
+    };
+    ctx.process_async(command).await;
+    let mut network_ids = Vec::new();
+    for (index, path) in ["/probe.js", "/probe.css"].into_iter().enumerate() {
+        let url = format!("http://{addr}{path}");
+        let pause = wait_for_request_pause(&mut ctx, &url).await;
+        assert_eq!(pause["params"]["frameId"], child_frame);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            index,
+            "paused resources must not reach transport"
+        );
+        let network_id = pause["params"]["networkId"].clone();
+        assert!(network_id.is_string());
+        ctx.process_async(json!({"id":20+index,"sessionId":"SID-1","method":"Fetch.continueRequest","params":{"requestId":pause["params"]["requestId"]}})).await;
+        ctx.expect_result(20 + index as u64, json!({}), Some("SID-1"));
+        wait_until_scheduler_message(&mut ctx, "replacement resource terminal", |message| {
+            message["method"] == "Network.loadingFinished"
+                && message["params"]["requestId"] == network_id
+        })
+        .await;
+        assert_eq!(
+            ctx.sent
+                .iter()
+                .filter(|message| message["method"] == "Network.requestWillBeSent"
+                    && message["params"]["request"]["url"] == url)
+                .count(),
+            1
+        );
+        network_ids.push(network_id);
+    }
+    let replacement_loader = ctx
+        .sent
+        .iter()
+        .find(|message| {
+            message["method"] == "Page.documentOpened"
+                && message["params"]["frame"]["id"] == child_frame
+        })
+        .expect("replacement must publish its Document identity")["params"]["frame"]["loaderId"]
+        .clone();
+    wait_until_scheduler_message(&mut ctx, "replacement child Document load", |message| {
+        message["method"] == "Page.lifecycleEvent"
+            && message["params"]["frameId"] == child_frame
+            && message["params"]["loaderId"] == replacement_loader
+            && message["params"]["name"] == "load"
+    })
+    .await;
+    ctx.process_async(json!({"id":30,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+        "expression":"(()=>{const w=document.querySelector('iframe').contentWindow;return [replacementScriptRan,w.getComputedStyle(w.document.querySelector('#probe')).color]})()", "returnByValue":true
+    }})).await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 30)["result"]["result"]["value"],
+        json!([true, "rgb(1, 2, 3)"])
+    );
+    for network_id in network_ids {
+        let terminals: Vec<_> = ctx
+            .sent
+            .iter()
+            .filter(|message| {
+                matches!(
+                    message["method"].as_str(),
+                    Some("Network.loadingFinished" | "Network.loadingFailed")
+                ) && message["params"]["requestId"] == network_id
+            })
+            .collect();
+        assert_eq!(terminals.len(), 1, "{terminals:?}");
+        assert_eq!(terminals[0]["method"], "Network.loadingFinished");
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_document_open_preserves_resource_interception_context() {
+    tokio::task::LocalSet::new()
+        .run_until(replaced_child_document_intercepts_script_and_stylesheet(
+            false,
+        ))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_set_document_content_preserves_resource_interception_context() {
+    tokio::task::LocalSet::new()
+        .run_until(replaced_child_document_intercepts_script_and_stylesheet(
+            true,
+        ))
+        .await;
+}

@@ -745,6 +745,26 @@ impl PageScriptHost {
         });
     }
 
+    #[cfg(all(test, feature = "devtools"))]
+    pub(crate) fn begin_child_classic_script_network_load_for_test(
+        &mut self,
+        child: DomHandle,
+        script: &PreparedScript,
+        loader: &crate::network::context::DocumentResourceLoader,
+    ) -> (
+        crate::network::loads::ResourceLoadLease,
+        ChildClassicScriptNetworkAttribution,
+    ) {
+        let owner = self.current_child_document_task_owner(child).unwrap();
+        let mut attribution = self
+            .child_classic_script_network_attribution(child, owner, script.url.clone())
+            .unwrap();
+        let load = self
+            .begin_child_classic_script_network_load(script, loader, &mut attribution)
+            .unwrap();
+        (load, attribution)
+    }
+
     fn begin_child_classic_script_network_load(
         &mut self,
         script: &PreparedScript,
@@ -761,12 +781,6 @@ impl PageScriptHost {
                 None,
             )
             .expect("child classic source start requires an active Document resource authority");
-        if loader
-            .request_client()
-            .uses_native_resource_loading(SubresourceResourceType::Script, &script.url)
-        {
-            return Some(load);
-        }
         let handle = self.next_subresource_network_request_handle();
         let request = crate::planning::external_script_request(
             script,
@@ -785,9 +799,14 @@ impl PageScriptHost {
             headers,
             None,
             SubresourceResourceType::Script,
-            SubresourceRequestInitiatorType::Script,
+            if script.fetch_metadata.parser_inserted {
+                SubresourceRequestInitiatorType::Parser
+            } else {
+                SubresourceRequestInitiatorType::Script
+            },
             cookie_report,
         ));
+        let load = load.with_recorded_network_request(handle);
         attribution.request_handle = Some(handle);
         self.pending_child_classic_script_network_loads
             .insert(handle, load.clone());

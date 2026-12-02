@@ -51,22 +51,6 @@ pub(crate) struct ResourceServiceWorkerContext {
 }
 
 impl ResourceRequestClient {
-    pub(crate) fn uses_native_resource_loading(
-        &self,
-        resource_type: SubresourceResourceType,
-        url: &url::Url,
-    ) -> bool {
-        matches!(url.scheme(), "http" | "https")
-            && self
-                .page_network_policy()
-                .should_intercept_subresource(resource_type)
-            && self
-                .document_resource_loader()
-                .ok()
-                .flatten()
-                .is_some_and(|loader| loader.interception_context().0.is_some())
-    }
-
     pub(crate) fn fetch_resource_text_callback_with_load<F>(
         &self,
         request: Request,
@@ -164,25 +148,26 @@ impl ResourceRequestClient {
             self.prepare_service_worker_request(&mut request);
             let (request_headers, request_cookie_report) =
                 self.prepare_subresource_request_observation(request.clone());
-            let info = PendingSubresourceFetchInfo {
-                internal_id: super::interception_control::next_subresource_request_id(),
-                network_request_handle: Some(
-                    super::interception_control::next_subresource_network_handle(),
-                ),
-                frame_id,
-                document_url: authority.fetch_context().document_url().clone(),
-                url: request.url.clone(),
-                websocket_socket_id: None,
-                method: request.method.clone(),
-                request_headers,
-                request_body: request
-                    .body
-                    .as_ref()
-                    .map(|body| String::from_utf8_lossy(body).into_owned()),
-                request_body_bytes: request.body.clone(),
-                resource_type,
-                request_cookie_report,
-            };
+            let info =
+                PendingSubresourceFetchInfo {
+                    internal_id: super::interception_control::next_subresource_request_id(),
+                    network_request_handle: Some(load.recorded_network_request().unwrap_or_else(
+                        super::interception_control::next_subresource_network_handle,
+                    )),
+                    frame_id,
+                    document_url: authority.fetch_context().document_url().clone(),
+                    url: request.url.clone(),
+                    websocket_socket_id: None,
+                    method: request.method.clone(),
+                    request_headers,
+                    request_body: request
+                        .body
+                        .as_ref()
+                        .map(|body| String::from_utf8_lossy(body).into_owned()),
+                    request_body_bytes: request.body.clone(),
+                    resource_type,
+                    request_cookie_report,
+                };
             // A request owns its lease, not the Document's lifetime root.
             drop(authority);
             let mut controlled =
