@@ -750,6 +750,41 @@ fn live_input_pattern_drives_dom_selector_apis() {
 }
 
 #[test]
+fn writing_option_selected_refreshes_single_select_contents() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectedcontent-reassignment.test/",
+        "<!doctype html><select><button><selectedcontent></selectedcontent></button>\
+         <option selected><b>one</b></option><option>two</option></select>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.querySelector('select');
+  const content = select.querySelector('selectedcontent');
+  const [one, two] = select.options;
+
+  select.selectedIndex = 0;
+  one.firstChild.textContent = 'updated';
+  const beforeAssignment = content.innerHTML;
+  one.selected = true;
+  const afterSelectedAssignment = content.innerHTML;
+
+  one.firstChild.textContent = 'updated again';
+  two.selected = false;
+  return [beforeAssignment, afterSelectedAssignment, content.innerHTML,
+          one.selected, two.selected].join('|');
+})()
+"#,
+        )
+        .expect("option.selected assignments should update the selected option's contents");
+    assert_eq!(
+        result,
+        "<b>one</b>|<b>updated</b>|<b>updated again</b>|true|false"
+    );
+}
+
+#[test]
 fn detached_select_and_option_track_selection_state() {
     let mut vm = new_storage_test_vm("https://detached-select-state.test/path/page.html");
 

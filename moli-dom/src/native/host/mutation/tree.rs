@@ -110,6 +110,9 @@ impl DomHost {
         let removed_tree_was_connected = self.is_connected(child);
         let parser_form_owner_resets = self.parser_form_owner_resets_for_removed_subtrees(&[child]);
         let removal_context = self.subtree_removal_context(child);
+        let option_owners_before_remove = self
+            .ancestor_select_with_explicit_none(parent)
+            .map(|_| self.option_owner_snapshots_in_subtrees(&[child]));
         let removed_shadow_slot_assignment_snapshots = self
             .slot_assignment_snapshots_for_removed_shadow_tree_slots(&removal_context.shadow_slots);
         // Only compute the prior slot name when the parent actually has a
@@ -142,6 +145,9 @@ impl DomHost {
             self.invalidate_shadow_slot_name_index_for_tree_parent(parent);
             self.prune_disconnected_hovered_elements();
             self.reset_parser_form_owners_after_subtree_removal(child, &parser_form_owner_resets);
+            if let Some(snapshots) = option_owners_before_remove {
+                self.normalize_selected_options_after_owner_select_changes(&snapshots);
+            }
             let mut effects = DomMutationEffects::changed();
             effects.record_textarea_value_change(
                 parent,
@@ -671,11 +677,25 @@ impl DomHost {
         snapshots: &[(DomHandle, Option<DomHandle>, bool)],
     ) {
         for &(option, previous_select, was_selected) in snapshots {
-            let Some(select) = self.option_nearest_ancestor_select(option) else {
+            let current_select = self.option_nearest_ancestor_select(option);
+            if previous_select == current_select {
+                continue;
+            }
+            // A change in the option list runs the selectedness algorithm again,
+            // including the fallback after an explicit selectedIndex = -1.
+            for select in previous_select.into_iter().chain(current_select) {
+                if self
+                    .node(select)
+                    .and_then(Node::as_element)
+                    .is_some_and(Element::select_explicit_none)
+                {
+                    let _ = self.set_select_explicit_none_state(select, false);
+                }
+            }
+            let Some(select) = current_select else {
                 continue;
             };
-            if previous_select == Some(select)
-                || !was_selected
+            if !was_selected
                 || self
                     .node(select)
                     .and_then(Node::as_element)
