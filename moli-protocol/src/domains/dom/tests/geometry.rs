@@ -1058,6 +1058,74 @@ async fn get_box_model_rejects_non_element_nodes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_have_layout_boxes() {
+    let mut ctx = TestContext::new();
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(
+        &mut ctx,
+        1,
+        "<!doctype html><select multiple><option>One</option><option>Two</option></select>\
+         <select><option>Collapsed</option></select>\
+         <select size=3><optgroup label=Group><option></option></optgroup>\
+         <option hidden>Hidden</option></select>",
+    )
+    .await;
+    ctx.capture_fixture_layout(None).await;
+
+    ctx.process_async(json!({
+        "id": 2,
+        "method": "Runtime.evaluate",
+        "params": {
+            "returnByValue": true,
+            "expression": r#"(() => {
+                const [first, second, collapsed, empty, hidden] = document.querySelectorAll('option');
+                const firstRect = first.getBoundingClientRect();
+                const secondRect = second.getBoundingClientRect();
+                const hasArea = rect => rect.width > 0 && rect.height > 0;
+                return {
+                    firstHasArea: hasArea(firstRect),
+                    secondHasArea: hasArea(secondRect),
+                    rowsAreOrdered: firstRect.top < secondRect.top,
+                    collapsedHasArea: hasArea(collapsed.getBoundingClientRect()),
+                    emptyHasArea: hasArea(empty.getBoundingClientRect()),
+                    hiddenRectCount: hidden.getClientRects().length,
+                };
+            })()"#,
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 2);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!({
+            "firstHasArea": true,
+            "secondHasArea": true,
+            "rowsAreOrdered": true,
+            "collapsedHasArea": false,
+            "emptyHasArea": true,
+            "hiddenRectCount": 0,
+        }),
+        "option geometry returned by Runtime.evaluate: {response}",
+    );
+
+    let option_id = renderer_backend_node_id_for_live_expression(
+        &mut ctx,
+        3,
+        4,
+        "document.querySelector('option')",
+    )
+    .await;
+    ctx.process_async(json!({
+        "id": 5,
+        "method": "DOM.getContentQuads",
+        "params": { "backendNodeId": option_id }
+    }))
+    .await;
+    let quads = take_response_by_id(&mut ctx, 5);
+    assert_non_empty_geometry_quads(&quads["result"]["quads"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_content_quads_returns_single_quad_for_element() {
     let mut ctx = TestContext::new();
     load_bc(&mut ctx, "BID-A");

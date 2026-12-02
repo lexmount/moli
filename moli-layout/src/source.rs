@@ -619,6 +619,11 @@ pub trait LayoutSource {
     fn text(&self, node: Self::NodeId) -> Option<&str>;
     fn label(&self, node: Self::NodeId) -> String;
 
+    /// Returns the option sources in the same order as the select's option labels.
+    fn select_options(&self, _select: Self::NodeId) -> Vec<Self::NodeId> {
+        Vec::new()
+    }
+
     /// Returns a link owned by this element, with its URL resolved against the
     /// document base. Ancestor links are handled by the export projection.
     fn hyperlink(&self, _node: Self::NodeId) -> Option<LayoutHyperlink<Self::NodeId>> {

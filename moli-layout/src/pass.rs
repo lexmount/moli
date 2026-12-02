@@ -688,7 +688,7 @@ where
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
     if positioned_scope.is_none() {
-        prepare_form_controls(&mut world, styles)?;
+        prepare_form_controls(&mut world, source, styles)?;
     }
     let form_control_elapsed = phase_started.elapsed();
     Ok(PreparedLayoutPass {
