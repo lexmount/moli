@@ -1882,11 +1882,11 @@ impl FrameOwnerStore {
         &self,
         child_handle: DomHandle,
     ) -> Option<FrameDocumentTaskOwner> {
-        let snapshot = self.current_child_owner_snapshot(child_handle)?;
+        let owner = self.current_child_owner(child_handle)?;
         Some(FrameDocumentTaskOwner::new(
-            snapshot.scheduler_lane_id,
-            snapshot.local_window_id,
-            snapshot.document_id,
+            owner.frame.scheduler_lane_id,
+            owner.local_window.id,
+            owner.document.id,
         ))
     }
 
