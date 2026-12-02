@@ -211,7 +211,7 @@ impl DocumentResourceLoader {
             allows_local_files,
         });
         Self {
-            request_client: request_client.with_document_file_authority(&authority),
+            request_client: request_client.with_document_authority(&authority),
             authority,
         }
     }
@@ -283,7 +283,7 @@ impl DocumentResourceLoader {
             request_client = request_client.with_shared_browser_site_context(browser_site_context);
         }
         Self {
-            request_client: request_client.with_document_file_authority(&self.authority),
+            request_client: request_client.with_document_authority(&self.authority),
             authority: Arc::clone(&self.authority),
         }
     }

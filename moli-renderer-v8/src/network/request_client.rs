@@ -39,15 +39,16 @@ pub struct ResourceRequestClient {
     resource_runtime: BrowserResourceRuntime,
     page_network_policy: PageNetworkPolicy,
     browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
-    document_file_access: DocumentFileAccess,
-    document_authority: Option<Weak<DocumentResourceLoaderAuthority>>,
+    context: RequestClientContext,
 }
 
 #[derive(Clone, Default)]
-enum DocumentFileAccess {
+enum RequestClientContext {
     #[default]
-    None,
-    Navigation(Arc<url::Url>),
+    Standalone,
+    Navigation {
+        local_file_url: Option<Arc<url::Url>>,
+    },
     Document(Weak<DocumentResourceLoaderAuthority>),
 }
 
@@ -137,8 +138,7 @@ impl ResourceRequestClient {
             resource_runtime,
             page_network_policy,
             browser_site_context: None,
-            document_file_access: DocumentFileAccess::None,
-            document_authority: None,
+            context: RequestClientContext::Standalone,
         }
     }
 
@@ -149,38 +149,34 @@ impl ResourceRequestClient {
             seed.browser_resource_runtime(),
             seed.page_network_policy(),
         );
-        if seed.loaded_local_file() {
-            client.document_file_access =
-                DocumentFileAccess::Navigation(Arc::new(seed.final_url().clone()));
-        }
+        client.context = RequestClientContext::Navigation {
+            local_file_url: seed
+                .loaded_local_file()
+                .then(|| Arc::new(seed.final_url().clone())),
+        };
         client
     }
 
     pub(super) fn commits_file_document(&self, url: &url::Url) -> bool {
-        matches!(&self.document_file_access, DocumentFileAccess::Navigation(expected) if **expected == *url)
+        matches!(&self.context, RequestClientContext::Navigation { local_file_url: Some(expected) } if **expected == *url)
     }
 
-    pub(super) fn with_document_file_authority(
+    pub(super) fn with_document_authority(
         mut self,
         authority: &Arc<DocumentResourceLoaderAuthority>,
     ) -> Self {
-        self.document_authority = Some(Arc::downgrade(authority));
-        self.document_file_access = if authority.allows_local_files() {
-            DocumentFileAccess::Document(Arc::downgrade(authority))
-        } else {
-            DocumentFileAccess::None
-        };
+        self.context = RequestClientContext::Document(Arc::downgrade(authority));
         self
     }
 
     pub(crate) fn is_document_bound(&self) -> bool {
-        self.document_authority.is_some()
+        matches!(self.context, RequestClientContext::Document(_))
     }
 
     pub(crate) fn document_resource_loader(
         &self,
     ) -> Result<Option<super::context::DocumentResourceLoader>> {
-        let Some(authority) = self.document_authority.as_ref() else {
+        let RequestClientContext::Document(authority) = &self.context else {
             return Ok(None);
         };
         let authority = authority
@@ -196,7 +192,7 @@ impl ResourceRequestClient {
         if self.local_file_policy().blocks_host_file_access() {
             return false;
         }
-        matches!(&self.document_file_access, DocumentFileAccess::Document(authority)
+        matches!(&self.context, RequestClientContext::Document(authority)
             if authority.upgrade().is_some_and(|authority| authority.allows_local_files()))
     }
 
@@ -299,8 +295,7 @@ impl ResourceRequestClient {
             self.page_network_policy.frozen_request_view(),
         );
         client.browser_site_context = self.browser_site_context.clone();
-        client.document_file_access = self.document_file_access.clone();
-        client.document_authority = self.document_authority.clone();
+        client.context = self.context.clone();
         client
     }
 
@@ -328,8 +323,8 @@ impl ResourceRequestClient {
             self.resource_runtime.clone(),
             self.page_network_policy.isolated_same_page_copy(),
         );
-        if let DocumentFileAccess::Navigation(url) = &self.document_file_access {
-            client.document_file_access = DocumentFileAccess::Navigation(url.clone());
+        if matches!(self.context, RequestClientContext::Navigation { .. }) {
+            client.context = self.context.clone();
         }
         client
     }
