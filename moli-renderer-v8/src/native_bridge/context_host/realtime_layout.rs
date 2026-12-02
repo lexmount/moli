@@ -261,10 +261,16 @@ impl PageScriptHost {
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
+                let container_sizes = if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+                    feedback.freeze_container_sizes()
+                } else {
+                    Default::default()
+                };
                 self.publish_legacy_layout_pass(
                     document,
                     pass,
                     std::mem::take(&mut feedback.embedded),
+                    container_sizes,
                 );
             }
             LayoutPublication::CurrentScreen {

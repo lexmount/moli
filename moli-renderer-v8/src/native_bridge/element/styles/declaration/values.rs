@@ -338,10 +338,34 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     fn property_in_prepared_scope(&self, property: &str) -> String {
+        let (measured, style) = self.cssom_sample();
+        measured
+            .as_ref()
+            .unwrap_or(self)
+            .serialize_property(property, style.as_ref())
+    }
+
+    fn cssom_sample(&self) -> (Option<Self>, Option<StyloComputedStyleSnapshot>) {
+        let style = self.value_style_for(self.handle);
+        if style
+            .as_ref()
+            .is_some_and(|style| self.sample_uses_container_units(style))
+            && let Some(read) = self.read_after_measuring_containers()
+        {
+            let style = read.value_style_for(self.handle);
+            return (Some(read), style);
+        }
+        (None, style)
+    }
+
+    fn serialize_property(
+        &self,
+        property: &str,
+        style: Option<&StyloComputedStyleSnapshot>,
+    ) -> String {
         let stylesheet_query_snapshot =
             computed_property_requires_stylesheet_sources(property, self.stylo_style.as_ref())
                 .then(|| self.observation_inputs.stylesheet_query_snapshot());
-        let style = self.value_style_for(self.handle);
         computed_style_property_value_after_style_update(
             self.runtime,
             self.handle,
@@ -351,9 +375,54 @@ impl<'a> ComputedStyleRead<'a> {
                 stylesheet_query_snapshot.as_deref(),
                 self,
                 self.handle,
-                style.as_ref(),
+                style,
             ),
         )
+    }
+
+    pub(in crate::native_bridge) fn sample_uses_container_units(
+        &self,
+        style: &StyloComputedStyleSnapshot,
+    ) -> bool {
+        use style::computed_value_flags::ComputedValueFlags;
+        let values = style.computed_values();
+        values.flags.contains(
+            ComputedValueFlags::USES_CONTAINER_UNITS
+                | ComputedValueFlags::SELF_OR_ANCESTOR_HAS_SIZE_CONTAINER_TYPE,
+        ) && !self
+            .stylo_style
+            .as_ref()
+            .is_some_and(|base| ServoArc::ptr_eq(&values, &base.computed_values()))
+    }
+
+    pub(in crate::native_bridge) fn read_after_measuring_containers(&self) -> Option<Self> {
+        if !self.runtime.layout_policy().uses_real_layout()
+            || !self.runtime.dom_host().is_connected(self.handle)
+        {
+            return None;
+        }
+        let document = self.runtime.layout_document_for_source(self.handle)?;
+        if !self.runtime.layout_policy().is_realtime()
+            && self
+                .runtime
+                .with_latest_layout_tree_for_document(document, |_| ())
+                .is_some()
+        {
+            return None;
+        }
+        // A style read can sample before layout has measured the current
+        // container. Resolve that dependency at the author-facing boundary.
+        let _sample = self
+            .runtime
+            .common
+            .animation_clock
+            .enter_script_time(self.sampled_at);
+        self.runtime.ensure_observable_layout().ok()?;
+        Some(Self::new_with_context(
+            self.runtime,
+            self.handle,
+            self.context,
+        ))
     }
 
     pub(in crate::native_bridge::element) fn raw_pseudo_property(

@@ -2059,8 +2059,16 @@ impl PageScriptHost {
         handle: DomHandle,
         base: &style::servo_arc::Arc<style::properties::ComputedValues>,
         values: &[crate::animation_model::EffectSample],
-        style_context: crate::style_engine::AnimationStyleContext<'_>,
+        mut style_context: crate::style_engine::AnimationStyleContext<'_>,
     ) -> style::servo_arc::Arc<style::properties::ComputedValues> {
+        if self.layout_policy == moli_page_types::LayoutPolicy::Lazy
+            && !self.layout_pass_active.get()
+        {
+            style_context.container_sizes = self
+                .document_layout_state
+                .borrow()
+                .frozen_container_sizes(document);
+        }
         self.style_engine.project_animation_values(
             self.dom_host(),
             document,

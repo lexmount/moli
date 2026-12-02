@@ -20,7 +20,10 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, PublishedDocumentLayout, layout_viewport_for_surface},
+    layout_renderer::{
+        FrozenContainerSizes, LayoutPassFeedback, PublishedDocumentLayout,
+        layout_viewport_for_surface,
+    },
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -673,24 +676,26 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
-        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut container_sizes: FrozenContainerSizes,
     ) {
         let metrics = pass.metrics;
         let viewport = pass.viewport;
         let work = pass.take_retained_layout();
+        let mut main = PublishedDocumentLayout::new(
+            None,
+            self.current_main_document_task_owner(),
+            pass.into_tree(),
+            work,
+            None,
+        );
+        main.frozen_container_sizes = container_sizes.remove(&document);
+        for (document, publication) in &mut embedded {
+            publication.frozen_container_sizes = container_sizes.remove(document);
+        }
         {
             let mut state = self.document_layout_state.borrow_mut();
-            state.latest_layout.publish(
-                document,
-                PublishedDocumentLayout::new(
-                    None,
-                    self.current_main_document_task_owner(),
-                    pass.into_tree(),
-                    work,
-                    None,
-                ),
-                embedded,
-            );
+            state.latest_layout.publish(document, main, embedded);
             state.discard_full_screen_paint();
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);

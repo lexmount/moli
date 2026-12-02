@@ -295,26 +295,22 @@ impl AnimationStyleSamples {
             chain.push((handle, base));
         }
         for (handle, base) in chain.into_iter().rev() {
-            let snapshot = StyloComputedStyleSnapshot::from_primary(base.clone());
-            let read = ComputedStyleRead {
-                runtime,
-                handle,
-                context: inputs.context,
-                observation_inputs: inputs.clone(),
-                isolated_animation_samples: Some(OnceCell::from(self.clone())),
-                stylo_style: Some(snapshot),
-                sampled_at: now,
-                sample_animations: true,
-                sampled_values: OnceCell::new(),
-            };
             // A descendant can be the first observation of its ancestor's CSS effect.
-            css::observe_animation_style(runtime, &read);
-            if let Some(style) = read.style_snapshot() {
-                runtime.observe_initial_transition_style(handle, style, || {
-                    read.css_lifecycle_is_rendered()
-                });
-            }
-            let samples = sample_animation_values(runtime, handle, now);
+            self.observe_css_style(
+                inputs,
+                handle,
+                StyloComputedStyleSnapshot::from_primary(base.clone()),
+                now,
+            );
+            let samples = sample_animation_values(runtime, handle, now, |owner| {
+                if runtime.dom_host().owner_document_handle(owner) == inputs.source_document() {
+                    if let Some(style) = inputs.style_snapshot(owner) {
+                        self.observe_css_style(inputs, owner, style, now);
+                    }
+                } else {
+                    let _style = ComputedStyleRead::new(runtime, owner);
+                }
+            });
             let document = inputs.context.resolved_read_document(runtime, handle);
             if projection.root_device.is_none() {
                 projection.root_device = self.root_device.get().cloned();
@@ -330,6 +326,33 @@ impl AnimationStyleSamples {
         projection.style.unwrap_or_else(|| base.clone())
     }
 
+    fn observe_css_style(
+        self: &Rc<Self>,
+        inputs: &Rc<StyleObservationInputs<'_>>,
+        handle: DomHandle,
+        snapshot: StyloComputedStyleSnapshot,
+        now: std::time::Instant,
+    ) {
+        let runtime = inputs.runtime;
+        let read = ComputedStyleRead {
+            runtime,
+            handle,
+            context: inputs.context,
+            observation_inputs: inputs.clone(),
+            isolated_animation_samples: Some(OnceCell::from(self.clone())),
+            stylo_style: Some(snapshot),
+            sampled_at: now,
+            sample_animations: true,
+            sampled_values: OnceCell::new(),
+        };
+        css::observe_animation_style(runtime, &read);
+        if let Some(style) = read.style_snapshot() {
+            runtime.observe_initial_transition_style(handle, style, || {
+                read.css_lifecycle_is_rendered()
+            });
+        }
+    }
+
     pub(super) fn context<'a>(
         &'a self,
         parent: Option<&'a StyleArc<ComputedValues>>,
@@ -337,6 +360,7 @@ impl AnimationStyleSamples {
         AnimationStyleContext {
             parent,
             device: self.root_device.get().map(Rc::as_ref),
+            container_sizes: None,
         }
     }
 }

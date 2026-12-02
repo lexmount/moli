@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use moli_animation::SamplingMode;
-use std::{rc::Rc, time::Instant};
+use std::{collections::HashSet, rc::Rc, time::Instant};
 use style::{device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc};
 
 /// Effect target lookup is independent of its timeline's Document owner. CSS
@@ -51,6 +51,46 @@ fn sort_in_composite_order(runtime: &PageScriptHost, effects: &mut [Animation]) 
     });
 }
 
+fn observe_effect_owners<'a>(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    effects: impl IntoIterator<Item = &'a Animation>,
+    now: Instant,
+    mut observe: impl FnMut(DomHandle),
+) -> bool {
+    let mut owners = HashSet::new();
+    for effect in effects {
+        let owner = effect.borrow().css_owner();
+        if let Some(owner) = owner.filter(|owner| *owner != handle && owners.insert(*owner)) {
+            // Transition comparisons already hold an old effect stack.
+            if owners.len() == 1
+                && service::animation_owner_for_node(runtime, handle)
+                    .is_some_and(|owner| runtime.animation_service().is_reconciling_style(owner))
+            {
+                return false;
+            }
+            let _sample = runtime.common.animation_clock.enter_script_time(now);
+            observe(owner);
+        }
+    }
+    !owners.is_empty()
+}
+
+fn observed_effects_for_element(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    now: Instant,
+    observe: impl FnMut(DomHandle),
+) -> Vec<Animation> {
+    let effects = effects_for_element(runtime, handle);
+    if observe_effect_owners(runtime, handle, &effects, now, observe) {
+        // CSS reconciliation can remove this association or change its order.
+        effects_for_element(runtime, handle)
+    } else {
+        effects
+    }
+}
+
 /// Resolve the complete dependency context through this effect before
 /// extracting its properties. Higher effects never enter the projection.
 pub(crate) fn sample_animation_properties_through(
@@ -62,13 +102,15 @@ pub(crate) fn sample_animation_properties_through(
     let _sample = runtime.common.animation_clock.enter_script_time(now);
     // Retargeted effects can still receive timing and removal updates from
     // their CSS owners. Reconcile those owners before reading the effect stack.
-    let mut observed = std::collections::HashSet::from([handle]);
-    for effect in std::iter::once(animation).chain(&effects_for_element(runtime, handle)) {
-        let owner = effect.borrow().css_owner();
-        if let Some(owner) = owner.filter(|owner| observed.insert(*owner)) {
+    observe_effect_owners(
+        runtime,
+        handle,
+        std::iter::once(animation).chain(&effects_for_element(runtime, handle)),
+        now,
+        |owner| {
             let _style = ComputedStyleRead::new(runtime, owner);
-        }
-    }
+        },
+    );
     let read = ComputedStyleRead::new(runtime, handle);
     let dom = runtime.dom_host();
     if !dom
@@ -79,25 +121,40 @@ pub(crate) fn sample_animation_properties_through(
         return None;
     }
     let committing = animation.borrow().playback.id();
-    let mut effects = effects_for_element(runtime, handle);
-    // A no-fill effect may have left the target index after finishing. Its
-    // wrapper still owns it and commitStyles must include its exact endpoint.
-    if !effects
-        .iter()
-        .any(|effect| std::rc::Rc::ptr_eq(effect, animation))
-    {
-        effects.push(animation.clone());
-        sort_in_composite_order(runtime, &mut effects);
-    }
-    let index = effects
-        .iter()
-        .position(|effect| std::rc::Rc::ptr_eq(effect, animation))
-        .expect("the committing animation is in the effect stack");
-    let samples = sample_effect_values_for(runtime, &effects[..=index], now, Some(committing));
+    let collect_samples = || {
+        let mut effects = effects_for_element(runtime, handle);
+        // A no-fill effect may have left the target index after finishing. Its
+        // wrapper still owns it and commitStyles must include its exact endpoint.
+        if !effects
+            .iter()
+            .any(|effect| std::rc::Rc::ptr_eq(effect, animation))
+        {
+            effects.push(animation.clone());
+            sort_in_composite_order(runtime, &mut effects);
+        }
+        let index = effects
+            .iter()
+            .position(|effect| std::rc::Rc::ptr_eq(effect, animation))
+            .expect("the committing animation is in the effect stack");
+        sample_effect_values_for(runtime, &effects[..=index], now, Some(committing))
+    };
+    let samples = collect_samples();
     if samples.is_empty() {
         return Some(Vec::new());
     }
-    let projected = read.project_animation_samples(&samples)?;
+    let mut projected = read.project_animation_samples(&samples)?;
+    if read.sample_uses_container_units(&projected)
+        && let Some(measured) = read.read_after_measuring_containers()
+    {
+        if !runtime.is_rendered_after_style_observation(handle) {
+            return None;
+        }
+        let samples = collect_samples();
+        if samples.is_empty() {
+            return Some(Vec::new());
+        }
+        projected = measured.project_animation_samples(&samples)?;
+    }
     let computed = projected.computed_values();
     let properties = {
         let animation = animation.borrow();
@@ -158,6 +215,16 @@ pub(crate) fn sample_animation_values(
     runtime: &PageScriptHost,
     handle: DomHandle,
     now: Instant,
+    observe: impl FnMut(DomHandle),
+) -> Vec<crate::animation_model::EffectSample> {
+    let effects = observed_effects_for_element(runtime, handle, now, observe);
+    sample_effect_values(runtime, &effects, now)
+}
+
+pub(super) fn sample_before_reconciliation(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    now: Instant,
 ) -> Vec<crate::animation_model::EffectSample> {
     sample_effect_values(runtime, &effects_for_element(runtime, handle), now)
 }
@@ -187,6 +254,7 @@ impl AnimationProjection {
         AnimationStyleContext {
             parent: self.style.as_ref(),
             device: self.root_device.as_deref(),
+            container_sizes: None,
         }
     }
 
@@ -353,7 +421,9 @@ pub(crate) fn animations_for_element(
 ) -> Vec<Animation> {
     let _style = ComputedStyleRead::new(runtime, handle);
     let now = runtime.animation_time();
-    let mut effects = effects_for_element(runtime, handle);
+    let mut effects = observed_effects_for_element(runtime, handle, now, |owner| {
+        let _style = ComputedStyleRead::new(runtime, owner);
+    });
     effects.retain(|a| a.borrow().playback.is_relevant(now));
     effects
 }
