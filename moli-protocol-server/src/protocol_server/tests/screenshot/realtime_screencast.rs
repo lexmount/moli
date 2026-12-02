@@ -224,6 +224,75 @@ fn assert_cast_pixels(frame: &serde_json::Value, color: [u8; 4], inside_x: u32, 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn websocket_realtime_screencast_follows_animation_without_script_frames() {
+    let (addr, server) = spawn_realtime_cast_server().await;
+    let (mut socket, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let url = format!(
+        "data:text/html,{}",
+        percent_encoding::utf8_percent_encode(
+            REALTIME_CAST_HTML,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+    );
+    let target = open_screenshot_target(&mut socket, &url).await;
+    let session = target.session_id.as_str();
+    let resized = send_cdp_command(
+        &mut socket,
+        7,
+        "Emulation.setDeviceMetricsOverride",
+        Some(session),
+        json!({"width":64,"height":64,"deviceScaleFactor":1,"mobile":false}),
+    )
+    .await;
+    assert_cdp_success(&resized, 7);
+    let started = send_cdp_command(
+        &mut socket,
+        8,
+        "Page.startScreencast",
+        Some(session),
+        json!({"format":"png", "maxWidth":64, "maxHeight":64}),
+    )
+    .await;
+    assert_cdp_success(&started, 8);
+    let (first, _) = receive_cast(&mut socket, session, started).await;
+    assert_cast_pixels(&first, [255, 0, 0, 255], 10, 30);
+
+    let animation = send_cdp_command(&mut socket, 9, "Runtime.evaluate", Some(session), json!({
+        "expression":"document.getElementById('target').animate([{width:'20px'},{width:'60px'}], {duration:600,fill:'forwards'}); void 0",
+    })).await;
+    assert_cdp_success(&animation, 9);
+    let mut generation = first["params"]["sessionId"].clone();
+    let mut middle = false;
+    let mut finished = false;
+    for id in 10..100 {
+        let ack = send_cdp_command(
+            &mut socket,
+            id,
+            "Page.screencastFrameAck",
+            Some(session),
+            json!({"sessionId":generation}),
+        )
+        .await;
+        assert_cdp_success(&ack, id);
+        let (frame, _) = receive_cast(&mut socket, session, ack).await;
+        generation = frame["params"]["sessionId"].clone();
+        let (left, right) = cast_pixels(&frame, 30, 50);
+        middle |= left == [255, 0, 0, 255] && right == [255; 4];
+        if cast_pixels(&frame, 59, 60) == ([255, 0, 0, 255], [255; 4]) {
+            finished = true;
+            break;
+        }
+    }
+    assert!(
+        middle && finished,
+        "expected intermediate and final animation frames"
+    );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_realtime_screencast_ack_backpressure_does_not_stop_page_lifecycle() {
     let (addr, server) = spawn_realtime_cast_server().await;
     let (mut socket, _) = connect_async(

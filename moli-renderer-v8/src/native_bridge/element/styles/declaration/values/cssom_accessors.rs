@@ -185,7 +185,7 @@ pub(in crate::native_bridge::element::styles) fn computed_style_applies(
 pub(super) fn computed_style_applies_with_observation(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    observation: Option<&dyn RetainedStyleObservation>,
+    observation: Option<&ComputedStyleRead<'_>>,
 ) -> bool {
     observation
         .map_or_else(

@@ -3,12 +3,12 @@ mod support;
 use moli_v8_test_util::ensure_v8;
 use moli_v8_util::{get_private_value, set_private_value};
 use moli_webapi::{
-    animation, canvas_context_values as canvas, constructors, dom_parser_values,
+    canvas_context_values as canvas, constructors, dom_parser_values,
     event_target::{self, EventTargetRuntime},
     idle_detector_values as idle, interfaces, media_cue_values as cues,
 };
 use std::pin::pin;
-use support::{eval, finish_template, install_errors, publish};
+use support::{eval, finish_template, install_errors};
 
 fn initialize_target(scope: &mut v8::PinScope<'_, '_>, object: v8::Local<'_, v8::Object>) {
     let registry = moli_v8_util::new_null_prototype_object(scope);
@@ -51,15 +51,9 @@ fn with_values(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
                 scope,
                 moli_webapi_declare::web_api_constructor!(interfaces::$interface, $callback),
             );
-            animation::install_value_template_bindings(scope, template, stringify!($interface));
             finish_template(scope, interfaces::$interface::DESCRIPTOR, template);
         }};
     }
-    install!(Animation, animation::animation_constructor_callback);
-    install!(
-        KeyframeEffect,
-        animation::keyframe_effect_constructor_callback
-    );
     install!(
         DOMParser,
         dom_parser_values::dom_parser_constructor_callback
@@ -87,42 +81,6 @@ fn with_values(test: impl FnOnce(&mut v8::PinScope<'_, '_>)) {
         canvas::offscreen_canvas_rendering_context_2d_constructor_callback
     );
     test(scope);
-}
-
-#[test]
-fn animation_values_construct_with_intrinsic_promises_without_dom_or_dispatch() {
-    with_values(|scope| {
-        assert!(
-            eval(
-                scope,
-                r#"(() => {
-          const check = ok => { if (!ok) throw new Error('animation value'); };
-          const target = {}, keyframes = [{opacity:0}, {opacity:1}], timeline = {};
-          const effect = new KeyframeEffect(target, keyframes);
-          const animation = new Animation(effect, timeline);
-          check(animation.id === '' && animation.playState === 'idle' && !animation.pending);
-          check(animation.ready instanceof Promise && animation.finished instanceof Promise);
-          check(animation.timeline === timeline);
-          animation.id = 'retained'; animation.timeline = null;
-          check(animation.id === 'retained' && animation.timeline === null);
-          const handler = () => {};
-          animation.onfinish = handler; check(animation.onfinish === handler);
-          effect.setKeyframes([{opacity:0.5}]);
-          globalThis.savedAnimation = animation;
-          return true;
-        })()"#
-            )
-            .is_true()
-        );
-        let animation = v8::Local::<v8::Object>::try_from(eval(scope, "savedAnimation")).unwrap();
-        let effect = get_private_value(scope, animation, animation::ANIMATION_EFFECT_SLOT).unwrap();
-        publish(
-            scope,
-            "savedEffect",
-            v8::Local::<v8::Object>::try_from(effect).unwrap(),
-        );
-        assert!(eval(scope, "savedEffect instanceof KeyframeEffect").is_true());
-    });
 }
 
 #[test]

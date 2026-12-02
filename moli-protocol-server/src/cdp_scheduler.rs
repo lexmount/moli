@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -23,12 +24,13 @@ use moli_protocol::{
     conn::{RuntimeInspectorResponseReady, RuntimeInspectorResponseReadySender},
 };
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant as TokioInstant;
 
 use crate::config::DEFAULT_SCREENCAST_INTERVAL_MS;
 
 const PAGE_SCREENCAST_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const PAGE_SCREENCAST_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(64);
 
 mod actor;
 mod adapter_scheduler;
@@ -111,6 +113,7 @@ pub(crate) struct CdpScheduler {
     protocol_tasks: protocol_task::ProtocolTaskSupervisor,
     queues: SchedulerQueues,
     page_screencasts: HashMap<Option<String>, PageScreencastSchedule>,
+    page_screencast_ready: Option<Arc<Notify>>,
     page_screencast_interval_ms: u32,
 }
 
@@ -157,6 +160,73 @@ struct PageScreencastSchedule {
     interval: Duration,
     next_due_at: TokioInstant,
     known_visual_state: Option<RendererVisualStateToken>,
+    presentation: Option<ScreencastPresentation>,
+}
+
+#[derive(Debug)]
+struct ScreencastPresentation {
+    latest: watch::Receiver<Option<Instant>>,
+    next_eligible: Option<TokioInstant>,
+}
+
+impl PageScreencastSchedule {
+    fn capture_deadline(&self) -> TokioInstant {
+        let presented = self.presentation.as_ref().and_then(|presentation| {
+            if !presentation.latest.has_changed().unwrap_or(false) {
+                return None;
+            }
+            let deadline = (*presentation.latest.borrow()).map(TokioInstant::from_std)?;
+            presentation
+                .next_eligible
+                .is_none_or(|next| deadline >= next)
+                .then_some(deadline)
+        });
+        presented.map_or(self.next_due_at, |deadline| deadline.min(self.next_due_at))
+    }
+
+    fn observe_presentation(&mut self) -> Option<TokioInstant> {
+        let presentation = self.presentation.as_mut()?;
+        if !presentation.latest.has_changed().unwrap_or(false) {
+            return None;
+        }
+        (*presentation.latest.borrow_and_update()).map(TokioInstant::from_std)
+    }
+
+    fn note_started(&mut self, now: TokioInstant, sampled_before: Option<TokioInstant>) {
+        let interval = if let Some(presentation) = &mut self.presentation {
+            // Pace render-driven captures against the sampled rendering tick.
+            // Before the first tick, a timer-started capture still sets a limit.
+            let next = sampled_before.unwrap_or(now) + self.interval;
+            if presentation
+                .next_eligible
+                .is_none_or(|previous| next > previous)
+            {
+                presentation.next_eligible = Some(next);
+            }
+            let fallback = self.interval.max(PAGE_SCREENCAST_IDLE_POLL_INTERVAL);
+            if sampled_before.is_some() {
+                self.next_due_at = now + fallback;
+                return;
+            }
+            fallback
+        } else {
+            self.interval
+        };
+        // Preserve cadence across jitter, skipping elapsed opportunities.
+        let next_tick = self.next_due_at + interval;
+        self.next_due_at = if now < next_tick {
+            next_tick
+        } else {
+            now + interval
+        };
+    }
+
+    fn retry_at(&mut self, deadline: TokioInstant) {
+        self.next_due_at = deadline;
+        if let Some(presentation) = &mut self.presentation {
+            presentation.next_eligible = Some(deadline);
+        }
+    }
 }
 
 pub(crate) struct ScheduledPageScreencastFrame {
@@ -446,6 +516,19 @@ impl CdpScheduler {
             self.page_screencast_interval_ms,
             registration.every_nth_frame(),
         );
+        let ready = &mut self.page_screencast_ready;
+        let presentation = self
+            .state
+            .with_state(|state| {
+                state.page_screencast_frame_updates(&registration, || {
+                    Arc::clone(ready.get_or_insert_with(Default::default))
+                })
+            })
+            .expect("live protocol actor state")
+            .map(|latest| ScreencastPresentation {
+                latest,
+                next_eligible: None,
+            });
         self.page_screencasts.insert(
             session_id,
             PageScreencastSchedule {
@@ -453,8 +536,13 @@ impl CdpScheduler {
                 interval,
                 next_due_at: now,
                 known_visual_state: None,
+                presentation,
             },
         );
+    }
+
+    pub(crate) fn page_screencast_ready_notifier(&self) -> Option<Arc<Notify>> {
+        self.page_screencast_ready.clone()
     }
 
     fn page_screencast_schedule_matches(
@@ -475,7 +563,7 @@ impl CdpScheduler {
                 (
                     session_id.clone(),
                     schedule.registration.clone(),
-                    schedule.next_due_at,
+                    schedule.capture_deadline(),
                 )
             })
             .collect::<Vec<_>>();
@@ -512,7 +600,7 @@ impl CdpScheduler {
         let due = self
             .page_screencasts
             .iter()
-            .filter(|(_, schedule)| schedule.next_due_at <= now)
+            .filter(|(_, schedule)| schedule.capture_deadline() <= now)
             .map(|(session_id, schedule)| {
                 (
                     session_id.clone(),
@@ -537,6 +625,11 @@ impl CdpScheduler {
                 PageScreencastSubscriptionStatus::CaptureInProgress
                 | PageScreencastSubscriptionStatus::AwaitingAck => {}
                 PageScreencastSubscriptionStatus::Ready => {
+                    let presented = self
+                        .page_screencasts
+                        .get_mut(&session_id)
+                        .expect("due screencast schedule must exist")
+                        .observe_presentation();
                     match self
                         .state
                         .with_state(|state| {
@@ -552,21 +645,14 @@ impl CdpScheduler {
                                 .page_screencasts
                                 .get_mut(&session_id)
                                 .expect("due screencast schedule must exist");
-                            // Preserve the interval across timer jitter. When
-                            // a whole interval was missed, start a new cadence.
-                            let next_tick = schedule.next_due_at + schedule.interval;
-                            schedule.next_due_at = if now < next_tick {
-                                next_tick
-                            } else {
-                                now + schedule.interval
-                            };
+                            schedule.note_started(now, presented);
                             pending.push(capture);
                         }
                         PageScreencastCaptureStart::Retry => {
                             if let Some(schedule) = self.page_screencasts.get_mut(&session_id)
                                 && schedule.registration.generation() == registration.generation()
                             {
-                                schedule.next_due_at = now + PAGE_SCREENCAST_RETRY_INTERVAL;
+                                schedule.retry_at(now + PAGE_SCREENCAST_RETRY_INTERVAL);
                             }
                         }
                         PageScreencastCaptureStart::Stale => {
@@ -614,7 +700,7 @@ impl CdpScheduler {
                     .page_screencasts
                     .get_mut(&session_id)
                     .expect("matching screencast schedule must exist");
-                schedule.next_due_at = now + PAGE_SCREENCAST_RETRY_INTERVAL;
+                schedule.retry_at(now + PAGE_SCREENCAST_RETRY_INTERVAL);
                 None
             }
             PageScreencastCaptureCompletion::Stale => {
@@ -669,6 +755,7 @@ impl CdpScheduler {
             protocol_tasks,
             queues: SchedulerQueues::default(),
             page_screencasts: HashMap::new(),
+            page_screencast_ready: None,
             page_screencast_interval_ms,
         }
     }

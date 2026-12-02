@@ -26,7 +26,6 @@ mod activation;
 #[cfg(feature = "molio")]
 pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
-mod animations;
 mod attributes;
 mod canvas;
 mod class_list;
@@ -156,9 +155,7 @@ pub(crate) use self::base_prototypes::{
 };
 use self::shadow_template::*;
 
-pub(crate) use animations::{
-    dispatch_animation_start_scan, queue_animation_start_for_listener_target,
-};
+pub(super) use geometry::resolve_interpolated_transform;
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::scroll_node_into_view_if_needed;
 pub(crate) use geometry::{
@@ -178,8 +175,8 @@ pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, ComputedStyleRead, StyleMode, active_css_animation_transform_value,
-    computed_style_export_values_for_document_snapshot, css_animation_start_applies,
+    ComputedStyleExportValues, ComputedStyleRead, StyleMode, commit_animation_style_values,
+    computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
     cssom_style_entry_requires_structured_parser,
     cssom_style_property_mutation_affected_names_with_pdb,
     cssom_style_property_mutation_cleanup_names_with_pdb,

@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     rc::Rc,
+    time::Instant,
 };
 
 use moli_layout::{
@@ -112,6 +113,16 @@ impl Default for RealtimeLayoutState {
 }
 
 impl RealtimeLayoutState {
+    #[cfg(feature = "devtools")]
+    pub(super) fn notify_screencast_frame_ready(&self, sample: Instant) {
+        self.screen_paint_consumers.notify_frame_ready(sample);
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn has_screencast_frame_subscribers(&self) -> bool {
+        self.screen_paint_consumers.has_frame_subscribers()
+    }
+
     pub(super) fn invalidate(&self) {
         // Exhaustion fails closed. Saturation or wraparound must not make a
         // later source compare equal to an earlier publication.
@@ -158,6 +169,7 @@ struct ScreenLayoutInputs {
     viewport: LayoutViewport,
     environment: StyloStyleEnvironment,
     scrollbars_hidden: bool,
+    animation_sample: Option<Instant>,
     // Membership and exact owners are inputs. Child viewports are results of
     // the parent pass and must not invalidate their own successful publication.
     documents: Vec<DocumentLayoutInputs>,
@@ -202,7 +214,7 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let inputs = self.screen_layout_inputs(state)?;
+        let inputs = self.screen_layout_inputs(state, self.animation_layout_sample())?;
         self.prepare_current_screen_styles(&inputs);
         Ok(PreparedLayoutPublication(
             LayoutPublication::CurrentScreen {
@@ -222,7 +234,12 @@ impl PageScriptHost {
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
-                self.publish_layout_pass_for_document(document, pass, false);
+                let container_sizes = if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+                    feedback.freeze_container_sizes()
+                } else {
+                    Default::default()
+                };
+                self.publish_layout_pass_for_document(document, pass, false, container_sizes);
             }
             LayoutPublication::CurrentScreen {
                 document,
@@ -238,7 +255,7 @@ impl PageScriptHost {
                 })?;
                 if pass.viewport != inputs.viewport
                     || self.dom_host().dom_version() != source_dom_version
-                    || self.screen_layout_inputs(state)? != inputs
+                    || self.screen_layout_inputs(state, inputs.animation_sample)? != inputs
                 {
                     return Err(LayoutError::source_contract(
                         "screen layout",
@@ -250,6 +267,7 @@ impl PageScriptHost {
                     document,
                     pass,
                     retain_paint && state.has_screen_paint_consumers(),
+                    Default::default(),
                 );
                 state.css_images_need_preparation.set(!images.is_empty());
                 *state.css_images.borrow_mut() = images.into();
@@ -306,10 +324,22 @@ impl PageScriptHost {
                 .has_reusable_layout()
                 .then(|| self.document_handle()),
         );
-        *state.published.borrow_mut() = Some(inputs);
+        let sampled_animation = inputs.animation_sample.is_some()
+            || state
+                .published
+                .borrow()
+                .as_ref()
+                .is_some_and(|previous| previous.animation_sample.is_some());
+        state.published.replace(Some(inputs));
         state.scroll_projection_dirty.set(false);
         crate::observer_runtime::did_publish_realtime_resize_observer_layout(self);
         self.did_publish_realtime_font_layout();
+        if sampled_animation {
+            self.document_layout_state
+                .borrow_mut()
+                .mark_visual_state_dirty();
+            self.note_realtime_animation_sample();
+        }
     }
 
     #[cfg(all(test, feature = "devtools"))]
@@ -317,6 +347,32 @@ impl PageScriptHost {
         self.document_layout_state
             .borrow()
             .has_retained_paint_for_test()
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn attach_screen_paint_consumer(&self, session: &RendererScreencastPaintSession) {
+        if let Some(state) = &self.realtime_layout_state
+            && state
+                .screen_paint_consumers
+                .attach(session, &self.document_layout_state)
+            && session.has_frame_subscribers()
+        {
+            self.refresh_realtime_rendering_opportunity();
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
+        let Some(state) = &self.realtime_layout_state else {
+            return false;
+        };
+        let _time = self.common.animation_clock.enter_script_time(sample);
+        state
+            .published
+            .borrow()
+            .as_ref()
+            .is_some_and(|inputs| inputs.animation_sample.is_none_or(|time| time == sample))
+            && self.realtime_screen_layout_is_current()
     }
 
     #[cfg(feature = "devtools")]
@@ -335,9 +391,7 @@ impl PageScriptHost {
             return Ok(None);
         }
         if let Some(session) = session {
-            state
-                .screen_paint_consumers
-                .attach(session, &self.document_layout_state);
+            self.attach_screen_paint_consumer(session);
         } else {
             let full_paint = {
                 let layout = self.document_layout_state.borrow();
@@ -448,10 +502,14 @@ impl PageScriptHost {
     pub(super) fn note_selection_paint_change(&self) {
         self.dom_host().track_layout_changes(None);
         #[cfg(feature = "devtools")]
-        if self.realtime_layout_state.is_some() {
+        if let Some(state) = &self.realtime_layout_state {
             let mut layout = self.document_layout_state.borrow_mut();
             layout.discard_screen_paint();
             layout.mark_visual_state_dirty();
+            drop(layout);
+            if state.has_screen_paint_consumers() {
+                self.request_realtime_rendering_opportunity();
+            }
         }
     }
 
@@ -472,6 +530,11 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        if self.animation_service().has_ticking_effects() {
+            // Sampling can change used values without a DOM mutation or Stylo restyle.
+            // Revalidate retained boxes against the sampled styles in this pass.
+            return None;
+        }
         let host = self.dom_host();
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
@@ -509,9 +572,16 @@ impl PageScriptHost {
         }
     }
 
+    fn animation_layout_sample(&self) -> Option<Instant> {
+        self.animation_service()
+            .has_ticking_effects()
+            .then(|| self.animation_time())
+    }
+
     fn screen_layout_inputs(
         &self,
         state: &RealtimeLayoutState,
+        animation_sample: Option<Instant>,
     ) -> Result<ScreenLayoutInputs, LayoutError> {
         let non_dom = state.non_dom_revision.get().ok_or_else(|| {
             LayoutError::source_contract("screen layout", "source revision exhausted")
@@ -544,6 +614,7 @@ impl PageScriptHost {
             viewport: self.layout_viewport_for_document(document),
             environment: StyloStyleEnvironment::from_emulated_media(self.emulated_media()),
             scrollbars_hidden: self.scrollbars_hidden,
+            animation_sample,
             documents,
         })
     }
@@ -555,20 +626,27 @@ impl PageScriptHost {
         if self.layout_pass_active.get() {
             return Err(LayoutError::ReentrantLayoutPass);
         }
+        let _animation_time = self
+            .common
+            .animation_clock
+            .enter_script_time(self.animation_time());
         let state = self
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let inputs = self.screen_layout_inputs(state)?;
+        let inputs = self.screen_layout_inputs(state, self.animation_layout_sample())?;
         let document = self.document_handle();
         let resolve_style_changes = self.has_screen_style_invalidations(&inputs);
         if resolve_style_changes {
             self.prepare_current_screen_styles(&inputs);
         }
-        let inline_style_update = resolve_style_changes
+        let inline_style_update = inputs.animation_sample.is_none()
+            && resolve_style_changes
             && self.published_layout_matches_inline_style_update(state, &inputs);
         if (self.screen_layout_matches_inputs(state, &inputs) || inline_style_update)
-            && (!resolve_style_changes || self.screen_styles_allow_layout_reuse(&inputs))
+            && (!resolve_style_changes
+                || (inputs.animation_sample.is_none()
+                    && self.screen_styles_allow_layout_reuse(&inputs)))
             && (inputs.documents[0].root.is_none()
                 || !state.scroll_projection_dirty.get()
                 || self.refresh_published_scroll_projection()?
@@ -610,7 +688,7 @@ impl PageScriptHost {
         )?
         else {
             if self.dom_host().dom_version() != source_dom_version
-                || self.screen_layout_inputs(state)? != inputs
+                || self.screen_layout_inputs(state, inputs.animation_sample)? != inputs
             {
                 return Err(LayoutError::source_contract(
                     "screen layout",
@@ -656,10 +734,11 @@ impl PageScriptHost {
         {
             return false;
         }
-        self.screen_layout_inputs(state).is_ok_and(|inputs| {
-            self.screen_layout_matches_inputs(state, &inputs)
-                && !self.has_screen_style_invalidations(&inputs)
-        })
+        self.screen_layout_inputs(state, self.animation_layout_sample())
+            .is_ok_and(|inputs| {
+                self.screen_layout_matches_inputs(state, &inputs)
+                    && !self.has_screen_style_invalidations(&inputs)
+            })
     }
 
     #[cfg(test)]
@@ -722,7 +801,8 @@ impl PageScriptHost {
         };
         let previous_document = &published.documents[0];
         let current = &inputs.documents[0];
-        published.viewport == inputs.viewport
+        published.animation_sample.is_none()
+            && published.viewport == inputs.viewport
             && published.environment == inputs.environment
             && published.scrollbars_hidden == inputs.scrollbars_hidden
             && previous_document.document == current.document

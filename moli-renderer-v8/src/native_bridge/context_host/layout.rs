@@ -20,7 +20,7 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, layout_viewport_for_surface},
+    layout_renderer::{FrozenContainerSizes, LayoutPassFeedback, layout_viewport_for_surface},
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -209,6 +209,13 @@ impl PageScriptHost {
             self.invalidate_layout_inputs(LayoutInputChange::UsedGeometry);
         }
         changed
+    }
+
+    pub(crate) fn invalidate_animation_layout(&self) {
+        self.clear_layout_rect_cache();
+        if let Ok(mut layout) = self.document_layout_state.try_borrow_mut() {
+            layout.clear_latest_layout();
+        }
     }
 
     pub(crate) fn invalidate_layout_inputs(&self, change: LayoutInputChange) {
@@ -417,6 +424,13 @@ impl PageScriptHost {
             return Err(LayoutError::ReentrantLayoutPass);
         }
         let document = self.document_handle();
+        if self.animation_service().has_ticking_effects() {
+            // Sampling is demand-driven. A live effect invalidates only the
+            // requested layout, without a periodic render or full DOM scan.
+            self.document_layout_state
+                .borrow_mut()
+                .clear_latest_layout();
+        }
         if self
             .document_layout_state
             .borrow()
@@ -620,6 +634,7 @@ impl PageScriptHost {
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
         retain_paint: bool,
+        container_sizes: FrozenContainerSizes,
     ) {
         if let Some(state) = &self.realtime_layout_state {
             state.clear_publication();
@@ -696,6 +711,7 @@ impl PageScriptHost {
                 tree,
                 retained,
                 retain_paint,
+                container_sizes,
                 #[cfg(feature = "devtools")]
                 frames.geometry,
             );
