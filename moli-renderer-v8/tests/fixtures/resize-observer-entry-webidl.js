@@ -116,6 +116,9 @@
                 if (written) Reflect.set(rect, key, original);
                 assert(!written && rect[key] === original, `${key} is readonly`);
               }
+              const copy = structuredClone(rect);
+              assert(copy instanceof DOMRectReadOnly && copy !== rect, 'cloned readonly geometry');
+              assert(copy.width === rect.width && copy.height === rect.height, 'cloned geometry dimensions');
             });
             for (const attribute of boxAttributes) check(`${attribute} is a stable FrozenArray of native sizes`, () => {
               const array = entry[attribute], first = array[0];
