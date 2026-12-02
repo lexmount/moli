@@ -345,8 +345,7 @@ impl PageVm {
                 stage,
                 pending.started,
                 completion_action,
-            )
-            .await?;
+            )?;
             if self.vm().has_pending_location_navigation()
                 && !self.vm().has_pending_javascript_location_navigation()
             {
@@ -466,8 +465,7 @@ impl PageVm {
                     stage,
                     pending.started,
                     completion_action,
-                )
-                .await?;
+                )?;
                 if self.vm().has_pending_location_navigation()
                     && !self.vm().has_pending_javascript_location_navigation()
                 {

@@ -1050,9 +1050,12 @@ async fn in_flight_connected_modulepreload_does_not_delay_window_load() {
         "window load must become ready while modulepreload remains in flight"
     );
     assert!(
-        vm.dispatch_main_document_window_load_lifecycle(owner)
-            .expect("main Window load lifecycle should apply")
-            .is_none()
+        vm.run_one_dom_manipulation_task_executor_turn(
+            PageDomManipulationTestFamily::DocumentCompletion,
+            &loader,
+        )
+        .await
+        .expect("the Document completion check should run")
     );
     assert_eq!(
         vm.eval("__modulepreloadLifecycleEvents.join('|')")

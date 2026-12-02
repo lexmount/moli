@@ -1442,30 +1442,31 @@ document.close();
 }
 
 #[tokio::test]
-async fn completed_load_restarts_replacement_before_runtime_followup_publication() {
-    let mut vm = new_storage_test_vm("https://replacement-load-restart.test/page.html");
+async fn retired_domcontentloaded_completion_restarts_replacement_before_runtime_followup_publication()
+ {
+    let mut vm = new_storage_test_vm("https://replacement-dcl-restart.test/page.html");
     vm.eval(
         r#"
 document.open();
-document.write(`<!doctype html><script id="replacement-script">globalThis.__replacementLoadRestartRuns = (globalThis.__replacementLoadRestartRuns || 0) + 1;</script>`);
+document.write(`<!doctype html><script id="replacement-script">globalThis.__replacementDclRestartRuns = (globalThis.__replacementDclRestartRuns || 0) + 1;</script>`);
 document.close();
 "#,
     )
-    .expect("post-load document replacement should parse");
+    .expect("replacement document should parse");
     assert_eq!(
-        vm.eval("String(globalThis.__replacementLoadRestartRuns)")
+        vm.eval("String(globalThis.__replacementDclRestartRuns)")
             .expect("replacement script count should be readable"),
         "1"
     );
     let mut page_task_queue = crate::page_task_queue::PageTaskQueueTestHarness::new();
     let mut report = ScriptExecutionReport::default();
-    let completed_load = PostParsePageOwnedTask {
+    let completed_dcl = PostParsePageOwnedTask {
         work: None,
         completion: PostParseTaskCompletion {
             token: PostParseTaskExecutionToken {
-                boundary_completion: Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                    "load",
-                )),
+                boundary_completion: Some(
+                    PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded,
+                ),
                 invalidation_policy: PostParseTaskInvalidationPolicy::RestartIfInvalidated,
                 requires_runtime_followup_publication: true,
             },
@@ -1476,14 +1477,14 @@ document.close();
         .finish_completed_post_parse_page_owned_task_or_continue(
             &mut page_task_queue,
             &mut report,
-            Some(completed_load),
+            Some(completed_dcl),
         )
         .await
         .expect("replacement completion should restart the owner round");
 
     assert!(
         advance.is_none(),
-        "the retired document's load boundary must not complete the replacement round"
+        "the retired Document's DOMContentLoaded boundary must not complete the replacement round"
     );
     assert!(
         vm.document_runtime
@@ -1491,10 +1492,10 @@ document.close();
             .is_none()
     );
     assert_eq!(
-        vm.eval("String(globalThis.__replacementLoadRestartRuns)")
+        vm.eval("String(globalThis.__replacementDclRestartRuns)")
             .expect("replacement script count should remain readable"),
         "1",
-        "a retired load completion must not replay replacement parser work"
+        "retiring the old completion must not replay replacement parser work"
     );
 }
 
@@ -2321,21 +2322,11 @@ async fn poll_next_post_parse_driver_step_prefers_owner_action_over_runtime_cont
 
     assert!(matches!(
         step,
-        PostParseDriverStep::Ready(action)
+        PostParseProcessingStep::Action(action)
             if matches!(
-                action.as_ref(),
-                ReadyPostParseAction::Processing(processing)
-                    if matches!(
-                        processing.as_ref(),
-                        PostParseProcessingAction {
-                            work,
-                            ..
-                        } if matches!(
-                            work.as_lifecycle_work(),
-                            Some(crate::page_task_queue::PostParseLifecycleWork::DispatchConnectedStyleLoad(ready))
-                                if ready.owner() == link
-                        )
-                    )
+                action.work.as_lifecycle_work(),
+                Some(PostParseLifecycleWork::DispatchConnectedStyleLoad(ready))
+                    if ready.owner() == link
             )
     ));
 }
@@ -2372,7 +2363,7 @@ async fn poll_next_post_parse_driver_step_requests_wait_for_runtime_backlog_with
 
     let step = vm.poll_next_post_parse_driver_step(&mut page_task_queue);
 
-    assert!(matches!(step, PostParseDriverStep::AwaitProgress));
+    assert!(matches!(step, PostParseProcessingStep::AwaitProgress));
 }
 
 #[tokio::test]
@@ -2407,10 +2398,7 @@ async fn pre_domcontentloaded_runtime_source_wait_yields_to_stable_page_continua
     .expect("post-parse runtime source wait must not retain the executor")
     .expect("post-parse runtime source wait should remain valid");
 
-    assert!(matches!(
-        step,
-        crate::script_vm::PostParseProcessingStep::AwaitProgress
-    ));
+    assert!(matches!(step, PostParseProcessingStep::AwaitProgress));
     assert_eq!(
         vm.document_runtime.runtime_script_work_mut().pause_kind(),
         Some(RuntimeScriptWorkPauseKind::StablePageTurnContinuation),
@@ -2436,9 +2424,7 @@ fn post_parse_task_execution_captures_only_the_requested_lifecycle_boundary() {
             ));
     assert!(matches!(
         dcl_execution.token.boundary_completion,
-        Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-            "DOMContentLoaded"
-        ))
+        Some(PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded)
     ));
 
     let dcl_while_waiting_for_load =
@@ -2515,10 +2501,7 @@ fn post_parse_selector_keeps_domcontentloaded_ahead_of_generic_runtime_backlog()
 
     assert!(matches!(
         selected,
-        PostParseDriverStep::Ready(action) if matches!(
-            action.as_ref(),
-            ReadyPostParseAction::Processing(action) if action.work.is_domcontentloaded_task()
-        )
+        PostParseProcessingStep::Action(action) if action.work.is_domcontentloaded_task()
     ));
 }
 
@@ -2673,9 +2656,9 @@ async fn finish_completed_post_parse_page_owned_task_or_continue_returns_boundar
         work: None,
         completion: PostParseTaskCompletion {
             token: PostParseTaskExecutionToken {
-                boundary_completion: Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                    "DOMContentLoaded",
-                )),
+                boundary_completion: Some(
+                    PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded,
+                ),
                 invalidation_policy: PostParseTaskInvalidationPolicy::KeepCurrentTask,
                 requires_runtime_followup_publication: false,
             },
@@ -2694,7 +2677,7 @@ async fn finish_completed_post_parse_page_owned_task_or_continue_returns_boundar
     assert!(matches!(
         advance,
         Some(PostParseLifecycleAdvance::Complete(
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ))
     ));
 }
@@ -2731,9 +2714,9 @@ async fn advance_post_parse_lifecycle_returns_completion_from_completed_boundary
         work: None,
         completion: PostParseTaskCompletion {
             token: PostParseTaskExecutionToken {
-                boundary_completion: Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                    "DOMContentLoaded",
-                )),
+                boundary_completion: Some(
+                    PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded,
+                ),
                 invalidation_policy: PostParseTaskInvalidationPolicy::KeepCurrentTask,
                 requires_runtime_followup_publication: false,
             },
@@ -2753,9 +2736,9 @@ async fn advance_post_parse_lifecycle_returns_completion_from_completed_boundary
 
     assert!(matches!(
         advance,
-        PostParseLifecycleAdvance::Complete(PostParseLifecycleCompletionAction::ReturnAtStage(
-            "DOMContentLoaded"
-        ))
+        PostParseLifecycleAdvance::Complete(
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
+        )
     ));
 }
 
@@ -2915,9 +2898,9 @@ async fn advance_post_parse_lifecycle_restarts_invalidated_round_before_boundary
         work: None,
         completion: PostParseTaskCompletion {
             token: PostParseTaskExecutionToken {
-                boundary_completion: Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                    "DOMContentLoaded",
-                )),
+                boundary_completion: Some(
+                    PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded,
+                ),
                 invalidation_policy: PostParseTaskInvalidationPolicy::RestartIfInvalidated,
                 requires_runtime_followup_publication: false,
             },
@@ -3033,7 +3016,7 @@ fn poll_next_post_parse_driver_step_returns_idle_without_owner_or_runtime_work()
     .expect("script vm finish");
     let step = vm.poll_next_post_parse_driver_step(&mut page_task_queue);
 
-    assert!(matches!(step, PostParseDriverStep::Idle));
+    assert!(matches!(step, PostParseProcessingStep::Idle));
 }
 
 #[test]

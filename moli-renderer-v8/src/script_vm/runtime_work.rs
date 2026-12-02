@@ -26,7 +26,7 @@ pub(crate) enum PostParseLifecycleAdvance {
 pub(crate) enum PostParseLifecycleCompletionAction {
     #[cfg(test)]
     TriggeredNavigation,
-    ReturnAtStage(&'static str),
+    ReturnAtDomContentLoaded,
     Finalize(PostParseLifecycleFinalization),
 }
 
@@ -103,9 +103,7 @@ impl PostParseLifecycleDriver {
         let token = PostParseTaskExecutionToken {
             boundary_completion: (self.stop_at_domcontentloaded
                 && action.work.is_domcontentloaded_task())
-            .then_some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                "DOMContentLoaded",
-            )),
+            .then_some(PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded),
             invalidation_policy: action.invalidation_policy,
             requires_runtime_followup_publication: action.requires_runtime_followup_publication(),
         };
@@ -257,19 +255,8 @@ impl PostParseProcessingAction {
     }
 }
 
-pub(crate) enum ReadyPostParseAction {
-    Processing(Box<PostParseProcessingAction>),
-}
-
 pub(crate) enum PostParseRuntimeDriverStep {
     PendingBacklog,
-    Idle,
-}
-
-pub(crate) enum PostParseDriverStep {
-    Ready(Box<ReadyPostParseAction>),
-    NeedsContinuation,
-    AwaitProgress,
     Idle,
 }
 
@@ -283,33 +270,21 @@ pub(crate) enum PostParseProcessingStep {
 pub(crate) fn select_post_parse_driver_step(
     owner_step: PostParseOwnerDriverStep,
     runtime_step: PostParseRuntimeDriverStep,
-) -> PostParseDriverStep {
-    match owner_step {
-        PostParseOwnerDriverStep::Ready(action) => {
-            return PostParseDriverStep::Ready(Box::new(ReadyPostParseAction::Processing(
-                Box::new(PostParseProcessingAction::from_document_processing_action(
-                    *action,
-                )),
-            )));
+) -> PostParseProcessingStep {
+    match (owner_step, runtime_step) {
+        (PostParseOwnerDriverStep::Ready(action), _) => PostParseProcessingStep::Action(Box::new(
+            PostParseProcessingAction::from_document_processing_action(*action),
+        )),
+        (PostParseOwnerDriverStep::NeedsContinuation, _) => {
+            PostParseProcessingStep::NeedsContinuation
         }
-        PostParseOwnerDriverStep::NeedsContinuation => {
-            return PostParseDriverStep::NeedsContinuation;
+        (PostParseOwnerDriverStep::AwaitProgress, _)
+        | (PostParseOwnerDriverStep::Idle, PostParseRuntimeDriverStep::PendingBacklog) => {
+            PostParseProcessingStep::AwaitProgress
         }
-        PostParseOwnerDriverStep::AwaitProgress | PostParseOwnerDriverStep::Idle => {}
-    }
-    match runtime_step {
-        PostParseRuntimeDriverStep::PendingBacklog
-            if matches!(owner_step, PostParseOwnerDriverStep::AwaitProgress) =>
-        {
-            PostParseDriverStep::AwaitProgress
+        (PostParseOwnerDriverStep::Idle, PostParseRuntimeDriverStep::Idle) => {
+            PostParseProcessingStep::Idle
         }
-        PostParseRuntimeDriverStep::PendingBacklog => PostParseDriverStep::AwaitProgress,
-        PostParseRuntimeDriverStep::Idle
-            if matches!(owner_step, PostParseOwnerDriverStep::AwaitProgress) =>
-        {
-            PostParseDriverStep::AwaitProgress
-        }
-        PostParseRuntimeDriverStep::Idle => PostParseDriverStep::Idle,
     }
 }
 

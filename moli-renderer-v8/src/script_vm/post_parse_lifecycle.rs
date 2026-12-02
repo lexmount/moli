@@ -37,11 +37,10 @@ use crate::page_task_queue::{
 use crate::planning::PreparedScript;
 use crate::script_vm::{
     ImmediateRuntimeScriptWorkSignal, ParserFinishDomContentLoadedTask,
-    ParserFinishDomContentLoadedWork, PostParseDriverStep, PostParseLifecycleAdvance,
+    ParserFinishDomContentLoadedWork, PostParseLifecycleAdvance,
     PostParseLifecycleCompletionAction, PostParseLifecycleDriver, PostParseLifecycleRound,
     PostParsePageOwnedTask, PostParseProcessingAction, PostParseProcessingStep,
-    PostParseRuntimeDriverStep, PostParseTaskExecutionToken, ReadyPostParseAction,
-    select_post_parse_driver_step,
+    PostParseRuntimeDriverStep, PostParseTaskExecutionToken, select_post_parse_driver_step,
 };
 #[cfg(test)]
 use crate::script_vm::{MainDocumentLifecycleBody, NonScriptPageTaskExecutionOutcome};
@@ -795,9 +794,7 @@ impl ScriptVm {
             // post-DCL backlog.
             if matches!(
                 token.boundary_completion,
-                Some(PostParseLifecycleCompletionAction::ReturnAtStage(
-                    "DOMContentLoaded"
-                ))
+                Some(PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded)
             ) && self.document_runtime.dom_content_loaded_dispatched()
             {
                 return token.boundary_completion;
@@ -1774,7 +1771,7 @@ impl ScriptVm {
     pub(super) fn poll_next_post_parse_driver_step(
         &mut self,
         page_task_queue: &mut PageTaskQueue,
-    ) -> PostParseDriverStep {
+    ) -> PostParseProcessingStep {
         self.prime_document_lifecycle_and_publish_stylesheets();
         let owner_step = self
             .document_runtime
@@ -1791,7 +1788,7 @@ impl ScriptVm {
         &mut self,
         action: DocumentProcessingAction,
         page_task_queue: &mut PageTaskQueue,
-    ) -> PostParseDriverStep {
+    ) -> PostParseProcessingStep {
         let action = PostParseProcessingAction::from_document_processing_action(action);
         if action.work.is_domcontentloaded_task()
             && let Some(owner) = action.work.main_document_lifecycle_owner()
@@ -1806,9 +1803,9 @@ impl ScriptVm {
                 "main DOMContentLoaded delivery remains blocked by document lifecycle"
             );
             page_task_queue.enqueue_front_post_parse_work_preserving_order([action.work]);
-            return PostParseDriverStep::AwaitProgress;
+            return PostParseProcessingStep::AwaitProgress;
         }
-        PostParseDriverStep::Ready(Box::new(ReadyPostParseAction::Processing(Box::new(action))))
+        PostParseProcessingStep::Action(Box::new(action))
     }
 
     pub(super) async fn next_post_parse_processing_step(
@@ -1843,22 +1840,7 @@ impl ScriptVm {
                     }
                 }
             }
-            match self.poll_next_post_parse_driver_step(page_task_queue) {
-                PostParseDriverStep::Ready(action) => match *action {
-                    ReadyPostParseAction::Processing(action) => {
-                        return Ok(PostParseProcessingStep::Action(action));
-                    }
-                },
-                PostParseDriverStep::NeedsContinuation => {
-                    return Ok(PostParseProcessingStep::NeedsContinuation);
-                }
-                PostParseDriverStep::AwaitProgress => {
-                    return Ok(PostParseProcessingStep::AwaitProgress);
-                }
-                PostParseDriverStep::Idle => {
-                    return Ok(PostParseProcessingStep::Idle);
-                }
-            }
+            return Ok(self.poll_next_post_parse_driver_step(page_task_queue));
         }
     }
 
