@@ -18,6 +18,9 @@ use super::{PageScriptHost, RuntimeObservableContextToken};
 use dense_reflector_map::DenseReflectorMap;
 
 mod dense_reflector_map;
+mod detached_nodes;
+
+pub(crate) use detached_nodes::DetachedNodeSweep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ReflectorId(u64);
@@ -27,16 +30,53 @@ impl ReflectorId {
         Self(raw)
     }
 
+    // Canonical node wrappers need no intern table. The low 32 bits carry
+    // the stable DOM ID, and the high bits distinguish the wrapper roles.
+    const CANONICAL_NODE_ROLES: u64 = 6;
+    const FIRST_INTERNED_ID: u64 = Self::CANONICAL_NODE_ROLES << 32;
+
+    fn for_native_handle(handle: &BridgeHandle) -> Option<Self> {
+        let (node, role) = match *handle {
+            BridgeHandle::Node(node) => (node, 0),
+            BridgeHandle::ClassList(node, DomTokenListKind::Class) => (node, 1),
+            BridgeHandle::ClassList(node, DomTokenListKind::Part) => (node, 2),
+            BridgeHandle::ClassList(node, DomTokenListKind::Rel) => (node, 3),
+            BridgeHandle::Dataset(node) => (node, 4),
+            BridgeHandle::Style(node) => (node, 5),
+            BridgeHandle::Window | BridgeHandle::ComputedStyle(..) => return None,
+        };
+        Some(Self((role << 32) | u64::from(node.encoded())))
+    }
+
+    fn for_node_wrappers(node: DomHandle) -> impl Iterator<Item = Self> {
+        (0..Self::CANONICAL_NODE_ROLES)
+            .map(move |role| Self((role << 32) | u64::from(node.encoded())))
+    }
+
+    fn native_handle(self) -> Option<BridgeHandle> {
+        let index = (self.0 as u32).checked_sub(1)? as usize;
+        let node = DomHandle::new(index);
+        Some(match self.0 >> 32 {
+            0 => BridgeHandle::Node(node),
+            1 => BridgeHandle::ClassList(node, DomTokenListKind::Class),
+            2 => BridgeHandle::ClassList(node, DomTokenListKind::Part),
+            3 => BridgeHandle::ClassList(node, DomTokenListKind::Rel),
+            4 => BridgeHandle::Dataset(node),
+            5 => BridgeHandle::Style(node),
+            _ => return None,
+        })
+    }
+
     fn from_index(index: usize) -> Self {
         let raw = u64::try_from(index)
             .ok()
-            .and_then(|index| index.checked_add(1))
+            .and_then(|index| index.checked_add(Self::FIRST_INTERNED_ID))
             .expect("reflector id overflow");
         Self(raw)
     }
 
     fn index(self) -> Option<usize> {
-        usize::try_from(self.0.checked_sub(1)?).ok()
+        usize::try_from(self.0.checked_sub(Self::FIRST_INTERNED_ID)?).ok()
     }
 
     pub(super) fn raw(self) -> u64 {
@@ -692,12 +732,18 @@ impl BridgeIdentityStore {
     }
 
     pub(super) fn existing_reflector_id(&self, handle: &BridgeHandle) -> Option<ReflectorId> {
+        if let Some(id) = ReflectorId::for_native_handle(handle) {
+            return Some(id);
+        }
         self.reflector_handles
             .get_index_of(handle)
             .map(ReflectorId::from_index)
     }
 
     pub(super) fn bridge_handle(&self, reflector_id: ReflectorId) -> Option<BridgeHandle> {
+        if let Some(handle) = reflector_id.native_handle() {
+            return Some(handle);
+        }
         self.reflector_handles
             .get_index(reflector_id.index()?)
             .cloned()
@@ -718,19 +764,23 @@ impl BridgeIdentityStore {
             .and_then(|entry| entry.wrapper.to_local(scope))
     }
 
+    fn isolated_wrapper_caches(
+        &self,
+    ) -> impl Iterator<Item = Rc<RefCell<BridgeContextWrapperCache>>> + '_ {
+        self.isolated_world_wrapper_caches
+            .iter()
+            .flat_map(|caches| caches.values())
+            .filter_map(Weak::upgrade)
+    }
+
     /// Take local handles so callers can enter each Realm without holding a cache borrow.
     pub(super) fn cached_node_wrappers_in_worlds<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
         reflector_id: ReflectorId,
     ) -> Vec<v8::Local<'s, v8::Object>> {
-        let isolated_caches = self
-            .isolated_world_wrapper_caches
-            .iter()
-            .flat_map(|caches| caches.values())
-            .filter_map(Weak::upgrade);
         std::iter::once(self.default_world_wrapper_cache.clone())
-            .chain(isolated_caches)
+            .chain(self.isolated_wrapper_caches())
             .filter_map(|cache| {
                 cache
                     .borrow()
@@ -899,7 +949,10 @@ mod tests {
         let second = identities.reflector_id(&BridgeHandle::Window);
 
         assert_eq!(first, second);
-        assert_eq!(first.raw(), 1);
+        let node = BridgeHandle::Node(super::DomHandle::new(0));
+        let node_id = identities.reflector_id(&node);
+        assert_ne!(first, node_id);
+        assert_eq!(identities.bridge_handle(node_id), Some(node));
         assert_eq!(identities.bridge_handle(first), Some(BridgeHandle::Window));
         assert_eq!(identities.bridge_handle(ReflectorId::from_raw(0)), None);
     }

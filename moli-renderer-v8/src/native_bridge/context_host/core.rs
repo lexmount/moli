@@ -258,7 +258,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         first_node_index: usize,
     ) {
-        let node_count = self.dom_host().dom().len();
+        let node_count = self.dom_host().dom().next_node_index();
         for index in first_node_index..node_count {
             self.capture_node_creation_stack_trace(scope, DomHandle::new(index));
         }
@@ -275,7 +275,7 @@ impl PageScriptHost {
 
     pub(crate) fn page_default_context<'s>(
         &self,
-        scope: &mut v8::PinScope<'s, '_>,
+        scope: &v8::PinScope<'s, '_, ()>,
     ) -> Option<v8::Local<'s, v8::Context>> {
         self.page_default_context
             .as_ref()

@@ -1156,3 +1156,132 @@ async fn connected_modulepreload_invalid_as_dispatches_link_error_event() {
         "error"
     );
 }
+
+#[test]
+fn detached_dom_nodes_are_reclaimed_after_gc_and_owner_maintenance() {
+    let mut vm = new_parsed_test_vm("https://detached-node.test/", "<!doctype html><body>");
+
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Interactive)
+        .unwrap();
+    let count = |vm: &StandaloneScriptVmHarness| vm.document_runtime.dom_host().dom().len();
+    let baseline = count(&vm);
+    for explicit in [true, false] {
+        vm.eval(
+            r#"
+(() => {
+  for (let i = 0; i < 500; ++i) {
+    const node = document.createElement('span');
+    document.body.appendChild(node);
+    node.remove();
+  }
+})()
+"#,
+        )
+        .expect("create and remove temporary nodes");
+        assert_eq!(count(&vm), baseline + 500);
+        if explicit {
+            vm.collect_renderer_document_isolate_garbage().unwrap();
+        } else {
+            vm.maintain_renderer_document_isolate_memory_pressure(
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+            );
+        }
+        assert_eq!(count(&vm), baseline);
+    }
+}
+
+#[test]
+fn detached_dom_tree_gc_preserves_reachable_wrappers_and_releases_the_group() {
+    let mut vm = new_parsed_test_vm("https://detached-tree.test/", "<!doctype html><body>");
+
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Interactive)
+        .unwrap();
+    let baseline = vm.document_runtime.dom_host().dom().len();
+    vm.eval(
+        r#"
+(() => {
+  const parent = document.createElement('div');
+  const child = document.createElement('span');
+  parent.appendChild(child);
+  document.body.appendChild(parent);
+  parent.expando = 42;
+  child.expando = 17;
+  parent.style.color = 'red';
+  child.classList.add('token');
+  parent.remove();
+  globalThis.retainedChild = child;
+})()
+"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.document_runtime.dom_host().dom().len(), baseline + 2);
+    assert_eq!(
+        vm.eval(
+            r#"
+(() => {
+  const parent = retainedChild.parentNode;
+  document.body.appendChild(parent);
+  const same = parent.firstChild === retainedChild;
+  const result = [parent.expando, retainedChild.expando, same, retainedChild.isConnected,
+                  parent.style.color, retainedChild.classList.contains('token')].join('|');
+  parent.remove();
+  globalThis.retainedChild = null;
+  return result;
+})()
+"#,
+        )
+        .unwrap(),
+        "42|17|true|true|red|true"
+    );
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.document_runtime.dom_host().dom().len(), baseline);
+}
+
+#[test]
+fn detached_dom_gc_respects_native_range_collection_and_observer_roots() {
+    let mut vm = new_parsed_test_vm("https://native-node-roots.test/", "<!doctype html><body>");
+
+    vm.set_document_ready_state(crate::dom::native::DocumentReadyState::Interactive)
+        .unwrap();
+    let baseline = vm.document_runtime.dom_host().dom().len();
+    vm.eval(
+        r#"
+(() => {
+  const node = document.createElement('span');
+  node.expando = 'range';
+  globalThis.range = document.createRange();
+  range.setStart(node, 0);
+  range.setEnd(node, 0);
+  const observed = document.createElement('span');
+  observed.expando = 'observer';
+  globalThis.observer = new IntersectionObserver(() => {}, { root: observed });
+  for (let i = 0; i < 1100; ++i) {
+    const item = document.createElement('span');
+    item.expando = i;
+    item.className = 'snapshot';
+    document.body.appendChild(item);
+  }
+  globalThis.list = document.querySelectorAll('.snapshot');
+  for (let i = document.body.childNodes.length - 1; i >= 0; --i) {
+    document.body.lastChild.remove();
+  }
+})()
+"#,
+    )
+    .unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.document_runtime.dom_host().dom().len(), baseline + 1102);
+    assert_eq!(
+        vm.eval("[range.startContainer.expando, observer.root.expando, list[1099].expando, list[1099].isConnected].join('|')")
+            .unwrap(),
+        "range|observer|1099|false"
+    );
+    vm.eval("globalThis.list = null; globalThis.range = null; void 0")
+        .unwrap();
+    // The first pass finalizes the snapshots and range wrappers, releasing
+    // their native roots ahead of the second pass.
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    vm.collect_renderer_document_isolate_garbage().unwrap();
+    assert_eq!(vm.document_runtime.dom_host().dom().len(), baseline + 1);
+}

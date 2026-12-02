@@ -47,6 +47,15 @@ impl<V> DenseReflectorMap<V> {
             .or_else(|| self.sparse.get(id))
     }
 
+    pub(super) fn get_mut(&mut self, id: &ReflectorId) -> Option<&mut V> {
+        if let Some(index) = self.dense_index(*id)
+            && self.dense[index].is_some()
+        {
+            return self.dense[index].as_mut();
+        }
+        self.sparse.get_mut(id)
+    }
+
     pub(super) fn insert(&mut self, id: ReflectorId, value: V) -> Option<V> {
         let raw = id.raw();
         let base = self.dense_base.get_or_insert(raw);
@@ -102,6 +111,26 @@ impl<V> DenseReflectorMap<V> {
             }
         }
         self.sparse.retain(|id, value| keep(*id, value));
+    }
+
+    pub(super) fn compact(&mut self) {
+        let dense_entries = self.dense.iter().flatten().count();
+        if self.dense.len() > dense_entries.saturating_mul(2).max(64) {
+            let base = self.dense_base.take().expect("nonempty dense map");
+            self.sparse.extend(
+                std::mem::take(&mut self.dense)
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, slot)| {
+                        Some((ReflectorId::from_raw(base + index as u64), slot?))
+                    }),
+            );
+        } else if self.dense.capacity() > self.dense.len().saturating_mul(2).max(64) {
+            self.dense.shrink_to_fit();
+        }
+        if self.sparse.capacity() > self.sparse.len().saturating_mul(4).max(64) {
+            self.sparse.shrink_to_fit();
+        }
     }
 
     #[cfg(test)]

@@ -373,6 +373,39 @@ pub(crate) fn install_intersection_observer_template_accessors<'s>(
 }
 
 impl ObserverStore {
+    pub(crate) fn extend_detached_node_roots(
+        &self,
+        roots: &mut std::collections::HashSet<NativeNodeId>,
+    ) {
+        for observer in self.mutation_observers.values() {
+            roots.extend(
+                observer
+                    .registrations
+                    .iter()
+                    .map(|registration| registration.target),
+            );
+            for record in &observer.queued_records {
+                roots.insert(record.target);
+                if let QueuedMutationRecordKind::ChildList {
+                    added_nodes,
+                    removed_nodes,
+                    previous_sibling,
+                    next_sibling,
+                } = &record.kind
+                {
+                    roots.extend(added_nodes.iter().chain(removed_nodes.iter()).copied());
+                    roots.extend(*previous_sibling);
+                    roots.extend(*next_sibling);
+                }
+            }
+        }
+        for observer in self.intersection_observers.values() {
+            roots.extend(observer.options.root);
+            roots.extend(observer.observed_targets.iter().copied());
+            roots.extend(observer.queued_entries.iter().map(|entry| entry.target));
+        }
+    }
+
     fn init_mutation_observer(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

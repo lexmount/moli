@@ -553,7 +553,7 @@ fn export_policy_filters_overrides_and_inserts_without_mutating_attributes() {
 
 #[test]
 fn export_visits_inert_shadow_roots_and_borrows_native_storage() {
-    use std::{cell::Cell, sync::Arc};
+    use std::cell::Cell;
     struct Policy<'a> {
         dom: &'a NativeDom,
         storage_refs: usize,
@@ -561,7 +561,7 @@ fn export_visits_inert_shadow_roots_and_borrows_native_storage() {
     }
     impl HtmlSerializationPolicy for Policy<'_> {
         fn include_node(&self, node: &Node) -> bool {
-            assert_eq!(Arc::strong_count(&self.dom.nodes.chunks), self.storage_refs);
+            assert_eq!(self.dom.nodes.snapshot_ref_count(), self.storage_refs);
             self.visited.set(self.visited.get() + 1);
             !node.is_html_element_named("style")
         }
@@ -592,7 +592,7 @@ fn export_visits_inert_shadow_roots_and_borrows_native_storage() {
     assert!(before.contains("shadowrootadoptedstylesheets="));
     let policy = Policy {
         dom: host.dom(),
-        storage_refs: Arc::strong_count(&host.dom().nodes.chunks),
+        storage_refs: host.dom().nodes.snapshot_ref_count(),
         visited: Cell::new(0),
     };
     assert_eq!(
