@@ -1,5 +1,7 @@
 #[cfg(feature = "devtools")]
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -499,14 +501,28 @@ impl PageScriptHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
-        self.realtime_layout_state.as_ref().map_or(0, |state| {
-            if self.has_retained_layout_for_test() {
-                1 + state.embedded_working_set_metrics.borrow().len()
-            } else {
-                0
+    pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> Option<HashSet<DomHandle>> {
+        fn collect_frames(
+            world: &moli_layout::RetainedLayoutWorld<DomHandle>,
+            frames: &mut HashSet<DomHandle>,
+        ) {
+            for (frame, child) in world.embedded_layouts() {
+                assert!(frames.insert(frame), "duplicate retained frame {frame:?}");
+                collect_frames(child, frames);
             }
-        })
+        }
+
+        self.realtime_layout_state.as_ref()?;
+        let state = self.document_layout_state.borrow();
+        let mut frames = HashSet::new();
+        collect_frames(state.retained_layout_for_test()?, &mut frames);
+        Some(frames)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
+        self.realtime_layout_working_set_frames_for_test()
+            .map_or(0, |frames| 1 + frames.len())
     }
 
     #[cfg(test)]

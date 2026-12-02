@@ -385,6 +385,13 @@ impl<N: Copy + std::fmt::Debug + Eq + Hash> RetainedLayoutWorld<N> {
         std::mem::take(&mut self.frames)
     }
 
+    /// Direct child working worlds currently owned by this layout world.
+    pub fn embedded_layouts(&self) -> impl Iterator<Item = (N, &Self)> {
+        self.frames
+            .iter()
+            .map(|(&frame, (_, world))| (frame, world.as_ref()))
+    }
+
     pub fn retire_embedded_layout(&mut self, frame: N) -> bool {
         self.frames.remove(&frame).is_some()
             || self

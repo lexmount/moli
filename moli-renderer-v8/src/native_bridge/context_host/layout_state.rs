@@ -267,6 +267,11 @@ impl DocumentLayoutState {
         self.retained_layout.take()
     }
 
+    #[cfg(test)]
+    pub(super) fn retained_layout_for_test(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
+        self.retained_layout.as_deref()
+    }
+
     pub(super) fn discard_screen_paint(&mut self) {
         if let Some(retained) = &mut self.retained_layout {
             if retained.can_reuse_layout() {
