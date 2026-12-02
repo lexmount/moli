@@ -184,6 +184,13 @@ pub(crate) fn css_rule_attached_native_condition_read<'s>(
     with_css_rule_attached_native_binding(scope, rule, |binding| binding.condition_rule_read())?
 }
 
+pub(super) fn css_rule_attached_native_custom_media_read<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rule: v8::Local<'s, v8::Object>,
+) -> Option<moli_css_parse::CssCustomMediaRuleView> {
+    with_css_rule_attached_native_binding(scope, rule, |binding| binding.custom_media_rule_view())?
+}
+
 pub(crate) fn css_rule_attached_native_layer_read<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     rule: v8::Local<'s, v8::Object>,

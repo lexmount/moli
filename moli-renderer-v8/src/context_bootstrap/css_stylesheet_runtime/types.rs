@@ -97,6 +97,7 @@ pub const CSS_NESTED_DECLARATIONS_STYLE_OBJECT_SLOT: &str =
 pub const CSS_STYLE_SHEET_MEDIA_LIST_SLOT: &str = "__moliCssStyleSheetMediaList";
 
 pub const CSS_MEDIA_RULE_MEDIA_LIST_SLOT: &str = "__moliCssMediaRuleMediaList";
+pub const CSS_CUSTOM_MEDIA_RULE_QUERY_SLOT: &str = "__moliCssCustomMediaRuleQuery";
 
 pub const CSS_IMPORT_RULE_MEDIA_LIST_SLOT: &str = "__moliCssImportRuleMediaList";
 
@@ -113,6 +114,7 @@ pub const CSS_RULE_LIST_PARENT_STYLE_SHEET_SLOT: &str = "__moliCssRuleListParent
 pub const CSS_RULE_LIST_PARENT_RULE_SLOT: &str = "__moliCssRuleListParentRule";
 
 pub const CSS_MEDIA_LIST_OWNER_MEDIA_RULE: &str = "mediaRule";
+pub const CSS_MEDIA_LIST_OWNER_CUSTOM_MEDIA_RULE: &str = "customMediaRule";
 
 pub const CSS_MEDIA_LIST_OWNER_IMPORT_RULE: &str = "importRule";
 
@@ -127,6 +129,7 @@ pub enum CssAtRuleKind {
     Import,
     Layer,
     Media,
+    CustomMedia,
     Scope,
     FontFace,
     FontFeatureValues,

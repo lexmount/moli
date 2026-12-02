@@ -49,9 +49,10 @@ pub use math::{
     resolve_length_percentage, resolve_time_seconds, starts_with_supported_math_function,
 };
 pub use media::{
-    append_media_query_list_medium, create_media_query_device, delete_media_query_list_medium,
-    evaluate_media_query_list, media_query_list_items, normalize_media_query_list,
-    parse_media_query_list_with_context, screen_media_query_matches,
+    CssCustomMediaQuery, CssCustomMediaRuleView, append_media_query_list_medium,
+    create_media_query_device, delete_media_query_list_medium, evaluate_media_query_list,
+    media_query_list_items, normalize_media_query_list, parse_media_query_list_with_context,
+    screen_media_query_matches,
 };
 pub use root_margin::{normalize_root_margin, root_margin_components};
 pub use style::moli_declaration_block::{

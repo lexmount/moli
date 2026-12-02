@@ -103,6 +103,9 @@ pub(in crate::context_bootstrap) fn install_css_stylesheet_template_bindings<'s>
         "CSSMediaRule" => {
             CssMediaRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
+        "CSSCustomMediaRule" => {
+            CssCustomMediaRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
+        }
         "CSSSupportsRule" => {
             CssSupportsRulePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }

@@ -1599,6 +1599,7 @@ pub(crate) fn finish_context_bootstrap(
         ("CSSGroupingRule", "CSSGroupingRule"),
         ("CSSConditionRule", "CSSConditionRule"),
         ("CSSMediaRule", "CSSMediaRule"),
+        ("CSSCustomMediaRule", "CSSCustomMediaRule"),
         ("CSSSupportsRule", "CSSSupportsRule"),
         ("CSSContainerRule", "CSSContainerRule"),
         ("CSSLayerBlockRule", "CSSLayerBlockRule"),

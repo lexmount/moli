@@ -139,7 +139,7 @@ pub(crate) fn css_at_rule_block_from_snapshot(
     style_rule_context: StyleRuleSelectorContext,
 ) -> Option<String> {
     match kind {
-        CssAtRuleKind::Import | CssAtRuleKind::Namespace => None,
+        CssAtRuleKind::Import | CssAtRuleKind::Namespace | CssAtRuleKind::CustomMedia => None,
         CssAtRuleKind::Layer if view.rule_type == CssRuleType::LayerStatement => None,
         CssAtRuleKind::Media
         | CssAtRuleKind::Scope

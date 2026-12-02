@@ -180,6 +180,7 @@ interfaces! {
     CSSLayerStatementRule: CSSRule;
     CSSMarginRule: CSSRule;
     CSSMediaRule: CSSConditionRule;
+    CSSCustomMediaRule: CSSRule;
     CSSNamespaceRule: CSSRule;
     CSSNestedDeclarations: CSSRule;
     CSSNumericValue: CSSStyleValue;

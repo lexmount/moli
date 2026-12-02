@@ -11,7 +11,10 @@ use style::{
     parser::ParserContext,
     properties::{ComputedValues, style_structs::Font},
     servo::media_features::PointerCapabilities,
-    stylesheets::{CssRuleType, Origin, UrlExtraData},
+    shared_lock::SharedRwLockReadGuard,
+    stylesheets::{
+        CssRule, CssRuleType, CustomMediaCondition, CustomMediaRule, Origin, UrlExtraData,
+    },
     values::{
         computed::{
             CSSPixelLength, Length,
@@ -21,6 +24,65 @@ use style::{
     },
 };
 use style_traits::{CSSPixel, DevicePixel, ParsingMode, ToCss};
+
+pub enum CssCustomMediaQuery {
+    Boolean(bool),
+    MediaList(String),
+}
+
+impl CssCustomMediaQuery {
+    pub fn as_css_text(&self) -> &str {
+        match self {
+            Self::Boolean(true) => "true",
+            Self::Boolean(false) => "false",
+            Self::MediaList(text) => text,
+        }
+    }
+}
+
+pub struct CssCustomMediaRuleView {
+    pub name: String,
+    pub query: CssCustomMediaQuery,
+}
+
+impl CssCustomMediaRuleView {
+    pub fn from_rule(rule: &CustomMediaRule, guard: &SharedRwLockReadGuard<'_>) -> Self {
+        let query = match &rule.condition {
+            CustomMediaCondition::True => CssCustomMediaQuery::Boolean(true),
+            CustomMediaCondition::False => CssCustomMediaQuery::Boolean(false),
+            CustomMediaCondition::MediaList(list) => {
+                CssCustomMediaQuery::MediaList(list.read_with(guard).to_css_string())
+            }
+        };
+        Self {
+            name: rule.name.0.to_string(),
+            query,
+        }
+    }
+
+    pub fn from_css_text(css_text: &str) -> Option<Self> {
+        let sheet = style::moli_rule_tree::parse_stylesheet_rule_tree(css_text);
+        let guard = sheet.shared_lock.read();
+        let rules = sheet.contents.read_with(&guard).rules.read_with(&guard);
+        let [CssRule::CustomMedia(rule)] = rules.0.as_slice() else {
+            return None;
+        };
+        Some(Self::from_rule(rule, &guard))
+    }
+
+    pub fn css_text(&self) -> String {
+        let mut text = String::from("@custom-media ");
+        cssparser::serialize_identifier(&self.name, &mut text)
+            .expect("serializing a CSS identifier");
+        let query = self.query.as_css_text();
+        if !query.is_empty() {
+            text.push(' ');
+            text.push_str(query);
+        }
+        text.push(';');
+        text
+    }
+}
 
 pub fn normalize_media_query_list(media_text: &str) -> String {
     with_stylo_media_context(|context| parse_stylo_media_list(context, media_text).to_css_string())
