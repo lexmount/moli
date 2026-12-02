@@ -8,6 +8,27 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn selectedcontent_captures_option_children_at_parser_stack_removal() {
+    let mut vm = new_parsed_test_vm("https://selectedcontent-parser.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.open();
+  document.write('<select><button><selectedcontent></selectedcontent></button>' +
+    '<em><option>entry<div>content</em>next</option></select>');
+  document.close();
+  const select = document.querySelector('select');
+  return [select.value, select.options[0].innerHTML,
+          select.querySelector('selectedcontent').innerHTML].join('|');
+})()
+"#,
+        )
+        .expect("the parser should finish an option removed during formatting repair");
+    assert_eq!(result, "entry|entry|entry<div>content</div>");
+}
+
+#[test]
 fn selectedcontent_clones_upgrade_in_the_selection_reaction_scope() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-reactions.test/", "<!doctype html>");
     let result = vm
