@@ -32,9 +32,22 @@ pub(crate) struct InterceptionOutput {
 #[derive(Debug)]
 struct InterceptionOutputInner {
     journal: RendererTurnOutputJournal,
-    completion: RendererResourceCompletionSender,
+    completion: Box<dyn InterceptionOutputTaskQueue>,
     state: Mutex<InterceptionOutputState>,
     closed_notify: tokio::sync::Notify,
+}
+
+/// Keep the request-side handle independent of concrete Page task payloads.
+/// Documents can retain the output port without exposing their entire task
+/// queue's recursive Send/Sync graph through every request client.
+trait InterceptionOutputTaskQueue: std::fmt::Debug + Send + Sync {
+    fn send(&self, event: AsyncSubresourceFetchEvent) -> bool;
+}
+
+impl InterceptionOutputTaskQueue for RendererResourceCompletionSender {
+    fn send(&self, event: AsyncSubresourceFetchEvent) -> bool {
+        self.send_async_subresource_event(event).is_ok()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -79,7 +92,7 @@ impl InterceptionOutput {
         Self {
             inner: Arc::new(InterceptionOutputInner {
                 journal,
-                completion,
+                completion: Box::new(completion),
                 state: Mutex::new(InterceptionOutputState::default()),
                 closed_notify: tokio::sync::Notify::new(),
             }),
@@ -119,10 +132,10 @@ impl InterceptionOutput {
             return true;
         }
         state.wake_pending = true;
-        if self
+        if !self
             .inner
             .completion
-            .send_async_subresource_event(AsyncSubresourceFetchEvent::InterceptionOutputReady({
+            .send(AsyncSubresourceFetchEvent::InterceptionOutputReady({
                 let output = Arc::downgrade(&self.inner);
                 InterceptionOutputWake(Box::new(move || {
                     if let Some(inner) = output.upgrade() {
@@ -130,7 +143,6 @@ impl InterceptionOutput {
                     }
                 }))
             }))
-            .is_err()
         {
             state.pending.clear();
             state.wake_pending = false;

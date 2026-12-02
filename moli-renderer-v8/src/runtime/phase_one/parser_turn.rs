@@ -874,7 +874,6 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
         super::super::script_preloads::admit_pending_preloads(
             page_vm,
             self.buffered_document_preloads,
-            self.loader,
             self.service_worker_preload_context,
         );
     }
@@ -1538,7 +1537,6 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
         super::super::script_preloads::admit_pending_preloads(
             page_vm,
             self.buffered_document_preloads,
-            self.loader,
             self.service_worker_preload_context,
         );
         page_vm
@@ -1558,9 +1556,10 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                     .document_character_set()
                     .to_owned();
                 let resource_task_runner = page_vm.resource_task_runner();
+                let document_loader = page_vm.main_document_resource_loader();
                 let _ = self.scheduler.accept_parser_discovered_async_candidate(
                     script,
-                    self.loader,
+                    document_loader.request_client(),
                     page_vm.vm().current_main_document_resource_loader().expect("parser script requires its Document authority").fetch_context().request_origin(),
                     resource_task_runner,
                     shared_preload,

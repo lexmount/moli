@@ -40,6 +40,7 @@ pub struct ResourceRequestClient {
     page_network_policy: PageNetworkPolicy,
     browser_site_context: Option<Arc<BrowserCookieFacadeContext>>,
     document_file_access: DocumentFileAccess,
+    document_authority: Option<Weak<DocumentResourceLoaderAuthority>>,
 }
 
 #[derive(Clone, Default)]
@@ -137,6 +138,7 @@ impl ResourceRequestClient {
             page_network_policy,
             browser_site_context: None,
             document_file_access: DocumentFileAccess::None,
+            document_authority: None,
         }
     }
 
@@ -162,12 +164,32 @@ impl ResourceRequestClient {
         mut self,
         authority: &Arc<DocumentResourceLoaderAuthority>,
     ) -> Self {
+        self.document_authority = Some(Arc::downgrade(authority));
         self.document_file_access = if authority.allows_local_files() {
             DocumentFileAccess::Document(Arc::downgrade(authority))
         } else {
             DocumentFileAccess::None
         };
         self
+    }
+
+    pub(crate) fn is_document_bound(&self) -> bool {
+        self.document_authority.is_some()
+    }
+
+    pub(crate) fn document_resource_loader(
+        &self,
+    ) -> Result<Option<super::context::DocumentResourceLoader>> {
+        let Some(authority) = self.document_authority.as_ref() else {
+            return Ok(None);
+        };
+        let authority = authority
+            .upgrade()
+            .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
+        let loader =
+            super::context::DocumentResourceLoader::from_authority(self.clone(), authority);
+        ensure!(loader.accepts_ordinary_loads(), "net::ERR_ABORTED");
+        Ok(Some(loader))
     }
 
     pub(crate) fn has_document_file_access(&self) -> bool {
@@ -278,6 +300,7 @@ impl ResourceRequestClient {
         );
         client.browser_site_context = self.browser_site_context.clone();
         client.document_file_access = self.document_file_access.clone();
+        client.document_authority = self.document_authority.clone();
         client
     }
 

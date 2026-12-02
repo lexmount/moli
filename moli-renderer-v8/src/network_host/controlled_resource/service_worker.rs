@@ -6,10 +6,10 @@ use crate::service_worker_runtime::{
 };
 
 #[derive(Clone)]
-pub(crate) struct WorkerServiceWorkerFetch {
+pub(crate) struct ServiceWorkerResourceFetch {
     pub(crate) runtime: ServiceWorkerRuntimeService,
     pub(crate) client_id: ServiceWorkerClientId,
-    pub(crate) metadata: ServiceWorkerFetchRequestMetadata,
+    pub(crate) metadata: Option<ServiceWorkerFetchRequestMetadata>,
 }
 impl ControlledResourceLoad {
     pub(crate) fn with_service_worker(
@@ -19,17 +19,33 @@ impl ControlledResourceLoad {
         metadata: ServiceWorkerFetchRequestMetadata,
     ) -> Self {
         if let (Some(runtime), Some(client_id)) = (runtime, client_id) {
-            self.service_worker = Some(WorkerServiceWorkerFetch {
+            self.service_worker = Some(ServiceWorkerResourceFetch {
                 runtime,
                 client_id,
-                metadata,
+                metadata: Some(metadata),
             });
         }
         self
     }
+    /// Document resources derive metadata after the current hop's overrides.
+    pub(crate) fn with_service_worker_from_request(
+        mut self,
+        runtime: Option<ServiceWorkerRuntimeService>,
+        client_id: Option<ServiceWorkerClientId>,
+    ) -> Self {
+        if let (Some(runtime), Some(client_id)) = (runtime, client_id) {
+            self.service_worker = Some(ServiceWorkerResourceFetch {
+                runtime,
+                client_id,
+                metadata: None,
+            });
+        }
+        self
+    }
+
     pub(super) async fn fetch_service_worker_hop(
         &mut self,
-        source: WorkerServiceWorkerFetch,
+        source: ServiceWorkerResourceFetch,
     ) -> Result<Option<Response>, String> {
         if self.load.request_client().bypass_service_worker()
             || source
@@ -61,7 +77,11 @@ impl ControlledResourceLoad {
                 redirect_mode: self.request.redirect_mode(),
                 priority: self.request.priority_hints.fetch_priority,
                 is_reload: false,
-                metadata: source.metadata,
+                metadata: source.metadata.unwrap_or_else(|| {
+                    crate::service_worker_runtime::service_worker_fetch_request_metadata(
+                        &self.request,
+                    )
+                }),
             },
             cors_preflight_request_headers: self.preflight_headers.clone(),
             request_cookie_report: None,
@@ -98,7 +118,8 @@ impl ControlledResourceLoad {
             ServiceWorkerDirectFetchResult::Fallback => Ok(None),
             ServiceWorkerDirectFetchResult::Failure(error) => Err(error),
             ServiceWorkerDirectFetchResult::Response(response) => {
-                self.response_filter = response.response_filter;
+                self.response_source =
+                    crate::network::ResourceResponseSource::ServiceWorker(response.response_filter);
                 Ok(Some((*response.response).into()))
             }
         }

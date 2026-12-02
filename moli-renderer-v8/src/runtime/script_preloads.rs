@@ -334,7 +334,11 @@ impl BufferedDocumentPreloadState {
         loader: &ResourceRequestClient,
         service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
     ) {
-        let requires_owner_admission = self.script_fetch_requires_owner_admission
+        // A navigation can receive its predecessor's request client. Such a
+        // client cannot authorize the destination Document's preloads, even if
+        // both Documents have the same URL. Wait for the new exact authority.
+        let requires_owner_admission = loader.is_document_bound()
+            || self.script_fetch_requires_owner_admission
             || self.response_csp_requires_parser_admission
             || self.meta_csp_preload_gate.has_seen_meta_csp();
         let (owner_admitted, legacy_preloads): (Vec<_>, Vec<_>) =
@@ -999,7 +1003,6 @@ fn admit_script_preloads(
     page_vm: &mut PageVm,
     state: &mut BufferedDocumentPreloadState,
     requests: Vec<BufferedScriptPreloadRequest>,
-    loader: &ResourceRequestClient,
     service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
 ) {
     let timing_started = moli_trace::cdp_nav_timing_enabled().then(std::time::Instant::now);
@@ -1026,14 +1029,12 @@ fn admit_script_preloads(
     let (native_modules, legacy_preloads): (Vec<_>, Vec<_>) = admitted
         .into_iter()
         .partition(|request| request.kind_hint == crate::types::ScriptKind::Module);
-    let request_origin = page_vm
-        .main_document_resource_loader()
-        .fetch_context()
-        .request_origin();
+    let document_loader = page_vm.main_document_resource_loader();
+    let request_origin = document_loader.fetch_context().request_origin();
     state.start_preloads_for_requests(
         legacy_preloads,
         &request_origin,
-        loader,
+        document_loader.request_client(),
         service_worker_context,
     );
     for request in native_modules {
@@ -1066,19 +1067,12 @@ fn admit_script_preloads(
 pub(super) fn admit_pending_preloads(
     page_vm: &mut PageVm,
     state: &mut BufferedDocumentPreloadState,
-    loader: &ResourceRequestClient,
     service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
 ) {
     let script_preloads = state.take_pending_script_preloads();
     let stylesheet_preloads = state.take_pending_stylesheet_preloads();
     let image_preloads = state.take_pending_image_preloads();
-    admit_script_preloads(
-        page_vm,
-        state,
-        script_preloads,
-        loader,
-        service_worker_context,
-    );
+    admit_script_preloads(page_vm, state, script_preloads, service_worker_context);
     admit_stylesheet_preloads(page_vm, stylesheet_preloads);
     admit_image_preloads(page_vm, image_preloads);
 }

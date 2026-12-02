@@ -1804,6 +1804,7 @@ async fn same_context_targets_replay_only_their_own_pre_document_binding_and_pre
         activated_navigation["result"]["frameId"],
         json!(second_target_id)
     );
+    crate::testing::wait_until_frame_stopped_loading(&mut ctx, &second_target_id).await;
     assert!(
         ctx.sent.iter().any(|message| {
             message["method"] == json!("Runtime.bindingCalled")

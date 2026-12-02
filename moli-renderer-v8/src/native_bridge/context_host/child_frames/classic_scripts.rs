@@ -761,6 +761,12 @@ impl PageScriptHost {
                 None,
             )
             .expect("child classic source start requires an active Document resource authority");
+        if loader
+            .request_client()
+            .uses_native_resource_loading(SubresourceResourceType::Script, &script.url)
+        {
+            return Some(load);
+        }
         let handle = self.next_subresource_network_request_handle();
         let request = crate::planning::external_script_request(
             script,

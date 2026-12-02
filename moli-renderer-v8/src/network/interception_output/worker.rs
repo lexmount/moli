@@ -203,6 +203,41 @@ impl ResourceInterceptionContext {
     }
 
     pub(crate) fn record_subresource_network(&self, record: SubresourceNetworkRecord) -> bool {
+        if record.resource_type() == crate::types::SubresourceResourceType::Script
+            && let Some(handle) = record.request_handle()
+            && let crate::types::SubresourceNetworkOutcome::Success {
+                redirect_chain,
+                final_url,
+                status,
+                status_text,
+                response_headers,
+                ..
+            } = record.outcome()
+            && *status >= 400
+        {
+            let response = crate::types::SubresourceResponseStarted::new(
+                handle,
+                redirect_chain.clone(),
+                final_url.clone(),
+                *status,
+                response_headers.clone(),
+                record.cookie_set_reports().to_vec(),
+            )
+            .with_status_text(status_text.clone())
+            .with_from_cache(record.from_cache())
+            .with_negotiated_http_version(record.negotiated_http_version());
+            let response_published = self.publish_network(
+                ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(response)),
+            );
+            let terminal_published =
+                self.publish_network(ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                    crate::types::SubresourceBodyFinished::failed(
+                        handle,
+                        moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+                    ),
+                )));
+            return response_published && terminal_published;
+        }
         self.publish_network(ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(
             record,
         )))

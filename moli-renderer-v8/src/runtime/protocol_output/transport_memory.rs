@@ -347,9 +347,6 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
         RendererOwnerAction::SubresourceContinue { event, .. } => {
             event.renderer_transport_charge_bytes()
         }
-        RendererOwnerAction::DetachedParserScriptFetchPause { info, .. } => {
-            info.renderer_transport_charge_bytes()
-        }
         RendererOwnerAction::SharedWorkerTargetLifecycle(event) => {
             shared_worker_event_transport_charge_bytes(event)
         }

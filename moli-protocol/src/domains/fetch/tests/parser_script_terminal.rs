@@ -3,6 +3,7 @@ use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 mod http_errors;
+mod resource_loading;
 mod stylesheets;
 
 async fn intercepted_parser_script_has_one_network_terminal(
@@ -426,6 +427,29 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
             };
             ctx.process_async(command).await;
             ctx.expect_result(10, json!({}), Some("SID-2"));
+        }
+        if action == "Fetch.continueRequest"
+            && matches!(
+                continuation,
+                DeferredScriptContinue::Override | DeferredScriptContinue::OverrideThenDisable
+            )
+        {
+            let redirect =
+                wait_for_request_pause(&mut ctx, &format!("http://{addr}/scripts/redirected.js"))
+                    .await;
+            assert_eq!(redirect["params"]["networkId"], network_id);
+            assert_ne!(
+                redirect["params"]["requestId"],
+                paused["params"]["requestId"]
+            );
+            assert_eq!(redirect["params"]["request"]["method"], "POST");
+            assert!(
+                redirect["params"]["request"]["headers"]
+                    .get("X-Parser-Probe")
+                    .is_none()
+            );
+            ctx.process_async(json!({"id":11,"sessionId":"SID-1","method":"Fetch.continueRequest","params":{"requestId":redirect["params"]["requestId"]}})).await;
+            ctx.expect_result(11, json!({}), Some("SID-1"));
         }
         let terminal = if action == "Fetch.failRequest" {
             "Network.loadingFailed"

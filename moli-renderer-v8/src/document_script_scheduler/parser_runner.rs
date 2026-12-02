@@ -119,7 +119,6 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadRequest<Owner> {
                 source_result: Err(message.into()),
                 source_bytes: None,
                 network_result: None,
-                network_request_handle: None,
             },
         )
     }
@@ -190,18 +189,6 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadCompletion<Owner> {
 
     pub(crate) fn network_result(&self) -> Option<&crate::types::SharedNavigationResponseResult> {
         self.outcome.network_result.as_ref()
-    }
-
-    pub(crate) fn network_request_handle(
-        &self,
-    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
-        self.outcome.network_request_handle
-    }
-
-    pub(crate) fn take_network_result(
-        &mut self,
-    ) -> Option<crate::types::SharedNavigationResponseResult> {
-        self.outcome.network_result.take()
     }
 }
 

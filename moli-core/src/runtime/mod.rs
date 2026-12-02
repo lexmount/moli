@@ -38,10 +38,10 @@ pub use crate::renderer::PageVmInitStage;
 pub use crate::renderer::RendererReplyBoundary;
 pub use fetch_deadline::{FetchDeadline, FetchReadinessTimeout, FetchTimeoutPhase};
 pub use moli_renderer_v8::{
-    DetachedParserScriptFetchContinuation, RendererBrowserContextRuntime,
-    RendererBrowserContextRuntimeOwner, RendererBrowserContextRuntimeOwnerAccess,
-    RendererDocumentPreparationTarget, RendererLifecycleDecider, RendererLifecycleDecision,
-    RendererLifecycleSnapshot, RendererPageReplacementTarget, RendererPageReservationToken,
+    RendererBrowserContextRuntime, RendererBrowserContextRuntimeOwner,
+    RendererBrowserContextRuntimeOwnerAccess, RendererDocumentPreparationTarget,
+    RendererLifecycleDecider, RendererLifecycleDecision, RendererLifecycleSnapshot,
+    RendererPageReplacementTarget, RendererPageReservationToken,
     RendererReservedServiceWorkerClient, RendererServiceWorkerMainResourceFetch,
     RendererSharedWorkerRuntimeDiagnostics,
 };

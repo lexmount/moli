@@ -357,7 +357,6 @@ struct StylesheetLifecycleState {
     task_sender: crate::page_task_queue::RendererPageStylesheetTaskSender,
     task_producer: Option<crate::page_task_queue::RendererPageStylesheetTaskProducer>,
     service_worker_connected_link_context: Option<ServiceWorkerConnectedLinkContext>,
-    interception_context: Option<crate::network::interception_output::ResourceInterceptionContext>,
     #[cfg(test)]
     task_test_residence: Option<crate::page_task_queue::RendererPageStylesheetTaskTestResidence>,
 }
@@ -379,7 +378,6 @@ impl StylesheetLifecycleState {
             task_sender,
             task_producer: None,
             service_worker_connected_link_context: None,
-            interception_context: None,
             #[cfg(test)]
             task_test_residence: None,
         }

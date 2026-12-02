@@ -39,7 +39,6 @@ impl ConcurrentParseTimeRuntime {
                         admit_pending_preloads(
                             page_vm,
                             buffered_document_preloads,
-                            &loader,
                             service_worker_preload_context,
                         );
                         Ok(())

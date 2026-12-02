@@ -1202,7 +1202,7 @@ impl ScriptVm {
             .borrow_mut()
             .native_interception_context();
         self.document_runtime
-            .bind_stylesheet_interception_context(context);
+            .bind_resource_interception_context(context);
     }
 
     pub(super) fn run_v8_foreground_task(

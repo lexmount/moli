@@ -67,7 +67,6 @@ pub(crate) use moli_fetch::url_pattern_matches;
 use params::EnableParams;
 use patterns::supported_pattern_config;
 pub(crate) use subresource::{
-    detached_parser_script_fetch_pause_prepared_outputs_for_renderer_record,
     emit_subresource_fetch_pause_outputs,
     subresource_fetch_pause_prepared_outputs_for_renderer_record,
     worker_fetch_pause_prepared_outputs,

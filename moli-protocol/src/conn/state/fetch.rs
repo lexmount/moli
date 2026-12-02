@@ -770,6 +770,7 @@ impl TargetFetchState {
     pub(crate) fn claim_subresource_continue_request(
         &mut self,
         expected_page_owner: Option<&super::TargetPageResidenceIdentity>,
+        source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
         internal_id: u64,
         session_id: Option<&str>,
         allow_pending_completion: bool,
@@ -781,7 +782,9 @@ impl TargetFetchState {
                 .pending_subresource_fetch_auths
                 .extract_if(|_, pending| {
                     pending.internal_id == internal_id
-                        && pending.residence.page_owner() == expected_page_owner
+                        && pending
+                            .residence
+                            .matches_continue_source(expected_page_owner, source_document)
                 })
             {
                 self.pending_fetch_request_ids.remove(&request_id);
@@ -790,7 +793,9 @@ impl TargetFetchState {
                 self.pending_subresource_fetch_responses
                     .extract_if(|_, pending| {
                         pending.internal_id == internal_id
-                            && pending.residence.page_owner() == expected_page_owner
+                            && pending
+                                .residence
+                                .matches_continue_source(expected_page_owner, source_document)
                     })
             {
                 self.pending_fetch_request_ids.remove(&request_id);
@@ -799,8 +804,12 @@ impl TargetFetchState {
         let in_flight_matches = self
             .in_flight_subresource_fetches
             .get(&internal_id)
-            .and_then(|in_flight| in_flight.pending.page_owner())
-            == expected_page_owner;
+            .is_some_and(|in_flight| {
+                in_flight
+                    .pending
+                    .residence
+                    .matches_continue_source(expected_page_owner, source_document)
+            });
         if in_flight_matches {
             return self
                 .in_flight_subresource_fetches
@@ -817,8 +826,10 @@ impl TargetFetchState {
                 .find_map(|(request_id, pending)| {
                     (pending.internal_id == internal_id
                         && Self::pending_action_matches(pending, session_id)
-                        && pending.page_owner() == expected_page_owner)
-                        .then(|| request_id.clone())
+                        && pending
+                            .residence
+                            .matches_continue_source(expected_page_owner, source_document))
+                    .then(|| request_id.clone())
                 })?;
         self.take_pending_subresource_fetch_request(&request_id, session_id)
             .map(ClaimedSubresourceContinueRequest::PendingCompletion)
@@ -2165,12 +2176,14 @@ impl TargetFetchOwner {
     pub(crate) fn claim_subresource_continue_request(
         &mut self,
         expected_page_owner: Option<&super::TargetPageResidenceIdentity>,
+        source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
         internal_id: u64,
         session_id: Option<&str>,
         allow_pending_completion: bool,
     ) -> Option<ClaimedSubresourceContinueRequest> {
         self.pending.claim_subresource_continue_request(
             expected_page_owner,
+            source_document,
             internal_id,
             session_id,
             allow_pending_completion,
@@ -2663,14 +2676,14 @@ mod tests {
 
         assert!(
             fetch
-                .claim_subresource_continue_request(Some(&page), 7, Some("SID-A"), false)
+                .claim_subresource_continue_request(Some(&page), None, 7, Some("SID-A"), false)
                 .is_none()
         );
         assert_eq!(fetch.pending_fetch_request_ids.len(), 8);
         assert_eq!(fetch.pending_subresource_fetch_auths.len(), 4);
         assert_eq!(fetch.pending_subresource_fetch_responses.len(), 4);
 
-        let _ = fetch.claim_subresource_continue_request(Some(&page), 7, Some("SID-A"), true);
+        let _ = fetch.claim_subresource_continue_request(Some(&page), None, 7, Some("SID-A"), true);
         assert_eq!(fetch.pending_subresource_fetch_auths.len(), 2);
         assert_eq!(fetch.pending_subresource_fetch_responses.len(), 2);
         assert_eq!(
@@ -2695,11 +2708,16 @@ mod tests {
             );
         }
 
-        let _ = fetch.claim_subresource_continue_request(Some(&page), 7, Some("SID-A"), true);
+        let _ = fetch.claim_subresource_continue_request(Some(&page), None, 7, Some("SID-A"), true);
         assert_eq!(fetch.pending_fetch_request_ids.len(), 4);
-        let _ =
-            fetch.claim_subresource_continue_request(Some(&replacement), 7, Some("SID-A"), true);
-        let _ = fetch.claim_subresource_continue_request(Some(&page), 8, Some("SID-A"), true);
+        let _ = fetch.claim_subresource_continue_request(
+            Some(&replacement),
+            None,
+            7,
+            Some("SID-A"),
+            true,
+        );
+        let _ = fetch.claim_subresource_continue_request(Some(&page), None, 8, Some("SID-A"), true);
         assert!(fetch.is_empty());
     }
 

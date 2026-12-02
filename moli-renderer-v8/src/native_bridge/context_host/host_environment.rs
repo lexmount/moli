@@ -450,6 +450,7 @@ impl PageScriptHost {
             .current_main_document_task_owner()
             .expect("main Document must have an owner before its resource loader is installed");
         let owner = crate::native_bridge::WindowDocumentOwner::Frame(owner);
+        loader.bind_interception_context(self.native_interception_context(), None);
         self.document_resource_loaders.register(owner, loader);
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
@@ -646,6 +647,22 @@ impl PageScriptHost {
     ) -> DocumentResourceLoader {
         let owner = context.owner();
         let document_loader = DocumentResourceLoader::for_committed_document(context, source);
+        let frame_id = self
+            .child_browsing_contexts
+            .keys()
+            .copied()
+            .find_map(|handle| {
+                (self
+                    .current_child_document_task_owner(handle)
+                    .map(crate::native_bridge::WindowDocumentOwner::Frame)
+                    == Some(owner))
+                .then(|| {
+                    self.frame_owner_current_child_snapshot(handle)
+                        .map(|snapshot| snapshot.frame_id.0)
+                })
+                .flatten()
+            });
+        document_loader.bind_interception_context(self.native_interception_context(), frame_id);
         self.document_resource_loaders
             .register(owner, document_loader.clone());
         document_loader

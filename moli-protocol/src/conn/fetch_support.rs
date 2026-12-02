@@ -16,7 +16,6 @@ use moli_cookie_jar::StoredCookieQueryReport;
 use moli_core::page::{
     SubresourceInterceptionClasses, SubresourceNetworkRequestHandle, SubresourceResourceType,
 };
-use moli_core::runtime::DetachedParserScriptFetchContinuation;
 use moli_fetch::{
     InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
     ResponseHead, StreamingRawResponse, url_pattern_matches,
@@ -1409,7 +1408,12 @@ pub(crate) enum PendingSubresourceFetchResidence {
         page_owner: super::state::TargetPageResidenceIdentity,
         command_target: moli_core::page::PageDocumentCommandTarget,
     },
-    DetachedParserScript(DetachedParserScriptFetchContinuation),
+    NativeDocument {
+        owner: super::CommandOwnerScope,
+        source_document: moli_core::RendererDocumentLifecycleIdentity,
+        pause: moli_core::network::ResourceInterceptionPause,
+        body: Option<moli_core::network::ResourceInterceptionBody>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1452,23 +1456,42 @@ impl PendingSubresourceFetchRequest {
     pub(crate) fn source_document(&self) -> Option<moli_core::RendererDocumentLifecycleIdentity> {
         self.residence.source_document()
     }
-    pub(crate) fn detached_parser_script_fetch_continuation(
-        &self,
-    ) -> Option<&DetachedParserScriptFetchContinuation> {
-        self.residence.detached_parser_script_fetch_continuation()
-    }
 }
 
 impl PendingSubresourceFetchResidence {
-    pub(crate) fn observes_worker_network(&self) -> bool {
-        matches!(self, Self::Worker { .. })
-            || self
-                .document_command_target()
-                .is_some_and(|target| target.observes_worker_network())
+    pub(crate) fn update_native_interception_policy(
+        &self,
+        classes: moli_core::page::SubresourceInterceptionClasses,
+    ) -> bool {
+        if let Some(pause) = self.native_pause() {
+            pause.set_target_interception(classes);
+            return true;
+        }
+        self.document_command_target()
+            .is_some_and(|target| target.update_native_interception_policy(classes))
     }
+
+    pub(crate) fn matches_continue_source(
+        &self,
+        page_owner: Option<&super::TargetPageResidenceIdentity>,
+        source_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
+    ) -> bool {
+        if let Self::NativeDocument {
+            source_document: actual,
+            ..
+        } = self
+        {
+            return source_document == Some(*actual);
+        }
+        self.page_owner() == page_owner
+            && source_document
+                .zip(self.source_document())
+                .is_none_or(|(expected, actual)| expected == actual)
+    }
+
     pub(crate) fn native_pause(&self) -> Option<&moli_core::network::ResourceInterceptionPause> {
         match self {
-            Self::Worker { pause, .. } => Some(pause),
+            Self::Worker { pause, .. } | Self::NativeDocument { pause, .. } => Some(pause),
             _ => None,
         }
     }
@@ -1476,7 +1499,9 @@ impl PendingSubresourceFetchResidence {
         &self,
     ) -> Option<&moli_core::network::ResourceInterceptionBody> {
         match self {
-            Self::Worker { body, pause, .. } => body.as_ref().or_else(|| pause.response_body()),
+            Self::Worker { body, pause, .. } | Self::NativeDocument { body, pause, .. } => {
+                body.as_ref().or_else(|| pause.response_body())
+            }
             _ => self.document_command_target()?.native_response_body(),
         }
     }
@@ -1491,9 +1516,9 @@ impl PendingSubresourceFetchResidence {
         command: moli_core::RendererPageCommand,
     ) -> anyhow::Result<moli_core::page::PendingResourceCommand> {
         match self {
-            Self::Worker { pause, .. } => Ok(moli_core::page::PendingResourceCommand::Network(
-                pause.dispatch(command),
-            )),
+            Self::Worker { pause, .. } | Self::NativeDocument { pause, .. } => Ok(
+                moli_core::page::PendingResourceCommand::Network(pause.dispatch(command)),
+            ),
             Self::Document { command_target, .. } => command_target.start_resource_command(command),
             _ => anyhow::bail!("RequestNotFound"),
         }
@@ -1506,7 +1531,9 @@ impl PendingSubresourceFetchResidence {
             Self::Document { command_target, .. } => {
                 *command_target = command_target.clone().with_response_body(body)
             }
-            Self::Worker { body: slot, .. } => *slot = Some(body),
+            Self::Worker { body: slot, .. } | Self::NativeDocument { body: slot, .. } => {
+                *slot = Some(body)
+            }
             _ => {}
         }
     }
@@ -1519,7 +1546,9 @@ impl PendingSubresourceFetchResidence {
             Self::Document { command_target, .. } => {
                 *command_target = command_target.clone().with_network_pause(pause)
             }
-            Self::Worker { pause: slot, .. } => *slot = pause,
+            Self::Worker { pause: slot, .. } | Self::NativeDocument { pause: slot, .. } => {
+                *slot = pause
+            }
             _ => {}
         }
     }
@@ -1530,7 +1559,7 @@ impl PendingSubresourceFetchResidence {
             | PendingSubresourceFetchResidence::Document {
                 page_owner: owner, ..
             } => Some(owner),
-            PendingSubresourceFetchResidence::DetachedParserScript(_)
+            PendingSubresourceFetchResidence::NativeDocument { .. }
             | PendingSubresourceFetchResidence::Worker { .. } => None,
         }
     }
@@ -1551,20 +1580,10 @@ impl PendingSubresourceFetchResidence {
             PendingSubresourceFetchResidence::Document { command_target, .. } => {
                 Some(command_target.document())
             }
+            Self::NativeDocument {
+                source_document, ..
+            } => Some(*source_document),
             _ => None,
-        }
-    }
-
-    pub(crate) fn detached_parser_script_fetch_continuation(
-        &self,
-    ) -> Option<&DetachedParserScriptFetchContinuation> {
-        match self {
-            PendingSubresourceFetchResidence::Worker { .. }
-            | PendingSubresourceFetchResidence::Page(_)
-            | PendingSubresourceFetchResidence::Document { .. } => None,
-            PendingSubresourceFetchResidence::DetachedParserScript(continuation) => {
-                Some(continuation)
-            }
         }
     }
 }

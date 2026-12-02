@@ -1,4 +1,4 @@
-//! Buffered XHR loading has one native result and one network terminal fact.
+//! Buffered resource loading has one native result and one network terminal fact.
 //! Protocol output and Page/Worker diagnostics project that same fact.
 
 use moli_fetch::{FetchCancelHandle, Request, Response};
@@ -11,12 +11,12 @@ use crate::{
 /// The JS boundary needs a materialized Response, while Network can retain
 /// the original raw-byte capture. Keeping both here avoids copying the whole
 /// body back out of the Response or creating another disk-pool capture.
-pub(super) struct BufferedXhrResponse {
+pub(super) struct BufferedResourceResponse {
     pub(super) response: Response,
     pub(super) body: SubresourceResponseBody,
 }
 
-impl BufferedXhrResponse {
+impl BufferedResourceResponse {
     fn from_response(response: Response) -> Self {
         let body = SubresourceResponseBody::from_fetch_response(&response);
         Self { response, body }
@@ -24,18 +24,19 @@ impl BufferedXhrResponse {
 }
 
 #[derive(Debug)]
-pub(crate) struct XhrLoadResult {
+pub(crate) struct ResourceLoadResult {
     pub(crate) result: Result<Response, String>,
     pub(crate) info: PendingSubresourceFetchInfo,
+    pub(crate) response_source: crate::network::ResourceResponseSource,
     pub(crate) network_record: SubresourceNetworkRecord,
     pub(crate) csp_violations:
         Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,
 }
 
-impl XhrLoadResult {
+impl ResourceLoadResult {
     pub(super) fn new(
         info: PendingSubresourceFetchInfo,
-        result: Result<BufferedXhrResponse, String>,
+        result: Result<BufferedResourceResponse, String>,
         network_headers: Option<Vec<(String, String)>>,
     ) -> Self {
         let record = match &result {
@@ -95,6 +96,7 @@ impl XhrLoadResult {
         };
         Self {
             info,
+            response_source: crate::network::ResourceResponseSource::Network,
             result: result.map(|delivered| delivered.response),
             network_record,
             csp_violations: Vec::new(),
@@ -111,7 +113,7 @@ pub(crate) fn start_buffered_xhr(
     cancel: FetchCancelHandle,
     preflight_headers: Vec<(String, String)>,
     control: Option<super::ControlledXhrContext>,
-) -> crossbeam_channel::Receiver<Result<XhrLoadResult, String>> {
+) -> crossbeam_channel::Receiver<Result<ResourceLoadResult, String>> {
     let (tx, rx) = crossbeam_channel::bounded(1);
     load.task_runner().spawn(async move {
         let completed = match control {
@@ -145,7 +147,11 @@ pub(crate) fn start_buffered_xhr(
                     )?;
                     Ok(response)
                 });
-                XhrLoadResult::new(info, result.map(BufferedXhrResponse::from_response), None)
+                ResourceLoadResult::new(
+                    info,
+                    result.map(BufferedResourceResponse::from_response),
+                    None,
+                )
             }
         };
         let _ = tx.send(Ok(completed));
@@ -220,7 +226,7 @@ mod tests {
                 body: ResourceInterceptionBody::from_complete(captured),
             };
             let delivered = loaded.deliver(&info, None, None).await.unwrap().unwrap();
-            let completed = XhrLoadResult::new(info, Ok(delivered), None);
+            let completed = ResourceLoadResult::new(info, Ok(delivered), None);
             drop(loaded);
 
             assert_eq!(completed.result.as_ref().unwrap().body_bytes(), payload);

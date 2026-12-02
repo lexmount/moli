@@ -141,7 +141,7 @@ impl ParserScriptSourceResultOwner<PendingParsingBlockingClassicScriptContext>
                     urls.initiator_url().clone(),
                     urls.script_url().clone(),
                     network_result,
-                    action.network_request_handle(),
+                    None,
                 );
         }
         Some(notification)

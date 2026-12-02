@@ -296,6 +296,13 @@ impl PageScriptHost {
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
         request_start: SubresourceRequestStart,
     ) {
+        if result
+            .as_ref()
+            .is_ok_and(|response| response.has_observed_network())
+        {
+            return;
+        }
+
         let (request_handle, needs_start) = match request_start {
             SubresourceRequestStart::Unrecorded(handle) => (handle, true),
             SubresourceRequestStart::Recorded(handle) => (Some(handle), false),
@@ -367,6 +374,13 @@ impl PageScriptHost {
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
         response_body: SubresourceResponseBody,
     ) {
+        if result
+            .as_ref()
+            .is_ok_and(|response| response.has_observed_network())
+        {
+            return;
+        }
+
         let record = Self::get_subresource_network_record_with_initiator(
             frame_id,
             document_url,
@@ -411,6 +425,13 @@ impl PageScriptHost {
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
         request_handle: Option<SubresourceNetworkRequestHandle>,
     ) {
+        if result
+            .as_ref()
+            .is_ok_and(|response| response.has_observed_network())
+        {
+            return;
+        }
+
         let mut record = Self::get_subresource_network_record_with_initiator(
             frame_id,
             document_url,

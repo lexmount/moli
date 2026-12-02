@@ -375,6 +375,7 @@ async fn completed_continue_atomically_claims_a_pause_still_pending_publication(
             conn.claim_subresource_continue_request_for_owner(
                 &crate::conn::CommandOwnerScope::for_session("SID-1"),
                 Some(&page_owner),
+                None,
                 74,
                 false,
             )
@@ -386,6 +387,7 @@ async fn completed_continue_atomically_claims_a_pause_still_pending_publication(
         conn.claim_subresource_continue_request_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             Some(&page_owner),
+            None,
             74,
             true,
         )
@@ -400,6 +402,7 @@ async fn completed_continue_atomically_claims_a_pause_still_pending_publication(
             conn.claim_subresource_continue_request_for_owner(
                 &crate::conn::CommandOwnerScope::for_session("SID-1"),
                 Some(&page_owner),
+                None,
                 74,
                 true,
             )
@@ -430,6 +433,7 @@ async fn completed_continue_atomically_claims_a_pause_still_pending_publication(
             conn.claim_subresource_continue_request_for_owner(
                 &crate::conn::CommandOwnerScope::for_session("SID-1"),
                 Some(&page_owner),
+                None,
                 75,
                 true,
             )
@@ -489,6 +493,7 @@ async fn continuation_claim_preserves_state_owned_by_a_different_page_residence(
             conn.claim_subresource_continue_request_for_owner(
                 &crate::conn::CommandOwnerScope::for_session("SID-1"),
                 Some(&replacement_owner),
+                None,
                 76,
                 false,
             )
@@ -501,6 +506,7 @@ async fn continuation_claim_preserves_state_owned_by_a_different_page_residence(
             conn.claim_subresource_continue_request_for_owner(
                 &crate::conn::CommandOwnerScope::for_session("SID-1"),
                 Some(&replacement_owner),
+                None,
                 77,
                 true,
             )
@@ -518,6 +524,7 @@ async fn continuation_claim_preserves_state_owned_by_a_different_page_residence(
         conn.claim_subresource_continue_request_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             Some(&retired_owner),
+            None,
             76,
             false,
         )
@@ -534,6 +541,7 @@ async fn continuation_claim_preserves_state_owned_by_a_different_page_residence(
         conn.claim_subresource_continue_request_for_owner(
             &crate::conn::CommandOwnerScope::for_session("SID-1"),
             Some(&retired_owner),
+            None,
             77,
             true,
         )

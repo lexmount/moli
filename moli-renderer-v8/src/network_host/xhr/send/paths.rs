@@ -263,16 +263,16 @@ pub(super) fn spawn_network_xhr_fetch(
         host.append_live_turn_owner_action(controlled.prepare_initial_pause());
         runner.spawn(async move {
             use crate::network_host::controlled_resource::{
-                ControlledResourceStream, ControlledXhrCompletion,
+                ControlledResourceCompletion, ControlledResourceStream,
             };
             let completed = controlled
                 .run_with_stream(Some(ControlledResourceStream::new(completion_tx.clone())))
                 .await;
             let event = match completed {
-                ControlledXhrCompletion::Buffered(completed) => {
+                ControlledResourceCompletion::Buffered(completed) => {
                     crate::types::AsyncSubresourceFetchEvent::InterceptedXhrCompleted(completed)
                 }
-                ControlledXhrCompletion::Streamed {
+                ControlledResourceCompletion::Streamed {
                     internal_id,
                     body_source_id,
                     result,

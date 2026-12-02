@@ -243,7 +243,6 @@ impl ParserClassicScriptSourceResult {
                 source_result: result,
                 source_bytes: None,
                 network_result: None,
-                network_request_handle: None,
             },
         )
     }
@@ -265,12 +264,6 @@ impl ParserClassicScriptSourceResult {
 
     pub(crate) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {
         self.outcome.network_result.as_ref()
-    }
-
-    pub(crate) fn network_request_handle(
-        &self,
-    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
-        self.outcome.network_request_handle
     }
 
     pub(crate) fn into_outcome(self) -> PreparedScriptSourceLoadOutcome {

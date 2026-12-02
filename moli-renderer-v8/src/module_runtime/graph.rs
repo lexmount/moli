@@ -91,6 +91,7 @@ pub(crate) enum ModuleScriptGraphAdvance {
 pub(crate) struct NativeModuleGraphFetchRequest {
     source_url: Url,
     initiator_url: Url,
+    request_initiator_type: crate::types::SubresourceRequestInitiatorType,
     fetch_metadata: ModuleFetchMetadata,
     kind: ModuleKind,
     tree_client: Option<module_tree::SingleModuleClientToken>,
@@ -220,6 +221,11 @@ impl NativeModuleGraphFetchRequest {
         Self {
             source_url,
             initiator_url,
+            request_initiator_type: if fetch_metadata.parser_inserted {
+                crate::types::SubresourceRequestInitiatorType::Parser
+            } else {
+                crate::types::SubresourceRequestInitiatorType::Script
+            },
             fetch_metadata,
             kind,
             tree_client: None,
@@ -461,7 +467,8 @@ impl NativeModuleGraphFetchRequest {
         let credentials_mode = request.credentials_mode;
         let csp_context = self.csp_context.clone();
         let web_security_disabled = loader.web_security_disabled();
-        let completion = move |response: anyhow::Result<moli_fetch::Response>| {
+        let completion = move |response: anyhow::Result<moli_fetch::Response>,
+                               network_observed: bool| {
             let mut network_result: Option<SharedNavigationResponseResult> = None;
             let result = response
                 .map_err(|error| {
@@ -481,6 +488,7 @@ impl NativeModuleGraphFetchRequest {
                         context.check_response(&response).map_err(|error| error.to_string())?;
                     }
                     let response = NavigationResponse::from(response);
+                    let response = if network_observed { response.with_observed_network() } else { response };
                     network_result = Some(std::sync::Arc::new(Ok(response.clone())));
                     if !(200..=299).contains(&response.status) {
                         return Err(ModuleLoadError::new(
@@ -560,14 +568,21 @@ impl NativeModuleGraphFetchRequest {
                         .with_response_referrer_policy(response_referrer_policy),
                     })
                 });
-            if network_result.is_none()
+            if !network_observed
+                && network_result.is_none()
                 && let Err(error) = &result
             {
                 network_result = Some(std::sync::Arc::new(Err(error.clone())));
             }
             callback(result, network_result);
         };
-        loader.fetch_cacheable_script_text_callback_with_load(request, load, completion)
+        loader.fetch_resource_text_callback_with_load(
+            request,
+            crate::types::SubresourceResourceType::Script,
+            self.request_initiator_type,
+            load,
+            completion,
+        )
     }
 }
 
@@ -1706,12 +1721,20 @@ fn native_fetch_request_from_tree_fetch(
     request: &NativeModuleTreeFetchRequest,
 ) -> std::result::Result<NativeModuleGraphFetchRequest, ModuleLoadError> {
     let raw = request.request();
-    Ok(NativeModuleGraphFetchRequest::new(
+    let mut fetch = NativeModuleGraphFetchRequest::new(
         raw.source_url.clone(),
         raw.initiator_url.clone(),
         local_fetch_metadata(&raw.fetch_metadata),
         local_module_kind(raw.kind),
-    ))
+    );
+    // Descendants inherit CSP parser metadata, but their network initiator is
+    // the importing script rather than the HTML parser.
+    if raw.graph_level == module_tree::ModuleGraphLevel::Dependent
+        || raw.requester == module_tree::ModuleFetchRequester::DynamicImport
+    {
+        fetch.request_initiator_type = crate::types::SubresourceRequestInitiatorType::Script;
+    }
+    Ok(fetch)
 }
 
 fn native_dependency_request_from_chromium(
@@ -3228,6 +3251,7 @@ import "./c.mjs";
     fn module_fetch_metadata_defaults_to_same_origin_credentials() {
         let metadata = ModuleFetchMetadata::default();
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://cdn.example.test/dep.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3270,6 +3294,7 @@ import "./c.mjs";
             Some("use-credentials")
         );
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/dep.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3320,6 +3345,7 @@ import "./c.mjs";
         );
         assert!(metadata.parser_inserted);
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/entry.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3357,6 +3383,7 @@ import "./c.mjs";
             "Chromium ModulePreloadIfNeeded passes FetchPriorityHint::kAuto regardless of the link fetchpriority attribute"
         );
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/preload.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3413,6 +3440,7 @@ import "./c.mjs";
             Some(moli_fetch::FetchPriorityHint::Auto)
         );
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/dep.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: dependency_metadata,
@@ -3461,6 +3489,7 @@ import "./c.mjs";
             "dynamic import root integrity comes from import maps, not the referrer script element"
         );
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/dynamic.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3498,6 +3527,7 @@ import "./c.mjs";
         assert_eq!(metadata.request_metadata.charset, None);
         assert_eq!(metadata.request_metadata.integrity, None);
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/inline.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -3528,6 +3558,7 @@ import "./c.mjs";
         let metadata =
             ModuleFetchMetadata::from_parser_owned_script_fetch_metadata(&script_metadata);
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://app.example.test/entry.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: metadata,
@@ -4269,6 +4300,7 @@ import "./c.mjs";
         fetch_metadata: ModuleFetchMetadata,
     ) -> anyhow::Result<crate::protocol_types::NavigationResponse> {
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url,
             initiator_url,
             fetch_metadata,
@@ -4340,6 +4372,7 @@ import "./c.mjs";
         let root_metadata =
             ModuleFetchMetadata::from_parser_owned_script_fetch_metadata(&script_metadata);
         let request = NativeModuleGraphFetchRequest {
+            request_initiator_type: crate::types::SubresourceRequestInitiatorType::Script,
             source_url: url("https://cdn.example.test/dep.mjs"),
             initiator_url: url("https://app.example.test/page"),
             fetch_metadata: root_metadata.for_descendant_fetches(),

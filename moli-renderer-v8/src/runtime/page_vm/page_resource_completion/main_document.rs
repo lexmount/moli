@@ -100,7 +100,7 @@ impl PageVm {
         &mut self,
         source: RendererOwnerResourceActivitySource,
         owner: RendererPageResourceCompletionOwner,
-        mut completion: MainParserDeferredClassicSourceLoadCompletion,
+        completion: MainParserDeferredClassicSourceLoadCompletion,
         network_attribution: MainParserDeferredClassicSourceNetworkAttribution,
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
@@ -111,7 +111,7 @@ impl PageVm {
                         network_attribution.document_url().clone(),
                         network_attribution.request_url().clone(),
                         network_result.as_ref(),
-                        completion.network_request_handle(),
+                        None,
                     );
                 PageResourceCompletionOutputEffect::CaptureRequired
             } else {
@@ -125,20 +125,8 @@ impl PageVm {
             ));
         }
 
-        // A paused load already has a Network request. Complete it here
-        // even when an earlier deferred script still blocks execution.
-        if let Some(handle) = completion.network_request_handle()
-            && let Some(network_result) = completion.take_network_result()
-        {
-            self.vm_mut()
-                .record_parser_script_subresource_network_result(
-                    network_attribution.document_url().clone(),
-                    network_attribution.request_url().clone(),
-                    network_result.as_ref(),
-                    Some(handle),
-                );
-        }
-
+        // Intercepted requests publish their own Network terminal before
+        // entering the parser queue; this turn only delivers the source.
         self.vm_mut()
             .complete_main_parser_deferred_classic_source_load(completion);
         Ok(PageResourceCompletionTurnAction::applied(

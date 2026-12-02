@@ -15,9 +15,8 @@ use crate::conn::{
     PendingSubresourceFetchRequestStage, PendingSubresourceFetchRequestStageChain,
     PendingSubresourceFetchResponseRequest, monotonic_timestamp_seconds,
 };
-use crate::domains::{command_output::CommandOutputPlan, network};
+use crate::domains::network;
 use moli_core::page::SubresourceRequestInitiatorType;
-use moli_core::runtime::DetachedParserScriptFetchContinuation;
 
 use super::subresource_continuation::{
     PreparedSubresourceAutoContinue, SubresourceResponseInterception,
@@ -55,7 +54,6 @@ fn subresource_request_paused_payload(
 
 struct PendingSubresourceFetchPauseSource {
     info: moli_core::page::PendingSubresourceFetchInfo,
-    detached_parser_script_fetch_continuation: Option<DetachedParserScriptFetchContinuation>,
     /// A child frame navigation keeps Chromium's document identity: its
     /// Network request id is the loader id of the Document it creates.
     child_document: Option<moli_core::page::ChildDocumentFetchRequest>,
@@ -78,28 +76,10 @@ pub(crate) fn subresource_fetch_pause_prepared_outputs_for_renderer_record(
         crate::conn::RendererPageResidenceIdentity,
     )>,
 ) -> network::NetworkPreparedOutputs {
-    let Some(source) = conn.target_root_document_output_identity_for_owner(owner, source_document)
-    else {
-        return network::NetworkPreparedOutputs::default();
-    };
-    let Some((page_owner, renderer_page)) = page_source else {
-        return network::NetworkPreparedOutputs::default();
-    };
-    if source.attachment().page_owner() != &page_owner {
-        return network::NetworkPreparedOutputs::default();
-    }
-    let Ok(mut command_target) = conn.capture_document_output_command_target(
-        owner,
-        &page_owner,
-        renderer_page,
-        source_document,
-    ) else {
-        return network::NetworkPreparedOutputs::default();
-    };
     let native_network = network_pause.is_some();
     let observe_network = !network_pause
         .as_ref()
-        .is_some_and(|pause| pause.observes_worker_network());
+        .is_some_and(|pause| pause.observes_native_network());
     let request_initiator_type = network_pause
         .as_ref()
         .map_or(SubresourceRequestInitiatorType::Script, |pause| {
@@ -110,57 +90,60 @@ pub(crate) fn subresource_fetch_pause_prepared_outputs_for_renderer_record(
         .and_then(|pause| pause.request_redirect().cloned())
         .map(Into::into);
     let redirect = redirect.or(network_redirect);
-    if let Some(pause) = network_pause {
-        command_target = command_target.with_network_pause(pause);
-    }
+    let residence = if let Some(pause) = network_pause {
+        if !conn
+            .runtime_session_owner_slot_for_owner(owner)
+            .is_some_and(|slot| slot.accepts_resource_fetch_source(source_document))
+        {
+            return network::NetworkPreparedOutputs::default();
+        }
+        let Some(resource_owner) = conn.document_resource_owner_for_owner(owner) else {
+            return network::NetworkPreparedOutputs::default();
+        };
+        crate::conn::PendingSubresourceFetchResidence::NativeDocument {
+            owner: resource_owner,
+            source_document,
+            pause,
+            body: None,
+        }
+    } else {
+        let Some(source) =
+            conn.target_root_document_output_identity_for_owner(owner, source_document)
+        else {
+            return network::NetworkPreparedOutputs::default();
+        };
+        let Some((page_owner, renderer_page)) = page_source else {
+            return network::NetworkPreparedOutputs::default();
+        };
+        if source.attachment().page_owner() != &page_owner {
+            return network::NetworkPreparedOutputs::default();
+        }
+        let Ok(command_target) = conn.capture_document_output_command_target(
+            owner,
+            &page_owner,
+            renderer_page,
+            source_document,
+        ) else {
+            return network::NetworkPreparedOutputs::default();
+        };
+        crate::conn::PendingSubresourceFetchResidence::Document {
+            page_owner,
+            command_target,
+        }
+    };
     prepare_subresource_fetch_pause_sources(
         conn,
         owner,
         None,
         None,
-        Some(crate::conn::PendingSubresourceFetchResidence::Document {
-            page_owner,
-            command_target,
-        }),
+        Some(residence),
         vec![PendingSubresourceFetchPauseSource {
             info,
-            detached_parser_script_fetch_continuation: None,
             child_document,
             native_network,
             observe_network,
             request_initiator_type,
             redirect,
-        }],
-    )
-}
-
-pub(crate) fn detached_parser_script_fetch_pause_prepared_outputs_for_renderer_record(
-    conn: &mut CdpConnection,
-    owner: &CommandOwnerScope,
-    source_document: moli_core::RendererDocumentLifecycleIdentity,
-    info: moli_core::page::PendingSubresourceFetchInfo,
-    continuation: DetachedParserScriptFetchContinuation,
-) -> network::NetworkPreparedOutputs {
-    if !conn
-        .runtime_session_owner_slot_for_owner(owner)
-        .is_some_and(|slot| slot.accepts_parser_script_fetch_source(source_document))
-    {
-        return network::NetworkPreparedOutputs::default();
-    }
-    prepare_subresource_fetch_pause_sources(
-        conn,
-        owner,
-        None,
-        None,
-        None,
-        vec![PendingSubresourceFetchPauseSource {
-            info,
-            detached_parser_script_fetch_continuation: Some(continuation),
-            child_document: None,
-            native_network: false,
-            observe_network: true,
-            request_initiator_type: SubresourceRequestInitiatorType::Parser,
-            redirect: None,
         }],
     )
 }
@@ -203,7 +186,6 @@ fn prepare_subresource_fetch_pause_sources(
     for source in sources {
         let PendingSubresourceFetchPauseSource {
             info,
-            detached_parser_script_fetch_continuation,
             child_document,
             native_network,
             observe_network,
@@ -215,7 +197,8 @@ fn prepare_subresource_fetch_pause_sources(
                 .as_ref()
                 .and_then(|document| document.redirect.clone())
         });
-        let per_hop_fetch = child_document.is_some()
+        let per_hop_fetch = native_network
+            || child_document.is_some()
             || info.resource_type == moli_core::page::SubresourceResourceType::Fetch;
         let Some((request_id, network_request_id)) =
             conn.allocate_pending_subresource_fetch_request_ids_for_owner(owner)
@@ -295,17 +278,7 @@ fn prepare_subresource_fetch_pause_sources(
                     network_output,
                 ));
             }
-            if let Some(continuation) = detached_parser_script_fetch_continuation {
-                // This handle owns the exact parser request. Hand it back
-                // to the owner without dispatching during fact preparation.
-                let workflow =
-                    crate::conn::PreparedCommandWorkflow::new(move |context| async move {
-                        continuation.continue_request(Default::default());
-                        context.complete(CommandOutputPlan::default())
-                    });
-                crate::conn::PendingProtocolSchedulerWork::publish_workflow(conn, workflow, None);
-                continue;
-            }
+
             let Some(residence) = residence.clone() else {
                 continue;
             };
@@ -433,16 +406,8 @@ fn prepare_subresource_fetch_pause_sources(
             };
             (id, None)
         };
-        let residence = match detached_parser_script_fetch_continuation {
-            Some(continuation) => {
-                crate::conn::PendingSubresourceFetchResidence::DetachedParserScript(continuation)
-            }
-            None => {
-                let Some(residence) = residence.clone() else {
-                    continue;
-                };
-                residence
-            }
+        let Some(residence) = residence.clone() else {
+            continue;
         };
         let pending = PendingSubresourceFetchRequest {
             residence,
@@ -875,7 +840,6 @@ pub(crate) fn worker_fetch_pause_prepared_outputs(
         }),
         vec![PendingSubresourceFetchPauseSource {
             info,
-            detached_parser_script_fetch_continuation: None,
             child_document: None,
             native_network: true,
             observe_network: false,
