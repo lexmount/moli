@@ -3,8 +3,10 @@ use std::collections::HashSet;
 use super::{
     ids::ServiceWorkerRegistrationId,
     registration::ServiceWorkerRegistration,
+    service::lifecycle_notifications_for_registration_locked,
     state::{LifecycleProgress, ServiceWorkerRuntimeState},
 };
+use crate::types::ServiceWorkerLifecycleClientEvent;
 
 pub(super) const SERVICE_WORKER_REGISTRATION_DELETED_FETCH_ERROR: &str =
     "service worker registration was deleted";
@@ -65,10 +67,33 @@ pub(super) fn execute_pending_clear_locked(
     state: &mut ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
 ) -> Vec<LifecycleProgress> {
-    if state.registrations.remove(&registration_id).is_none() {
+    let Some(registration) = state.registrations.get_mut(&registration_id) else {
         return Vec::new();
-    }
-    let mut progress = clear_registration_owner_state_locked(state, registration_id);
+    };
+    let events = [
+        registration.installing_version_id.take(),
+        registration.waiting_version_id.take(),
+        registration.active_version_id.take(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(
+        |version_id| ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+            version_id,
+            state: "redundant",
+        },
+    )
+    .collect();
+    let mut progress: Vec<_> =
+        lifecycle_notifications_for_registration_locked(state, registration_id, events)
+            .into_iter()
+            .map(|notification| LifecycleProgress::NotifyLifecycle(Box::new(notification)))
+            .collect();
+    state.registrations.remove(&registration_id);
+    progress.extend(clear_registration_owner_state_locked(
+        state,
+        registration_id,
+    ));
     progress.extend(clear_registration_versions_locked(state, registration_id));
     progress
 }

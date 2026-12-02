@@ -736,7 +736,6 @@ pub(super) enum LifecycleProgress {
 pub(super) struct ServiceWorkerQueuedLaunch {
     pub(super) params: ServiceWorkerLaunchParams,
     pub(super) host: SharedRendererServiceWorkerHost,
-    pub(super) lifecycle_notifications: Vec<ServiceWorkerLifecycleNotificationDelivery>,
     pub(super) preloaded_script: Option<LoadedServiceWorkerScript>,
 }
 
@@ -883,6 +882,23 @@ pub(super) struct ServiceWorkerLifecycleWatcher {
     pub(super) storage_key: String,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
+}
+
+impl ServiceWorkerRuntimeState {
+    pub(super) fn add_lifecycle_watcher(&mut self, watcher: ServiceWorkerLifecycleWatcher) -> bool {
+        if self.lifecycle_watchers.iter().any(|existing| {
+            existing.registration_id == watcher.registration_id
+                && existing.storage_key == watcher.storage_key
+                && existing.document_owner == watcher.document_owner
+                && existing
+                    .completion_tx
+                    .same_internal_route_as(&watcher.completion_tx)
+        }) {
+            return false;
+        }
+        self.lifecycle_watchers.push(watcher);
+        true
+    }
 }
 
 pub(super) struct ServiceWorkerLifecycleNotificationDelivery {

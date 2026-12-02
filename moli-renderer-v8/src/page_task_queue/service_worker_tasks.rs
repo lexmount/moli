@@ -23,6 +23,10 @@ pub(crate) struct RendererPageServiceWorkerTaskSender {
 }
 
 impl RendererPageServiceWorkerTaskSender {
+    pub(crate) fn same_internal_route_as(&self, other: &Self) -> bool {
+        self.internal.same_route_as(&other.internal)
+    }
+
     pub(crate) fn new(
         internal: RendererPageServiceWorkerInternalSender,
         client_message: RendererPageServiceWorkerClientMessageSender,

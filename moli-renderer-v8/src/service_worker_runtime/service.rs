@@ -210,6 +210,12 @@ fn service_worker_registration_snapshot(
         service_worker_version_snapshot(
             registration
                 .installing_version_id
+                .filter(|version_id| {
+                    state
+                        .pending_main_script_update_checks
+                        .get(&registration.id)
+                        .is_none_or(|check| check.new_version_id != *version_id)
+                })
                 .and_then(|version_id| state.versions.get(&version_id)),
         ),
         service_worker_version_snapshot(
@@ -589,14 +595,11 @@ fn current_epoch_millis() -> u64 {
         .unwrap_or(0)
 }
 
-fn lifecycle_notifications_for_registration_locked(
+pub(super) fn lifecycle_notifications_for_registration_locked(
     state: &ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
     events: Vec<ServiceWorkerLifecycleClientEvent>,
 ) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
-    if events.is_empty() {
-        return Vec::new();
-    }
     let Some(registration) = state.registrations.get(&registration_id) else {
         return Vec::new();
     };
@@ -751,7 +754,6 @@ mod tests {
         ServiceWorkerQueuedLaunch {
             params,
             host: new_loading_test_host(version_id, &run),
-            lifecycle_notifications: Vec::new(),
             preloaded_script: None,
         }
     }

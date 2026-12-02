@@ -350,6 +350,19 @@ impl ServiceWorkerRuntimeService {
                     if previous_active_version_id
                         .is_some_and(|previous_version_id| previous_version_id != version_id)
                     {
+                        // The new active worker is observable in controllerchange.
+                        // Keep the worker's statechange events after that event.
+                        progress.extend(
+                            lifecycle_notifications_for_registration_locked(
+                                &state,
+                                registration_id,
+                                Vec::new(),
+                            )
+                            .into_iter()
+                            .map(|notification| {
+                                LifecycleProgress::NotifyLifecycle(Box::new(notification))
+                            }),
+                        );
                         progress.extend(
                             controller_change_deliveries_for_controlled_clients_locked(
                                 &state,
@@ -433,6 +446,22 @@ impl ServiceWorkerRuntimeService {
                 }
             } else {
                 progress.extend(unregistration_progress);
+            }
+            // Queue the Window publications while the corresponding registry
+            // changes are still ordered by the state lock. A Window may clear
+            // an activated registration as soon as the lock is released.
+            for publication in progress.extract_if(.., |step| {
+                matches!(
+                    step,
+                    LifecycleProgress::NotifyLifecycle(_)
+                        | LifecycleProgress::NotifyControllerChange(_)
+                        | LifecycleProgress::RegisterCompleted(_)
+                        | LifecycleProgress::RegisterFailed(_)
+                        | LifecycleProgress::ReadyCompleted(_)
+                        | LifecycleProgress::UnregisterCompleted(..)
+                )
+            }) {
+                self.run_lifecycle_progress(publication);
             }
             (
                 progress,

@@ -763,11 +763,7 @@ impl ServiceWorkerRuntimeService {
         registration
             .pending_register_jobs
             .insert(version_id, pending_register_job);
-        let lifecycle_notifications = lifecycle_notifications_for_registration_locked(
-            state,
-            registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-        );
+
         let request_client = launch_config.request_client();
         Some(ServiceWorkerQueuedLaunch {
             params: ServiceWorkerLaunchParams {
@@ -787,7 +783,6 @@ impl ServiceWorkerRuntimeService {
                 pause_evaluation_until_debugger: false,
             },
             host,
-            lifecycle_notifications,
             preloaded_script,
         })
     }
@@ -834,11 +829,7 @@ impl ServiceWorkerRuntimeService {
             host.run_identity(),
             &queued_job,
         );
-        let lifecycle_notifications = lifecycle_notifications_for_registration_locked(
-            state,
-            registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-        );
+
         let request_client = launch_config.request_client();
         Some(ServiceWorkerQueuedLaunch {
             params: ServiceWorkerLaunchParams {
@@ -858,7 +849,6 @@ impl ServiceWorkerRuntimeService {
                 pause_evaluation_until_debugger: false,
             },
             host,
-            lifecycle_notifications,
             preloaded_script: Some(preloaded_script),
         })
     }
@@ -1028,7 +1018,6 @@ impl ServiceWorkerRuntimeService {
                             !std::mem::replace(&mut registration.pending_unregistration, true)
                         });
                     queued_job.mark_pending();
-                    progress.push(LifecycleProgress::UnregisterCompleted(queued_job, removed));
                     if let Some(id) = registration_id {
                         progress.extend(
                             self.unregistration_progress_for_registration_if_ready_locked(
@@ -1039,6 +1028,7 @@ impl ServiceWorkerRuntimeService {
                             registration_id = None;
                         }
                     }
+                    progress.push(LifecycleProgress::UnregisterCompleted(queued_job, removed));
                 }
             }
         }

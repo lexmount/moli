@@ -332,7 +332,6 @@ impl ServiceWorkerRuntimeService {
                     Some(ServiceWorkerQueuedLaunch {
                         params,
                         host,
-                        lifecycle_notifications: Vec::new(),
                         preloaded_script: None,
                     })
                 }

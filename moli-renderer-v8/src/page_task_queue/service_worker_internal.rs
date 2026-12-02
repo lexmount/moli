@@ -130,6 +130,11 @@ pub(crate) struct RendererPageServiceWorkerInternalSender {
 }
 
 impl RendererPageServiceWorkerInternalSender {
+    pub(super) fn same_route_as(&self, other: &Self) -> bool {
+        self.root_document == other.root_document
+            && self.task_route.same_route_as(&other.task_route)
+    }
+
     pub(crate) fn send(
         &self,
         task: RendererServiceWorkerInternalTask,

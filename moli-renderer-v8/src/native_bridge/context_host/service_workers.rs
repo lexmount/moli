@@ -107,8 +107,6 @@ pub(crate) struct PendingServiceWorkerUnregister {
     pub(crate) dispatch_scope: OwnerDispatchScope,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
-    pub(crate) registration: v8::Global<v8::Object>,
-    pub(crate) active_worker: Option<v8::Global<v8::Object>>,
 }
 
 pub(crate) struct ServiceWorkerRegistrationWatcher {
@@ -454,7 +452,8 @@ impl PageScriptHost {
             });
         let rebound_watcher_count = rebound_registrations.len();
         for (registration_id, storage_key) in rebound_registrations {
-            self.browser_context_runtime
+            let _ = self
+                .browser_context_runtime
                 .watch_service_worker_registration_lifecycle(
                     registration_id,
                     storage_key,
@@ -585,8 +584,6 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
-        registration: v8::Local<'_, v8::Object>,
-        active_worker: Option<v8::Local<'_, v8::Object>>,
         owner: ServiceWorkerWindowOwner,
     ) -> (
         ServiceWorkerUnregisterRequestId,
@@ -600,8 +597,6 @@ impl PageScriptHost {
                 dispatch_scope: owner.dispatch_scope(),
                 context: v8::Global::new(scope, scope.get_current_context()),
                 resolver: v8::Global::new(scope, resolver),
-                registration: v8::Global::new(scope, registration),
-                active_worker: active_worker.map(|worker| v8::Global::new(scope, worker)),
             },
         );
         tracing::debug!(
@@ -954,7 +949,7 @@ impl PageScriptHost {
         dispatch_scope: OwnerDispatchScope,
         snapshot: &ServiceWorkerRegistrationSnapshot,
         registration: v8::Local<'_, v8::Object>,
-    ) {
+    ) -> Option<ServiceWorkerRegistrationSnapshot> {
         let registration_id = snapshot.registration_id();
         let Some(request_context) = self.service_worker_window_request_context(dispatch_scope)
         else {
@@ -963,7 +958,7 @@ impl PageScriptHost {
                 ?registration_id,
                 "skipped service worker lifecycle watcher for stale window owner"
             );
-            return;
+            return None;
         };
         let owner = request_context.owner();
         let storage_key = request_context.serialized_storage_key();
@@ -980,7 +975,7 @@ impl PageScriptHost {
             if watcher.registration.is_empty() {
                 watcher.registration = v8::Weak::new(scope, registration);
             }
-            return;
+            return None;
         }
         self.service_worker_registration_watchers
             .push(ServiceWorkerRegistrationWatcher {
@@ -989,7 +984,8 @@ impl PageScriptHost {
                 storage_key: storage_key.clone(),
                 registration: v8::Weak::new(scope, registration),
             });
-        self.browser_context_runtime
+        let current = self
+            .browser_context_runtime
             .watch_service_worker_registration_lifecycle(
                 registration_id,
                 storage_key,
@@ -1001,6 +997,7 @@ impl PageScriptHost {
             window_document_owner = ?owner.window_document_owner(),
             "registered owner-bound service worker lifecycle watcher"
         );
+        current
     }
 
     pub(crate) fn service_worker_registration_watchers_for_lifecycle<'s>(
