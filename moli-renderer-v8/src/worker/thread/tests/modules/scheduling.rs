@@ -1,6 +1,9 @@
 use super::source_phase::ModuleSourceServer;
 use super::*;
 
+#[cfg(feature = "devtools")]
+mod inspector;
+
 #[tokio::test]
 async fn worker_module_owner_runs_imports_from_the_last_message_microtask() {
     ensure_v8();
