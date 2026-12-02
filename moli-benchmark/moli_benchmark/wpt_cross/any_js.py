@@ -34,10 +34,6 @@ def is_any_js_case_path(case_path: str) -> bool:
     return urlsplit(case_path.lstrip("/")).path.endswith(ANY_JS_SOURCE_SCRIPT_SUFFIX)
 
 
-def is_any_js_worker_script_path(case_path: str) -> bool:
-    return urlsplit(case_path.lstrip("/")).path.endswith(ANY_JS_WORKER_SCRIPT_SUFFIX)
-
-
 def any_js_wrapper_global(query: str) -> str | None:
     for key, value in parse_qsl(query, keep_blank_values=True):
         if key == ANY_JS_WRAPPER_QUERY_KEY:
@@ -140,32 +136,6 @@ def script_js_case_path_for_global(case_path: str, global_name: str) -> str:
 
 def legacy_variant_query(query: str) -> str:
     return urlencode(parse_qsl(query, keep_blank_values=True))
-
-
-def any_js_worker_script_path(case_path: str) -> str:
-    """Return the WPT-style dedicated worker wrapper path for a ``.any.js`` case."""
-
-    parts = urlsplit(case_path.lstrip("/"))
-    if not parts.path.endswith(ANY_JS_SOURCE_SCRIPT_SUFFIX):
-        return case_path.lstrip("/")
-    worker_path = (
-        parts.path.removesuffix(ANY_JS_SOURCE_SCRIPT_SUFFIX)
-        + ANY_JS_WORKER_SCRIPT_SUFFIX
-    )
-    return urlunsplit(("", "", worker_path, parts.query, parts.fragment))
-
-
-def any_js_source_script_path(worker_script_path: str) -> str:
-    """Return the source ``.any.js`` path for a dedicated worker wrapper path."""
-
-    parts = urlsplit(worker_script_path.lstrip("/"))
-    if not parts.path.endswith(ANY_JS_WORKER_SCRIPT_SUFFIX):
-        return worker_script_path.lstrip("/")
-    source_path = (
-        parts.path.removesuffix(ANY_JS_WORKER_SCRIPT_SUFFIX)
-        + ANY_JS_SOURCE_SCRIPT_SUFFIX
-    )
-    return urlunsplit(("", "", source_path, parts.query, parts.fragment))
 
 
 def query_without_any_js_wrapper(query: str) -> str:

@@ -176,62 +176,55 @@ diagnosis. This job checks fetch stability on Linux. Official content quality
 scoring is a separate local evaluation: dynamic page content and the upstream
 TEDS adapter issue make the raw composite score unsuitable as a CI threshold.
 
-### Script-authored semantic WPT
+### Upstream WPT with WebDriver
 
-The default semantic profile includes both Window and DedicatedWorker variants
-of `IndexedDB/`, `streams/` and `compression/`, plus their `.window.js` and
-`.worker.js` cases. The `all` profile keeps these script cases when adding
-layout coverage. SharedWorker and ServiceWorker globals require separate runner
-support. IndexedDB's `.https.html` and `.sub.html` cases also use the fixture's
-secure-context routing and template substitutions in the default profile.
-Secure-context `.any.js` cases use the fixture's trustworthy loopback
-origin. To run the compression Window and DedicatedWorker cases through the CLI path:
+`wpt-cross` runs Moli and Chrome through upstream `wptrunner` in a dedicated
+Python process using the selected WPT checkout. The run
+uses upstream fixture routes, `.test` origins, the WPT CA, testdriver, and
+reference comparison. The HTTPS fixture server sends a TLS closing alert so
+responses framed by connection closure can finish. Moli receives the upstream
+testdriver callbacks over WebDriver BiDi so an outstanding result wait leaves
+popups and navigation free to make progress. Moli layout testharness cases
+start with the profile's 800x600 viewport. Chrome uses the upstream Chrome
+product and requires ChromeDriver on `PATH` or supplied with `--chromedriver-bin`.
+
+Generate `MANIFEST.json` with `./wpt manifest` in the WPT checkout and prepare a
+Python environment with its runner requirements (`tools/wptrunner/requirements.txt`).
+By default the benchmark uses the checkout's `_venv3` or `.venv-moli` Python
+when present. `--wptrunner-python` selects another interpreter with those
+dependencies.
 
 ```bash
 uv run python -m moli_benchmark.wpt_cross \
   --wpt-root ../../wpt \
-  --engine moli --mode cli \
-  --dir-prefix compression \
-  --output-dir /tmp/moli-compression-wpt
+  --engine moli --moli-bin /path/to/release/moli \
+  --profile all --parallelism 32 \
+  --output-dir /tmp/moli-wpt-all
 ```
 
-Use `--mode cdp` to check the same cases through CDP. Unsupported formats
-remain failures in the report; they are not filtered out of this suite.
+The profile keeps the benchmark's case IDs, including script variants, and
+maps them to upstream manifest URLs. The fixed schedule assigns those URLs to
+groups, and `--parallelism` sets the number of upstream workers sharing one
+fixture environment. `wptrunner-ENGINE-start-order.txt` records the execution
+order observed by the runner. The output also includes the upstream result
+JSON and events, plus the benchmark matrix and HTML report.
 
-HTML crashtests, identified by WPT's `-crash` filename flag or a `crashtests`
-directory, are also included within the semantic profile's existing filters.
-Runs containing crashtests use CDP in `--mode auto`; explicit CLI mode rejects
-them. The runner waits for load, fonts, two animation frames, and removal of
-`test-wait`, dispatching `TestRendered` when needed. Reports record these as
-`crashtest` with zero subtests. An outstanding wait remains a timeout, and a
-renderer crash is reported even when the browser process stays alive.
+An unfiltered `default` or `all` run writes `OUTPUT_DIR/case-lists/` after all
+workers return results. A complete upstream Moli run also refreshes the
+repository baseline in `wpt-cross-current/`. Cases excluded by upstream metadata
+or absent from the manifest are recorded as skipped in `other-cases.txt`.
 
-Explicit cases that reference `testdriver.js` use CDP in `--mode auto`.
-The CDP runner delivers trusted keyboard and mouse/pen input on an independent
-connection, so input can finish while a harness probe awaits a JavaScript
-promise. It supports `click`, ASCII and WebDriver special keys in `send_keys`,
-and keyboard, mouse/pen, wheel, and pause actions. Unsupported touch sources,
-pointer geometry properties, and cross-origin or transformed frame pointer
-coordinates reject the automation request. CLI mode cannot run these input
-cases. The bridge preserves the engine's DOM geometry and hit-test APIs.
-
-The fixture requires `openssl` and serves HTTP and HTTPS on independent ports.
-WSS uses the HTTPS listeners. `.https` tests and HTTPS/WSS template URLs retain
-those transports. Each run creates an ephemeral certificate authority: Moli
-uses `--ca-cert` with normal certificate and hostname verification; Chrome trusts
-only the fixture server public key, following upstream wptrunner's SPKI setup.
-No system trust store is modified. Engines without a fixture trust configuration
-report a setup error rather than silently substituting HTTP for HTTPS.
-
-The Chrome CDP driver disables popup blocking so WPT cases can open auxiliary
-test windows without user activation, as they do under ChromeDriver.
+The semantic profile includes Window and DedicatedWorker variants for IndexedDB,
+Streams, and Compression. Use `--case` to select an explicit manifest case or
+`--dir-prefix` to restrict the profile. Upstream WPT handles testharness,
+crashtests, reftests, and testdriver input.
 
 ### Cross-engine layout WPT
 
 The standalone cross-engine runner has separate layout profiles, so its
-existing semantic baseline is unchanged. Layout runs require an upstream WPT
-checkout with `MANIFEST.json` and use CDP with a fixed `800x600` viewport at
-DPR 1:
+existing semantic baseline is unchanged. Layout runs use the upstream WPT
+manifest and a fixed `800x600` viewport at DPR 1 for Moli layout testharness
+cases.
 
 ```bash
 uv run python -m moli_benchmark.wpt_cross \
@@ -253,17 +246,15 @@ uv run python -m moli_benchmark.wpt_cross \
   --profile all
 ```
 
-`--profile layout` combines both layout sets; `--profile all` merges the
+`--profile layout` combines both layout sets. `--profile all` merges the
 default semantic baseline and both layout sets into one deduplicated matrix.
 The stable layout profile covers
 `css/css-flexbox`, `css/css-grid`, `css/css-sizing`, and `css/cssom-view`;
 repeat `--dir-prefix` to override that list. Reftests are loaded from the
 manifest and support `==`, `!=`, and fuzzy bounds. The initial static subset
 filters wptserve Python handlers, HTTP/2, testdriver, animation, media, and
-canvas dependencies. Failed reftests retain `test.png`, `reference-N.png`, and
-`diff-N.png` under `OUTPUT_DIR/artifacts/ENGINE/`, with links in `index.html`.
-An unfiltered full `default` or `all` run refreshes the unified status lists
-directly under `wpt-cross-current/`.
+canvas dependencies. Failed reftests retain test and reference screenshots
+under `OUTPUT_DIR/artifacts/ENGINE/`, with links in `index.html`.
 
 Public-web suites read a `rank,target` CSV seed list. A minimal `sites.csv` looks like:
 

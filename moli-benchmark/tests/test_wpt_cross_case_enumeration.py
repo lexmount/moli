@@ -19,8 +19,8 @@ class WptCrossCaseEnumerationTests(WptCrossTestCase):
             )
             (case_dir / "z.html").write_text(harness, encoding="utf-8")
             expected = [
-                WptCase("dom/a.htm?mode=a", LONG_TIMEOUT_MULTIPLIER),
-                WptCase("dom/a.htm?mode=z", LONG_TIMEOUT_MULTIPLIER),
+                WptCase("dom/a.htm?mode=a"),
+                WptCase("dom/a.htm?mode=z"),
                 WptCase("dom/z.html"),
             ]
 
@@ -78,10 +78,6 @@ class WptCrossCaseEnumerationTests(WptCrossTestCase):
                 "dom/ranges/variant.html?mode=open",
             ],
         )
-        timeouts = {case.case_path: case.timeout_multiplier for case in cases}
-        self.assertEqual(timeouts["dom/ranges/long.html"], LONG_TIMEOUT_MULTIPLIER)
-        self.assertEqual(timeouts["dom/ranges/plain.html"], 1.0)
-        self.assertEqual(timeouts["dom/ranges/variant.html?mode=open"], 1.0)
     def test_enumerate_cases_skips_wptserve_python_resources(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
@@ -638,7 +634,6 @@ promise_test(async () => {}, "ok");
                 "WebCryptoAPI/algorithm-discards-context.https.window.js?moli-wpt-script=window",
             ],
         )
-        self.assertEqual(cases[0].timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
     def test_explicit_dir_prefix_includes_simple_https_sub_html(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
@@ -743,12 +738,9 @@ promise_test(async () => {}, "requires testdriver");
 
         self.assertEqual(default_cases, [])
         self.assertEqual(
-            [(case.case_path, case.timeout_multiplier) for case in window_cases],
+            [case.case_path for case in window_cases],
             [
-                (
-                    "wasm/jsapi/js-string/basic.any.js?moli-wpt-any=window",
-                    LONG_TIMEOUT_MULTIPLIER,
-                )
+                "wasm/jsapi/js-string/basic.any.js?moli-wpt-any=window",
             ],
         )
         self.assertEqual(
@@ -803,28 +795,13 @@ done();
             cases = enumerate_cases(wpt_root)
 
         self.assertEqual(
-            [(case.case_path, case.timeout_multiplier) for case in cases],
+            [case.case_path for case in cases],
             [
-                (
-                    "streams/readable-streams/general.any.js?moli-wpt-any=dedicatedworker",
-                    1.0,
-                ),
-                (
-                    "streams/readable-streams/general.any.js?moli-wpt-any=window",
-                    1.0,
-                ),
-                (
-                    "streams/readable-streams/task.window.js?moli-wpt-script=window",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
-                (
-                    "streams/readable-streams/task.worker.js?moli-wpt-script=dedicatedworker",
-                    1.0,
-                ),
-                (
-                    "streams/readable-streams/window-only.any.js?moli-wpt-any=window",
-                    1.0,
-                ),
+                "streams/readable-streams/general.any.js?moli-wpt-any=dedicatedworker",
+                "streams/readable-streams/general.any.js?moli-wpt-any=window",
+                "streams/readable-streams/task.window.js?moli-wpt-script=window",
+                "streams/readable-streams/task.worker.js?moli-wpt-script=dedicatedworker",
+                "streams/readable-streams/window-only.any.js?moli-wpt-any=window",
             ],
         )
     def test_default_enumeration_includes_compression_script_cases(self) -> None:
@@ -944,10 +921,6 @@ done();
                 + ["IndexedDB-other/excluded.any.js?moli-wpt-any=window"]
             ),
         )
-        self.assertEqual(
-            next(case.timeout_multiplier for case in cases if "task.window.js" in case.case_path),
-            LONG_TIMEOUT_MULTIPLIER,
-        )
 
     def test_dir_prefix_expands_any_js_variants_and_respects_globals(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -983,32 +956,14 @@ promise_test(async () => {}, "worker");
             )
 
         self.assertEqual(
-            [(case.case_path, case.timeout_multiplier) for case in cases],
+            [case.case_path for case in cases],
             [
-                (
-                    "WebCryptoAPI/multi.any.js?mode=1&moli-wpt-any=dedicatedworker",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
-                (
-                    "WebCryptoAPI/multi.any.js?mode=1&moli-wpt-any=window",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
-                (
-                    "WebCryptoAPI/multi.any.js?mode=2&moli-wpt-any=dedicatedworker",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
-                (
-                    "WebCryptoAPI/multi.any.js?mode=2&moli-wpt-any=window",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
-                (
-                    "WebCryptoAPI/window-only.any.js?moli-wpt-any=window",
-                    1.0,
-                ),
-                (
-                    "WebCryptoAPI/worker-only.any.js?moli-wpt-any=dedicatedworker",
-                    1.0,
-                ),
+                "WebCryptoAPI/multi.any.js?mode=1&moli-wpt-any=dedicatedworker",
+                "WebCryptoAPI/multi.any.js?mode=1&moli-wpt-any=window",
+                "WebCryptoAPI/multi.any.js?mode=2&moli-wpt-any=dedicatedworker",
+                "WebCryptoAPI/multi.any.js?mode=2&moli-wpt-any=window",
+                "WebCryptoAPI/window-only.any.js?moli-wpt-any=window",
+                "WebCryptoAPI/worker-only.any.js?moli-wpt-any=dedicatedworker",
             ],
         )
 
@@ -1066,16 +1021,10 @@ done();
 
         self.assertEqual(default_cases, [])
         self.assertEqual(
-            [(case.case_path, case.timeout_multiplier) for case in focused_cases],
+            [case.case_path for case in focused_cases],
             [
-                (
-                    "wasm/serialization/memory.worker.js?moli-wpt-script=dedicatedworker",
-                    1.0,
-                ),
-                (
-                    "wasm/serialization/transfer.window.js?moli-wpt-script=window",
-                    LONG_TIMEOUT_MULTIPLIER,
-                ),
+                "wasm/serialization/memory.worker.js?moli-wpt-script=dedicatedworker",
+                "wasm/serialization/transfer.window.js?moli-wpt-script=window",
             ],
         )
         self.assertEqual(
@@ -1171,7 +1120,6 @@ promise_test(async t => {
             case = explicit_case(wpt_root, "shadow-dom/feature.tentative.html?variant=1")
 
         self.assertEqual(case.case_path, "shadow-dom/feature.tentative.html?variant=1")
-        self.assertEqual(case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
     def test_explicit_case_wraps_any_js(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
@@ -1191,7 +1139,6 @@ test(() => {}, "ok");
             case.case_path,
             "WebCryptoAPI/historical.any.js?mode=1&moli-wpt-any=window",
         )
-        self.assertEqual(case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
     def test_explicit_window_and_worker_js_cases_use_wrappers(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
@@ -1215,7 +1162,6 @@ test(() => {}, "ok");
             window_case.case_path,
             "wasm/transfer.window.js?variant=1&moli-wpt-script=window",
         )
-        self.assertEqual(window_case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
         self.assertEqual(
             worker_case.case_path,
             "wasm/memory.worker.js?moli-wpt-script=dedicatedworker",
@@ -1241,7 +1187,6 @@ test(() => {}, "ok");
             case.case_path,
             f"WebCryptoAPI/historical.any.html?{ANY_JS_WINDOW_QUERY}",
         )
-        self.assertEqual(case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
     def test_explicit_case_accepts_generated_window_html_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             wpt_root = Path(temp_dir)
@@ -1263,7 +1208,6 @@ test(() => {}, "ok");
             case.case_path,
             f"WebCryptoAPI/algorithm-discards-context.https.window.html?{WINDOW_JS_WINDOW_QUERY}",
         )
-        self.assertEqual(case.timeout_multiplier, LONG_TIMEOUT_MULTIPLIER)
     def test_any_js_window_case_path_does_not_duplicate_window_query(self) -> None:
         self.assertEqual(
             any_js_window_case_path(
