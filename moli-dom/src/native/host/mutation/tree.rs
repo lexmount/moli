@@ -750,8 +750,8 @@ impl DomHost {
     ) -> Vec<(DomHandle, Option<DomHandle>)> {
         let old_select = self
             .parent_node(child)
-            .and_then(|old_parent| self.inclusive_ancestor_select(old_parent));
-        let new_select = self.inclusive_ancestor_select(parent);
+            .and_then(|old_parent| self.dom.option_select_for_parent(old_parent));
+        let new_select = self.dom.option_select_for_parent(parent);
         old_select
             .into_iter()
             .chain(new_select.filter(|&select| Some(select) != old_select))

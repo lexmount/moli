@@ -1958,12 +1958,43 @@ mod tests {
         assert!(host.append_child(optgroup, nested_optgroup));
         assert!(host.append_child(nested_optgroup, nested_optgroup_option));
 
+        let selectedcontent = host.create_element("selectedcontent");
+        let cloned_optgroup = host.create_element("optgroup");
+        let cloned_option = host.create_element("option");
+        assert!(host.set_attribute(div_option, "selected", ""));
+        assert!(host.set_attribute(cloned_option, "selected", ""));
+        assert!(host.append_child(child_select, selectedcontent));
+        assert!(host.append_child(selectedcontent, cloned_optgroup));
+        assert!(host.append_child(cloned_optgroup, cloned_option));
+        assert_eq!(host.optgroup_nearest_ancestor_select(cloned_optgroup), None);
+        assert_eq!(
+            host.select_selected_option_elements(child_select),
+            [div_option]
+        );
+
+        let foreign_selectedcontent = host
+            .create_element_ns(Some("urn:selectedcontent-test"), "selectedcontent")
+            .unwrap();
+        let foreign_wrapper_option = host.create_element("option");
+        assert!(host.append_child(child_select, foreign_selectedcontent));
+        assert!(host.append_child(foreign_selectedcontent, foreign_wrapper_option));
+
         assert!(host.select_option_elements(parent_select).is_empty());
         assert_eq!(
             host.select_option_elements(child_select),
-            vec![normal_option, div_option, optgroup_option]
+            vec![
+                normal_option,
+                div_option,
+                optgroup_option,
+                foreign_wrapper_option
+            ]
         );
-        for option in [normal_option, div_option, optgroup_option] {
+        for option in [
+            normal_option,
+            div_option,
+            optgroup_option,
+            foreign_wrapper_option,
+        ] {
             assert_eq!(
                 host.option_nearest_ancestor_select(option),
                 Some(child_select)
@@ -1974,6 +2005,7 @@ mod tests {
             hr_option,
             datalist_option,
             nested_optgroup_option,
+            cloned_option,
         ] {
             assert_eq!(host.option_nearest_ancestor_select(option), None);
         }
