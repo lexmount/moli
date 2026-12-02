@@ -660,12 +660,12 @@ where
             .laid_out
             .as_ref()
             .is_some_and(|layout| layout.is_rtl());
-        let vertical = context.fragments.vertical.is_some();
+        let vertical = context.fragments.coordinates.is_vertical();
         for line in &context.fragments.lines {
             local_overflow =
                 local_overflow.union(inline_bounds(line.scrollable_rect(rtl, vertical)));
         }
-        for fragment in context.fragments.text.iter(&context.source_map) {
+        for fragment in context.fragments.text_fragments(&context.source_map) {
             let line = &context.fragments.lines[fragment.line_index];
             let rect = inline_scrollable_rect(fragment.rect, line, rtl, vertical);
             local_overflow = local_overflow.union(inline_bounds(rect));
@@ -696,20 +696,16 @@ fn inline_scrollable_rect(
     vertical: bool,
 ) -> LayoutRect {
     let scrollable = line.scrollable_rect(rtl, vertical);
-    if scrollable != line.rect {
-        if vertical {
-            let top = rect.y.max(scrollable.y);
-            let bottom = rect.bottom().min(scrollable.bottom());
-            rect.y = top.min(bottom);
-            rect.height = (bottom - top).max(0.0);
-        } else {
-            let left = rect.x.max(scrollable.x);
-            let right = rect.right().min(scrollable.right());
-            rect.x = left.min(right);
-            rect.width = (right - left).max(0.0);
-        }
+    if scrollable == line.rect {
+        return rect;
     }
-    rect
+    rect = rect.inline_axes(vertical);
+    let scrollable = scrollable.inline_axes(vertical);
+    let start = rect.x.max(scrollable.x);
+    let end = rect.right().min(scrollable.right());
+    rect.x = start.min(end);
+    rect.width = (end - start).max(0.0);
+    rect.inline_axes(vertical)
 }
 
 fn grid_track_overflow_axis(

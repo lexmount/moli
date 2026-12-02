@@ -741,11 +741,7 @@ fn text_fragment_caret(
     else {
         return None;
     };
-    let rect = if *vertical {
-        fragment.rect.transpose()
-    } else {
-        fragment.rect
-    };
+    let rect = fragment.rect.inline_axes(*vertical);
     let inline = if *vertical { point.y } else { point.x };
     let first_half = inline <= rect.x + rect.width * 0.5;
     let at_source_start = first_half != *rtl;
@@ -755,14 +751,13 @@ fn text_fragment_caret(
         source_utf16_range.end
     };
     let edge = if first_half { rect.x } else { rect.right() };
-    let caret = LayoutRect::new(edge, rect.y, 0.0, rect.height);
     Some((
         TextFragmentCaret {
             offset,
             source_start: source_utf16_range.start,
             at_source_start,
         },
-        if *vertical { caret.transpose() } else { caret },
+        LayoutRect::new(edge, rect.y, 0.0, rect.height).inline_axes(*vertical),
     ))
 }
 

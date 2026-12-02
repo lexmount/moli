@@ -210,6 +210,7 @@ fn text_style_in_units(
     };
 
     TextStyle {
+        upright_vertical: false,
         line_break: parley::LineBreak::default(),
         vertical_align: parley::VerticalAlign::default(),
         white_space_collapse: match computed.clone_white_space_collapse() {

@@ -17,10 +17,12 @@ impl InlineLineClamp {
     pub(super) fn new(
         style: &ResolvedLayoutStyle,
         parley: &mut ParleyDocumentServices,
+        vertical: bool,
     ) -> Option<Self> {
         let limit = style.legacy_line_clamp()?;
         let text = "…";
         let mut text_style = style.parley_text_style();
+        text_style.upright_vertical = vertical;
         parley.resolve_font_families(&mut text_style, text.chars().next());
         let mut builder =
             parley

@@ -164,8 +164,13 @@ pub struct LayoutRect {
 }
 
 impl LayoutRect {
-    pub(crate) fn transpose(self) -> Self {
-        Self::new(self.y, self.x, self.height, self.width)
+    /// Swap axes for operations along a vertical inline axis. Its own inverse.
+    pub(crate) fn inline_axes(self, vertical: bool) -> Self {
+        if vertical {
+            Self::new(self.y, self.x, self.height, self.width)
+        } else {
+            self
+        }
     }
 
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
