@@ -506,6 +506,34 @@ fn relayout(
 }
 
 #[test]
+fn document_refresh_rebuilds_mixed_flow_when_absolute_box_enters_flow() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(true);
+    before.children.insert(1, vec![8, 3, 9]);
+    before.text.extend([(8, "before"), (9, "after")]);
+    let retained = before
+        .cold(&mut services, request)
+        .take_retained_layout()
+        .unwrap();
+    let parent = retained.world.source_box(1).unwrap();
+    assert!(retained.world.boxes[parent].inline_formatting_context);
+
+    let mut after = before.clone();
+    after.styles.get_mut(&3).unwrap().1.position = Position::Static;
+    let prepared = prepare_layout_pass_reusing(
+        &after,
+        &mut after.styles_since(&before),
+        request,
+        Some(retained),
+        Some(&[LayoutSourceChange::ElementStyle(3)]),
+    )
+    .unwrap();
+    assert_eq!(prepared.world.source_box(1), Some(parent));
+    assert!(!prepared.world.boxes[parent].inline_formatting_context);
+}
+
+#[test]
 fn root_child_insertion_and_removal_replay_the_absolute_boundary() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
@@ -534,6 +562,88 @@ fn root_child_insertion_and_removal_replay_the_absolute_boundary() {
         Ok(3),
     );
     assert!(removed.source_output(5).is_none());
+}
+
+#[test]
+fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(true);
+    // Keep the containing block dependent on its formatting children so these
+    // edits exercise the document refresh path.
+    before.styles.get_mut(&3).unwrap().1.size.width = Dimension::auto();
+    before.children.insert(4, vec![5]);
+    before.children.insert(5, vec![6]);
+    let mut nested_style = absolute(30.0, 20.0);
+    nested_style.size.width = Dimension::auto();
+    before
+        .styles
+        .insert(5, (LayoutDisplay::Block, nested_style));
+    before.set_size(6, 23.0, 12.0);
+    let mut initial = before.cold(&mut services, request);
+    let mut retained = initial.take_retained_layout().unwrap();
+    let ids = [3, 4, 5, 6].map(|node| retained.world.source_box(node).unwrap());
+    let [panel, wrapper, nested, _] = ids;
+    assert_eq!(retained.world.boxes[nested].layout_parent, Some(panel));
+
+    let mut outside_edit = before.clone();
+    outside_edit.set_size(7, 45.0, 22.0);
+    let mut resized = outside_edit.clone();
+    resized.styles.get_mut(&5).unwrap().1.size.width = Dimension::length(42.0);
+    let mut new_owner = resized.clone();
+    new_owner.styles.get_mut(&4).unwrap().1.position = Position::Relative;
+
+    for (after, changed, owner, expected_width) in [
+        (outside_edit, 7, panel, None),
+        (resized, 5, panel, Some(42.0)),
+        (new_owner, 4, wrapper, Some(42.0)),
+    ] {
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            Some(retained),
+            Some(&[LayoutSourceChange::ElementStyle(changed)]),
+        )
+        .unwrap();
+        assert!(matches!(
+            prepared.numeric_plan,
+            NumericLayoutPlan::Document(_)
+        ));
+        assert_eq!(
+            [3, 4, 5, 6].map(|node| prepared.world.source_box(node).unwrap()),
+            ids
+        );
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        let item = &measured.prepared.world.boxes[nested];
+        assert_eq!(item.structural_parent, Some(wrapper));
+        assert_eq!(item.positioned_containing_block, Some(owner));
+        assert_eq!(item.layout_parent, Some(owner));
+        assert_eq!(measured.numeric_metrics.reused_tree, owner == panel);
+        let mut result = finish_measured_layout_pass(
+            measured,
+            &after,
+            &mut NoEmbeddedFrames,
+            crate::InlineSvgConsumers::default(),
+        )
+        .unwrap();
+        let exact = after.cold(&mut services, request);
+        for node in 0..=7 {
+            assert_same_source_geometry(&result, &exact, node);
+        }
+        if let Some(width) = expected_width {
+            assert_eq!(
+                result
+                    .element_metrics_for_source(5)
+                    .unwrap()
+                    .offset_size
+                    .width,
+                width
+            );
+        }
+        retained = result.take_retained_layout().unwrap();
+        before = after;
+    }
 }
 
 #[test]
