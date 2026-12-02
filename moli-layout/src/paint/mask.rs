@@ -21,11 +21,10 @@ use super::{
         CssImageLayerKind, ImageLayerStyles, get_cyclic, gradient_tiles, project_url_image_layer,
     },
     geometry::BoxAreas,
-    push_diagnostic_once,
 };
 use crate::{
-    LayoutBox, PaintBlendMode, PaintCompositeMode, PaintFragment, PaintShape, PaintSnapshot,
-    ResolvedLayoutStyle, gradient::project_gradient,
+    LayoutBox, PaintBlendMode, PaintCompositeMode, PaintFragment, PaintSnapshot,
+    ResolvedLayoutStyle,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +74,6 @@ pub(super) fn project_css_mask<N>(
 {
     let grid = snapshot.pixel_grid();
     let clip_transform = paint_space.property_transform();
-    let tile_transform = paint_space.local_transform();
     let Some(computed) = layout_box.style.stylo_computed_values() else {
         return;
     };
@@ -111,33 +109,16 @@ pub(super) fn project_css_mask<N>(
         match layer.image {
             GenericImage::None => {}
             GenericImage::Gradient(gradient) => {
-                let Some(tiles) = gradient_tiles(
+                if let Some(tiles) = gradient_tiles(
+                    gradient,
+                    &current_color,
                     areas.rect(layer.origin),
                     clip.bounds(),
                     &layer,
                     paint_space,
                     grid,
-                ) else {
-                    push_diagnostic_once(
-                        snapshot,
-                        "mask-repeat-budget-exceeded",
-                        format!(
-                            "{} exceeds the per-layer 500 tile software-paint budget",
-                            layout_box.source_label
-                        ),
-                    );
-                    snapshot.push_fragment(PaintFragment::PopLayer);
-                    continue;
-                };
-                for tile in tiles {
-                    if let Some(brush) = project_gradient(gradient, tile, &current_color) {
-                        snapshot.push_fragment(PaintFragment::Fill {
-                            fill_rule: crate::PaintFillRule::NonZero,
-                            shape: PaintShape::Rect(tile),
-                            brush,
-                            transform: tile_transform,
-                        });
-                    }
+                ) {
+                    snapshot.push_fragment(PaintFragment::Tiles(Box::new(tiles)));
                 }
             }
             GenericImage::Url(_) => {

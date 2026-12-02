@@ -169,9 +169,7 @@ impl PreparedWorldLayout {
     }
 }
 
-/// Builds the stable numeric tree once for the entire scrollbar feedback
-/// transaction. In particular, static-position placeholders and table
-/// topology must not be recreated for every automatic-scrollbar iteration.
+/// Builds the stable numeric tree for all solves of this box tree.
 pub(crate) fn prepare_world_layout<N>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
@@ -248,7 +246,7 @@ where
         numeric_unrounded_layouts: Vec::new(),
         numeric_storage_revision: world.boxes.storage_revision(),
         post_layout_cache_stores: Vec::new(),
-        feedback_invalidation_marks: vec![false; world.boxes.len()],
+        feedback_invalidation_marks: Vec::new(),
         feedback_invalidation_worklist: Vec::new(),
     })
 }
@@ -322,15 +320,38 @@ pub(crate) fn compute_prepared_world_layout<N>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
     prepared: &mut PreparedWorldLayout,
-    save_for_relayout: bool,
 ) -> Vec<LayoutBoxId>
 where
     N: Copy + Debug + Eq + Hash,
 {
-    if !prepared.numeric_unrounded_layouts.is_empty() {
-        prepared.restore_numeric_geometry(world);
-    }
+    prepared.restore_numeric_geometry(world);
     world.begin_numeric_layout_tracking();
+    compute_numeric_layout(world, viewport);
+    if !world.environment.scrollbars_hidden {
+        prepared.capture_numeric_geometry(world);
+        world.post_layout_cache_stores =
+            Some(std::mem::take(&mut prepared.post_layout_cache_stores));
+    }
+    finish_numeric_layout(world, viewport, prepared);
+    if let Some(stores) = world.post_layout_cache_stores.take() {
+        prepared.post_layout_cache_stores = stores;
+    }
+    world.finish_numeric_layout_tracking()
+}
+
+pub(crate) fn compute_full_numeric_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+    prepared: &PreparedWorldLayout,
+) {
+    compute_numeric_layout(world, viewport);
+    finish_numeric_layout(world, viewport, prepared);
+}
+
+fn compute_numeric_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+) {
     update_viewport_layout_styles(world, viewport);
 
     let root = world.viewport_taffy_node();
@@ -357,24 +378,22 @@ where
             },
         );
     }
-    // Keep the solver's geometry when scrollbar feedback or print margin
-    // trimming can schedule another pass. A cache hit must start from these
-    // coordinates before the post-layout adapters run again.
-    if save_for_relayout {
-        prepared.capture_numeric_geometry(world);
-        world.post_layout_cache_stores =
-            Some(std::mem::take(&mut prepared.post_layout_cache_stores));
-    }
+}
+
+fn finish_numeric_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    viewport: PaintViewport,
+    prepared: &PreparedWorldLayout,
+) {
     physicalize_vertical_block_flow(world);
     finish_positioned_static_layout(world, viewport, &prepared.tree.positioned_static_sources);
     finish_inline_positioned_layout(world, viewport, None);
     finish_form_control_contents(world);
     finish_outside_list_markers(world, &prepared.outside_list_markers);
-    if let Some(stores) = world.post_layout_cache_stores.take() {
-        prepared.post_layout_cache_stores = stores;
-    }
+    let root = world.viewport_taffy_node();
     round_layout_to_css_subpixels(world, root);
-    if let Some(fixed_root) = fixed_root {
+    if world.fixed_viewport_layout.is_some() {
+        let fixed_root = world.fixed_viewport_taffy_node();
         round_layout_to_css_subpixels(world, fixed_root);
     }
     // Outside markers deliberately are not numeric children of the list item,
@@ -384,7 +403,6 @@ where
     for &marker in &prepared.outside_list_markers {
         round_layout_to_css_subpixels(world, marker.to_taffy());
     }
-    world.finish_numeric_layout_tracking()
 }
 
 /// Converts Taffy's horizontal block anchors into the physical edges used by

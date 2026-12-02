@@ -397,12 +397,19 @@ document.body.innerHTML = '<div id=negative class=case></div><div id=overflow cl
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(430, 430, 1.0))?
             .expect("gradient fixture must retain a layout root");
 
-        let brushes = snapshot.fragments.iter().filter_map(|fragment| match fragment {
-            moli_layout::PaintFragment::Fill { brush, .. } => Some(brush),
-            _ => None,
-        });
-        let gradients = brushes
-            .filter(|brush| !matches!(brush, moli_layout::PaintBrush::Solid(_)))
+        let gradients = snapshot
+            .fragments
+            .iter()
+            .filter_map(|fragment| {
+                let moli_layout::PaintFragment::Tiles(tiles) = fragment else {
+                    return None;
+                };
+                match &tiles.source {
+                    moli_layout::PaintTileSource::Brush(brush)
+                        if !matches!(brush, moli_layout::PaintBrush::Solid(_)) => Some(brush),
+                    _ => None,
+                }
+            })
             .collect::<Vec<_>>();
         assert_eq!(gradients.len(), 15);
         assert!(gradients.iter().any(|brush| matches!(
