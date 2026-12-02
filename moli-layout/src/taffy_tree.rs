@@ -65,12 +65,13 @@ pub(crate) struct PreparedWorldLayout {
     // Post-layout adapters change box geometry before the next feedback pass.
     numeric_unrounded_layouts: Vec<Layout>,
     numeric_storage_revision: u64,
+    post_layout_cache_stores: Vec<LayoutBoxId>,
     feedback_invalidation_marks: Vec<bool>,
     feedback_invalidation_worklist: Vec<LayoutBoxId>,
 }
 
 impl PreparedWorldLayout {
-    fn restore_numeric_geometry<N>(&self, world: &mut LayoutWorld<N>)
+    fn restore_numeric_geometry<N>(&mut self, world: &mut LayoutWorld<N>)
     where
         N: Copy + Debug + Eq + Hash,
     {
@@ -93,6 +94,12 @@ impl PreparedWorldLayout {
             .zip(self.numeric_unrounded_layouts.iter().copied())
         {
             layout_box.unrounded_layout = layout;
+        }
+        // The snapshot predates the detached solves for positioned boxes,
+        // form control contents and list markers. Their layout cache entries
+        // cannot survive rewinding the geometry they produced.
+        for id in self.post_layout_cache_stores.drain(..) {
+            world.clear_layout_caches(id);
         }
     }
 
@@ -240,6 +247,7 @@ where
         outside_list_markers,
         numeric_unrounded_layouts: Vec::new(),
         numeric_storage_revision: world.boxes.storage_revision(),
+        post_layout_cache_stores: Vec::new(),
         feedback_invalidation_marks: vec![false; world.boxes.len()],
         feedback_invalidation_worklist: Vec::new(),
     })
@@ -307,9 +315,9 @@ fn viewport_layout_style((width, height): (u32, u32), insets: taffy::Rect<f32>) 
 ///
 /// Post-layout adapters mutate `unrounded_layout`. Before another iteration,
 /// restore the Taffy-owned geometry captured immediately after the preceding
-/// root computation. Cache-hit subtrees then retain valid local geometry,
-/// while invalidated ancestors can safely reposition them. This is the same
-/// local-relayout boundary Blink uses when a box's scrollbar state changes.
+/// root computation and invalidate layouts computed by later adapters.
+/// Cache-hit subtrees then retain valid local geometry, while invalidated
+/// ancestors can safely reposition them.
 pub(crate) fn compute_prepared_world_layout<N>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
@@ -354,12 +362,17 @@ where
     // coordinates before the post-layout adapters run again.
     if save_for_relayout {
         prepared.capture_numeric_geometry(world);
+        world.post_layout_cache_stores =
+            Some(std::mem::take(&mut prepared.post_layout_cache_stores));
     }
     physicalize_vertical_block_flow(world);
     finish_positioned_static_layout(world, viewport, &prepared.tree.positioned_static_sources);
     finish_inline_positioned_layout(world, viewport, None);
     finish_form_control_contents(world);
     finish_outside_list_markers(world, &prepared.outside_list_markers);
+    if let Some(stores) = world.post_layout_cache_stores.take() {
+        prepared.post_layout_cache_stores = stores;
+    }
     round_layout_to_css_subpixels(world, root);
     if let Some(fixed_root) = fixed_root {
         round_layout_to_css_subpixels(world, fixed_root);
@@ -1947,6 +1960,9 @@ where
         } else {
             let id = LayoutBoxId::from_taffy(node_id);
             if inputs.run_mode == RunMode::PerformLayout {
+                if let Some(stores) = &mut self.post_layout_cache_stores {
+                    stores.push(id);
+                }
                 self.note_retained_cache_access(id, false);
                 // A cache miss may rebuild inline fragments without changing
                 // the outer numeric rectangle, so final-layout stores are also

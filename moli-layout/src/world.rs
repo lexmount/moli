@@ -731,6 +731,7 @@ where
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
     numeric_layout_touched_marks: Vec<bool>,
+    pub(crate) post_layout_cache_stores: Option<Vec<LayoutBoxId>>,
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
@@ -776,6 +777,7 @@ where
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
             numeric_layout_touched_marks: vec![false],
+            post_layout_cache_stores: None,
             retained_cache_reads: None,
         }
     }

@@ -260,6 +260,8 @@ def check_page_breaks_and_canvas(binary, output, style):
     for name, margin, between in (
         ("overlapping-blocks", "-50px", ""),
         ("overlapping-blocks-through-empty", "0", '<div style="margin-top:-50px"></div>'),
+        ("overlapping-blocks-through-empty-flow-root", "0",
+         '<div style="display:flow-root;height:0;margin-top:-50px"></div>'),
     ):
         html = "<!doctype html>" + style + f"""<style>
 @page {{ size: 400px 200px; margin: 0 }}
@@ -371,6 +373,26 @@ body { height: 240px }
         assert first.pixel(10, 10) == (255, 255, 255)
 
     html = "<!doctype html>" + style + """<style>
+@page { size: 400px 300px; margin: 0 }
+html, body { margin: 0 }
+body { height: 400px }
+.host { position: relative; width: 100px; height: 100px }
+.absolute { position: absolute; left: 0; top: 0; width: 100px; height: 50px }
+.marker { display: block; width: 20px; height: 20px; background: red }
+.first { height: 100px; break-after: page }
+.second { height: 100px; margin-top: -50px }
+</style>
+<div class="host">X<span class="absolute"><span class="marker"></span></span></div>
+<div class="first">First</div><div class="second">Second</div>"""
+    name = "print-relayout-keeps-inline-positioned-descendant"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert [sorted(page.get_text().split()) for page in document] == [["First", "X"], ["Second"]]
+        first = document[0].get_pixmap()
+        assert first.pixel(12, 12) == (255, 0, 0), first.pixel(12, 12)
+        assert first.pixel(18, 12) == (255, 255, 255)
+
+    html = "<!doctype html>" + style + """<style>
 @page { size: 400px 200px; margin: 0 }
 html, body { margin: 0 }
 .first { box-sizing: border-box; height: 100px; padding-top: 60px;
@@ -404,6 +426,28 @@ html {
         image = document[0].get_pixmap()
         for x, y in ((60, 10), (32, 34), (68, 68)):
             assert image.pixel(x, y) == (0, 255, 0), (x, y, image.pixel(x, y))
+
+    html = "<!doctype html>" + style + """<style>
+@page { size: 816px 1056px; margin: 0 }
+html, body { margin: 0 }
+html {
+  background-image: conic-gradient(red, blue, red);
+  background-size: 1000px 1000px;
+}
+.wide { width: 5000px; height: 1px }
+</style><div class="wide"></div>"""
+    name = "wide-page-repeated-conic-gradient"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert len(document) == 1
+        image = document[0].get_pixmap()
+        first = image.pixel(30, 20)
+        assert min(first) < 128, first
+        # The 1000 CSS-pixel tile repeats every 122.4 PDF points after fitting.
+        for x, y in ((152, 20), (30, 142), (520, 754)):
+            repeated = image.pixel(x, y)
+            assert max(abs(a - b) for a, b in zip(first, repeated)) <= 5, (x, y, first, repeated)
+        assert abs(image.pixel(30, 95)[0] - first[0]) > 50
     return results
 
 

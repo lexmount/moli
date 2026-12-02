@@ -17,6 +17,8 @@ use peniko::kurbo::{Affine, PathEl, Rect, Shape};
 
 use super::{PdfError, PdfPages, text::FontCache};
 
+const EFFECT_RASTER_SCALE: f32 = 2.0;
+
 pub(super) fn transform(affine: Affine) -> Transform {
     let [a, b, c, d, e, f] = affine.as_coeffs().map(|v| v as f32);
     Transform::from_row(a, b, c, d, e, f)
@@ -121,6 +123,7 @@ pub(super) struct PdfPainter<'a, 's> {
     pub surface: &'a mut Surface<'s>,
     snapshot: &'a PaintSnapshot,
     pub source: Rect,
+    points_per_css_pixel: f64,
     pages: &'a PdfPages,
     page_index: usize,
     fonts: &'a mut FontCache,
@@ -134,6 +137,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
         surface: &'a mut Surface<'s>,
         snapshot: &'a PaintSnapshot,
         source: Rect,
+        points_per_css_pixel: f64,
         pages: &'a PdfPages,
         page_index: usize,
         fonts: &'a mut FontCache,
@@ -143,6 +147,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
             surface,
             snapshot,
             source,
+            points_per_css_pixel,
             pages,
             page_index,
             fonts,
@@ -452,9 +457,23 @@ impl<'a, 's> PdfPainter<'a, 's> {
             return Ok(false);
         }
         let bounds = bounds.expand();
+        let width = bounds.width() as f32;
+        let height = bounds.height() as f32;
+        let raster_scale = if matches!(fragments, [PaintFragment::Tiles(_)]) {
+            // A grid can fill a whole page even when wide CSS content has
+            // been shrunk to fit. Rasterize at the unscaled print density
+            // (192 dpi), subject to the raster budget on large sheets.
+            let print_scale = self.points_per_css_pixel as f32 * (96.0 / 72.0);
+            // Reserve a pixel for rounding up each axis in the rasterizer.
+            let max_axis = ((crate::MAX_TRANSIENT_RASTER_BYTES / 4).isqrt() - 1) as f32;
+            (EFFECT_RASTER_SCALE * print_scale)
+                .min(EFFECT_RASTER_SCALE)
+                .min(max_axis / width.max(height))
+        } else {
+            EFFECT_RASTER_SCALE
+        };
         let mut snapshot = PaintSnapshot::new(self.snapshot.viewport, PaintColor::TRANSPARENT);
-        snapshot.surface =
-            PaintCaptureSurface::new(bounds.width() as f32, bounds.height() as f32, 2.0);
+        snapshot.surface = PaintCaptureSurface::new(width, height, raster_scale);
         snapshot.fonts = self.snapshot.fonts.clone();
         snapshot.images = self.snapshot.images.clone();
         snapshot.svg_images = self.snapshot.svg_images.clone();
@@ -493,7 +512,8 @@ impl<'a, 's> PdfPainter<'a, 's> {
             self.surface.push_opacity(unit(opacity));
         }
         self.surface.push_transform(&transform(
-            Affine::translate((bounds.x0, bounds.y0)) * Affine::scale(0.5),
+            Affine::translate((bounds.x0, bounds.y0))
+                * Affine::scale(f64::from(raster_scale).recip()),
         ));
         self.surface.draw_image(
             Image::from_rgba8(image.rgba, image.width, image.height),
