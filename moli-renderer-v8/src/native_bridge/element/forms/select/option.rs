@@ -207,22 +207,23 @@ pub(in crate::native_bridge) fn option_selected_setter_function<'s>(
     };
     let selected = args.get(0).boolean_value(scope);
     let runtime = unsafe { &mut *runtime_ptr };
-    let owner_select = runtime.dom_host().option_nearest_ancestor_select(handle);
-    if let Some(select_handle) = owner_select
+    let single_select = runtime
+        .dom_host()
+        .option_nearest_ancestor_select(handle)
+        .filter(|&select| !select_is_multiple(runtime, select));
+    if let Some(select_handle) = single_select
         && selected
-        && !select_is_multiple(runtime, select_handle)
     {
         for option in select_option_handles(runtime, select_handle) {
             let _ = runtime.set_selected_state(scope, runtime_ptr, option, option == handle);
         }
-        let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select_handle, false);
     } else {
         let _ = runtime.set_selected_state(scope, runtime_ptr, handle, selected);
-        if let Some(select_handle) = owner_select
-            && !select_is_multiple(runtime, select_handle)
-        {
-            let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select_handle, false);
-        }
+    }
+    if let Some(select) = single_select {
+        let _ = runtime.set_select_explicit_none(scope, runtime_ptr, select, false);
+        let _ =
+            runtime.sync_selectedcontents_for_select_in_reaction_scope(scope, runtime_ptr, select);
     }
     rv.set_undefined();
 }

@@ -1,3 +1,4 @@
+use super::super::selectedcontent::OptionOwnerSelection;
 use super::insertion_plan::TreeInsertionPlan;
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
@@ -7,7 +8,7 @@ use crate::{
 
 pub(super) struct TreeRemovalFormState {
     pub(super) option_selectedness: Vec<(DomHandle, bool)>,
-    pub(super) selected_option_owners: Vec<(DomHandle, DomHandle)>,
+    pub(super) option_owner_selections: Vec<OptionOwnerSelection>,
 }
 
 impl DocumentRuntime {
@@ -15,7 +16,7 @@ impl DocumentRuntime {
         let roots = std::slice::from_ref(&root);
         TreeRemovalFormState {
             option_selectedness: self.option_selectedness_before_insert(roots),
-            selected_option_owners: self.selected_option_owners_in_subtrees(roots),
+            option_owner_selections: self.option_owner_selections_in_subtrees(roots),
         }
     }
 

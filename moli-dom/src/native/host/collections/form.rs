@@ -185,6 +185,16 @@ impl DomHost {
         self.dom.option_nearest_ancestor_select(handle)
     }
 
+    pub fn ancestor_select_with_explicit_none(&self, parent: DomHandle) -> Option<DomHandle> {
+        std::iter::successors(Some(parent), |&handle| self.parent_node(handle))
+            .find(|&handle| self.is_html_element_named(handle, "select"))
+            .filter(|&select| {
+                self.node(select)
+                    .and_then(Node::as_element)
+                    .is_some_and(Element::select_explicit_none)
+            })
+    }
+
     pub fn optgroup_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
         self.dom.optgroup_nearest_ancestor_select(handle)
     }
