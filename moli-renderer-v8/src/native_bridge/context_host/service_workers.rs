@@ -4,7 +4,7 @@ use crate::pending_ledger::{PendingEntry, PendingLedger};
 use crate::runtime::ServiceWorkerControlState;
 use crate::service_worker_request_ids::{
     ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
-    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
 use crate::service_worker_runtime::ServiceWorkerNotificationAction;
 use crate::service_worker_runtime::{
@@ -12,9 +12,8 @@ use crate::service_worker_runtime::{
     ServiceWorkerClientsOpenWindowError, ServiceWorkerFetchDispatch, ServiceWorkerFetchRequest,
     ServiceWorkerFetchRequestMetadata, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerPushSubscriptionSnapshot,
-    ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot,
-    ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart, ServiceWorkerUpdateViaCache,
-    ServiceWorkerVersionId,
+    ServiceWorkerRegistrationId, ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart,
+    ServiceWorkerUpdateViaCache, ServiceWorkerVersionId,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::worker::{WorkerNetworkPolicy, WorkerScriptKind, WorkerSecureContextPolicy};
@@ -90,7 +89,7 @@ impl ServiceWorkerWindowRequestContext {
 
 pub(super) type ServiceWorkerWindowPending<I, P> = PendingLedger<I, (), P, WindowDocumentOwner>;
 
-pub(crate) struct PendingServiceWorkerRegister {
+pub(crate) struct PendingServiceWorkerRegistration {
     pub(crate) dispatch_scope: OwnerDispatchScope,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
@@ -391,8 +390,8 @@ impl PageScriptHost {
         retired_owner: WindowDocumentOwner,
     ) {
         self.retire_web_mcp_document(retired_owner);
-        let register_count = self.pending_service_worker_registers.len();
-        self.pending_service_worker_registers
+        let registration_count = self.pending_service_worker_registrations.len();
+        self.pending_service_worker_registrations
             .retain(|pending| pending.target() != retired_owner);
         let unregister_count = self.pending_service_worker_unregisters.len();
         self.pending_service_worker_unregisters
@@ -405,8 +404,8 @@ impl PageScriptHost {
             .retain(|watcher| watcher.owner.window_document_owner() != retired_owner);
         tracing::debug!(
             ?retired_owner,
-            retired_register_resolvers =
-                register_count - self.pending_service_worker_registers.len(),
+            retired_registration_resolvers =
+                registration_count - self.pending_service_worker_registrations.len(),
             retired_unregister_resolvers =
                 unregister_count - self.pending_service_worker_unregisters.len(),
             retired_ready_resolvers = ready_count - self.pending_service_worker_ready.len(),
@@ -423,8 +422,8 @@ impl PageScriptHost {
         let retired_owner = transition.retired_owner();
         let retired_window_owner = WindowDocumentOwner::Frame(retired_owner);
         self.retire_web_mcp_document(retired_window_owner);
-        let register_count = self.pending_service_worker_registers.len();
-        self.pending_service_worker_registers
+        let registration_count = self.pending_service_worker_registrations.len();
+        self.pending_service_worker_registrations
             .retain(|pending| pending.target() != retired_window_owner);
         let unregister_count = self.pending_service_worker_unregisters.len();
         self.pending_service_worker_unregisters
@@ -452,9 +451,9 @@ impl PageScriptHost {
             });
         let rebound_watcher_count = rebound_registrations.len();
         for (registration_id, storage_key) in rebound_registrations {
-            let _ = self
-                .browser_context_runtime
-                .watch_service_worker_registration_lifecycle(
+            self.browser_context_runtime
+                .service_worker_runtime()
+                .restore_registration_lifecycle(
                     registration_id,
                     storage_key,
                     current_window_owner.window_document_owner(),
@@ -464,8 +463,8 @@ impl PageScriptHost {
         tracing::debug!(
             ?retired_owner,
             current_owner = ?transition.current_owner(),
-            retired_register_resolvers =
-                register_count - self.pending_service_worker_registers.len(),
+            retired_registration_resolvers =
+                registration_count - self.pending_service_worker_registrations.len(),
             retired_unregister_resolvers =
                 unregister_count - self.pending_service_worker_unregisters.len(),
             retired_ready_resolvers = ready_count - self.pending_service_worker_ready.len(),
@@ -517,20 +516,20 @@ impl PageScriptHost {
             .serialized_storage_key()
     }
 
-    pub(crate) fn register_pending_service_worker_register(
+    pub(crate) fn register_pending_service_worker_registration(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         owner: ServiceWorkerWindowOwner,
     ) -> (
-        ServiceWorkerRegisterRequestId,
+        ServiceWorkerRegistrationRequestId,
         WindowDocumentOwner,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        let request_id = self.pending_service_worker_registers.insert(
+        let request_id = self.pending_service_worker_registrations.insert(
             owner.window_document_owner(),
             (),
-            PendingServiceWorkerRegister {
+            PendingServiceWorkerRegistration {
                 dispatch_scope: owner.dispatch_scope(),
                 context: v8::Global::new(scope, scope.get_current_context()),
                 resolver: v8::Global::new(scope, resolver),
@@ -540,7 +539,7 @@ impl PageScriptHost {
             ?request_id,
             dispatch_scope = ?owner.dispatch_scope(),
             window_document_owner = ?owner.window_document_owner(),
-            "registered owner-bound service worker register resolver"
+            "registered owner-bound service worker registration resolver"
         );
         (
             request_id,
@@ -549,22 +548,22 @@ impl PageScriptHost {
         )
     }
 
-    pub(crate) fn take_pending_service_worker_register(
+    pub(crate) fn take_pending_service_worker_registration(
         &mut self,
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         document_owner: WindowDocumentOwner,
-    ) -> Option<PendingServiceWorkerRegister> {
-        self.pending_service_worker_registers
+    ) -> Option<PendingServiceWorkerRegistration> {
+        self.pending_service_worker_registrations
             .remove_exact(request_id, document_owner, ())
             .map(PendingEntry::into_payload)
     }
 
     #[cfg(test)]
-    pub(crate) fn pending_service_worker_register_owners_for_test(
+    pub(crate) fn pending_service_worker_registration_owners_for_test(
         &self,
-    ) -> Vec<(ServiceWorkerRegisterRequestId, ServiceWorkerWindowOwner)> {
+    ) -> Vec<(ServiceWorkerRegistrationRequestId, ServiceWorkerWindowOwner)> {
         let mut owners = self
-            .pending_service_worker_registers
+            .pending_service_worker_registrations
             .entries()
             .map(|(request_id, pending)| {
                 (
@@ -718,7 +717,7 @@ impl PageScriptHost {
         update_via_cache: ServiceWorkerUpdateViaCache,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
-        register_request_id: ServiceWorkerRegisterRequestId,
+        register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
@@ -766,7 +765,7 @@ impl PageScriptHost {
         scope_url: Url,
         request_context: &ServiceWorkerWindowRequestContext,
         request_client: crate::network::ResourceRequestClient,
-        register_request_id: ServiceWorkerRegisterRequestId,
+        register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
@@ -943,22 +942,16 @@ impl PageScriptHost {
             .close_service_worker_notification(registration_id, notification_id)
     }
 
-    pub(crate) fn watch_service_worker_registration_lifecycle(
+    pub(crate) fn track_service_worker_registration_object(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         dispatch_scope: OwnerDispatchScope,
-        snapshot: &ServiceWorkerRegistrationSnapshot,
+        registration_id: ServiceWorkerRegistrationId,
         registration: v8::Local<'_, v8::Object>,
-    ) -> Option<ServiceWorkerRegistrationSnapshot> {
-        let registration_id = snapshot.registration_id();
+    ) {
         let Some(request_context) = self.service_worker_window_request_context(dispatch_scope)
         else {
-            tracing::debug!(
-                ?dispatch_scope,
-                ?registration_id,
-                "skipped service worker lifecycle watcher for stale window owner"
-            );
-            return None;
+            return;
         };
         let owner = request_context.owner();
         let storage_key = request_context.serialized_storage_key();
@@ -972,32 +965,16 @@ impl PageScriptHost {
                         && watcher.storage_key == storage_key
                 })
         {
-            if watcher.registration.is_empty() {
-                watcher.registration = v8::Weak::new(scope, registration);
-            }
-            return None;
+            watcher.registration = v8::Weak::new(scope, registration);
+        } else {
+            self.service_worker_registration_watchers
+                .push(ServiceWorkerRegistrationWatcher {
+                    owner,
+                    registration_id,
+                    storage_key,
+                    registration: v8::Weak::new(scope, registration),
+                });
         }
-        self.service_worker_registration_watchers
-            .push(ServiceWorkerRegistrationWatcher {
-                owner,
-                registration_id,
-                storage_key: storage_key.clone(),
-                registration: v8::Weak::new(scope, registration),
-            });
-        let current = self
-            .browser_context_runtime
-            .watch_service_worker_registration_lifecycle(
-                registration_id,
-                storage_key,
-                owner.window_document_owner(),
-                self.service_worker_task_sender(),
-            );
-        tracing::debug!(
-            ?dispatch_scope,
-            window_document_owner = ?owner.window_document_owner(),
-            "registered owner-bound service worker lifecycle watcher"
-        );
-        current
     }
 
     pub(crate) fn service_worker_registration_watchers_for_lifecycle<'s>(
@@ -1753,28 +1730,26 @@ impl PageScriptHost {
         crate::service_worker_runtime::service_worker_client_url(&base, &origin, client_url)
     }
 
-    pub(crate) fn service_worker_registration_for_client(
+    pub(crate) fn queue_service_worker_registration_lookup(
         &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        resolver: v8::Local<'_, v8::PromiseResolver>,
         request_context: &ServiceWorkerWindowRequestContext,
-        client_url: &Url,
-    ) -> Option<ServiceWorkerRegistrationSnapshot> {
+        client_url: Option<&Url>,
+    ) {
         self.ensure_service_worker_client_for_request_context(request_context);
+        let (request_id, document_owner, completion_tx) = self
+            .register_pending_service_worker_registration(scope, resolver, request_context.owner());
         self.browser_context_runtime
-            .service_worker_registration_for_client(
-                client_url,
+            .service_worker_runtime()
+            .queue_registration_lookup(
+                request_context.document_url(),
                 &request_context.serialized_storage_key(),
-            )
-    }
-
-    pub(crate) fn service_worker_registrations(
-        &mut self,
-        request_context: &ServiceWorkerWindowRequestContext,
-    ) -> Vec<ServiceWorkerRegistrationSnapshot> {
-        self.ensure_service_worker_client_for_request_context(request_context);
-        self.browser_context_runtime.service_worker_registrations(
-            request_context.document_url(),
-            &request_context.serialized_storage_key(),
-        )
+                client_url,
+                request_id,
+                document_owner,
+                completion_tx,
+            );
     }
 
     pub(crate) fn service_worker_controller_for_fetch(

@@ -14,8 +14,8 @@ use crate::service_worker_runtime::{
     ServiceWorkerFetchDispatch, ServiceWorkerFetchRequest, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerNotificationAction,
     ServiceWorkerNotificationMetadata, ServiceWorkerPushSubscriptionSnapshot,
-    ServiceWorkerRegistrationSnapshot, ServiceWorkerRequestDestination,
-    ServiceWorkerUnregisterStart, ServiceWorkerVersionId, service_worker_fetch_request_metadata,
+    ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart, ServiceWorkerVersionId,
+    service_worker_fetch_request_metadata,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{AsyncSubresourceNetworkContext, SubresourceResourceType};
@@ -525,24 +525,6 @@ impl RendererBrowserContextRuntime {
             )
     }
 
-    pub(crate) fn service_worker_registration_for_client(
-        &self,
-        client_url: &Url,
-        storage_key: &str,
-    ) -> Option<ServiceWorkerRegistrationSnapshot> {
-        self.service_worker_runtime()
-            .matching_registration_for_client_with_storage_key(client_url, storage_key)
-    }
-
-    pub(crate) fn service_worker_registrations(
-        &self,
-        document_url: &Url,
-        storage_key: &str,
-    ) -> Vec<ServiceWorkerRegistrationSnapshot> {
-        self.service_worker_runtime()
-            .all_registrations_with_storage_key(document_url, storage_key)
-    }
-
     pub(crate) fn service_worker_navigation_preload_state(
         &self,
         scope_url: &Url,
@@ -585,21 +567,6 @@ impl RendererBrowserContextRuntime {
                 document_owner,
                 completion_tx,
             )
-    }
-
-    pub(crate) fn watch_service_worker_registration_lifecycle(
-        &self,
-        registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
-        storage_key: String,
-        document_owner: crate::window_document_identity::WindowDocumentOwner,
-        completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
-    ) -> Option<ServiceWorkerRegistrationSnapshot> {
-        self.service_worker_runtime().watch_registration_lifecycle(
-            registration_id,
-            storage_key,
-            document_owner,
-            completion_tx,
-        )
     }
 
     pub(crate) fn service_worker_controller_for_client(

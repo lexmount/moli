@@ -9,19 +9,22 @@ use anyhow::Result;
 use super::{ScriptVm, ServiceWorkerInternalBodyEffect};
 use crate::native_bridge::ServiceWorkerWindowOwner;
 use crate::types::{
-    ServiceWorkerReadyCompletion, ServiceWorkerRegisterCompletion,
+    ServiceWorkerReadyCompletion, ServiceWorkerRegistrationCompletion,
     ServiceWorkerUnregisterCompletion,
 };
 
 impl ScriptVm {
-    pub(crate) fn apply_service_worker_register_body(
+    pub(crate) fn apply_service_worker_registration_body(
         &mut self,
-        completion: ServiceWorkerRegisterCompletion,
+        completion: ServiceWorkerRegistrationCompletion,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
         let Some(pending) = self
             ._context_host
             .borrow_mut()
-            .take_pending_service_worker_register(completion.request_id, completion.document_owner)
+            .take_pending_service_worker_registration(
+                completion.request_id,
+                completion.document_owner,
+            )
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
@@ -47,7 +50,7 @@ impl ScriptVm {
         let context_ptr: *const v8::Global<v8::Context> = &context;
         self.with_context_scope_by_ptr(context_ptr, move |scope, _host_ptr| {
             let resolver = v8::Local::new(scope, &resolver);
-            crate::context_bootstrap::settle_service_worker_register_completion(
+            crate::context_bootstrap::settle_service_worker_registration_completion(
                 scope,
                 resolver,
                 owner.dispatch_scope(),

@@ -1,4 +1,11 @@
-use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
+use crate::service_worker_request_ids::{
+    ServiceWorkerReadyRequestId, ServiceWorkerRegistrationRequestId,
+};
+use crate::types::{
+    ServiceWorkerLifecycleNotification, ServiceWorkerRegistrationCompletion,
+    ServiceWorkerRegistrationResult,
+};
+use crate::window_document_identity::WindowDocumentOwner;
 
 use super::*;
 
@@ -71,12 +78,13 @@ impl ServiceWorkerRuntimeService {
             && let Some(registration) = state.registrations.get(&registration_id)
         {
             let snapshot = service_worker_registration_snapshot(&state, registration);
-            drop(state);
-            let _ = completion_tx.send_service_worker_ready(ServiceWorkerReadyCompletion {
+            ServiceWorkerReadyJob {
                 request_id,
                 document_owner,
-                registration: snapshot,
-            });
+                completion_tx,
+                registration_id,
+            }
+            .publish_locked(&mut state, snapshot);
             return true;
         }
         let Some(registration_id) = state
@@ -108,28 +116,93 @@ impl ServiceWorkerRuntimeService {
         true
     }
 
-    pub(crate) fn watch_registration_lifecycle(
+    pub(crate) fn restore_registration_lifecycle(
         &self,
         registration_id: ServiceWorkerRegistrationId,
         storage_key: String,
-        document_owner: crate::window_document_identity::WindowDocumentOwner,
+        document_owner: WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
-    ) -> Option<ServiceWorkerRegistrationSnapshot> {
+    ) {
         let mut state = self.inner.state.lock();
-        let registration = state.registrations.get(&registration_id)?;
-        if registration.storage_key != storage_key {
-            return None;
+        let registration = state
+            .registrations
+            .get(&registration_id)
+            .filter(|registration| registration.storage_key == storage_key)
+            .map(|registration| service_worker_registration_snapshot(&state, registration));
+        if registration.is_some() {
+            state.add_lifecycle_watcher(registration_id, document_owner, completion_tx.clone());
         }
-        if !state.add_lifecycle_watcher(ServiceWorkerLifecycleWatcher {
-            registration_id,
-            storage_key,
+        let _ = completion_tx.send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
             document_owner,
-            completion_tx,
-        }) {
-            return None;
+            storage_key,
+            registration_id,
+            registration,
+            events: Vec::new(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn watch_registration_lifecycle(
+        &self,
+        registration_id: ServiceWorkerRegistrationId,
+        storage_key: String,
+        document_owner: WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    ) {
+        let mut state = self.inner.state.lock();
+        if state
+            .registrations
+            .get(&registration_id)
+            .is_some_and(|registration| registration.storage_key == storage_key)
+        {
+            state.add_lifecycle_watcher(registration_id, document_owner, completion_tx);
         }
-        let registration = state.registrations.get(&registration_id)?;
-        Some(service_worker_registration_snapshot(&state, registration))
+    }
+
+    pub(crate) fn queue_registration_lookup(
+        &self,
+        document_url: &Url,
+        storage_key: &str,
+        client_url: Option<&Url>,
+        request_id: ServiceWorkerRegistrationRequestId,
+        document_owner: WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    ) {
+        let current_url =
+            service_worker_current_url_for_creation_url(client_url.unwrap_or(document_url));
+        let mut state = self.inner.state.lock();
+        self.restore_stored_registrations_for_document_url_locked(
+            &mut state,
+            &current_url,
+            storage_key,
+        );
+        let result = if client_url.is_some() {
+            let snapshot = matching_registration_snapshot_locked(&state, &current_url, storage_key);
+            if let Some(snapshot) = &snapshot {
+                state.add_lifecycle_watcher(
+                    snapshot.registration_id(),
+                    document_owner,
+                    completion_tx.clone(),
+                );
+            }
+            ServiceWorkerRegistrationResult::Matching(snapshot)
+        } else {
+            let snapshots = registration_snapshots_for_storage_key_locked(&state, storage_key);
+            for snapshot in &snapshots {
+                state.add_lifecycle_watcher(
+                    snapshot.registration_id(),
+                    document_owner,
+                    completion_tx.clone(),
+                );
+            }
+            ServiceWorkerRegistrationResult::All(snapshots)
+        };
+        let _ =
+            completion_tx.send_service_worker_registration(ServiceWorkerRegistrationCompletion {
+                request_id,
+                document_owner,
+                result,
+            });
     }
 
     pub(crate) fn navigation_preload_state_for_scope(
@@ -218,6 +291,7 @@ impl ServiceWorkerRuntimeService {
         self.matching_registration_for_client_with_storage_key(client_url, &storage_key)
     }
 
+    #[cfg(test)]
     pub(crate) fn matching_registration_for_client_with_storage_key(
         &self,
         client_url: &Url,
@@ -230,19 +304,7 @@ impl ServiceWorkerRuntimeService {
             &current_client_url,
             storage_key,
         );
-        state
-            .registrations
-            .values()
-            .filter(|registration| !registration.pending_unregistration)
-            .filter(|registration| {
-                service_worker_registration_matches_url(
-                    registration,
-                    &current_client_url,
-                    storage_key,
-                )
-            })
-            .max_by_key(|registration| registration.scope_url.as_str().len())
-            .map(|registration| service_worker_registration_snapshot(&state, registration))
+        matching_registration_snapshot_locked(&state, &current_client_url, storage_key)
     }
 
     pub(crate) fn registration_snapshot_by_id(
@@ -267,6 +329,7 @@ impl ServiceWorkerRuntimeService {
         self.all_registrations_with_storage_key(document_url, &storage_key)
     }
 
+    #[cfg(test)]
     pub(crate) fn all_registrations_with_storage_key(
         &self,
         document_url: &Url,
@@ -279,13 +342,7 @@ impl ServiceWorkerRuntimeService {
             &current_document_url,
             storage_key,
         );
-        state
-            .registrations
-            .values()
-            .filter(|registration| !registration.pending_unregistration)
-            .filter(|registration| registration.storage_key == storage_key)
-            .map(|registration| service_worker_registration_snapshot(&state, registration))
-            .collect()
+        registration_snapshots_for_storage_key_locked(&state, storage_key)
     }
 
     pub(crate) fn matching_controller_for_client(
@@ -362,6 +419,36 @@ impl ServiceWorkerRuntimeService {
         }?;
         self.matching_controller_for_client_fetch(client_id, request_url)
     }
+}
+
+fn matching_registration_snapshot_locked(
+    state: &ServiceWorkerRuntimeState,
+    client_url: &Url,
+    storage_key: &str,
+) -> Option<ServiceWorkerRegistrationSnapshot> {
+    state
+        .registrations
+        .values()
+        .filter(|registration| !registration.pending_unregistration)
+        .filter(|registration| {
+            service_worker_registration_matches_url(registration, client_url, storage_key)
+        })
+        .max_by_key(|registration| registration.scope_url.as_str().len())
+        .map(|registration| service_worker_registration_snapshot(state, registration))
+}
+
+fn registration_snapshots_for_storage_key_locked(
+    state: &ServiceWorkerRuntimeState,
+    storage_key: &str,
+) -> Vec<ServiceWorkerRegistrationSnapshot> {
+    state
+        .registrations
+        .values()
+        .filter(|registration| {
+            !registration.pending_unregistration && registration.storage_key == storage_key
+        })
+        .map(|registration| service_worker_registration_snapshot(state, registration))
+        .collect()
 }
 
 fn service_worker_control_state_from_registration_active_version(

@@ -20,7 +20,6 @@ use crate::{
         ServiceWorkerClientFocusRequestCompletion, ServiceWorkerClientNavigateCompletion,
         ServiceWorkerClientNavigateRequestCompletion, ServiceWorkerClientsOpenWindowCompletion,
         ServiceWorkerClientsOpenWindowRequestCompletion, ServiceWorkerLifecycleClientEvent,
-        ServiceWorkerReadyCompletion,
     },
     worker::{
         WorkerBootstrapFailure, WorkerConsoleMessage, WorkerErrorPhase, WorkerErrorSource,
@@ -114,12 +113,11 @@ use super::start_completion::ServiceWorkerRuntimeCompletion;
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
     LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientEndpoint,
-    ServiceWorkerControllerChangeDelivery, ServiceWorkerFetchJob,
-    ServiceWorkerLifecycleNotificationDelivery, ServiceWorkerLifecycleStart,
-    ServiceWorkerLifecycleWatcher, ServiceWorkerMessageStart, ServiceWorkerNotificationStart,
-    ServiceWorkerPeriodicSyncStart, ServiceWorkerPushStart, ServiceWorkerQueuedLaunch,
-    ServiceWorkerReadyJob, ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState,
-    ServiceWorkerSyncStart, WeakServiceWorkerRuntimeService,
+    ServiceWorkerControllerChangeDelivery, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
+    ServiceWorkerMessageStart, ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
+    ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
+    ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
+    WeakServiceWorkerRuntimeService,
 };
 use super::version::{
     ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout,
@@ -198,6 +196,49 @@ fn service_worker_version_snapshot(
     ))
 }
 
+fn comparison_resource_for_starting_version<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    version: &ServiceWorkerVersion,
+) -> Option<&'a ServiceWorkerScriptResource> {
+    if !version.allow_identical_script_update
+        || !matches!(
+            version.running_state,
+            ServiceWorkerVersionRunningState::Starting { .. }
+        )
+    {
+        return None;
+    }
+    let registration = state.registrations.get(&version.registration_id)?;
+    if registration.installing_version_id != Some(version.id) {
+        return None;
+    }
+    let active_version = registration.active_version_id?;
+    let existing = state
+        .versions
+        .get(&registration.waiting_version_id.unwrap_or(active_version))?;
+    if existing.id == version.id
+        || existing.script_url != version.script_url
+        || existing.script_kind != version.script_kind
+    {
+        return None;
+    }
+    existing.main_script_resource.as_ref()
+}
+
+fn published_installing_version<'a>(
+    state: &'a ServiceWorkerRuntimeState,
+    registration: &ServiceWorkerRegistration,
+) -> Option<&'a ServiceWorkerVersion> {
+    let version = state.versions.get(&registration.installing_version_id?)?;
+    // Both update checks can reserve a version while the script is compared.
+    let checking = state
+        .pending_main_script_update_checks
+        .get(&registration.id)
+        .is_some_and(|check| check.new_version_id == version.id)
+        || comparison_resource_for_starting_version(state, version).is_some();
+    (!checking).then_some(version)
+}
+
 fn service_worker_registration_snapshot(
     state: &ServiceWorkerRuntimeState,
     registration: &ServiceWorkerRegistration,
@@ -207,17 +248,7 @@ fn service_worker_registration_snapshot(
         registration.scope_url.clone(),
         registration.update_via_cache,
         registration.navigation_preload_state.clone(),
-        service_worker_version_snapshot(
-            registration
-                .installing_version_id
-                .filter(|version_id| {
-                    state
-                        .pending_main_script_update_checks
-                        .get(&registration.id)
-                        .is_none_or(|check| check.new_version_id != *version_id)
-                })
-                .and_then(|version_id| state.versions.get(&version_id)),
-        ),
+        service_worker_version_snapshot(published_installing_version(state, registration)),
         service_worker_version_snapshot(
             registration
                 .waiting_version_id
@@ -595,36 +626,40 @@ fn current_epoch_millis() -> u64 {
         .unwrap_or(0)
 }
 
-pub(super) fn lifecycle_notifications_for_registration_locked(
+// Queue publications before releasing the registry lock. Every Window sees the
+// same order of committed snapshots, including queries from another Page owner.
+pub(super) fn publish_registration_lifecycle_locked(
     state: &ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
     events: Vec<ServiceWorkerLifecycleClientEvent>,
-) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
+) {
     let Some(registration) = state.registrations.get(&registration_id) else {
-        return Vec::new();
+        return;
     };
     let snapshot = service_worker_registration_snapshot(state, registration);
-    state
-        .lifecycle_watchers
-        .iter()
-        .filter(|watcher| {
-            watcher.registration_id == registration_id
-                && watcher.storage_key == registration.storage_key
-        })
-        .cloned()
-        .map(|watcher| ServiceWorkerLifecycleNotificationDelivery {
-            watcher,
-            registration: snapshot.clone(),
-            events: events.clone(),
-        })
-        .collect()
+    for watcher in state.lifecycle_watchers.iter().filter(|watcher| {
+        watcher.registration_id == registration_id
+            && watcher.storage_key == registration.storage_key
+    }) {
+        let _ = watcher.completion_tx.send_service_worker_lifecycle(
+            crate::types::ServiceWorkerLifecycleNotification {
+                document_owner: watcher.document_owner,
+                storage_key: watcher.storage_key.clone(),
+                registration_id,
+                registration: Some(snapshot.clone()),
+                events: events.clone(),
+            },
+        );
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ensure_v8_for_test;
-    use crate::service_worker_request_ids::{ServiceWorkerRegisterRequestId, request_id_for_test};
+    use crate::service_worker_request_ids::{
+        ServiceWorkerRegistrationRequestId, request_id_for_test,
+    };
     use crate::service_worker_runtime::jobs::{
         ServiceWorkerQueuedUnregisterJob, ServiceWorkerRegisterJobPhase,
         ServiceWorkerRegistrationKey, ServiceWorkerUnregisterJobPhase,
@@ -1347,7 +1382,7 @@ mod tests {
         newest_version_id: ServiceWorkerVersionId,
         script_url: Url,
         scope_url: Url,
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> ServiceWorkerVersionId {
         let document_url = scope_url.join("page.html").expect("document url");
@@ -1519,7 +1554,7 @@ mod tests {
         version_id: ServiceWorkerVersionId,
         script_url: Url,
         scope_url: Url,
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
         let run = RendererServiceWorkerRunIdentity::fresh();
@@ -1594,7 +1629,7 @@ mod tests {
         registration_id: ServiceWorkerRegistrationId,
         script_url: Url,
         scope_url: Url,
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
         let mut state = service.inner.state.lock();
@@ -1643,13 +1678,22 @@ mod tests {
         }
     }
 
+    struct RegisterCompletion {
+        request_id: ServiceWorkerRegistrationRequestId,
+        result: Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
+    }
+
     fn pop_register_completion(
         queue: &mut crate::page_task_queue::RendererPageServiceWorkerTestHarness,
-    ) -> crate::types::ServiceWorkerRegisterCompletion {
+    ) -> RegisterCompletion {
         match queue.pop_internal() {
-            Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Register(
-                completion,
-            )) => completion,
+            Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Registration(
+                crate::types::ServiceWorkerRegistrationCompletion {
+                    request_id,
+                    result: crate::types::ServiceWorkerRegistrationResult::Register(result),
+                    ..
+                },
+            )) => RegisterCompletion { request_id, result },
             other => panic!("expected register completion, got {other:?}"),
         }
     }

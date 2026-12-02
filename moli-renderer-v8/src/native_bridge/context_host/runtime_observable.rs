@@ -202,7 +202,7 @@ impl PageScriptHost {
         drop(std::mem::take(&mut self.custom_element_reactions));
         drop(std::mem::take(&mut self.observers));
         drop(std::mem::take(&mut self.child_window_proxy_records));
-        self.pending_service_worker_registers.clear();
+        self.pending_service_worker_registrations.clear();
         self.pending_service_worker_unregisters.clear();
         self.pending_service_worker_ready.clear();
         self.service_worker_registration_watchers.clear();

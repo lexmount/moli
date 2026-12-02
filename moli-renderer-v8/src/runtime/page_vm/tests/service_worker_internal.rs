@@ -94,7 +94,8 @@ fn send_updatefound(page_vm: &PageVm, target: &PreparedServiceWorkerLifecycleTar
         .send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
             document_owner: target.document_owner,
             storage_key: target.storage_key.clone(),
-            registration: target.registration.clone(),
+            registration_id: target.registration.registration_id(),
+            registration: Some(target.registration.clone()),
             events: vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("lifecycle notification should enter the stable internal source");

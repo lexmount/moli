@@ -8,7 +8,7 @@ use crate::{
         ServiceWorkerClientsOpenWindowRequestCompletion, ServiceWorkerControllerChangeCompletion,
         ServiceWorkerLifecycleNotification,
         ServiceWorkerNotificationActionNavigateRequestCompletion, ServiceWorkerReadyCompletion,
-        ServiceWorkerRegisterCompletion, ServiceWorkerUnregisterCompletion,
+        ServiceWorkerRegistrationCompletion, ServiceWorkerUnregisterCompletion,
     },
 };
 
@@ -21,7 +21,7 @@ use super::{RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageTaskRe
 /// Chromium exposes it as `kServiceWorkerClientMessage`.
 #[derive(Debug)]
 pub(crate) enum RendererServiceWorkerInternalTask {
-    Register(ServiceWorkerRegisterCompletion),
+    Registration(ServiceWorkerRegistrationCompletion),
     Ready(ServiceWorkerReadyCompletion),
     Unregister(ServiceWorkerUnregisterCompletion),
     Lifecycle(ServiceWorkerLifecycleNotification),
@@ -34,7 +34,7 @@ pub(crate) enum RendererServiceWorkerInternalTask {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererServiceWorkerInternalTaskKind {
-    Register,
+    Registration,
     Ready,
     Unregister,
     Lifecycle,
@@ -48,7 +48,7 @@ pub(crate) enum RendererServiceWorkerInternalTaskKind {
 impl RendererServiceWorkerInternalTask {
     pub(crate) const fn kind(&self) -> RendererServiceWorkerInternalTaskKind {
         match self {
-            Self::Register(_) => RendererServiceWorkerInternalTaskKind::Register,
+            Self::Registration(_) => RendererServiceWorkerInternalTaskKind::Registration,
             Self::Ready(_) => RendererServiceWorkerInternalTaskKind::Ready,
             Self::Unregister(_) => RendererServiceWorkerInternalTaskKind::Unregister,
             Self::Lifecycle(_) => RendererServiceWorkerInternalTaskKind::Lifecycle,

@@ -1001,9 +1001,9 @@ pub(crate) struct PageScriptHost {
     blocked_url_patterns: Vec<String>,
     service_worker_client_id: ServiceWorkerClientId,
     service_worker_control: Option<ServiceWorkerControlState>,
-    pending_service_worker_registers: service_workers::ServiceWorkerWindowPending<
-        crate::service_worker_request_ids::ServiceWorkerRegisterRequestId,
-        service_workers::PendingServiceWorkerRegister,
+    pending_service_worker_registrations: service_workers::ServiceWorkerWindowPending<
+        crate::service_worker_request_ids::ServiceWorkerRegistrationRequestId,
+        service_workers::PendingServiceWorkerRegistration,
     >,
     pending_service_worker_unregisters: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerUnregisterRequestId,

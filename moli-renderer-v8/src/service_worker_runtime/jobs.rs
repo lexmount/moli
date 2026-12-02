@@ -1,5 +1,5 @@
 use crate::service_worker_request_ids::{
-    ServiceWorkerRegisterRequestId, ServiceWorkerRegistrationUpdateRequestId,
+    ServiceWorkerRegistrationRequestId, ServiceWorkerRegistrationUpdateRequestId,
     ServiceWorkerUnregisterRequestId,
 };
 
@@ -12,7 +12,10 @@ use crate::{
     network::{BrowserResourceRuntimeBinding, ResourceRequestClient},
     page_task_queue::RendererPageServiceWorkerTaskSender,
     runtime::RendererWorkerContextRuntime,
-    types::{ServiceWorkerRegisterCompletion, ServiceWorkerUnregisterCompletion},
+    types::{
+        ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult,
+        ServiceWorkerUnregisterCompletion,
+    },
     worker::{WorkerNetworkPolicy, WorkerScriptKind},
 };
 
@@ -54,7 +57,7 @@ pub(crate) struct ServiceWorkerLaunchParams {
 #[derive(Clone)]
 pub(super) enum ServiceWorkerRegisterJob {
     Window {
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     },
@@ -87,7 +90,7 @@ impl std::fmt::Debug for ServiceWorkerRegisterJob {
 
 impl ServiceWorkerRegisterJob {
     pub(super) fn window(
-        request_id: ServiceWorkerRegisterRequestId,
+        request_id: ServiceWorkerRegistrationRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> Self {
@@ -118,12 +121,13 @@ impl ServiceWorkerRegisterJob {
                 document_owner,
                 completion_tx,
             } => {
-                let _ =
-                    completion_tx.send_service_worker_register(ServiceWorkerRegisterCompletion {
+                let _ = completion_tx.send_service_worker_registration(
+                    ServiceWorkerRegistrationCompletion {
                         request_id,
                         document_owner,
-                        result,
-                    });
+                        result: ServiceWorkerRegistrationResult::Register(result),
+                    },
+                );
             }
             Self::Worker { request_id, host } => {
                 host.dispatch_registration_update_result(ServiceWorkerRegistrationUpdateResult {
@@ -132,6 +136,28 @@ impl ServiceWorkerRegisterJob {
                 });
             }
         }
+    }
+
+    pub(super) fn publish_locked(
+        state: &mut super::state::ServiceWorkerRuntimeState,
+        jobs: Vec<Self>,
+        snapshot: ServiceWorkerRegistrationSnapshot,
+    ) {
+        for job in &jobs {
+            if let Self::Window {
+                document_owner,
+                completion_tx,
+                ..
+            } = job
+            {
+                state.add_lifecycle_watcher(
+                    snapshot.registration_id(),
+                    *document_owner,
+                    completion_tx.clone(),
+                );
+            }
+        }
+        Self::send_all(jobs, Ok(snapshot));
     }
 
     pub(super) fn send_all(

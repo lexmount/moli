@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::{
     ids::ServiceWorkerRegistrationId,
     registration::ServiceWorkerRegistration,
-    service::lifecycle_notifications_for_registration_locked,
+    service::publish_registration_lifecycle_locked,
     state::{LifecycleProgress, ServiceWorkerRuntimeState},
 };
 use crate::types::ServiceWorkerLifecycleClientEvent;
@@ -84,16 +84,9 @@ pub(super) fn execute_pending_clear_locked(
         },
     )
     .collect();
-    let mut progress: Vec<_> =
-        lifecycle_notifications_for_registration_locked(state, registration_id, events)
-            .into_iter()
-            .map(|notification| LifecycleProgress::NotifyLifecycle(Box::new(notification)))
-            .collect();
+    publish_registration_lifecycle_locked(state, registration_id, events);
     state.registrations.remove(&registration_id);
-    progress.extend(clear_registration_owner_state_locked(
-        state,
-        registration_id,
-    ));
+    let mut progress = clear_registration_owner_state_locked(state, registration_id);
     progress.extend(clear_registration_versions_locked(state, registration_id));
     progress
 }

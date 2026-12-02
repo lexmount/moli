@@ -22,7 +22,10 @@ impl ServiceWorkerRuntimeService {
         source_host: SharedRendererServiceWorkerHost,
     ) {
         let callback = || ServiceWorkerRegisterJob::worker(request.request_id, source_host.clone());
-        let reject = |error| vec![LifecycleProgress::RegisterFailed((vec![callback()], error))];
+        let reject = |error| {
+            callback().send(Err(error));
+            Vec::new()
+        };
         let progress = {
             let mut state = self.inner.state.lock();
             match state.versions.get(&request.version_id) {

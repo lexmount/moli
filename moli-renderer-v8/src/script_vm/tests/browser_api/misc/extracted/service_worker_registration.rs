@@ -478,6 +478,25 @@ async fn navigator_service_worker_register_changed_main_script_fires_updatefound
         .await
         .expect("service worker changed update server should finish");
 }
+async fn activate_service_worker_with_window_tasks_paused(
+    browser_context_runtime: &crate::runtime::RendererBrowserContextRuntime,
+) {
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    browser_context_runtime.add_service_worker_owner_wake_sender(wake_tx);
+    let runtime = browser_context_runtime.service_worker_runtime();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            browser_context_runtime.drain_service_worker_service_lane();
+            if runtime.diagnostics_snapshot().activated_version_count == 1 {
+                break;
+            }
+            wake_rx.recv().await.expect("service lane wake source");
+        }
+    })
+    .await
+    .expect("worker should activate while the Window task source is paused");
+}
+
 #[tokio::test]
 async fn service_worker_register_publishes_installing_before_queued_activation() {
     let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
@@ -487,13 +506,11 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
             &format!("{base_url}/app/page.html"),
             &loader,
         );
-    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
-    browser_context_runtime.add_service_worker_owner_wake_sender(wake_tx);
-
     vm.eval(
         r#"
         globalThis.registrationEvents = [];
         navigator.serviceWorker.register('worker.js').then(registration => {
+          globalThis.publishedRegistration = registration;
           const worker = registration.installing;
           registrationEvents.push(`register:${worker?.state}:${registration.active === null}`);
           registration.addEventListener('updatefound', () => {
@@ -512,20 +529,18 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
     )
     .expect("start register job");
 
-    // Let the worker complete before selecting any Window task. Every stage
-    // still has to be delivered in order when the Window resumes.
-    let runtime = browser_context_runtime.service_worker_runtime();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            browser_context_runtime.drain_service_worker_service_lane();
-            if runtime.diagnostics_snapshot().activated_version_count == 1 {
-                break;
-            }
-            wake_rx.recv().await.expect("service lane wake source");
-        }
-    })
-    .await
-    .expect("worker should activate while the Window task source is paused");
+    activate_service_worker_with_window_tasks_paused(&browser_context_runtime).await;
+    vm.eval(r#"
+        const sw = navigator.serviceWorker;
+        sw.getRegistration().then(r => {
+          registrationEvents.push(`match:${r.active?.state}:${r === globalThis.publishedRegistration}`);
+        });
+        sw.getRegistrations().then(([r]) => {
+          registrationEvents.push(`all:${r.active?.state}:${r === globalThis.publishedRegistration}`);
+        });
+        "#).unwrap();
+    // The lookup results were captured after activation, but must be delivered
+    // after the existing registration and lifecycle tasks.
     assert_eq!(vm.eval("registrationEvents.join('|')").unwrap(), "");
 
     let mut published = Vec::new();
@@ -547,7 +562,256 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
             published.join("|")
         );
     }
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    published.extend(["match:activated:true", "all:activated:true"]);
+    assert_eq!(
+        vm.eval("registrationEvents.join('|')").unwrap(),
+        published.join("|")
+    );
     server.await.expect("worker script served");
+}
+
+#[tokio::test]
+async fn service_worker_document_open_restores_registration_phase_after_owner_replacement() {
+    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    let old_owner = vm.current_main_document_task_owner();
+    vm.eval(
+        r#"
+        navigator.serviceWorker.register('worker.js').then(r => {
+          globalThis.keptRegistration = r;
+          globalThis.keptWorker = r.installing;
+          document.open();
+        });
+        "#,
+    )
+    .unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    assert!(
+        vm.run_one_service_worker_internal_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_ne!(vm.current_main_document_task_owner(), old_owner);
+    assert_eq!(vm.eval("keptWorker.state").unwrap(), "installing");
+
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(vm.eval("[keptRegistration.installing === null, keptRegistration.active === keptWorker, keptWorker.state].join('|')").unwrap(), "true|true|activated");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_pending_ready_observes_clear_queued_before_its_wrapper_exists() {
+    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let document_url = format!("{base_url}/app/page.html");
+    let (mut registrar, runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &document_url,
+            &loader,
+        );
+    registrar
+        .eval(
+            r#"
+        navigator.serviceWorker.register('worker.js').then(r => {
+          globalThis.registrationToClear = r;
+        });
+        "#,
+        )
+        .unwrap();
+    let mut reader =
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+            url::Url::parse(&document_url).unwrap(),
+            &loader,
+            runtime.handle(),
+        );
+    reader
+        .eval(
+            r#"
+        navigator.serviceWorker.ready.then(r => {
+          globalThis.readyRegistration = r;
+          globalThis.readyWorker = r.active;
+        });
+        "#,
+        )
+        .unwrap();
+
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    while registrar
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    registrar
+        .eval(
+            r#"
+        registrationToClear.unregister().then(result => { globalThis.didUnregister = result; });
+        "#,
+        )
+        .unwrap();
+    while registrar
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        registrar.eval("String(globalThis.didUnregister)").unwrap(),
+        "true"
+    );
+    assert_eq!(
+        registrar
+            .eval("registrationToClear.active === null")
+            .unwrap(),
+        "true"
+    );
+
+    assert!(
+        reader
+            .run_one_service_worker_internal_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(reader.eval("readyWorker.state").unwrap(), "activated");
+    assert!(
+        reader
+            .run_one_service_worker_internal_task_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(reader.eval("[readyRegistration.active === null, readyRegistration.installing === null, readyWorker.state].join('|')").unwrap(), "true|true|redundant");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_cache_mode_publication_hides_identical_script_comparison() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let document_url = format!("http://{}/app/page.html", listener.local_addr().unwrap());
+    let (second_request_tx, second_request_rx) = tokio::sync::oneshot::channel();
+    let (release_response_tx, release_response_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let source = "self.addEventListener('install', () => {});";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{source}",
+            source.len(),
+        );
+        let mut gate = Some((second_request_tx, release_response_rx));
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_storage_bucket_partition_request_head(&mut stream)
+                .await
+                .unwrap();
+            assert!(request.starts_with("GET /app/worker.js "));
+            if attempt == 1 {
+                let (started, release) = gate.take().unwrap();
+                started.send(()).unwrap();
+                release.await.unwrap();
+            }
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut registrar, runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &document_url,
+            &loader,
+        );
+    registrar
+        .eval("navigator.serviceWorker.register('worker.js'); 'started'")
+        .unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    while registrar
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+
+    let new_reader = || {
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+            url::Url::parse(&document_url).unwrap(),
+            &loader,
+            runtime.handle(),
+        )
+    };
+    let mut reader = new_reader();
+    reader
+        .eval(
+            r#"
+        navigator.serviceWorker.getRegistration().then(r => {
+          globalThis.observedRegistration = r;
+          globalThis.observedWorker = r.active;
+          globalThis.updateEvents = 0;
+          r.addEventListener('updatefound', () => { updateEvents++; });
+        });
+        "#,
+        )
+        .unwrap();
+    while reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        reader.eval("observedRegistration.updateViaCache").unwrap(),
+        "imports"
+    );
+
+    registrar
+        .eval(
+            r#"
+        navigator.serviceWorker.register('worker.js', { updateViaCache: 'none' }).then(r => {
+          globalThis.updatedMode = r.updateViaCache;
+        });
+        "#,
+        )
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), second_request_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut late_reader = new_reader();
+    late_reader.eval(r#"
+        navigator.serviceWorker.getRegistrations().then(([r]) => {
+          globalThis.lookupDuringComparison = [r.installing === null, r.active?.state, r.updateViaCache].join('|');
+        });
+        "#).unwrap();
+    while late_reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        late_reader.eval("lookupDuringComparison").unwrap(),
+        "true|activated|none"
+    );
+
+    release_response_tx.send(()).unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut registrar,
+        &runtime,
+        &loader,
+        "String(globalThis.updatedMode)",
+        "none",
+    )
+    .await;
+    while reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(reader.eval("[observedRegistration.updateViaCache, observedRegistration.installing === null, observedRegistration.active === observedWorker, updateEvents].join('|')").unwrap(), "none|true|true|0");
+    server.await.unwrap();
 }
 
 #[tokio::test]

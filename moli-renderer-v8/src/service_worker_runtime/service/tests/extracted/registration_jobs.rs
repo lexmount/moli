@@ -1,5 +1,6 @@
 use super::*;
 use crate::service_worker_request_ids::request_id_for_test;
+use crate::service_worker_runtime::state::ServiceWorkerLifecycleWatcher;
 
 #[test]
 fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_owner() {
@@ -32,39 +33,35 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
             page.sender(),
         );
     }
-    let deliveries = {
+    let mut unrelated_page = RendererPageServiceWorkerTestHarness::new();
+    {
         let mut state = service.inner.state.lock();
         state.lifecycle_watchers.extend([
             ServiceWorkerLifecycleWatcher {
                 registration_id: ServiceWorkerRegistrationId(2),
                 storage_key: storage_key.clone(),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(8),
-                completion_tx: test_completion_sender(),
+                completion_tx: unrelated_page.sender(),
             },
             ServiceWorkerLifecycleWatcher {
                 registration_id,
                 storage_key: "different-partition".to_owned(),
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(9),
-                completion_tx: test_completion_sender(),
+                completion_tx: unrelated_page.sender(),
             },
         ]);
-        lifecycle_notifications_for_registration_locked(
+        publish_registration_lifecycle_locked(
             &state,
             registration_id,
             vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-        )
-    };
-
-    let delivery_count = deliveries.len();
-    for delivery in deliveries {
-        delivery.send();
+        );
     }
     for (name, page) in [("first", &mut first_page), ("second", &mut second_page)] {
         let Some(RendererServiceWorkerInternalTask::Lifecycle(notification)) = page.pop_internal()
         else {
             panic!("the {name} Page should receive a lifecycle notification");
         };
-        assert_eq!(notification.registration.registration_id(), registration_id);
+        assert_eq!(notification.registration_id, registration_id);
         assert_eq!(notification.document_owner, owner);
         assert_eq!(notification.storage_key, storage_key);
         assert!(matches!(
@@ -73,7 +70,7 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
         ));
         assert!(page.pop_internal().is_none());
     }
-    assert_eq!(delivery_count, 2);
+    assert!(unrelated_page.pop_internal().is_none());
 }
 #[test]
 fn queued_unregister_job_phase_transitions_to_complete() {

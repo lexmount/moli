@@ -1,7 +1,7 @@
 use crate::service_worker_request_ids::{
     ServiceWorkerClientFocusRequestId, ServiceWorkerClientNavigateRequestId,
     ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
-    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
 
 use anyhow::Result;
@@ -975,13 +975,22 @@ impl AsyncSubresourceFetchEvent {
 }
 
 #[derive(Debug)]
-pub(super) struct ServiceWorkerRegisterCompletion {
-    pub(super) request_id: ServiceWorkerRegisterRequestId,
+pub(super) enum ServiceWorkerRegistrationResult {
+    Register(
+        std::result::Result<
+            crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+            crate::service_worker_runtime::ServiceWorkerRegistrationError,
+        >,
+    ),
+    Matching(Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>),
+    All(Vec<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>),
+}
+
+#[derive(Debug)]
+pub(super) struct ServiceWorkerRegistrationCompletion {
+    pub(super) request_id: ServiceWorkerRegistrationRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
-    pub(super) result: std::result::Result<
-        crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
-        crate::service_worker_runtime::ServiceWorkerRegistrationError,
-    >,
+    pub(super) result: ServiceWorkerRegistrationResult,
 }
 
 #[derive(Debug)]
@@ -1098,7 +1107,9 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
 pub(super) struct ServiceWorkerLifecycleNotification {
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) storage_key: String,
-    pub(super) registration: crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+    pub(super) registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
+    pub(super) registration:
+        Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
     pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
 }
 

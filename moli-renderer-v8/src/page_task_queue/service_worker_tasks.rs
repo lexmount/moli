@@ -3,7 +3,7 @@ use crate::types::{
     ServiceWorkerClientNavigateRequestCompletion, ServiceWorkerClientsOpenWindowRequestCompletion,
     ServiceWorkerControllerChangeCompletion, ServiceWorkerLifecycleNotification,
     ServiceWorkerNotificationActionNavigateRequestCompletion, ServiceWorkerReadyCompletion,
-    ServiceWorkerRegisterCompletion, ServiceWorkerUnregisterCompletion,
+    ServiceWorkerRegistrationCompletion, ServiceWorkerUnregisterCompletion,
 };
 
 use super::{
@@ -37,11 +37,11 @@ impl RendererPageServiceWorkerTaskSender {
         }
     }
 
-    pub(crate) fn send_service_worker_register(
+    pub(crate) fn send_service_worker_registration(
         &self,
-        completion: ServiceWorkerRegisterCompletion,
+        completion: ServiceWorkerRegistrationCompletion,
     ) -> Result<(), RendererPageServiceWorkerTaskRouteClosed> {
-        self.send_internal(RendererServiceWorkerInternalTask::Register(completion))
+        self.send_internal(RendererServiceWorkerInternalTask::Registration(completion))
     }
 
     pub(crate) fn send_service_worker_ready(
