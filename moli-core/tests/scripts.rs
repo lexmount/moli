@@ -2356,9 +2356,14 @@ async fn document_write_replacement_async_stays_after_domcontentloaded() -> Resu
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
 
-    let page = browser
-        .fetch(&server.url("/compat/document-write-replacement-async-stays-after-domcontentloaded"))
-        .await?;
+    let page = tokio::time::timeout(
+        Duration::from_secs(5),
+        browser.fetch(
+            &server.url("/compat/document-write-replacement-async-stays-after-domcontentloaded"),
+        ),
+    )
+    .await
+    .expect("the replacement Document must reach load after its scripts finish")?;
 
     assert_eq!(
         diagnostic_global(&page, "documentWriteReplacementInlineRuns"),
@@ -2778,9 +2783,12 @@ async fn document_open_after_load_runs_written_external_scripts() -> Result<()> 
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
 
-    let mut page = browser
-        .fetch(&server.url("/compat/document-open-after-load-external-scripts"))
-        .await?;
+    let mut page = tokio::time::timeout(
+        Duration::from_secs(5),
+        browser.fetch(&server.url("/compat/document-open-after-load-external-scripts")),
+    )
+    .await
+    .expect("the replacement Document must reach load after its scripts finish")?;
     browser
         .wait_for_script_truthy(
             &mut page,
