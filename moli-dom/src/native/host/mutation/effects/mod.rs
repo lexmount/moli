@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use super::super::DomHandle;
 use super::DomToolFormChange;
-use thin_vec::ThinVec;
 use crate::native::DomStringValue;
+use thin_vec::ThinVec;
 
 mod observer;
 mod script;
@@ -40,6 +40,7 @@ pub struct DomMutationEffects {
     stylesheet_owners: DomStylesheetOwnerTransitions,
     observer_records: DomMutationRecordBatch,
     textarea_values: Vec<DomTextareaValueChange>,
+    selectedcontent_updates: ThinVec<DomHandle>,
 }
 
 /// Result of an attribute operation that shares the captured pre-mutation
@@ -129,6 +130,17 @@ impl DomMutationEffects {
 
     pub fn textarea_values(&self) -> &[DomTextareaValueChange] {
         &self.textarea_values
+    }
+
+    pub fn selectedcontent_updates(&self) -> &[DomHandle] {
+        &self.selectedcontent_updates
+    }
+
+    pub(super) fn mark_selectedcontent_update(&mut self, select: DomHandle) {
+        self.changed = true;
+        if !self.selectedcontent_updates.contains(&select) {
+            self.selectedcontent_updates.push(select);
+        }
     }
 
     pub fn coalesce_child_list_replacement(
@@ -230,6 +242,9 @@ impl DomMutationEffects {
         self.stylesheet_owners.merge(other.stylesheet_owners);
         self.observer_records.merge(other.observer_records);
         self.textarea_values.extend(other.textarea_values);
+        for select in other.selectedcontent_updates {
+            self.mark_selectedcontent_update(select);
+        }
     }
 
     /// Preserve the per-child style facts of an ordered batch of distinct removals.
