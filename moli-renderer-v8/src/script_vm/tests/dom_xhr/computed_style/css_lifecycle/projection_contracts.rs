@@ -85,6 +85,34 @@ fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
     }
 }
 
+#[test]
+fn cssom_serializes_sampled_text_decoration_and_lists_live_custom_properties() {
+    assert_eq!(
+        sample(
+            r#"<!doctype html><div id="target" style="text-decoration-line: underline"></div>"#,
+            r#"
+            JSON.stringify((() => {
+                const motion = target.animate({
+                    textDecorationLine: ['underline', 'overline'],
+                    '--pulse': ['one', 'two'],
+                }, 1000);
+                motion.pause();
+                motion.currentTime = 750;
+                const cs = getComputedStyle(target);
+                const sampled = [
+                    cs.textDecorationLine, cs.textDecoration, cs.getPropertyValue('--pulse').trim(),
+                    Array.from(cs).includes('--pulse'), cs.item(cs.length - 1),
+                ];
+                motion.cancel();
+                return [sampled, cs.textDecorationLine, cs.getPropertyValue('--pulse'),
+                        Array.from(cs).includes('--pulse')];
+            })())
+            "#
+        ),
+        r#"[["overline","overline","two",true,"--pulse"],"underline","",false]"#
+    );
+}
+
 #[tokio::test]
 async fn adopted_css_animation_wrappers_expose_the_native_document_timeline() {
     for into_child in [false, true] {

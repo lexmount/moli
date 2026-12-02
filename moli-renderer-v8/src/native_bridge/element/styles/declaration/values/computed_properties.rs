@@ -105,6 +105,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return computed_webkit_text_stroke_shorthand_value(runtime, handle, resolution);
     }
     if matches!(property, "text-decoration-fill" | "text-decoration-stroke")
+        && !sampled_property_changed(resolution, handle, property, prepared_style)
         && let Some(value) = computed_text_decoration_paint_value(runtime, handle, property)
     {
         return value;
@@ -124,6 +125,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
     if property == "text-decoration-line"
+        && !sampled_property_changed(resolution, handle, property, prepared_style)
         && let Some(value) = computed_inline_text_decoration_line_value(runtime, handle, resolution)
     {
         return value;
@@ -145,6 +147,7 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
     if property == "zoom"
+        && !sampled_property_changed(resolution, handle, property, prepared_style)
         && let Some(value) = computed_inline_zoom_value(runtime, handle, resolution)
     {
         return value;
@@ -179,6 +182,27 @@ pub(super) fn computed_style_property_value_after_style_update(
         })
         .unwrap_or(value);
     resolve_moli_computed_style_value(runtime, handle, property, &value, context, resolution)
+}
+
+/// Some inline compatibility serializers preserve authored syntax. Apply
+/// those only while the observed property still has its canonical value.
+fn sampled_property_changed(
+    resolution: StyleResolutionContext<'_>,
+    handle: DomHandle,
+    property: &str,
+    sampled: Option<&StyloComputedStyleSnapshot>,
+) -> bool {
+    let Some(sampled) = sampled else {
+        return false;
+    };
+    let Some(canonical) = resolution
+        .observation
+        .and_then(|observation| observation.canonical_style_for(handle))
+    else {
+        return false;
+    };
+    !ServoArc::ptr_eq(&sampled.computed_values(), &canonical.computed_values())
+        && sampled.property_value(property) != canonical.property_value(property)
 }
 
 pub(super) fn computed_property_requires_stylesheet_sources(
@@ -458,6 +482,21 @@ fn computed_text_decoration_color_is_currentcolor(
     handle: DomHandle,
     resolution: StyleResolutionContext<'_>,
 ) -> bool {
+    if sampled_property_changed(
+        resolution,
+        handle,
+        "text-decoration-color",
+        resolution
+            .retained_style
+            .filter(|(target, _)| *target == handle)
+            .map(|(_, style)| style),
+    ) {
+        return text_decoration_value_is_currentcolor(&resolution.raw_property(
+            runtime,
+            handle,
+            "text-decoration-color",
+        ));
+    }
     inline_style_entry_for_inline_style(runtime, handle, "text-decoration-color")
         .map(|entry| text_decoration_value_is_currentcolor(&entry.value))
         .or_else(|| {
