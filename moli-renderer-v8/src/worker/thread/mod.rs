@@ -62,7 +62,7 @@ use dispatch::{
     finish_service_worker_navigation_preload_stream, fire_timer_callback,
     install_worker_promise_rejection_dispatch,
     perform_worker_microtask_checkpoint_and_report_pending_promise_rejections, run_worker_task,
-    start_service_worker_navigation_preload_response,
+    run_worker_task_with_admission, start_service_worker_navigation_preload_response,
 };
 use isolate::WorkerIsolateState;
 use moli_fetch::RequestCredentialsMode;
@@ -1894,60 +1894,61 @@ async fn worker_main(
         terminated_before_bootstrap = true;
     }
 
-    if !terminated_before_bootstrap {
+    let bootstrap_started = !terminated_before_bootstrap && {
         let (isolate, _) = worker_isolate.worker_isolate_and_runtime_inspector();
         let scope = pin!(v8::HandleScope::new(isolate));
         let scope = &mut scope.init();
         let ctx = v8::Local::new(scope, &context);
         let scope = &mut v8::ContextScope::new(scope, ctx);
-        let global = ctx.global(scope);
-        let referrer_policy = { state.borrow().referrer_policy.clone() };
+        run_worker_task(scope, |scope| {
+            let global = ctx.global(scope);
+            let referrer_policy = { state.borrow().referrer_policy.clone() };
 
-        // ── Evaluate the worker script ─────────────────────────────────────
-        let start = evaluate_worker_bootstrap_script(
-            scope,
-            &script_source,
-            &script_url,
-            script_kind,
-            module_static_import_initiator_url,
-            module_credentials_mode,
-            referrer_policy,
-            module_evaluation_tx.clone(),
-        );
-        flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
-        match start {
-            WorkerBootstrapStart::Complete => {
-                bootstrap_completion.mark_success(worker_bootstrap_success(scope, global, &state));
+            // ── Evaluate the worker script ─────────────────────────────────────
+            let start = evaluate_worker_bootstrap_script(
+                scope,
+                &script_source,
+                &script_url,
+                script_kind,
+                module_static_import_initiator_url,
+                module_credentials_mode,
+                referrer_policy,
+                module_evaluation_tx.clone(),
+            );
+            flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
+            match start {
+                WorkerBootstrapStart::Complete => {
+                    bootstrap_completion
+                        .mark_success(worker_bootstrap_success(scope, global, &state));
+                }
+                WorkerBootstrapStart::Pending(bootstrap) => {
+                    pending_module_bootstrap = Some(bootstrap);
+                }
+                WorkerBootstrapStart::Failed { error, phase } => {
+                    let parent_event_kind = error.event_kind;
+                    let error_source = if script_kind == WorkerScriptKind::Classic {
+                        WorkerErrorSource::InitialScriptEvaluation
+                    } else {
+                        WorkerErrorSource::Runtime
+                    };
+                    let handled = bootstrap_completion.report_failure(
+                        scope,
+                        global,
+                        *error,
+                        &script_url,
+                        phase,
+                        error_source,
+                        &parent_tx,
+                    );
+                    bootstrap_failed = phase == WorkerErrorPhase::Bootstrap
+                        && !handled
+                        && parent_event_kind == WorkerParentErrorEventKind::Event;
+                }
             }
-            WorkerBootstrapStart::Pending(bootstrap) => {
-                pending_module_bootstrap = Some(bootstrap);
-            }
-            WorkerBootstrapStart::Failed { error, phase } => {
-                let parent_event_kind = error.event_kind;
-                let error_source = if script_kind == WorkerScriptKind::Classic {
-                    WorkerErrorSource::InitialScriptEvaluation
-                } else {
-                    WorkerErrorSource::Runtime
-                };
-                let handled = bootstrap_completion.report_failure(
-                    scope,
-                    global,
-                    *error,
-                    &script_url,
-                    phase,
-                    error_source,
-                    &parent_tx,
-                );
-                bootstrap_failed = phase == WorkerErrorPhase::Bootstrap
-                    && !handled
-                    && parent_event_kind == WorkerParentErrorEventKind::Event;
-            }
-        }
-
-        // Run microtask checkpoint after initial script evaluation.
-        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    }
-    if !terminated_before_bootstrap && pending_module_bootstrap.is_none() {
+            true
+        })
+    };
+    if bootstrap_started && pending_module_bootstrap.is_none() {
         forward_worker_script_loaded(worker_isolate.worker_runtime_inspector(), &parent_tx);
     }
     if bootstrap_failed {
@@ -1964,7 +1965,15 @@ async fn worker_main(
             break;
         }
 
-        if state.borrow().closed {
+        let closing = state.borrow().closed;
+        // The last admitted task can settle top-level await and call close().
+        // Publish that already-ready bootstrap result before shutting down.
+        let bootstrap_evaluation_at_close = if closing && pending_module_bootstrap.is_some() {
+            module_evaluation_rx.try_recv().ok()
+        } else {
+            None
+        };
+        if closing && bootstrap_evaluation_at_close.is_none() {
             trace!(url = %script_url, "worker closed via self.close()");
             break;
         }
@@ -2043,8 +2052,11 @@ async fn worker_main(
                 rx.recv().await
             }
         };
-        // Wait for either a message, a fetch completion, or a timer.
-        let wake = if !has_ready_message_port_tasks
+        // Replay messages held during bootstrap in order. Other ready sources,
+        // including dynamic imports, compete in the same selection.
+        let wake = if let Some(completion) = bootstrap_evaluation_at_close {
+            WorkerLoopWake::ModuleCompletion(Some(WorkerModuleCompletion::Evaluation(completion)))
+        } else if !has_ready_message_port_tasks
             && pending_module_bootstrap.is_none()
             && let Some(message) = pending_bootstrap_messages.pop_front()
         {
@@ -2114,8 +2126,14 @@ async fn worker_main(
                 // One FileReading task per turn, with its cleanup checkpoint.
                 // Replenishing this source must not postpone timers or messages.
                 run_worker_file_reading_task(worker_isolate.worker_isolate_mut(), &context);
-                if !state.borrow().callback_task_delivery_allowed() {
-                    break;
+                {
+                    let state = state.borrow();
+                    if state.closed {
+                        continue;
+                    }
+                    if !state.callback_invocation_allowed() {
+                        break;
+                    }
                 }
 
                 // The ready source above does not await I/O. Participate in
@@ -2976,7 +2994,7 @@ async fn worker_main(
                 let scope = &mut v8::ContextScope::new(scope, ctx);
                 let mut bootstrap_finished = false;
                 let mut bootstrap_failed = false;
-                run_worker_task(scope, |scope| {
+                run_worker_task_with_admission(scope, closing, |scope| {
                     let resume = match completion {
                         WorkerModuleCompletion::GraphFetch(completion) => {
                             let Some(outcome) =
@@ -3124,11 +3142,6 @@ async fn worker_main(
             worker_isolate.worker_runtime_inspector(),
             &parent_tx,
         );
-
-        if state.borrow().closed {
-            trace!(url = %script_url, "worker closed via self.close()");
-            break;
-        }
     }
 
     // ── Cleanup ────────────────────────────────────────────────────────────
