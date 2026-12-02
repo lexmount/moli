@@ -367,7 +367,7 @@ fn realtime_working_sets_retire_child_owners_and_only_keep_visited_documents() {
 
     vm.eval("child.document.open()").unwrap();
     assert_eq!(count(&vm), 1, "document.open retires work synchronously");
-    vm.eval("child.document.write('<!doctype html><div id=next style=width:90px>new child</div>');child.document.close();frame.offsetWidth").unwrap();
+    vm.eval("child.document.write('<!doctype html><div id=next style=width:90px>new child</div>');child.document.close();child.document.getElementById('next').offsetWidth").unwrap();
     assert_eq!(count(&vm), 2);
     assert_eq!(
         vm._context_host
@@ -385,7 +385,7 @@ fn realtime_working_sets_retire_child_owners_and_only_keep_visited_documents() {
         1,
         "rootless child must not keep its previous tree"
     );
-    vm.eval("child.document.open();child.document.write('<!doctype html><div>again</div>');child.document.close();frame.offsetWidth").unwrap();
+    vm.eval("child.document.open();child.document.write('<!doctype html><div id=again>again</div>');child.document.close();child.document.getElementById('again').offsetWidth").unwrap();
     assert_eq!(count(&vm), 2);
     vm.eval("frame.remove()").unwrap();
     assert_eq!(count(&vm), 1, "detaching a child retires its exact owner");
@@ -429,12 +429,29 @@ fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
     assert_eq!(count(&vm), 3);
     let read = "JSON.stringify([frame.offsetWidth,inner.offsetWidth,deep.offsetWidth])";
     let initial = vm.eval(read).unwrap();
+    let host = vm._context_host.clone();
+    let main = host.borrow().document_handle();
+    let nested = {
+        let host = host.borrow();
+        let frame = host
+            .dom_host()
+            .element_handle_by_id_in_subtree(child, "inner")
+            .unwrap();
+        host.child_browsing_context_document_handle(frame).unwrap()
+    };
+    let solved = || host.borrow().last_realtime_layout_documents_for_test();
+    vm.eval("frame.style.marginLeft='30px';frame.getBoundingClientRect().left")
+        .unwrap();
+    assert_eq!(solved(), HashSet::from([main]));
+    assert_eq!(vm.eval(read).unwrap(), initial);
     vm.eval("frame.style.width='300px'").unwrap();
     let updated = vm.eval(read).unwrap();
     assert_ne!(updated, initial);
+    assert_eq!(solved(), HashSet::from([main, child, nested]));
     assert_eq!(count(&vm), 3);
     vm.eval("let marker=child.document.getElementById('target');marker.style.width='92px';marker.offsetWidth")
         .unwrap();
+    assert_eq!(solved(), HashSet::from([child]));
     assert!(
         vm._context_host
             .borrow()
@@ -449,6 +466,57 @@ fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
     vm.eval("frame.style.display='none';changing.offsetWidth")
         .unwrap();
     assert_eq!(count(&vm), 1, "prune unvisited descendants at every depth");
+}
+
+#[test]
+fn realtime_geometry_solves_only_the_requested_frame_and_its_constraints() {
+    let mut vm = fixture();
+    let child = install_child(&mut vm);
+    vm.eval(
+        r#"
+        globalThis.sibling = document.createElement('iframe'); sibling.id = 'sibling';
+        document.body.append(sibling);
+        const doc = sibling.contentDocument;
+        doc.open(); doc.write('<div id=target style="width:80px">sibling</div>'); doc.close();
+        globalThis.a = child.document.getElementById('target');
+        globalThis.b = doc.getElementById('target');
+        a.offsetWidth + b.offsetWidth;
+    "#,
+    )
+    .unwrap();
+    let sibling = vm.document_runtime.get_element_by_id("sibling").unwrap();
+    let host = vm._context_host.clone();
+    let sibling = host
+        .borrow()
+        .child_browsing_context_document_handle(sibling)
+        .unwrap();
+    let b = host
+        .borrow()
+        .dom_host()
+        .element_handle_by_id_in_subtree(sibling, "target")
+        .unwrap();
+    let passes = || host.borrow().layout_pass_observability_for_test().1;
+    let solved = || host.borrow().last_realtime_layout_documents_for_test();
+    let before = passes();
+    vm.eval("a.style.width='95px'; b.style.width='110px'; changing.offsetWidth")
+        .unwrap();
+    assert_eq!(passes(), before);
+
+    assert_eq!(vm.eval("String(a.offsetWidth)").unwrap(), "95");
+    assert_eq!(solved(), HashSet::from([child]));
+    assert_eq!(passes(), before + 1);
+    let old_b = host
+        .borrow()
+        .with_latest_layout_tree_for_document(sibling, |tree| {
+            tree.client_rects_for_source(b)[0].bounding_rect().width
+        });
+    assert_eq!(old_b, Some(80.0));
+    assert!(!host.borrow().realtime_screen_layout_is_current());
+
+    assert_eq!(vm.eval("String(b.offsetWidth)").unwrap(), "110");
+    assert_eq!(solved(), HashSet::from([sibling]));
+    assert_eq!(passes(), before + 2);
+    assert!(host.borrow().realtime_screen_layout_is_current());
 }
 
 #[test]
@@ -515,6 +583,10 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
                 )
             };
             assert!(old_world_is_retained(), "{mutation}");
+            let old_sibling_metrics = host
+                .borrow()
+                .realtime_layout_working_set_metrics_for_test(sibling_document)
+                .unwrap();
 
             let before = builds();
             vm.eval(&mutation).unwrap();
@@ -533,6 +605,12 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
             assert_eq!(frames(), remaining, "{mutation}");
             assert_eq!(builds(), before, "{mutation}");
             assert!(!old_world_is_retained(), "{mutation}");
+            assert!(
+                host.borrow()
+                    .with_latest_layout_tree_for_document(old_document, |_| ())
+                    .is_none(),
+                "{mutation}"
+            );
 
             if navigates {
                 assert_eq!(
@@ -545,22 +623,16 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
                 );
                 remaining.insert(target);
             } else {
-                assert_eq!(
-                    vm.eval("String(changing.offsetWidth)").unwrap(),
-                    "100",
-                    "{mutation}"
-                );
+                host.borrow().ensure_observable_layout().unwrap();
             }
-            assert_eq!(builds(), before + 1, "{mutation}");
+            let expected_passes = u64::from(navigates || mutation.ends_with(".remove()"));
+            assert_eq!(builds(), before + expected_passes, "{mutation}");
             assert_eq!(frames(), remaining, "{mutation}");
             let sibling_metrics = host
                 .borrow()
                 .realtime_layout_working_set_metrics_for_test(sibling_document)
                 .unwrap();
-            assert!(
-                sibling_metrics.retained_box_count > 0,
-                "{mutation}: {sibling_metrics:?}"
-            );
+            assert_eq!(sibling_metrics, old_sibling_metrics, "{mutation}");
         }
     }
 }

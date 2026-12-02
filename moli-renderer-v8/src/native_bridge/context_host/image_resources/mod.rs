@@ -144,8 +144,9 @@ impl super::PageScriptHost {
         let result = update(self);
         if let Some(before) = before
             && before != self.image_resources.intrinsic_dimensions(element)
+            && let Some(document) = self.dom_host().owner_document_handle(element)
         {
-            self.note_realtime_layout_input_change();
+            self.note_realtime_document_layout_input_change(document);
         }
         result
     }
@@ -198,7 +199,7 @@ impl super::PageScriptHost {
     pub(crate) fn retire_image_resources_for_document(&mut self, document: DomHandle) -> usize {
         let removed = self.image_resources.retire_document(document);
         if removed > 0 {
-            self.note_realtime_layout_input_change();
+            self.note_realtime_document_layout_input_change(document);
         }
         removed
             + self.image_resources.css.retire_document(document)

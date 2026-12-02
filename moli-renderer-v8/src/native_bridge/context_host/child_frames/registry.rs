@@ -118,6 +118,7 @@ impl PageScriptHost {
             retired_owner,
         ));
         self.retire_embedded_document_fonts(document_handle);
+        self.retire_document_layout_publication(document_handle, retired_owner);
         self.retire_realtime_rendering_document(crate::native_bridge::WindowDocumentOwner::Frame(
             retired_owner,
         ));
@@ -145,6 +146,11 @@ impl PageScriptHost {
         // CSSStyleDeclaration wrappers invalid without retaining the world.
         self.style_engine
             .retire_document_style_world(document_handle);
+        self.document_layout_state
+            .borrow_mut()
+            .latest_layout
+            .embedded
+            .remove(&document_handle);
     }
 
     fn remove_child_browsing_context_current_document_storage(
@@ -171,6 +177,11 @@ impl PageScriptHost {
             .mark_subtree_disconnected_preserving_owner_document(document_handle);
         self.style_engine
             .retire_document_style_world(document_handle);
+        self.document_layout_state
+            .borrow_mut()
+            .latest_layout
+            .embedded
+            .remove(&document_handle);
         Some(document_handle)
     }
 

@@ -76,7 +76,8 @@ pub trait PageExtensionHost {
     fn focused_node(&self) -> Option<DomHandle>;
     fn disabled(&self, handle: DomHandle) -> bool;
     fn prepare_inspection(&mut self);
-    /// Visits a temporary layout snapshot without publishing page geometry.
+    /// Visits the temporary layouts of the main and embedded Documents in
+    /// frame tree order without publishing page geometry.
     fn with_layout(
         &mut self,
         visitor: &mut dyn FnMut(&FrozenLayoutTree<DomHandle>),

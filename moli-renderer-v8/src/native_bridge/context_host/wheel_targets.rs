@@ -45,21 +45,16 @@ impl PageScriptHost {
         Some(alive)
     }
 
-    pub(super) fn note_wheel_scroll_target_layout(
+    pub(super) fn note_wheel_scroll_target_layout<'a>(
         &self,
         document: DomHandle,
-        tree: &FrozenLayoutTree<DomHandle>,
+        member: impl Fn(DomHandle) -> Option<&'a FrozenLayoutTree<DomHandle>>,
     ) {
         self.wheel_scroll_targets.borrow_mut().retain(|watch| {
             let Some(alive) = watch.alive.upgrade() else {
                 return false;
             };
-            let member = self
-                .dom_host()
-                .dom()
-                .document_element_handle_for_document(watch.document)
-                .and_then(|root| tree.tree_for_root(root));
-            let survives = match member {
+            let survives = match member(watch.document) {
                 Some(member) => {
                     scroll_box_path(member, watch.source).as_ref() == Some(&watch.box_path)
                 }

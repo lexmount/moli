@@ -1274,7 +1274,10 @@ fn build_intersection_entry_object<'s>(
     let intersection_rect = metrics.intersection_rect;
     let bounding_client_rect = target_rect.to_object(scope);
     let intersection_rect = intersection_rect.to_object(scope);
-    let root_bounds = root_rect.to_object(scope);
+    let root_bounds = match root_rect {
+        Some(rect) => rect.to_object(scope).into(),
+        None => v8::null(scope).into(),
+    };
     IntersectionObserverEntryDeclaration {
         target: target_wrapper.into(),
         is_intersecting,
@@ -1282,7 +1285,7 @@ fn build_intersection_entry_object<'s>(
         intersection_ratio: ratio,
         bounding_client_rect: bounding_client_rect.into(),
         intersection_rect: intersection_rect.into(),
-        root_bounds: root_bounds.into(),
+        root_bounds,
         time: entry.time,
     }
     .bind(scope)
@@ -1476,7 +1479,7 @@ struct IntersectionEntryMetrics {
     is_intersecting: bool,
     ratio: f64,
     target_rect: IntersectionRectData,
-    root_rect: IntersectionRectData,
+    root_rect: Option<IntersectionRectData>,
     intersection_rect: IntersectionRectData,
 }
 
@@ -1989,7 +1992,7 @@ fn mock_intersection_entry_metrics(
                 is_intersecting: false,
                 ratio: 0.0,
                 target_rect,
-                root_rect,
+                root_rect: Some(root_rect),
                 intersection_rect: IntersectionRectData::default(),
             };
         }
@@ -2025,7 +2028,7 @@ fn mock_intersection_entry_metrics(
             is_intersecting,
             ratio,
             target_rect,
-            root_rect,
+            root_rect: Some(root_rect),
             intersection_rect,
         };
     }
@@ -2087,7 +2090,7 @@ fn mock_intersection_entry_metrics(
         is_intersecting,
         ratio,
         target_rect,
-        root_rect,
+        root_rect: Some(root_rect),
         intersection_rect,
     }
 }

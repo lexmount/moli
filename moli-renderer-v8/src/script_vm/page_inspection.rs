@@ -3,7 +3,7 @@ use crate::ace_page_task::InspectionStyle;
 use crate::document_runtime::{DomHandle, EventTargetHandle};
 use crate::dom::native::NodeData;
 use anyhow::Result;
-use moli_layout::{LayoutRect, LayoutViewport};
+use moli_layout::{FrozenLayoutTree, LayoutRect, LayoutViewport};
 use std::collections::HashMap;
 impl ScriptVm {
     pub(crate) fn prepare_document_inspection(&mut self) {
@@ -97,7 +97,7 @@ impl ScriptVm {
     ) -> Result<bool> {
         let runtime = self._context_host.borrow();
         let reason = moli_layout::LayoutFlushReason::SynchronousGeometry;
-        let Some((mut pass, _layout_feedback)) = runtime
+        let Some((mut pass, mut layout_feedback)) = runtime
             .build_layout_pass_for_document_in_environment(
                 runtime.document_handle(),
                 moli_layout::LayoutPassRequest::new(viewport, reason),
@@ -107,14 +107,11 @@ impl ScriptVm {
         else {
             return Ok(false);
         };
-        // The visitor receives all snapshot geometry and can query any source.
-        // Collect it against the temporary layout's style environment.
-        let mut geometry = Vec::new();
-        collect_inspection_svg_geometry(&runtime, &pass.tree, &mut geometry);
-        for (root, scenes) in geometry {
-            pass.tree.append_svg_geometry(root, scenes)?;
+        prepare_inspection_svg_geometry(&runtime, &mut pass.tree)?;
+        for member in layout_feedback.embedded.values_mut() {
+            prepare_inspection_svg_geometry(&runtime, &mut member.tree)?;
         }
-        visitor(&pass.tree);
+        visit_inspection_layout(&runtime, &pass.tree, &layout_feedback.embedded, visitor);
         Ok(true)
     }
     pub(crate) fn inspection_styles(
@@ -182,22 +179,35 @@ impl ScriptVm {
         )
     }
 }
-fn collect_inspection_svg_geometry(
+fn prepare_inspection_svg_geometry(
     runtime: &crate::native_bridge::PageScriptHost,
-    tree: &moli_layout::FrozenLayoutTree<DomHandle>,
-    output: &mut Vec<(DomHandle, crate::layout_renderer::SvgGeometry)>,
-) {
+    tree: &mut FrozenLayoutTree<DomHandle>,
+) -> Result<(), moli_layout::LayoutError> {
     let pending = tree.pending_svg_viewports().collect::<Vec<_>>();
     if !pending.is_empty()
         && let Some(document) = runtime.layout_document_for_source(tree.source_root())
     {
-        output.push((
+        tree.append_svg_geometry(
             tree.source_root(),
             crate::layout_renderer::prepare_svg_geometry(runtime, document, tree.viewport, pending),
-        ));
+        )?;
     }
+    Ok(())
+}
+
+fn visit_inspection_layout(
+    runtime: &crate::native_bridge::PageScriptHost,
+    tree: &FrozenLayoutTree<DomHandle>,
+    embedded: &HashMap<DomHandle, crate::layout_renderer::PublishedDocumentLayout>,
+    visitor: &mut dyn FnMut(&FrozenLayoutTree<DomHandle>),
+) {
+    visitor(tree);
     for frame in tree.embedded_frames() {
-        collect_inspection_svg_geometry(runtime, &frame.tree, output);
+        if let Some(document) = runtime.child_browsing_context_document_handle(frame.source)
+            && let Some(child) = embedded.get(&document)
+        {
+            visit_inspection_layout(runtime, &child.tree, embedded, visitor);
+        }
     }
 }
 

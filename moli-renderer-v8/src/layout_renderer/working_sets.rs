@@ -1,148 +1,67 @@
-use std::collections::HashMap;
-
-use moli_layout::RetainedLayoutWorld;
+use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
 
 use crate::{document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner};
 
-struct RetainedDocumentLayout {
-    owner: FrameDocumentTaskOwner,
-    frame: Option<DomHandle>,
-    document: DomHandle,
-    root: DomHandle,
-    world: Box<RetainedLayoutWorld<DomHandle>>,
-}
-
-impl RetainedDocumentLayout {
-    fn matches(
-        &self,
-        owner: FrameDocumentTaskOwner,
-        frame: Option<DomHandle>,
-        document: DomHandle,
-        root: DomHandle,
-    ) -> bool {
-        self.owner == owner && self.frame == frame && self.document == document && self.root == root
-    }
-}
-
-/// Each published Document owns only its own working world. Keep the main
-/// slot outside the map so a page without embedded Documents needs no table.
 #[derive(Default)]
-pub(crate) struct RetainedDocumentLayouts {
-    main: Option<RetainedDocumentLayout>,
-    embedded: HashMap<FrameDocumentTaskOwner, RetainedDocumentLayout>,
+pub(crate) struct DocumentLayout {
+    pub(crate) services: Option<DocumentLayoutServices>,
+    pub(crate) published: Option<PublishedDocumentLayout>,
+    pub(crate) resource_revision: u64,
 }
 
-impl RetainedDocumentLayouts {
-    pub(crate) fn insert(
-        &mut self,
-        owner: FrameDocumentTaskOwner,
+pub(crate) struct PublishedDocumentLayout {
+    pub(crate) frame: Option<DomHandle>,
+    pub(crate) owner: Option<FrameDocumentTaskOwner>,
+    pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
+    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+    pub(crate) revisions: Option<DocumentLayoutRevisions>,
+    pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
+}
+
+impl PublishedDocumentLayout {
+    pub(crate) fn new(
         frame: Option<DomHandle>,
-        document: DomHandle,
-        root: DomHandle,
-        world: Box<RetainedLayoutWorld<DomHandle>>,
-    ) {
-        let entry = RetainedDocumentLayout {
-            owner,
+        owner: Option<FrameDocumentTaskOwner>,
+        tree: FrozenLayoutTree<DomHandle>,
+        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
+        revisions: Option<DocumentLayoutRevisions>,
+    ) -> Self {
+        let retention = tree.retention_metrics();
+        Self {
             frame,
-            document,
-            root,
-            world,
-        };
-        if frame.is_some() {
-            self.embedded.insert(owner, entry);
-        } else {
-            self.main = Some(entry);
+            owner,
+            tree: Box::new(tree),
+            work,
+            revisions,
+            retention,
         }
     }
 
-    pub(crate) fn take(
+    pub(crate) fn take_work(
         &mut self,
-        owner: FrameDocumentTaskOwner,
         frame: Option<DomHandle>,
-        document: DomHandle,
+        owner: FrameDocumentTaskOwner,
         root: DomHandle,
     ) -> Option<Box<RetainedLayoutWorld<DomHandle>>> {
-        let entry = if frame.is_some() {
-            self.embedded.remove(&owner)
-        } else {
-            self.main.take()
-        }?;
-        entry
-            .matches(owner, frame, document, root)
-            .then_some(entry.world)
-    }
-
-    #[cfg(any(test, feature = "devtools"))]
-    pub(crate) fn get(
-        &self,
-        owner: FrameDocumentTaskOwner,
-        frame: Option<DomHandle>,
-        document: DomHandle,
-        root: DomHandle,
-    ) -> Option<&RetainedLayoutWorld<DomHandle>> {
-        let entry = if frame.is_some() {
-            self.embedded.get(&owner)
-        } else {
-            self.main.as_ref()
-        }?;
-        entry
-            .matches(owner, frame, document, root)
-            .then_some(&entry.world)
-    }
-
-    pub(crate) fn retire(&mut self, owner: FrameDocumentTaskOwner) -> Option<DomHandle> {
-        self.main
-            .take_if(|entry| entry.owner == owner)
-            .or_else(|| self.embedded.remove(&owner))
-            .map(|entry| entry.document)
-    }
-
-    pub(crate) fn main(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
-        self.main.as_ref().map(|entry| entry.world.as_ref())
-    }
-
-    pub(crate) fn main_mut(&mut self) -> Option<&mut RetainedLayoutWorld<DomHandle>> {
-        self.main.as_mut().map(|entry| entry.world.as_mut())
-    }
-
-    fn entries(&self) -> impl Iterator<Item = &RetainedDocumentLayout> {
-        self.main.iter().chain(self.embedded.values())
-    }
-
-    pub(crate) fn has_reusable_work(&self) -> bool {
-        self.entries().any(|entry| entry.world.can_reuse_layout())
-    }
-
-    pub(crate) fn clear_inline_svg_images(&mut self) {
-        for entry in self.main.iter_mut().chain(self.embedded.values_mut()) {
-            entry.world.clear_inline_svg_images();
+        if self.frame != frame || self.owner != Some(owner) || self.tree.source_root() != root {
+            return None;
         }
+        self.work.take()
     }
+}
 
-    pub(crate) fn discard_paint(&mut self) {
-        let keep_work = |entry: &mut RetainedDocumentLayout| {
-            if !entry.world.can_reuse_layout() {
-                return false;
-            }
-            entry.world.discard_paint();
-            true
-        };
-        drop(self.main.take_if(|entry| !keep_work(entry)));
-        self.embedded.retain(|_, entry| keep_work(entry));
-    }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct DocumentLayoutRevisions {
+    pub(crate) dom: u64,
+    pub(crate) stylesheets: u64,
+    pub(crate) resources: u64,
+}
 
-    pub(crate) fn discard_full_paint(&mut self) {
-        if self.entries().any(|entry| entry.world.has_full_paint()) {
-            self.discard_paint();
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn entries_for_test(
-        &self,
-    ) -> impl Iterator<Item = (Option<DomHandle>, DomHandle, bool)> {
-        self.entries()
-            .map(|entry| (entry.frame, entry.document, entry.world.can_reuse_layout()))
+impl DocumentLayoutRevisions {
+    pub(crate) fn permits_reuse(self) -> bool {
+        [self.dom, self.stylesheets, self.resources]
+            .into_iter()
+            .all(|revision| revision != u64::MAX)
     }
 }
 

@@ -1,12 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
-#[cfg(feature = "devtools")]
-use moli_layout::LayoutTransform2D;
 use moli_layout::{
     FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError, LayoutPassRequest,
-    LayoutPassResult, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutViewport,
-    ScrollProjectionRefresh,
+    LayoutPassResult, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect,
+    LayoutTransform2D, LayoutViewport, ScrollProjectionRefresh,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
@@ -20,7 +18,7 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, RetainedDocumentLayouts, layout_viewport_for_surface},
+    layout_renderer::{LayoutPassFeedback, PublishedDocumentLayout, layout_viewport_for_surface},
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -53,29 +51,35 @@ struct FrameLayoutPublication {
 }
 
 impl FrameLayoutPublication {
-    fn collect(
+    fn collect<'a>(
         &mut self,
         host: &PageScriptHost,
         document: DomHandle,
         tree: &FrozenLayoutTree<DomHandle>,
+        member: &impl Fn(DomHandle) -> Option<&'a PublishedDocumentLayout>,
         frames_by_document: &HashMap<DomHandle, HashSet<DomHandle>>,
         #[cfg(feature = "devtools")] root_to_viewport: Option<LayoutTransform2D>,
     ) {
         let Some(frames) = frames_by_document.get(&document) else {
             return;
         };
-        let owner_boxes: HashMap<_, _> = tree
-            .boxes
-            .iter()
-            .filter_map(|layout_box| {
-                let source = layout_box.principal_source?;
-                frames.contains(&source).then_some((source, layout_box))
-            })
-            .collect();
-        let embedded: HashMap<_, _> = tree
-            .embedded_frames()
-            .map(|frame| (frame.source, frame.tree.as_ref()))
-            .collect();
+        let owner_boxes: HashMap<_, _> = if host.layout_policy().is_realtime() {
+            tree.embedded_frames()
+                .filter_map(|placement| {
+                    Some((placement.source, tree.box_geometry(placement.parent_box())?))
+                })
+                .collect()
+        } else {
+            tree.boxes
+                .iter()
+                .filter_map(|layout_box| {
+                    let source = layout_box.principal_source?;
+                    frames
+                        .contains(&source)
+                        .then_some((source, &layout_box.geometry))
+                })
+                .collect()
+        };
         for &frame in frames {
             let owner_box = owner_boxes.get(&frame);
             if let Some(content_boxes) = &mut self.content_boxes {
@@ -84,7 +88,9 @@ impl FrameLayoutPublication {
             let Some(child_document) = host.child_browsing_context_document_handle(frame) else {
                 continue;
             };
-            let child_tree = embedded.get(&frame).copied();
+            let child_tree = member(child_document)
+                .filter(|child| child.frame == Some(frame))
+                .map(|child| child.tree.as_ref());
             if child_tree.is_some_and(|child| {
                 host.dom_host()
                     .dom()
@@ -111,6 +117,7 @@ impl FrameLayoutPublication {
                     host,
                     child_document,
                     child_tree,
+                    member,
                     frames_by_document,
                     #[cfg(feature = "devtools")]
                     child_transform,
@@ -123,12 +130,12 @@ impl FrameLayoutPublication {
 /// Resets the entry flag on every return path, including unwinding.
 ///
 /// This is a synchronous ownership guard, not a generation or a retry fence.
-struct ActiveLayoutPass<'a> {
+pub(super) struct ActiveLayoutPass<'a> {
     active: &'a std::cell::Cell<bool>,
 }
 
 impl<'a> ActiveLayoutPass<'a> {
-    fn enter(active: &'a std::cell::Cell<bool>) -> Result<Self, LayoutError> {
+    pub(super) fn enter(active: &'a std::cell::Cell<bool>) -> Result<Self, LayoutError> {
         if active.replace(true) {
             return Err(LayoutError::ReentrantLayoutPass);
         }
@@ -174,7 +181,7 @@ impl PageScriptHost {
         }
         if self.layout_policy != policy {
             let mut state = self.document_layout_state.borrow_mut();
-            drop(state.take_retained_layouts());
+            state.latest_layout.clear_work();
             self.dom_host().track_layout_changes(None);
             self.realtime_layout_state = policy.is_realtime().then(Box::default);
         }
@@ -469,13 +476,15 @@ impl PageScriptHost {
         }
         // A real font registration change invalidates sampled glyph advances.
         // Unchanged registration and read-only projections retain the tree.
-        self.note_realtime_layout_input_change();
+        self.note_realtime_document_layout_input_change(document);
         self.note_realtime_font_loading(document);
         self.queue_realtime_font_readiness(document);
         self.clear_layout_rect_cache();
-        self.document_layout_state
-            .borrow_mut()
-            .clear_latest_layout();
+        if !self.layout_policy().is_realtime() {
+            self.document_layout_state
+                .borrow_mut()
+                .clear_latest_layout();
+        }
     }
 
     pub(crate) fn replace_layout_container_sizes(
@@ -534,12 +543,16 @@ impl PageScriptHost {
         } else {
             request
         };
-        let (mut pass, feedback) = {
+        let (mut pass, mut feedback) = {
             let mut state = self.document_layout_state.borrow_mut();
-            let previous_layouts = if realtime_screen {
-                state.take_retained_layouts()
+            let retained = if realtime_screen {
+                self.current_main_document_task_owner().and_then(|owner| {
+                    state
+                        .latest_layout
+                        .take_document_work(document, None, owner, root)
+                })
             } else {
-                RetainedDocumentLayouts::default()
+                None
             };
             state.retain_live_embedded_document_services(|candidate| {
                 self.child_browsing_context_host_for_document_handle(candidate)
@@ -557,20 +570,25 @@ impl PageScriptHost {
                         request,
                         environment_override,
                         inputs,
-                        previous_layouts,
+                        retained,
                     )
                 },
             )?
         };
+        self.record_layout_pass(pass.metrics);
+        feedback.validate_geometry(&mut pass.tree)?;
+        Ok(Some((pass, feedback)))
+    }
+
+    pub(super) fn record_layout_pass(&self, metrics: moli_layout::LayoutPassMetrics) {
         self.completed_layout_pass_count
             .set(self.completed_layout_pass_count.get().saturating_add(1));
         self.completed_layout_pass_time.set(
             self.completed_layout_pass_time
                 .get()
-                .saturating_add(pass.metrics.elapsed),
+                .saturating_add(metrics.elapsed),
         );
         if moli_trace::cpu_profile_enabled() {
-            let metrics = pass.metrics;
             tracing::info!(
                 target: "moli_cpu_profile",
                 stage = "layout_pass",
@@ -609,27 +627,78 @@ impl PageScriptHost {
                 fallback_count = metrics.fallback_count,
             );
         }
-        pass.tree.validate_retention_budget_with_svg_fallback(
-            crate::layout_renderer::decode_frozen_svg_geometry,
-        )?;
-        Ok(Some((pass, feedback)))
     }
 
     pub(super) fn publish_layout_pass_for_document(
         &self,
         document: DomHandle,
-        pass: LayoutPassResult<DomHandle>,
-        retained_layouts: RetainedDocumentLayouts,
+        mut pass: LayoutPassResult<DomHandle>,
+        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
         retain_paint: bool,
+        revisions: Option<crate::layout_renderer::DocumentLayoutRevisions>,
     ) {
         if let Some(state) = &self.realtime_layout_state {
             state.clear_publication();
         }
         let metrics = pass.metrics;
-        let pass_viewport = pass.viewport;
+        let viewport = pass.viewport;
+        let work = pass.take_retained_layout();
+        self.document_layout_state
+            .borrow_mut()
+            .publish_latest_layout(
+                document,
+                PublishedDocumentLayout::new(
+                    None,
+                    self.current_main_document_task_owner(),
+                    pass.into_tree(),
+                    work,
+                    revisions,
+                ),
+                embedded,
+                retain_paint,
+            );
+        self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
+    }
+
+    pub(super) fn finish_layout_geometry_publication(
+        &self,
+        document: DomHandle,
+        pass_viewport: LayoutViewport,
+        metrics: Option<moli_layout::LayoutPassMetrics>,
+        frame_placements_changed: bool,
+    ) {
+        #[cfg(feature = "devtools")]
+        {
+            let state = self.document_layout_state.borrow();
+            self.note_wheel_scroll_target_layout(document, |candidate| {
+                state.latest_layout(candidate)
+            });
+        }
+        if frame_placements_changed {
+            self.publish_frame_layout_geometry(document, pass_viewport);
+        }
+        if let Some(metrics) = metrics {
+            self.last_layout_pass_metrics.set(Some(metrics));
+        }
+        self.layout_snapshot_cache_publishes
+            .set(self.layout_snapshot_cache_publishes.get().saturating_add(1));
+    }
+
+    fn publish_frame_layout_geometry(&self, document: DomHandle, pass_viewport: LayoutViewport) {
         let live_frames = self.child_browsing_context_handles_in_document_order();
-        let frames =
-            self.collect_frame_layout_publication(document, &pass.tree, &live_frames, true);
+        let frames = {
+            let state = self.document_layout_state.borrow();
+            let tree = state
+                .latest_layout(document)
+                .expect("published Document has its local tree");
+            self.collect_frame_layout_publication(
+                document,
+                tree,
+                |candidate| state.latest_layout.member(candidate),
+                &live_frames,
+                true,
+            )
+        };
         let content_boxes = frames
             .content_boxes
             .expect("full layout publication collects frame content boxes");
@@ -677,9 +746,6 @@ impl PageScriptHost {
         } else {
             Vec::new()
         };
-        let tree = pass.into_tree();
-        #[cfg(feature = "devtools")]
-        self.note_wheel_scroll_target_layout(document, &tree);
         let frame_viewports_changed = {
             let mut state = self.document_layout_state.borrow_mut();
             state.retain_live_frame_viewports(|frame| self.child_browsing_context_is_live(frame));
@@ -689,28 +755,21 @@ impl PageScriptHost {
             self.style_viewport_generation
                 .set(self.style_viewport_generation.get().saturating_add(1));
         }
+        #[cfg(feature = "devtools")]
         self.document_layout_state
             .borrow_mut()
-            .publish_latest_layout(
-                document,
-                tree,
-                retained_layouts,
-                retain_paint,
-                #[cfg(feature = "devtools")]
-                frames.geometry,
-            );
+            .latest_layout
+            .set_frame_geometry(frames.geometry);
         for (target, size) in sampled_viewports {
             self.sample_realtime_frame_viewport(target, size);
         }
-        self.last_layout_pass_metrics.set(Some(metrics));
-        self.layout_snapshot_cache_publishes
-            .set(self.layout_snapshot_cache_publishes.get().saturating_add(1));
     }
 
-    fn collect_frame_layout_publication(
+    fn collect_frame_layout_publication<'a>(
         &self,
         document: DomHandle,
         tree: &FrozenLayoutTree<DomHandle>,
+        member: impl Fn(DomHandle) -> Option<&'a PublishedDocumentLayout>,
         live_frames: &[DomHandle],
         collect_content_boxes: bool,
     ) -> FrameLayoutPublication {
@@ -733,6 +792,7 @@ impl PageScriptHost {
             self,
             document,
             tree,
+            &member,
             &frames_by_document,
             #[cfg(feature = "devtools")]
             (document == self.document_handle()).then_some(LayoutTransform2D::IDENTITY),
@@ -750,10 +810,19 @@ impl PageScriptHost {
                 document,
                 |source| crate::layout_renderer::native_scroll_offset(self.dom_host(), source),
                 #[cfg(feature = "devtools")]
-                |tree| {
+                |layout| {
                     let frames = self.child_browsing_context_handles_in_document_order();
-                    self.collect_frame_layout_publication(document, tree, &frames, false)
-                        .geometry
+                    let tree = layout
+                        .get(document)
+                        .expect("scroll projection has a main Document");
+                    self.collect_frame_layout_publication(
+                        document,
+                        tree,
+                        |document| layout.member(document),
+                        &frames,
+                        false,
+                    )
+                    .geometry
                 },
             )
     }
@@ -816,7 +885,7 @@ impl PageScriptHost {
         inspect: impl FnOnce(&FrozenLayoutTree<DomHandle>, moli_layout::LayoutPassMetrics) -> T,
     ) -> Result<T, LayoutError> {
         if mode == LayoutQueryMode::Observable {
-            self.ensure_observable_layout()?;
+            self.ensure_observable_document_layout(document)?;
         }
         // A snapshot-only reader can hydrate frozen inputs even when the live
         // DOM has changed. Realtime sampling requires a current publication.
@@ -843,8 +912,7 @@ impl PageScriptHost {
         }
     }
 
-    /// Inspects the member tree for one exact Document in the single latest
-    /// recursively frozen snapshot.
+    /// Inspects the latest published local geometry of one exact Document.
     ///
     /// The callback cannot retain the tree or force a refresh. Consumers
     /// such as lazy-image admission may combine this sampled geometry with
@@ -860,11 +928,48 @@ impl PageScriptHost {
             .dom()
             .document_element_handle_for_document(document);
         let state = self.document_layout_state.borrow();
-        state
-            .latest_layout(document)
-            .or_else(|| root.and_then(|root| state.latest_layout_for_root(root)))
-            .filter(|tree| Some(tree.source_root()) == root)
-            .map(inspect)
+        let member = state.latest_layout.member(document)?;
+        let owner = if let Some(frame) = member.frame {
+            self.current_child_document_task_owner(frame)
+        } else {
+            self.current_main_document_task_owner()
+        };
+        (member.owner == owner && Some(member.tree.source_root()) == root)
+            .then(|| inspect(&member.tree))
+    }
+
+    pub(crate) fn published_frame_placement(
+        &self,
+        document: DomHandle,
+    ) -> Option<(DomHandle, DomHandle, LayoutTransform2D)> {
+        let frame = self
+            .document_layout_state
+            .borrow()
+            .latest_layout
+            .member(document)?
+            .frame?;
+        if self.child_browsing_context_document_handle(frame) != Some(document) {
+            return None;
+        }
+        let viewport = self.with_latest_layout_tree_for_document(document, |tree| tree.viewport)?;
+        let parent = self.dom_host().owner_document_handle(frame)?;
+        let transform = self.with_latest_layout_tree_for_document(parent, |tree| {
+            let placement = tree
+                .embedded_frames()
+                .find(|placement| placement.source == frame && placement.viewport == viewport)?;
+            tree.embedded_viewport_to_parent(placement)
+        })??;
+        Some((frame, parent, transform))
+    }
+
+    pub(crate) fn document_shares_top_origin(&self, document: DomHandle) -> bool {
+        if document == self.document_handle() {
+            return true;
+        }
+        let Some(frame) = self.child_browsing_context_host_for_document_handle(document) else {
+            return false;
+        };
+        self.child_browsing_context_child_is_same_origin(None, frame)
     }
 
     fn prepare_svg_query_geometry(
@@ -925,7 +1030,7 @@ impl PageScriptHost {
         }
         self.document_layout_state
             .borrow_mut()
-            .append_svg_geometry(root, geometry)
+            .append_svg_geometry(document, root, geometry)
     }
 
     fn answer_layout_query(
@@ -1096,13 +1201,13 @@ impl PageScriptHost {
         if let DocumentWebFontCompletion::Registered(outcome) = &completion {
             let changed = *outcome != moli_layout::WebFontRegistrationOutcome::Unchanged;
             if changed {
-                self.note_realtime_layout_input_change();
+                self.note_realtime_document_layout_input_change(document);
             }
             // Geometry sampled while the request was pending contains fallback
             // glyph advances. Retire that tree before fonts.ready observers run.
             // Preserve the legacy policy; identical Realtime registrations
             // leave its valid sample reusable.
-            if changed || !self.layout_policy().is_realtime() {
+            if !self.layout_policy().is_realtime() {
                 self.document_layout_state
                     .borrow_mut()
                     .clear_latest_layout();

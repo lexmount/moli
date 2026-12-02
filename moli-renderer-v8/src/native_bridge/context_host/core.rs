@@ -784,6 +784,7 @@ impl PageScriptHost {
             transition.current_owner(),
         );
         self.rebind_rendering_document_after_open(
+            self.document_handle(),
             transition.retired_owner(),
             transition.current_owner(),
         );
