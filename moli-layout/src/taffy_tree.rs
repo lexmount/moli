@@ -853,14 +853,19 @@ where
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        let output = world.compute_child_layout(content.to_taffy(), inputs);
+        let mut output = world.compute_child_layout(content.to_taffy(), inputs);
         let x = control_layout.border.left + control_layout.padding.left + inline_padding;
         let y = if listbox {
             let style = &world.boxes[control].style;
-            control_layout.border.top
-                + control_layout.padding.top
-                + row as f32
-                    * crate::form::select_row_height(style.font_size(), style.line_height())
+            let row_height = crate::form::select_row_height(style.font_size(), style.line_height());
+            if world.select_option_sources.contains_key(&content) {
+                // The row occupies its slot even when its label does not shape any text.
+                output.size = Size {
+                    width: content_width,
+                    height: row_height,
+                };
+            }
+            control_layout.border.top + control_layout.padding.top + row as f32 * row_height
         } else {
             ((control_layout.size.height - output.size.height) * 0.5)
                 .max(control_layout.border.top + control_layout.padding.top)

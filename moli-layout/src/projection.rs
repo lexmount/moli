@@ -806,12 +806,20 @@ where
                 ));
             }
             self.scrollable_overflow[index] = scrollable_overflow;
-            let source = layout_box.source.or_else(|| {
-                (layout_box.anonymous_reason
-                    == Some(LayoutAnonymousReason::InlineSplitContinuation))
-                .then_some(layout_box.owner)
-                .flatten()
-            });
+            let source = match layout_box.anonymous_reason {
+                Some(LayoutAnonymousReason::FormControlContent) => {
+                    let option = self
+                        .world
+                        .select_option_sources
+                        .get(&self.world.boxes.id_at(index))
+                        .copied();
+                    // The generated row supplies the option's element metrics.
+                    self.principal_sources[index] = option;
+                    option
+                }
+                Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
+                _ => layout_box.source,
+            };
             self.box_sources.push(source);
             self.hit_sources.push(layout_box.source.or_else(|| {
                 (layout_box.pseudo.is_some()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{borrow::Cow, fmt::Debug, hash::Hash, sync::Arc};
+use std::{borrow::Cow, sync::Arc};
 
 use taffy::Size;
 use unicode_segmentation::UnicodeSegmentation;
@@ -8,17 +8,18 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxKind, LayoutDisplay,
     LayoutElementCategory, LayoutElementSemantics, LayoutError, LayoutFormControlKind,
-    LayoutInputControlKind, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
+    LayoutInputControlKind, LayoutSource, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
     ResolvedLayoutStyle, TextTransform, TextTransformState, replaced::ReplacedContext,
 };
 
-pub(crate) fn prepare_form_controls<N, R>(
-    world: &mut LayoutWorld<N>,
+pub(crate) fn prepare_form_controls<S, R>(
+    world: &mut LayoutWorld<S::NodeId>,
+    source: &S,
     styles: &mut R,
 ) -> Result<(), LayoutError>
 where
-    N: Copy + Debug + Eq + Hash,
-    R: LayoutStyleResolver<N>,
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
 {
     let controls = (0..world.boxes.len())
         .map(|index| world.boxes.id_at(index))
@@ -37,13 +38,16 @@ where
         let Some(owner) = world.boxes[control].source else {
             continue;
         };
-        if world.boxes[control]
+        let options = if world.boxes[control]
             .element_semantics
             .as_ref()
             .is_some_and(LayoutElementSemantics::is_select_listbox)
         {
             world.boxes[control].style.clip_form_control_contents();
-        }
+            source.select_options(owner)
+        } else {
+            Vec::new()
+        };
         let owner_label = world.boxes[control].source_label.clone();
         let placeholder_style = if placeholder {
             styles.placeholder_style(owner)?.map(|style| {
@@ -93,6 +97,11 @@ where
             wrapper.inline_formatting_context = true;
             wrapper.text_selection = selection;
             let wrapper_id = world.allocate(wrapper);
+            if let Some(option) = options.get(row).copied()
+                && option_has_box(source, styles, option, owner)?
+            {
+                world.select_option_sources.insert(wrapper_id, option);
+            }
             let text_id = world.allocate(LayoutWorld::new_box(
                 None,
                 Some(owner),
@@ -111,6 +120,35 @@ where
         }
     }
     Ok(())
+}
+
+fn option_has_box<S, R>(
+    source: &S,
+    styles: &mut R,
+    option: S::NodeId,
+    select: S::NodeId,
+) -> Result<bool, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let mut node = option;
+    while node != select {
+        let Some(style) = styles.element_styles(node)? else {
+            return Ok(false);
+        };
+        let (primary, ..) = style.into_parts();
+        let display = primary.display();
+        if display == LayoutDisplay::None || (node == option && display == LayoutDisplay::Contents)
+        {
+            return Ok(false);
+        }
+        let Some(parent) = source.flat_parent(node) else {
+            return Ok(false);
+        };
+        node = parent;
+    }
+    Ok(true)
 }
 
 fn form_control_texts(

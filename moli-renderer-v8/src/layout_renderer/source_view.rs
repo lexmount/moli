@@ -241,6 +241,10 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         self.host().node(node).and_then(Node::data_value)
     }
 
+    fn select_options(&self, select: DomHandle) -> Vec<DomHandle> {
+        self.host().select_option_elements(select)
+    }
+
     fn label(&self, node: Self::NodeId) -> String {
         let Some(native_node) = self.host().node(node) else {
             return format!("detached({})", node.index());
