@@ -45,6 +45,8 @@ impl PageScriptHost {
         self.page_task_capabilities
             .take()
             .expect("a reused Window must have its previous complete Page task capabilities");
+        // The reused Window's completion sender still names the previous Page document.
+        self.frame_owner_store.clear_document_completion_route();
     }
 
     pub(crate) fn rebind_initial_window_debugger(

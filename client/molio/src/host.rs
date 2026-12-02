@@ -1713,7 +1713,11 @@ mod tests {
                         "/report" => (
                             "200 OK",
                             "",
-                            "<script>document.title = (window.bootstrapToken ?? 'missing') + '|' + document.referrer;</script>",
+                            r#"<script>
+                            window.addEventListener("load", () => {
+                                document.title = (window.bootstrapToken ?? "missing") + "|" + document.referrer;
+                            }, {once: true});
+                            </script>"#,
                         ),
                         "/reused" => (
                             "200 OK",

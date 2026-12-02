@@ -803,6 +803,11 @@ impl DocumentLifecycleRecord {
         self.post_completion_check_if_ready();
     }
 
+    pub(super) fn unbind_completion_sender(&mut self) {
+        self.completion_sender = None;
+        self.completion_check_queued = false;
+    }
+
     fn can_finish_main_load(&self) -> bool {
         self.load == DocumentLoadEventProgress::MainWindowLoadDispatched
             && !self.has_incomplete_child_frames()
@@ -1200,8 +1205,7 @@ impl DocumentLifecycleRecord {
         self.readiness = None;
         self.load = DocumentLoadEventProgress::Retired;
         self.child_load_delivery_admission = None;
-        self.completion_sender = None;
-        self.completion_check_queued = false;
+        self.unbind_completion_sender();
         self.unload = DocumentUnloadEventProgress::Retired;
     }
 
