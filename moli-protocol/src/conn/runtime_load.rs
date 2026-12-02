@@ -115,14 +115,13 @@ fn no_content_navigation_from_response(
     body_progress_source: &MainDocumentBodyProgressSource,
 ) -> NavigationLoadOutcome {
     let network_extra_info_available = network_observation_journal
-        .response_observation_for_redirect_hop(head.redirect_chain.len())
-        .is_some();
+        .has_response_observation_for_redirect_hop(head.redirect_chain.len());
     let network_events = CompletedMainDocumentNetworkEvents::new(
         head.request_cookie_report,
         head.status,
         head.headers,
         head.cookie_set_reports,
-        head.redirect_chain.into_iter().map(Into::into).collect(),
+        head.redirect_chain,
         network_extra_info_available,
         head.from_cache,
     )
@@ -1600,8 +1599,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let timing_enabled = moli_trace::cdp_nav_timing_enabled();
     let timing_started = std::time::Instant::now();
     let network_extra_info_available = network_observation_journal
-        .response_observation_for_redirect_hop(response.redirect_chain.len())
-        .is_some();
+        .has_response_observation_for_redirect_hop(response.redirect_chain.len());
     let response_status = response_code.unwrap_or(response.status);
     let has_header_override = !response_headers_override.is_empty();
     let response_headers = if has_header_override {
@@ -1636,12 +1634,7 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     let response_from_cache = response.from_cache;
     let negotiated_http_version = response.negotiated_http_version;
     let final_url = response.final_url.clone();
-    let redirect_chain = response
-        .redirect_chain
-        .clone()
-        .into_iter()
-        .map(Into::into)
-        .collect::<Vec<_>>();
+    let redirect_chain = response.redirect_chain.clone();
     let network_events = CompletedMainDocumentNetworkEvents::new(
         initial_request_cookie_report.clone(),
         response_status,
@@ -3361,8 +3354,7 @@ impl CdpConnection {
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let (response_head, response_body, response_body_bytes) = response.into_parts();
         let network_extra_info_available = network_observation_journal
-            .response_observation_for_redirect_hop(response_head.redirect_chain.len())
-            .is_some();
+            .has_response_observation_for_redirect_hop(response_head.redirect_chain.len());
         let final_url = response_head.final_url.clone();
         let response_status = response_head.status;
         let response_headers = response_head.headers.clone();
@@ -3372,12 +3364,7 @@ impl CdpConnection {
         let response_from_cache = response_head.from_cache;
         let negotiated_http_version = response_head.negotiated_http_version;
         let redirected = response_head.redirected;
-        let redirect_chain: Vec<_> = response_head
-            .redirect_chain
-            .clone()
-            .into_iter()
-            .map(Into::into)
-            .collect();
+        let redirect_chain = response_head.redirect_chain;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
             .main_document_commit_for_final_url(&final_url, None)
@@ -3529,8 +3516,7 @@ impl CdpConnection {
     ) -> DownloadNavigation {
         let (head, body) = response.into_body();
         let network_extra_info_available = network_observation_journal
-            .response_observation_for_redirect_hop(head.redirect_chain.len())
-            .is_some();
+            .has_response_observation_for_redirect_hop(head.redirect_chain.len());
         let body = body
             .try_into_materialized_bytes()
             .expect("RawResponse body should remain materialized at the download boundary");
@@ -3542,7 +3528,7 @@ impl CdpConnection {
             head.status,
             head.headers,
             head.cookie_set_reports,
-            head.redirect_chain.into_iter().map(Into::into).collect(),
+            head.redirect_chain,
             network_extra_info_available,
             response_from_cache,
         )
@@ -3579,8 +3565,7 @@ async fn prepare_navigation_from_captured_raw_response_with_engine_async(
     reply_boundary: RendererReplyBoundary,
 ) -> Result<ResponseCommitReady> {
     let network_extra_info_available = network_observation_journal
-        .response_observation_for_redirect_hop(head.redirect_chain.len())
-        .is_some();
+        .has_response_observation_for_redirect_hop(head.redirect_chain.len());
     if network_error_page.is_none()
         && response_status_may_use_http_error_page(head.status)
         && body.len() == 0

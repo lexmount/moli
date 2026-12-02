@@ -370,7 +370,7 @@ pub(crate) fn fetch_navigation_redirect_request_network_events(
     session_id: Option<&str>,
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
-    // The main navigation will publish observed ExtraInfo from its journal.
+    // The main navigation has already published the completed hop's ExtraInfo.
     fetch_initial_request_network_events(session_id, output, false)
 }
 

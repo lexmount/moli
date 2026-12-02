@@ -845,6 +845,47 @@ fn completed_body_auth_retry_uses_initial_request_and_final_response_observation
 }
 
 #[test]
+fn truncated_redirect_journal_uses_the_actual_final_response_for_extra_info() {
+    let mut journal = observation_journal(vec![(0, Vec::new(), 302, Vec::new())]);
+    let mut attempts = vec![(1, Vec::new(), 401, Vec::new()); 31];
+    attempts.push((1, Vec::new(), 200, Vec::new()));
+    journal.append(observation_journal(attempts));
+    assert!(journal.truncated());
+    assert!(!journal.has_response_observation_for_redirect_hop(2));
+
+    let (source, mut receiver) = live_progress_source();
+    source.emit_response_received(
+        &Url::parse("http://example.test/authenticated").unwrap(),
+        200,
+        &[("X-Final-Response".to_owned(), b"authenticated".to_vec())],
+        &[],
+        &journal,
+        1,
+        journal.has_response_observation_for_redirect_hop(1),
+        false,
+        None,
+    );
+
+    let messages = std::iter::from_fn(|| receiver.try_recv().ok())
+        .filter_map(crate::conn::BackgroundProtocolEvent::into_wire_message)
+        .collect::<Vec<_>>();
+    let extra = messages
+        .iter()
+        .find(|message| message["method"] == "Network.responseReceivedExtraInfo")
+        .expect("final network response ExtraInfo");
+    assert_eq!(extra["params"]["statusCode"], 200);
+    assert_eq!(
+        extra["params"]["headers"]["X-Final-Response"],
+        "authenticated"
+    );
+    let response = messages
+        .iter()
+        .find(|message| message["method"] == "Network.responseReceived")
+        .expect("final response event");
+    assert_eq!(response["params"]["hasExtraInfo"], true);
+}
+
+#[test]
 fn completed_body_revalidation_keeps_raw_304_extra_info() {
     let final_url = Url::parse("http://example.test/revalidated").unwrap();
     let mut events = completed_events();
@@ -980,7 +1021,7 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
         context.request_method = "POST".to_owned();
         context.request_body = Some(text.to_owned());
         let mut events = completed_events();
-        events.redirect_chain = vec![redirect.into()];
+        events.redirect_chain = vec![redirect];
         let batches = context.event_batches(&events, &request.url, 0);
         let mut drain = MainDocumentProgressDrain::from_source(
             MainDocumentProgressSource::completed_body(batches),
@@ -1008,7 +1049,7 @@ fn completed_body_http_redirect_emits_correlated_no_cookie_extra_info() {
     let final_url = Url::parse("http://example.test/final").unwrap();
     let mut events = completed_events();
     events.network_extra_info_available = true;
-    events.redirect_chain = vec![moli_core::page::NavigationRedirect {
+    events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Network,
         from_url: Url::parse("http://example.test/start").unwrap(),
         to_url: final_url.clone(),
@@ -1110,7 +1151,7 @@ fn completed_body_http_redirect_emits_correlated_no_cookie_extra_info() {
 fn completed_body_redirect_without_transport_extra_info_keeps_flag_false() {
     let final_url = Url::parse("http://example.test/final").unwrap();
     let mut events = completed_events();
-    events.redirect_chain = vec![moli_core::page::NavigationRedirect {
+    events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Network,
         from_url: Url::parse("http://example.test/start").unwrap(),
         to_url: final_url.clone(),
@@ -1185,7 +1226,7 @@ fn critical_client_hint_restart_keeps_discarded_response_extra_info_separate_fro
         .with_negotiated_http_version(Some(NegotiatedHttpVersion::Http10))
         .with_network_observation_journal(journal);
     events.network_extra_info_available = true;
-    events.redirect_chain = vec![moli_core::page::NavigationRedirect {
+    events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Internal,
         from_url: navigation_url.clone(),
         to_url: navigation_url.clone(),
@@ -1266,7 +1307,7 @@ fn completed_body_uses_negotiated_protocol_for_redirect_and_final_response() {
     let final_url = Url::parse("https://example.test/final").unwrap();
     let mut events =
         completed_events().with_negotiated_http_version(Some(NegotiatedHttpVersion::Http2));
-    events.redirect_chain = vec![moli_core::page::NavigationRedirect {
+    events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Network,
         from_url: Url::parse("https://example.test/start").unwrap(),
         to_url: final_url.clone(),
@@ -1348,7 +1389,7 @@ fn cached_completed_body_emits_served_from_cache_before_response() {
 fn cached_completed_body_redirect_emits_cache_event_before_next_request() {
     let final_url = Url::parse("http://example.test/final").unwrap();
     let mut events = completed_events();
-    events.redirect_chain = vec![moli_core::page::NavigationRedirect {
+    events.redirect_chain = vec![RedirectInfo {
         source: moli_fetch::RedirectSource::Network,
         from_url: Url::parse("http://example.test/start").unwrap(),
         to_url: final_url.clone(),

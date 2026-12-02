@@ -354,13 +354,13 @@ impl ProtocolWorkflowState<'_> {
         self,
         pending: super::PendingFetchNavigation,
         executor: moli_core::network::NavigationInterception,
-        prior: moli_fetch::NetworkObservationJournal,
+        completed_observations: moli_fetch::NetworkObservationJournal,
     ) -> crate::domains::fetch::RedirectNavigation {
         crate::domains::fetch::prepare_navigation_redirect(
             self.connection,
             pending,
             executor,
-            prior,
+            completed_observations,
         )
     }
 

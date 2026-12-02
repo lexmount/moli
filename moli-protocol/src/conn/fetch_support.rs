@@ -203,10 +203,7 @@ impl PendingSubresourceFetchOwnerKind {
 pub struct PendingFetchNavigation {
     pub(crate) reserved_service_worker_client:
         Option<moli_core::runtime::RendererReservedServiceWorkerClient>,
-    pub(crate) interception: Option<(
-        moli_core::network::NavigationInterception,
-        moli_fetch::NetworkObservationJournal,
-    )>,
+    pub(crate) interception: Option<moli_core::network::NavigationInterception>,
     pub(crate) remaining_request_stages: Vec<PendingSubresourceFetchRequestStage>,
     pub(crate) redirected_request_id: Option<String>,
     /// Authentication restart budget for this logical navigation, independent of pause IDs.

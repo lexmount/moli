@@ -96,7 +96,6 @@ async fn prepare_commit_fixture(
                 CapturedBody::from_string("<title>prepared</title><p>first</p>".into()),
                 None,
                 Default::default(),
-                Default::default(),
             )
         })
         .unwrap()

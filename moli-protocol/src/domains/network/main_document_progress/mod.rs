@@ -6,8 +6,8 @@ mod tests;
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
 use moli_core::RendererOutputFence;
 use moli_core::page::{
-    NavigationRedirect, RendererMainDocumentCommit, RendererPageCreationArtifacts,
-    RendererPendingDownloadActivation, RendererRuntimeRealmInfo, SubresourceRequestInitiatorType,
+    RendererMainDocumentCommit, RendererPageCreationArtifacts, RendererPendingDownloadActivation,
+    RendererRuntimeRealmInfo, SubresourceRequestInitiatorType,
 };
 use moli_fetch::{
     NegotiatedHttpVersion, NetworkExchangeObservation, NetworkObservationJournal, RedirectInfo,
@@ -659,8 +659,7 @@ impl MainDocumentBodyProgressSource {
         network_observation_journal: NetworkObservationJournal,
     ) -> MainDocumentBodyNetworkProgress {
         let network_extra_info_available = network_observation_journal
-            .response_observation_for_redirect_hop(head.redirect_chain.len())
-            .is_some();
+            .has_response_observation_for_redirect_hop(head.redirect_chain.len());
         self.emit_response_metadata(
             head.request_cookie_report.as_ref(),
             &head.redirect_chain,
@@ -679,11 +678,7 @@ impl MainDocumentBodyProgressSource {
                 head.status,
                 head.headers.clone(),
                 head.cookie_set_reports.clone(),
-                head.redirect_chain
-                    .iter()
-                    .cloned()
-                    .map(Into::into)
-                    .collect(),
+                head.redirect_chain.clone(),
                 network_extra_info_available,
                 head.from_cache,
             )
@@ -968,7 +963,7 @@ pub(crate) struct CompletedMainDocumentNetworkEvents {
     pub(crate) response_status: u16,
     pub(crate) response_headers: Vec<(String, Vec<u8>)>,
     pub(crate) response_cookie_reports: Vec<StoredCookieSetReport>,
-    pub(crate) redirect_chain: Vec<NavigationRedirect>,
+    pub(crate) redirect_chain: Vec<RedirectInfo>,
     pub(crate) network_extra_info_available: bool,
     pub(crate) response_from_cache: bool,
     negotiated_http_version: Option<NegotiatedHttpVersion>,
@@ -982,7 +977,7 @@ impl CompletedMainDocumentNetworkEvents {
         response_status: u16,
         response_headers: Vec<(String, Vec<u8>)>,
         response_cookie_reports: Vec<StoredCookieSetReport>,
-        redirect_chain: Vec<NavigationRedirect>,
+        redirect_chain: Vec<RedirectInfo>,
         network_extra_info_available: bool,
         response_from_cache: bool,
     ) -> Self {
@@ -1183,127 +1178,16 @@ impl MainDocumentLiveNetworkProgressSource {
         network_observation_journal: &NetworkObservationJournal,
         final_network_extra_info_available: bool,
     ) -> Vec<MainDocumentNavigationProgressEvent> {
-        let mut events = Vec::new();
-        let initial_network_extra_info_available = network_observation_journal
-            .exchanges_for_redirect_hop(0)
-            .next()
-            .is_some()
-            || redirect_chain
-                .first()
-                .is_some_and(|redirect| redirect.network_extra_info_available)
-            || (redirect_chain.is_empty() && final_network_extra_info_available);
-        if initial_network_extra_info_available {
-            let initial_request_cookie_report = if redirect_chain.is_empty() {
-                final_request_cookie_report
-                    .cloned()
-                    .or_else(|| self.initial_request_cookie_report.clone())
-            } else {
-                self.initial_request_cookie_report.clone()
-            };
-            events.push(request_extra_info_event(
-                self.progress_target(),
-                observed_request_headers(
-                    network_observation_journal,
-                    0,
-                    &self.initial_request_headers.to_byte_strings(),
-                ),
-                initial_request_cookie_report,
-            ));
-        }
-        for (index, redirect) in redirect_chain.iter().enumerate() {
-            let target = self.progress_target();
-            let observed_response_available = network_observation_journal
-                .response_observation_for_redirect_hop(index)
-                .is_some();
-            if observed_response_available && !redirect.network_extra_info_available {
-                let (status, headers) = observed_response_metadata(
-                    network_observation_journal,
-                    index,
-                    redirect.status,
-                    &redirect.headers,
-                );
-                events.push(
-                    MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
-                        target: target.clone(),
-                        headers,
-                        status,
-                        cookie_set_reports: redirect.cookie_set_reports.clone(),
-                    },
-                );
-            }
-            if index >= self.announced_redirects
-                && let Some(request) = redirect.dispatched_request.as_deref()
-            {
-                events.push(MainDocumentNavigationProgressEvent::RequestWillBeSent {
-                    target: target.clone(),
-                    url: redirect.to_url.clone(),
-                    method: request.method.clone(),
-                    request_body: request.body_text().map(|text| text.into_owned()),
-                    request_headers: request.headers.clone(),
-                    request_initiator_type: SubresourceRequestInitiatorType::Other,
-                    redirect_response: Box::new(Some(MainDocumentRedirectResponse {
-                        url: redirect.from_url.clone(),
-                        status: redirect.status,
-                        status_text: critical_client_hint_internal_redirect_status_text(
-                            &redirect.from_url,
-                            &redirect.to_url,
-                            redirect.status,
-                            redirect.network_extra_info_available,
-                            observed_response_available,
-                        ),
-                        headers: redirect.headers.clone(),
-                        from_cache: redirect.from_cache,
-                        negotiated_http_version: redirect.negotiated_http_version,
-                    })),
-                    redirect_has_extra_info: redirect.network_extra_info_available,
-                    cookie_access_report: redirect.request_cookie_report.clone(),
-                });
-            }
-            if observed_response_available && redirect.network_extra_info_available {
-                let (status, headers) = observed_response_metadata(
-                    network_observation_journal,
-                    index,
-                    redirect.status,
-                    &redirect.headers,
-                );
-                events.push(
-                    MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
-                        target: target.clone(),
-                        headers,
-                        status,
-                        cookie_set_reports: redirect.cookie_set_reports.clone(),
-                    },
-                );
-            }
-            let request_network_extra_info_available = network_observation_journal
-                .exchanges_for_redirect_hop(index + 1)
-                .next()
-                .is_some()
-                || redirect_chain
-                    .get(index + 1)
-                    .is_some_and(|next| next.network_extra_info_available)
-                || (index + 1 == redirect_chain.len() && final_network_extra_info_available);
-            if request_network_extra_info_available {
-                let cookie_report = redirect.request_cookie_report.clone().or_else(|| {
-                    (index + 1 == redirect_chain.len())
-                        .then(|| final_request_cookie_report.cloned())
-                        .flatten()
-                });
-                events.push(request_extra_info_event(
-                    target,
-                    observed_request_headers(
-                        network_observation_journal,
-                        index + 1,
-                        redirect
-                            .dispatched_request
-                            .as_ref()
-                            .map_or(&[], |request| request.headers.as_slice()),
-                    ),
-                    cookie_report,
-                ));
-            }
-        }
-        events
+        main_document_hop_progress_events(
+            self.progress_target(),
+            self.announced_redirects,
+            &self.initial_request_headers.to_byte_strings(),
+            self.initial_request_cookie_report.as_ref(),
+            final_request_cookie_report,
+            redirect_chain,
+            network_observation_journal,
+            final_network_extra_info_available,
+        )
     }
 
     pub(crate) fn emit_response_received(
@@ -1699,10 +1583,11 @@ pub(crate) fn start_observed_main_document_navigation_progress_background_events
     MainDocumentBodyProgressSource::default()
 }
 
-pub(crate) fn response_stage_main_document_navigation_network_progress(
+pub(crate) fn fetch_navigation_network_progress(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
     initial_request_cookie_report: Option<&StoredCookieQueryReport>,
+    response_stage: bool,
 ) -> MainDocumentBodyProgressSource {
     if !main_document_network_observed(conn, state.session_id.as_deref()) {
         return MainDocumentBodyProgressSource::default();
@@ -1715,7 +1600,11 @@ pub(crate) fn response_stage_main_document_navigation_network_progress(
     );
     MainDocumentBodyProgressSource::from_live_source(
         live_source,
-        MainDocumentResponseVisibility::AfterResponseStageContinue,
+        if response_stage {
+            MainDocumentResponseVisibility::AfterResponseStageContinue
+        } else {
+            MainDocumentResponseVisibility::Immediate
+        },
     )
 }
 
@@ -1874,123 +1763,16 @@ impl CompletedMainDocumentProgressContext {
                 cookie_access_report: initial_request_cookie_report.clone(),
             });
         }
-        let initial_network_extra_info_available = events
-            .network_observation_journal
-            .exchanges_for_redirect_hop(0)
-            .next()
-            .is_some()
-            || events
-                .redirect_chain
-                .first()
-                .is_some_and(|redirect| redirect.network_extra_info_available)
-            || (events.redirect_chain.is_empty() && events.network_extra_info_available);
-        if initial_network_extra_info_available {
-            progress_events.push(request_extra_info_event(
-                target.clone(),
-                observed_request_headers(
-                    &events.network_observation_journal,
-                    0,
-                    &self.request_headers,
-                ),
-                initial_request_cookie_report,
-            ));
-        }
-        for (index, redirect) in events.redirect_chain.iter().enumerate() {
-            let observed_response_available = events
-                .network_observation_journal
-                .response_observation_for_redirect_hop(index)
-                .is_some();
-            if observed_response_available && !redirect.network_extra_info_available {
-                let (status, headers) = observed_response_metadata(
-                    &events.network_observation_journal,
-                    index,
-                    redirect.status,
-                    &redirect.headers,
-                );
-                progress_events.push(
-                    MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
-                        target: target.clone(),
-                        headers,
-                        status,
-                        cookie_set_reports: redirect.cookie_set_reports.clone(),
-                    },
-                );
-            }
-            if index >= self.announced_redirects
-                && let Some(request) = redirect.dispatched_request.as_deref()
-            {
-                progress_events.push(MainDocumentNavigationProgressEvent::RequestWillBeSent {
-                    target: target.clone(),
-                    url: redirect.to_url.clone(),
-                    method: request.method.clone(),
-                    request_body: request.body_text().map(|text| text.into_owned()),
-                    request_headers: request.headers.clone(),
-                    request_initiator_type: SubresourceRequestInitiatorType::Other,
-                    redirect_response: Box::new(Some(MainDocumentRedirectResponse {
-                        url: redirect.from_url.clone(),
-                        status: redirect.status,
-                        status_text: critical_client_hint_internal_redirect_status_text(
-                            &redirect.from_url,
-                            &redirect.to_url,
-                            redirect.status,
-                            redirect.network_extra_info_available,
-                            observed_response_available,
-                        ),
-                        headers: redirect.headers.clone(),
-                        from_cache: redirect.from_cache,
-                        negotiated_http_version: redirect.negotiated_http_version,
-                    })),
-                    redirect_has_extra_info: redirect.network_extra_info_available,
-                    cookie_access_report: redirect.request_cookie_report.clone(),
-                });
-            }
-            if observed_response_available && redirect.network_extra_info_available {
-                let (status, headers) = observed_response_metadata(
-                    &events.network_observation_journal,
-                    index,
-                    redirect.status,
-                    &redirect.headers,
-                );
-                progress_events.push(
-                    MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
-                        target: target.clone(),
-                        headers,
-                        status,
-                        cookie_set_reports: redirect.cookie_set_reports.clone(),
-                    },
-                );
-            }
-            let request_network_extra_info_available = events
-                .network_observation_journal
-                .exchanges_for_redirect_hop(index + 1)
-                .next()
-                .is_some()
-                || events
-                    .redirect_chain
-                    .get(index + 1)
-                    .is_some_and(|next| next.network_extra_info_available)
-                || (index + 1 == events.redirect_chain.len()
-                    && events.network_extra_info_available);
-            if request_network_extra_info_available {
-                let cookie_report = redirect.request_cookie_report.clone().or_else(|| {
-                    (index + 1 == events.redirect_chain.len())
-                        .then(|| events.final_request_cookie_report.clone())
-                        .flatten()
-                });
-                progress_events.push(request_extra_info_event(
-                    target.clone(),
-                    observed_request_headers(
-                        &events.network_observation_journal,
-                        index + 1,
-                        redirect
-                            .dispatched_request
-                            .as_ref()
-                            .map_or(&[], |request| request.headers.as_slice()),
-                    ),
-                    cookie_report,
-                ));
-            }
-        }
+        progress_events.extend(main_document_hop_progress_events(
+            target,
+            self.announced_redirects,
+            &self.request_headers,
+            None,
+            events.final_request_cookie_report.as_ref(),
+            &events.redirect_chain,
+            &events.network_observation_journal,
+            events.network_extra_info_available,
+        ));
         progress_events
     }
 
@@ -2121,6 +1903,141 @@ pub(crate) struct MainDocumentRedirectResponse {
     pub(crate) headers: Vec<(String, Vec<u8>)>,
     pub(crate) from_cache: bool,
     pub(crate) negotiated_http_version: Option<NegotiatedHttpVersion>,
+}
+
+/// Project the unpublished hops from a response admitted by the loader.
+#[allow(clippy::too_many_arguments)]
+fn main_document_hop_progress_events(
+    target: MainDocumentProgressEventTarget,
+    announced_redirects: usize,
+    initial_request_headers: &[(String, String)],
+    initial_request_cookie_report: Option<&StoredCookieQueryReport>,
+    final_request_cookie_report: Option<&StoredCookieQueryReport>,
+    redirect_chain: &[RedirectInfo],
+    network_observation_journal: &NetworkObservationJournal,
+    final_network_extra_info_available: bool,
+) -> Vec<MainDocumentNavigationProgressEvent> {
+    let mut events = Vec::new();
+    let initial_network_extra_info_available = network_observation_journal
+        .exchanges_for_redirect_hop(0)
+        .next()
+        .is_some()
+        || redirect_chain
+            .first()
+            .is_some_and(|redirect| redirect.network_extra_info_available)
+        || (redirect_chain.is_empty() && final_network_extra_info_available);
+    if announced_redirects == 0 && initial_network_extra_info_available {
+        let initial_request_cookie_report = if redirect_chain.is_empty() {
+            final_request_cookie_report
+                .cloned()
+                .or_else(|| initial_request_cookie_report.cloned())
+        } else {
+            initial_request_cookie_report.cloned()
+        };
+        events.push(request_extra_info_event(
+            target.clone(),
+            observed_request_headers(network_observation_journal, 0, initial_request_headers),
+            initial_request_cookie_report,
+        ));
+    }
+    // The last announced redirect may lead to a request whose network
+    // observation only arrived in this batch.
+    for (index, redirect) in redirect_chain
+        .iter()
+        .enumerate()
+        .skip(announced_redirects.saturating_sub(1))
+    {
+        let target = target.clone();
+        let announce_redirect = index >= announced_redirects;
+        let observed_response_available = announce_redirect
+            && network_observation_journal.has_response_observation_for_redirect_hop(index);
+        if observed_response_available && !redirect.network_extra_info_available {
+            let (status, headers) = observed_response_metadata(
+                network_observation_journal,
+                index,
+                redirect.status,
+                &redirect.headers,
+            );
+            events.push(
+                MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
+                    target: target.clone(),
+                    headers,
+                    status,
+                    cookie_set_reports: redirect.cookie_set_reports.clone(),
+                },
+            );
+        }
+        if announce_redirect && let Some(request) = redirect.dispatched_request.as_deref() {
+            events.push(MainDocumentNavigationProgressEvent::RequestWillBeSent {
+                target: target.clone(),
+                url: redirect.to_url.clone(),
+                method: request.method.clone(),
+                request_body: request.body_text().map(|text| text.into_owned()),
+                request_headers: request.headers.clone(),
+                request_initiator_type: SubresourceRequestInitiatorType::Other,
+                redirect_response: Box::new(Some(MainDocumentRedirectResponse {
+                    url: redirect.from_url.clone(),
+                    status: redirect.status,
+                    status_text: critical_client_hint_internal_redirect_status_text(
+                        &redirect.from_url,
+                        &redirect.to_url,
+                        redirect.status,
+                        redirect.network_extra_info_available,
+                        observed_response_available,
+                    ),
+                    headers: redirect.headers.clone(),
+                    from_cache: redirect.from_cache,
+                    negotiated_http_version: redirect.negotiated_http_version,
+                })),
+                redirect_has_extra_info: redirect.network_extra_info_available,
+                cookie_access_report: redirect.request_cookie_report.clone(),
+            });
+        }
+        if observed_response_available && redirect.network_extra_info_available {
+            let (status, headers) = observed_response_metadata(
+                network_observation_journal,
+                index,
+                redirect.status,
+                &redirect.headers,
+            );
+            events.push(
+                MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
+                    target: target.clone(),
+                    headers,
+                    status,
+                    cookie_set_reports: redirect.cookie_set_reports.clone(),
+                },
+            );
+        }
+        let request_network_extra_info_available = network_observation_journal
+            .exchanges_for_redirect_hop(index + 1)
+            .next()
+            .is_some()
+            || redirect_chain
+                .get(index + 1)
+                .is_some_and(|next| next.network_extra_info_available)
+            || (index + 1 == redirect_chain.len() && final_network_extra_info_available);
+        if request_network_extra_info_available {
+            let cookie_report = redirect.request_cookie_report.clone().or_else(|| {
+                (index + 1 == redirect_chain.len())
+                    .then(|| final_request_cookie_report.cloned())
+                    .flatten()
+            });
+            events.push(request_extra_info_event(
+                target,
+                observed_request_headers(
+                    network_observation_journal,
+                    index + 1,
+                    redirect
+                        .dispatched_request
+                        .as_ref()
+                        .map_or(&[], |request| request.headers.as_slice()),
+                ),
+                cookie_report,
+            ));
+        }
+    }
+    events
 }
 
 fn critical_client_hint_internal_redirect_status_text(

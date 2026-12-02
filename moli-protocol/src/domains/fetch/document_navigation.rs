@@ -506,8 +506,8 @@ pub(super) fn start_fulfill(
                 response_headers,
             ) {
                 Ok(RedirectNavigation::Continue(next)) => {
-                    let (mut pending, executor, prior) = *next;
-                    pending.interception = Some((executor, prior));
+                    let (mut pending, executor) = *next;
+                    pending.interception = Some(executor);
                     return start_request(
                         conn,
                         command_id,
@@ -547,10 +547,6 @@ pub(super) fn start_fulfill(
             decoded_body,
         } => {
             let client = pending.reserved_service_worker_client;
-            let prior = pending
-                .interception
-                .map(|(_, journal)| journal)
-                .unwrap_or_default();
             conn.prepare_synthetic_navigation_response(
                 Some(&token),
                 &navigation,
@@ -561,7 +557,6 @@ pub(super) fn start_fulfill(
                     decoded_body,
                 ),
                 pending.request_cookie_report,
-                prior,
                 network::MainDocumentBodyProgressSource::default(),
             )
             .map(|response| response.with_service_worker_client(client))
@@ -661,10 +656,11 @@ pub(super) fn start_cancel_auth(
         .terminal_response_is_failed_proxy_connect()
     {
         let head = response.response();
-        let progress = network::response_stage_main_document_navigation_network_progress(
+        let progress = network::fetch_navigation_network_progress(
             conn,
             &pending.navigation,
             pending.request_cookie_report.as_ref(),
+            true,
         );
         let mut events = Vec::new();
         progress.emit_response_without_extra_info_into_background_events(
