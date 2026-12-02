@@ -931,6 +931,48 @@ fn verifies_flow_root_baselines_before_accepting_a_numeric_trial() {
 }
 
 #[test]
+fn rejected_trial_with_unchanged_topology_keeps_outside_caches() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(false);
+    before.children.insert(4, vec![12]);
+    before.text.insert(12, "first line");
+    before.set_size(4, 100.0, 20.0);
+    before.children.insert(7, vec![13]);
+    before.text.insert(13, "an unchanged outside paragraph");
+    before.children.get_mut(&0).unwrap().push(14);
+    before.set_size(14, 50.0, 50.0);
+
+    let mut initial = before.cold(&mut services, request);
+    let mut after = before.clone();
+    after.styles.get_mut(&4).unwrap().1.margin.top = LengthPercentageAuto::length(12.0);
+    let mut retained = relayout(
+        &before,
+        &after,
+        &mut initial,
+        &[LayoutSourceChange::ElementStyle(4)],
+        request,
+        &mut services,
+        Err(RelayoutRejection::OuterLayoutChanged),
+    );
+    assert!(retained.metrics.reused_overflow_projection);
+    assert!(retained.metrics.retained_numeric_layout_hits > 0);
+
+    let mut appended = after.clone();
+    appended.children.get_mut(&3).unwrap().push(5);
+    appended.set_size(5, 40.0, 20.0);
+    let _ = relayout(
+        &after,
+        &appended,
+        &mut retained,
+        &[LayoutSourceChange::Node(3)],
+        request,
+        &mut services,
+        Ok(3),
+    );
+}
+
+#[test]
 fn flow_root_checks_parent_viewport_fonts_and_overlay_scrollbars() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
