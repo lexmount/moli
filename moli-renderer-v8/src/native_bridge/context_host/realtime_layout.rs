@@ -1,7 +1,5 @@
 #[cfg(feature = "devtools")]
 use std::collections::HashMap;
-#[cfg(test)]
-use std::collections::HashSet;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -27,6 +25,9 @@ use crate::{
     },
     style_engine::{StyleInvalidationScope, StyloStyleEnvironment},
 };
+
+#[cfg(test)]
+mod test_support;
 
 /// The consumer explicitly decides whether a pass may update screen geometry.
 /// Trigger reasons remain diagnostic and do not select publication behavior.
@@ -91,7 +92,7 @@ pub(super) struct RealtimeLayoutState {
     #[cfg(feature = "devtools")]
     screen_paint_consumers: ScreenPaintConsumers,
     #[cfg(test)]
-    embedded_working_set_metrics: RefCell<
+    working_set_metrics: RefCell<
         std::collections::HashMap<DomHandle, crate::layout_renderer::NativeLayoutWorkingSetMetrics>,
     >,
     pub(super) frame: RefCell<RealtimeFrameState>,
@@ -112,7 +113,7 @@ impl Default for RealtimeLayoutState {
             #[cfg(feature = "devtools")]
             screen_paint_consumers: ScreenPaintConsumers::default(),
             #[cfg(test)]
-            embedded_working_set_metrics: RefCell::default(),
+            working_set_metrics: RefCell::default(),
             frame: RefCell::new(RealtimeFrameState::default()),
             animation_frames: RefCell::new(RealtimeAnimationFrames::default()),
             environment: RefCell::new(RealtimeEnvironmentState::default()),
@@ -144,12 +145,12 @@ impl RealtimeLayoutState {
         self.published.borrow_mut().take();
         self.css_images.take();
         self.css_images_need_preparation.set(false);
+        #[cfg(test)]
+        self.working_set_metrics.borrow_mut().clear();
     }
 
     pub(super) fn reset(&self) {
         self.clear_publication();
-        #[cfg(test)]
-        self.embedded_working_set_metrics.borrow_mut().clear();
         self.non_dom_revision.set(Some(0));
         self.scroll_projection_dirty.set(false);
         self.frame.borrow_mut().retire_document();
@@ -227,11 +228,7 @@ impl PageScriptHost {
         inputs: ScreenLayoutInputs,
     ) -> PreparedLayoutPublication {
         if inputs.documents[0].root.is_none() {
-            drop(
-                self.document_layout_state
-                    .borrow_mut()
-                    .take_retained_layout(),
-            );
+            self.clear_realtime_layout_working_sets();
         }
         let retain_paint = state.has_screen_paint_consumers();
         PreparedLayoutPublication(LayoutPublication::CurrentScreen {
@@ -339,20 +336,12 @@ impl PageScriptHost {
         );
         #[cfg(test)]
         {
-            feedback.working_set_metrics.remove(&self.document_handle());
-            *state.embedded_working_set_metrics.borrow_mut() = feedback.working_set_metrics;
+            *state.working_set_metrics.borrow_mut() = feedback.working_set_metrics;
         }
         *state.published.borrow_mut() = Some(inputs);
         state.scroll_projection_dirty.set(false);
         crate::observer_runtime::did_publish_realtime_resize_observer_layout(self);
         self.did_publish_realtime_font_layout();
-    }
-
-    #[cfg(all(test, feature = "devtools"))]
-    pub(crate) fn has_screencast_paint_for_test(&self) -> bool {
-        self.document_layout_state
-            .borrow()
-            .has_retained_paint_for_test()
     }
 
     #[cfg(feature = "devtools")]
@@ -462,76 +451,8 @@ impl PageScriptHost {
         Ok(Some(snapshot))
     }
 
-    #[cfg(test)]
-    pub(crate) fn realtime_layout_allocated_for_test(&self) -> bool {
-        self.realtime_layout_state.is_some()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn realtime_layout_input_snapshot_for_test(&self) -> Option<String> {
-        let state = self.realtime_layout_state.as_ref()?;
-        Some(format!(
-            "inputs={:?}; published={:?}",
-            self.screen_layout_inputs(state),
-            state.published.borrow(),
-        ))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn realtime_layout_working_set_metrics_for_test(
-        &self,
-        document: DomHandle,
-    ) -> Option<crate::layout_renderer::NativeLayoutWorkingSetMetrics> {
-        let state = self.realtime_layout_state.as_ref()?;
-        if document == self.document_handle() {
-            return self
-                .document_layout_state
-                .borrow()
-                .retained_layout_metrics_for_test();
-        }
-        self.has_retained_layout_for_test()
-            .then(|| {
-                state
-                    .embedded_working_set_metrics
-                    .borrow()
-                    .get(&document)
-                    .copied()
-            })
-            .flatten()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn realtime_layout_working_set_frames_for_test(&self) -> Option<HashSet<DomHandle>> {
-        fn collect_frames(
-            world: &moli_layout::RetainedLayoutWorld<DomHandle>,
-            frames: &mut HashSet<DomHandle>,
-        ) {
-            for (frame, child) in world.embedded_layouts() {
-                assert!(frames.insert(frame), "duplicate retained frame {frame:?}");
-                collect_frames(child, frames);
-            }
-        }
-
-        self.realtime_layout_state.as_ref()?;
-        let state = self.document_layout_state.borrow();
-        let mut frames = HashSet::new();
-        collect_frames(state.retained_layout_for_test()?, &mut frames);
-        Some(frames)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn realtime_layout_working_set_count_for_test(&self) -> usize {
-        self.realtime_layout_working_set_frames_for_test()
-            .map_or(0, |frames| 1 + frames.len())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear_realtime_layout_working_sets_for_test(&self) {
-        self.clear_realtime_layout_working_sets();
-    }
-
     /// Drop computation data without changing geometry or scheduling.
-    pub(super) fn clear_realtime_layout_working_sets(&self) {
+    fn clear_realtime_layout_working_sets(&self) {
         if let Some(_state) = &self.realtime_layout_state {
             drop(
                 self.document_layout_state
@@ -539,7 +460,7 @@ impl PageScriptHost {
                     .take_retained_layout(),
             );
             #[cfg(test)]
-            _state.embedded_working_set_metrics.borrow_mut().clear();
+            _state.working_set_metrics.borrow_mut().clear();
         }
     }
 
@@ -567,7 +488,7 @@ impl PageScriptHost {
                 .retire_embedded_layout(frame);
             #[cfg(test)]
             state
-                .embedded_working_set_metrics
+                .working_set_metrics
                 .borrow_mut()
                 .retain(|&document, _| {
                     document != previous.document
@@ -818,27 +739,6 @@ impl PageScriptHost {
             self.screen_layout_matches_inputs(state, &inputs)
                 && !self.has_screen_style_invalidations(&inputs)
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn observed_screen_style_damage_for_test(&self) -> ServoRestyleDamage {
-        self.style_engine
-            .observed_screen_damage_for_test(self.document_handle())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn screen_style_damage_for_node_for_test(
-        &self,
-        handle: DomHandle,
-    ) -> Option<ServoRestyleDamage> {
-        self.style_engine
-            .screen_style_damage_for_node_for_test(self.document_handle(), handle)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn element_style_resolutions_for_test(&self) -> u64 {
-        self.style_engine
-            .element_style_resolution_count_for_document_for_test(self.document_handle())
     }
 
     fn screen_layout_matches_inputs(

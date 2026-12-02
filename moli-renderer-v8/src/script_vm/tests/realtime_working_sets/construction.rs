@@ -59,17 +59,7 @@ fn construction_retention_covers_small_and_large_documents() {
 
 fn compare_evicted(vm: &mut StandaloneScriptVmHarness, script: &str) {
     let warm = vm.eval(script).unwrap();
-    vm._context_host
-        .borrow()
-        .clear_realtime_layout_working_sets_for_test();
-    let screen = viewport(vm);
-    vm.with_fresh_layout_pass(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-        LayoutPublicationRequest::Screen,
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
+    rebuild_cold_screen_layout(vm);
     assert_eq!(vm.eval(script).unwrap(), warm);
 }
 

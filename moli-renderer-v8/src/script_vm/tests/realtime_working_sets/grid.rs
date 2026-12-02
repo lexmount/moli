@@ -42,17 +42,7 @@ fn realtime_grid_refreshes_layout_inputs_for_1024_items() {
     assert_eq!(vm.eval(read).unwrap(), warm_geometry);
     assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
 
-    vm._context_host
-        .borrow()
-        .clear_realtime_layout_working_sets_for_test();
-    let screen = viewport(&vm);
-    vm.with_fresh_layout_pass(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-        LayoutPublicationRequest::Screen,
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
+    rebuild_cold_screen_layout(&mut vm);
     assert_eq!(vm.eval(read).unwrap(), warm_geometry);
     assert_eq!(main_metrics(&vm).unwrap().retained_box_count, 0);
 }
@@ -70,17 +60,7 @@ fn realtime_grid_display_and_anonymous_changes_rebuild_current_geometry() {
         vm.eval(edit).unwrap();
         let read = "JSON.stringify([changing.offsetTop,stable.offsetLeft,stable.offsetTop,document.body.offsetHeight])";
         let updated = vm.eval(read).unwrap();
-        vm._context_host
-            .borrow()
-            .clear_realtime_layout_working_sets_for_test();
-        let screen = viewport(&vm);
-        vm.with_fresh_layout_pass(
-            LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-            LayoutPublicationRequest::Screen,
-            |_| Ok(()),
-        )
-        .unwrap()
-        .unwrap();
+        rebuild_cold_screen_layout(&mut vm);
         assert_eq!(vm.eval(read).unwrap(), updated, "{edit}");
     }
 }

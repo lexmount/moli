@@ -55,6 +55,14 @@ struct CurrentFrameOwner<'a> {
 }
 
 impl CurrentFrameOwner<'_> {
+    fn task_owner(&self) -> FrameDocumentTaskOwner {
+        FrameDocumentTaskOwner::new(
+            self.frame.scheduler_lane_id,
+            self.local_window.id,
+            self.document.id,
+        )
+    }
+
     fn snapshot(&self) -> FrameOwnerSnapshot {
         FrameOwnerSnapshot {
             frame_id: self.frame_id.clone(),
@@ -1442,23 +1450,16 @@ impl FrameOwnerStore {
     }
 
     pub(crate) fn current_main_document_task_owner(&self) -> Option<FrameDocumentTaskOwner> {
-        let snapshot = self.current_main_owner_snapshot()?;
-        Some(FrameDocumentTaskOwner::new(
-            snapshot.scheduler_lane_id,
-            snapshot.local_window_id,
-            snapshot.document_id,
-        ))
+        let frame_id = main_frame_id();
+        let owner = self.current_frame_owner(&frame_id)?;
+        (owner.frame.kind == FrameKind::Main).then(|| owner.task_owner())
     }
 
     pub(crate) fn main_document_task_owner_is_current(
         &self,
         owner: FrameDocumentTaskOwner,
     ) -> bool {
-        self.current_main_owner_snapshot().is_some_and(|snapshot| {
-            snapshot.scheduler_lane_id == owner.scheduler_lane_id
-                && snapshot.local_window_id == owner.local_window_id
-                && snapshot.document_id == owner.document_id
-        })
+        self.current_main_document_task_owner() == Some(owner)
     }
 
     pub(crate) fn finish_current_main_document_parsing(
@@ -1818,24 +1819,14 @@ impl FrameOwnerStore {
         &self,
         frame_id: &FrameId,
     ) -> Option<FrameDocumentTaskOwner> {
-        let snapshot = self.current_frame_owner_snapshot(frame_id)?;
-        Some(FrameDocumentTaskOwner::new(
-            snapshot.scheduler_lane_id,
-            snapshot.local_window_id,
-            snapshot.document_id,
-        ))
+        Some(self.current_frame_owner(frame_id)?.task_owner())
     }
 
     pub(crate) fn current_child_document_task_owner(
         &self,
         child_handle: DomHandle,
     ) -> Option<FrameDocumentTaskOwner> {
-        let owner = self.current_child_owner(child_handle)?;
-        Some(FrameDocumentTaskOwner::new(
-            owner.frame.scheduler_lane_id,
-            owner.local_window.id,
-            owner.document.id,
-        ))
+        Some(self.current_child_owner(child_handle)?.task_owner())
     }
 
     pub(crate) fn current_child_document_creation_kind(

@@ -29,20 +29,6 @@ fn table_fixture(items: usize) -> StandaloneScriptVmHarness {
 
 const READ: &str = "JSON.stringify({boxes:Array.from(sheet.querySelectorAll('td,.item'),n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height,n.scrollWidth,n.scrollHeight]}),table:[sheet.offsetWidth,sheet.offsetHeight],scroll:[document.documentElement.scrollWidth,document.documentElement.scrollHeight]})";
 
-fn force_cold(vm: &mut StandaloneScriptVmHarness) {
-    vm._context_host
-        .borrow()
-        .clear_realtime_layout_working_sets_for_test();
-    let screen = viewport(vm);
-    vm.with_fresh_layout_pass(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-        LayoutPublicationRequest::Screen,
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
-}
-
 #[test]
 fn realtime_large_table_updates_geometry_and_paint() {
     const ITEMS: usize = 1024;
@@ -75,7 +61,7 @@ fn realtime_large_table_updates_geometry_and_paint() {
         .unwrap()
     };
     let warm_paint = capture(&mut vm);
-    force_cold(&mut vm);
+    rebuild_cold_screen_layout(&mut vm);
     assert_eq!(vm.eval(READ).unwrap(), updated);
     assert_eq!(main_metrics(&vm).unwrap().retained_box_count, 0);
     let cold_paint = capture(&mut vm);
@@ -93,7 +79,7 @@ fn realtime_table_width_change_matches_cold_layout() {
         .unwrap();
     let updated = vm.eval(READ).unwrap();
     assert_ne!(initial, updated);
-    force_cold(&mut vm);
+    rebuild_cold_screen_layout(&mut vm);
     assert_eq!(vm.eval(READ).unwrap(), updated);
 }
 
@@ -113,7 +99,7 @@ fn realtime_table_constraint_and_role_changes_match_evicted_layout() {
     ] {
         vm.eval(change).unwrap();
         let warm = vm.eval(READ).unwrap();
-        force_cold(&mut vm);
+        rebuild_cold_screen_layout(&mut vm);
         assert_eq!(vm.eval(READ).unwrap(), warm, "{change}");
     }
 }
