@@ -186,19 +186,11 @@ impl DomHost {
     }
 
     pub fn ancestor_select_with_explicit_none(&self, parent: DomHandle) -> Option<DomHandle> {
-        self.inclusive_ancestor_select(parent).filter(|&select| {
+        self.dom.option_select_for_parent(parent).filter(|&select| {
             self.node(select)
                 .and_then(Node::as_element)
                 .is_some_and(Element::select_explicit_none)
         })
-    }
-
-    pub(in crate::native::host) fn inclusive_ancestor_select(
-        &self,
-        parent: DomHandle,
-    ) -> Option<DomHandle> {
-        std::iter::successors(Some(parent), |&handle| self.parent_node(handle))
-            .find(|&handle| self.is_html_element_named(handle, "select"))
     }
 
     pub fn optgroup_nearest_ancestor_select(&self, handle: DomHandle) -> Option<DomHandle> {
