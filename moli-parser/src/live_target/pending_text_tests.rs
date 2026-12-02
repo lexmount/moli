@@ -174,6 +174,21 @@ fn parser_foster_parents_into_contents_after_table_moves_into_template() {
 }
 
 #[test]
+fn parser_foster_parenting_does_not_insert_a_second_document_element() {
+    let (stream, mut host) = fixture("<!doctype html><html><body><table><tr>");
+    let body = host.document_body_handle().unwrap();
+    let table = host.child_handles(body).next().unwrap();
+    let other = host.create_detached_html_document();
+    assert!(host.append_child(other, table));
+
+    pump(&stream, &mut host, "<b>x</b>FOSTERTEXT</table>");
+
+    assert_eq!(host.child_handles(other).collect::<Vec<_>>(), [table]);
+    assert_eq!(host.child_handles(body).count(), 0);
+    stream.restore_parser_stream_dom_host(host);
+}
+
+#[test]
 fn parser_text_buffer_does_not_call_observers_with_uncommitted_text() {
     for (prefix, input, expected) in [
         (

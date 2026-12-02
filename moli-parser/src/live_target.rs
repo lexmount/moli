@@ -660,12 +660,14 @@ pub enum ParserDomMutation {
 impl ParserDomMutation {
     pub fn apply_to_dom_host(self, host: &mut DomHost) -> DomMutationEffects {
         match self {
-            Self::AppendChild { parent, child } => host.append_child_effects(parent, child),
+            Self::AppendChild { parent, child } => {
+                host.parser_insert_before_effects(parent, child, None)
+            }
             Self::InsertBefore {
                 parent,
                 child,
                 reference_child,
-            } => host.insert_before_effects(parent, child, reference_child),
+            } => host.parser_insert_before_effects(parent, child, reference_child),
             Self::RemoveChild { parent, child } => host.remove_child_effects(parent, child),
         }
     }
