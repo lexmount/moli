@@ -6,7 +6,8 @@ use crate::{
     util::{get_private_value, set_private_value},
     worker::{
         forget_worker_message_port_wrapper, register_worker_message_port_wrapper,
-        worker_message_port_registry, worker_message_port_wake_sender, worker_message_port_wrapper,
+        start_worker_message_port_tasks, worker_message_port_registry,
+        worker_message_port_wake_sender, worker_message_port_wrapper,
     },
 };
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
@@ -586,6 +587,7 @@ pub(in crate::context_bootstrap::message_ports) fn start_message_port<'s>(
     if let Some(port_id) = message_port_id_from_object(scope, port)
         && let Some(registry) = current_message_port_registry(scope)
     {
+        start_worker_message_port_tasks(scope, port_id);
         registry.wake_started_message_port(port_id);
     }
 }

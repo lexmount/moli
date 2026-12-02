@@ -1,5 +1,9 @@
 //! Worker postMessage, structured cloning, MessagePorts and BroadcastChannels.
 
+use std::collections::{BTreeMap, VecDeque};
+
+use crate::message_port_runtime::MessagePortTask;
+
 use super::*;
 
 #[derive(Default, WebApiObject)]
@@ -12,6 +16,86 @@ pub(super) struct DedicatedWorkerGlobalPostMessageDeclaration {
 /// Mutable state accessible from V8 callbacks inside the worker isolate.
 pub(in crate::worker) struct WorkerMessagePortWrapperEntry {
     wrapper: v8::Global<v8::Object>,
+}
+
+/// MessagePort tasks selected while their receiving port was disabled.
+/// The Worker inbox supplies the posting order for local channels. Keep
+/// that order when a port starts so older tasks precede unread inbox work.
+#[derive(Default)]
+pub(in crate::worker) struct WorkerMessagePortDeliveryTasks {
+    next_order: u64,
+    pending: HashMap<MessagePortId, VecDeque<(u64, MessagePortTask)>>,
+    // Index only the oldest waiting task per enabled port.
+    ready: BTreeMap<u64, MessagePortId>,
+}
+
+impl WorkerMessagePortDeliveryTasks {
+    fn park(&mut self, port_id: MessagePortId, task: MessagePortTask) {
+        let order = self.next_order;
+        self.next_order += 1;
+        self.pending
+            .entry(port_id)
+            .or_default()
+            .push_back((order, task));
+    }
+
+    fn start(&mut self, port_id: MessagePortId) {
+        if let Some(&(order, _)) = self.pending.get(&port_id).and_then(VecDeque::front) {
+            self.ready.insert(order, port_id);
+        }
+    }
+
+    fn forget(&mut self, port_id: MessagePortId) {
+        if let Some(tasks) = self.pending.remove(&port_id)
+            && let Some(&(order, _)) = tasks.front()
+        {
+            self.ready.remove(&order);
+        }
+    }
+
+    pub(in crate::worker) fn has_ready(&self) -> bool {
+        !self.ready.is_empty()
+    }
+
+    pub(in crate::worker) fn take_ready(&mut self) -> Option<crate::worker::WorkerMessage> {
+        let (_, port_id) = self.ready.pop_first()?;
+        let tasks = self
+            .pending
+            .get_mut(&port_id)
+            .expect("ready port has queued tasks");
+        let (_, task) = tasks.pop_front().expect("ready port task");
+        if let Some(&(order, _)) = tasks.front() {
+            self.ready.insert(order, port_id);
+        } else {
+            self.pending.remove(&port_id);
+        }
+        Some(crate::worker::WorkerMessage::MessagePortWake(port_id, task))
+    }
+}
+
+pub(crate) fn park_worker_message_port_task(
+    scope: &mut v8::PinScope<'_, '_>,
+    port_id: MessagePortId,
+    task: MessagePortTask,
+) {
+    if let Some(state) = get_worker_state(scope) {
+        state
+            .borrow_mut()
+            .message_port_delivery_tasks
+            .park(port_id, task);
+    }
+}
+
+pub(crate) fn start_worker_message_port_tasks(
+    scope: &mut v8::PinScope<'_, '_>,
+    port_id: MessagePortId,
+) {
+    if let Some(state) = get_worker_state(scope) {
+        state
+            .borrow_mut()
+            .message_port_delivery_tasks
+            .start(port_id);
+    }
 }
 
 pub(crate) fn worker_message_port_wake_sender(
@@ -93,7 +177,9 @@ pub(crate) fn forget_worker_message_port_wrapper(
     port_id: MessagePortId,
 ) {
     if let Some(state) = get_worker_state(scope) {
-        state.borrow_mut().message_port_wrappers.remove(&port_id);
+        let mut state = state.borrow_mut();
+        state.message_port_wrappers.remove(&port_id);
+        state.message_port_delivery_tasks.forget(port_id);
     }
 }
 

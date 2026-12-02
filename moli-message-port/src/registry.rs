@@ -18,6 +18,8 @@ pub enum MessagePortCloseKind {
 pub enum MessagePortPoll<P> {
     Removed,
     Idle,
+    /// A valid worker task will become runnable when the port starts.
+    WaitingForStart,
     Message(P),
     Close(MessagePortCloseKind),
 }
@@ -256,7 +258,14 @@ where
         let Some(state) = ports.get_mut(&port_id) else {
             return MessagePortPoll::Removed;
         };
-        if !started || task.is_some_and(|task| !state.can_deliver(task)) {
+        if let Some(task) = task {
+            if !state.can_deliver(task) {
+                return MessagePortPoll::Idle;
+            }
+            if !started {
+                return MessagePortPoll::WaitingForStart;
+            }
+        } else if !started {
             return MessagePortPoll::Idle;
         }
         if let Some(message) = state.pending_messages.pop_front() {
@@ -370,6 +379,10 @@ mod tests {
             .wake_message_port_if_pending(receiver)
             .unwrap()
             .task();
+        assert_eq!(
+            registry.poll_message_port_task(receiver, false, first),
+            MessagePortPoll::WaitingForStart
+        );
         assert_eq!(
             registry.poll_message_port_task(receiver, true, first),
             MessagePortPoll::Message(1)

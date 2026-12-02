@@ -145,6 +145,7 @@ pub(crate) struct WorkerGlobalState {
     /// Worker-owned MessagePort wrappers keyed by runtime port id.
     pub(in crate::worker) message_port_wrappers:
         HashMap<MessagePortId, WorkerMessagePortWrapperEntry>,
+    pub(in crate::worker) message_port_delivery_tasks: WorkerMessagePortDeliveryTasks,
     /// SharedWorker connect-event ports whose lifetime is owned by the shared worker runtime.
     pub(in crate::worker) shared_worker_connection_ports: HashSet<MessagePortId>,
     /// Worker-owned BroadcastChannel wrappers keyed by runtime channel id.
