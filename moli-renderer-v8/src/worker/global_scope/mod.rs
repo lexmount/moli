@@ -168,13 +168,14 @@ pub(super) use import_scripts::{
 };
 use messaging::{DedicatedWorkerGlobalPostMessageDeclaration, worker_structured_clone_callback};
 pub(super) use messaging::{
-    WorkerMessagePortWrapperEntry, close_worker_owned_broadcast_channels,
-    close_worker_owned_message_ports,
+    WorkerMessagePortDeliveryTasks, WorkerMessagePortWrapperEntry,
+    close_worker_owned_broadcast_channels, close_worker_owned_message_ports,
 };
 pub(crate) use messaging::{
     forget_worker_broadcast_channel_wrapper, forget_worker_message_port_wrapper,
-    register_shared_worker_connection_port, register_worker_broadcast_channel_wrapper,
-    register_worker_message_port_wrapper, worker_broadcast_channel_registry,
+    park_worker_message_port_task, register_shared_worker_connection_port,
+    register_worker_broadcast_channel_wrapper, register_worker_message_port_wrapper,
+    start_worker_message_port_tasks, worker_broadcast_channel_registry,
     worker_broadcast_channel_storage_key, worker_broadcast_channel_wake_sender,
     worker_broadcast_channel_wrapper, worker_message_port_registry,
     worker_message_port_wake_sender, worker_message_port_wrapper,

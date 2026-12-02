@@ -1753,6 +1753,7 @@ async fn worker_main(
         service_worker_client_id,
         message_port_registry,
         message_port_wrappers: std::collections::HashMap::new(),
+        message_port_delivery_tasks: Default::default(),
         shared_worker_connection_ports: std::collections::HashSet::new(),
         broadcast_channel_registry,
         broadcast_channel_storage_key,
@@ -2000,9 +2001,12 @@ async fn worker_main(
         let has_pending_indexed_db_tasks =
             worker_has_pending_indexed_db_tasks(worker_isolate.worker_isolate_mut(), &context);
 
-        let has_ready_file_reading_tasks = {
+        let (has_ready_file_reading_tasks, has_ready_message_port_tasks) = {
             let state = state.borrow();
-            !state.file_reading_tasks.is_empty() || !state.ready_blob_reads.lock().is_empty()
+            (
+                !state.file_reading_tasks.is_empty() || !state.ready_blob_reads.lock().is_empty(),
+                pending_module_bootstrap.is_none() && state.message_port_delivery_tasks.has_ready(),
+            )
         };
 
         enum WorkerLoopWake {
@@ -2021,8 +2025,19 @@ async fn worker_main(
             Timer,
         }
 
+        let next_message = async {
+            if has_ready_message_port_tasks {
+                // Participate in the same cooperative budget as rx.recv().
+                // Take the task only once the yield is complete.
+                tokio::task::consume_budget().await;
+                state.borrow_mut().message_port_delivery_tasks.take_ready()
+            } else {
+                rx.recv().await
+            }
+        };
         // Wait for either a message, a fetch completion, or a timer.
-        let wake = if pending_module_bootstrap.is_none()
+        let wake = if !has_ready_message_port_tasks
+            && pending_module_bootstrap.is_none()
             && let Some(message) = pending_bootstrap_messages.pop_front()
         {
             WorkerLoopWake::Message(Some(message))
@@ -2030,7 +2045,7 @@ async fn worker_main(
             WorkerLoopWake::ModuleRuntime
         } else if let Some(deadline) = nearest_timer {
             tokio::select! {
-                msg = rx.recv() => WorkerLoopWake::Message(msg),
+                msg = next_message => WorkerLoopWake::Message(msg),
                 completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
                 completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
                 completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),
@@ -2045,7 +2060,7 @@ async fn worker_main(
             }
         } else {
             tokio::select! {
-                msg = rx.recv() => WorkerLoopWake::Message(msg),
+                msg = next_message => WorkerLoopWake::Message(msg),
                 completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
                 completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
                 completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),

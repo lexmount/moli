@@ -1319,6 +1319,63 @@ new Promise(resolve => {
 }
 
 #[tokio::test]
+async fn worker_message_ports_keep_post_order_after_delayed_start() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser = Browser::new(AppConfig::default())?;
+    let mut page = browser.fetch(&server.url("/static")).await?;
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        page.evaluate_runtime_expression_with_await_async(
+            r#"
+function run(startBoth) {
+  const source = `
+    const a = new MessageChannel();
+    const b = new MessageChannel();
+    const control = new MessageChannel();
+    const startBoth = ${startBoth};
+    const order = [];
+    function record(value) {
+      order.push(value);
+      if (order.length === (startBoth ? 4 : 3)) postMessage(order.join("|"));
+    }
+
+    a.port2.addEventListener("message", ({data}) => record(data));
+    b.port2.addEventListener("message", ({data}) => record(data));
+    if (!startBoth) b.port2.start();
+    control.port2.onmessage = () => {
+      a.port1.postMessage("A2");
+      b.port1.postMessage("B1");
+      if (startBoth) b.port2.start();
+      a.port2.start();
+    };
+
+    a.port1.postMessage("A1");
+    if (startBoth) b.port1.postMessage("B0");
+    control.port1.postMessage("start");
+  `;
+  return new Promise(resolve => {
+    const worker = new Worker("data:text/javascript," + encodeURIComponent(source));
+    worker.onmessage = ({data}) => resolve(data);
+    worker.onerror = () => resolve("worker failed");
+  });
+}
+Promise.all([run(false), run(true)]).then(results => results.join(","))
+"#,
+            true,
+        ),
+    )
+    .await??;
+    assert_eq!(
+        evaluated_string(result).as_deref(),
+        Some("A1|A2|B1,A1|B0|A2|B1")
+    );
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn mutation_observer_ignores_page_tampered_queue_microtask() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;

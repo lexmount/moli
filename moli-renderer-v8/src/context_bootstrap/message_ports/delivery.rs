@@ -3,7 +3,7 @@ use crate::context_bootstrap::dispatch_simple_event_target_event_collecting_erro
 use crate::context_bootstrap::events::mark_event_trusted;
 use crate::message_port_runtime::{MessagePortCloseKind, MessagePortPoll, MessagePortTask};
 use crate::types::MessagePortId;
-use crate::worker::worker_message_port_wrapper;
+use crate::worker::{park_worker_message_port_task, worker_message_port_wrapper};
 
 enum MessagePortDispatchTarget<'s> {
     Window {
@@ -177,6 +177,12 @@ fn dispatch_one_message_port_event_in_current_context<'s>(
             return MessagePortDeliveryRunResult::Idle;
         }
         MessagePortPoll::Idle => return MessagePortDeliveryRunResult::Idle,
+        MessagePortPoll::WaitingForStart => {
+            if let Some(task) = task {
+                park_worker_message_port_task(scope, port_id, task);
+            }
+            return MessagePortDeliveryRunResult::Idle;
+        }
         MessagePortPoll::Close(kind) => {
             return MessagePortDeliveryRunResult::Consumed {
                 callback_dispatched: dispatch_message_port_close_event(
