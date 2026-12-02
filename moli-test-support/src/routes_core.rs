@@ -3658,6 +3658,50 @@ pub(super) async fn module_wasm_csp_blocks_cross_origin_page() -> Html<&'static 
     )
 }
 
+pub(super) async fn shared_worker_csp_page(
+    axum::extract::Path(block_workers): axum::extract::Path<bool>,
+) -> Response {
+    let csp = if block_workers {
+        "script-src 'nonce-test-worker' 'strict-dynamic'; worker-src 'none'"
+    } else {
+        "script-src 'nonce-test-worker' 'strict-dynamic'"
+    };
+    Response::builder()
+        .header(CONTENT_TYPE, "text/html")
+        .header("Content-Security-Policy", csp)
+        .body(Body::from(
+            r#"<!doctype html>
+<body>
+<script nonce="test-worker">
+  const source = 'onconnect = ({ports: [port]}) => port.postMessage("ready");';
+  const blobUrl = URL.createObjectURL(new Blob([source], {type: "text/javascript"}));
+  function launch(url) {
+    return new Promise(resolve => {
+      try {
+        const worker = new SharedWorker(url);
+        worker.port.onmessage = ({data}) => {
+          worker.port.close();
+          resolve(data);
+        };
+        worker.onerror = () => resolve("blocked");
+      } catch (error) {
+        resolve(error.name === "SecurityError" ? "blocked" : error.name);
+      }
+    });
+  }
+  Promise.all([
+    launch("data:text/javascript," + encodeURIComponent(source)),
+    launch(blobUrl)
+  ]).then(results => {
+    URL.revokeObjectURL(blobUrl);
+    document.body.dataset.workerResults = results.join("|");
+  });
+</script>
+</body>"#,
+        ))
+        .unwrap()
+}
+
 pub(super) async fn wasm_api_csp_blocks_eval_from_response_header_page() -> Response {
     Response::builder()
         .header(CONTENT_TYPE, "text/html")
