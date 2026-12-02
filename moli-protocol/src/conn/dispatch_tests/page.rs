@@ -998,6 +998,7 @@ async fn automation_command_rejects_page_print_to_pdf_without_placeholder_payloa
                 margin_right: Some(0.25),
                 page_ranges: Some("1".to_owned()),
                 shrink_to_fit: Some(true),
+                prefer_css_page_size: None,
                 transfer_mode: Some(DevToolsPrintToPdfTransferMode::ReturnAsBase64),
             },
         ))

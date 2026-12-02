@@ -8,6 +8,7 @@ pub(super) async fn render_pdf(page: &mut Page) -> Result<Vec<u8>> {
         .start_print_to_pdf(RendererPrintToPdfRequest {
             // CLI exports preserve page artwork, including white-on-color controls.
             print_background: true,
+            prefer_css_page_size: true,
             ..Default::default()
         })
         .context("failed to start --dump pdf capture")?;

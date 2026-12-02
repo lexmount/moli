@@ -2188,6 +2188,7 @@ fn bidi_print_command(
         margin_right: margin.right_inches,
         page_ranges: bidi_print_page_ranges(command.params.get("pageRanges"))?,
         shrink_to_fit: optional_bool(&command.params, "shrinkToFit")?,
+        prefer_css_page_size: None,
         transfer_mode: Some(DevToolsPrintToPdfTransferMode::ReturnAsBase64),
     })
 }

@@ -6,6 +6,71 @@ use crate::runtime::{
 use moli_page_types::LayoutPolicy;
 
 #[tokio::test(flavor = "current_thread")]
+async fn native_pdf_avoids_breaking_a_figure_that_fits_on_one_page() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/print-figure.html")?,
+        );
+        page.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+    @page { size: 4in 2in; margin: 0 }
+    html, body, figure { margin: 0 }
+    header { height: 140px }
+    figure { line-height: 24px }
+    figure.keep-together { break-inside: avoid }
+    figure.oversized { break-inside: avoid; height: 200px }
+</style>`;
+document.body.innerHTML = '<header>Lead</header><figure>One<br>Two<br>Three<br>Four</figure>';
+"#,
+        )?;
+        let request = RendererPrintToPdfRequest {
+            prefer_css_page_size: true,
+            ..Default::default()
+        };
+        for (class, expected) in [
+            ("", ["Lead One Two", "Three Four"]),
+            ("keep-together", ["Lead", "One Two Three Four"]),
+            ("oversized", ["Lead One Two", "Three Four"]),
+        ] {
+            page.vm_mut().eval(&format!(
+                "document.querySelector('figure').className = '{class}'"
+            ))?;
+            let reply = page.print_to_pdf(request.clone())?;
+            let RendererPrintToPdfReply::Printed(bytes) = reply else {
+                anyhow::bail!("figure PDF failed: {reply:?}");
+            };
+            let pdf = lopdf::Document::load_mem(&bytes)?;
+            assert_eq!(pdf.get_pages().len(), 2);
+            for (page, expected) in [1, 2].into_iter().zip(expected) {
+                let text = pdf.extract_text(&[page])?;
+                assert_eq!(
+                    text.split_whitespace().collect::<Vec<_>>().join(" "),
+                    expected,
+                );
+            }
+        }
+
+        page.vm_mut().eval(
+            "document.body.innerHTML = '<div style=\"height:300px;margin-top:8px\">Lead</div>'",
+        )?;
+        let reply = page.print_to_pdf(request)?;
+        let RendererPrintToPdfReply::Printed(bytes) = reply else {
+            anyhow::bail!("oversized first block PDF failed: {reply:?}");
+        };
+        let pdf = lopdf::Document::load_mem(&bytes)?;
+        assert_eq!(pdf.get_pages().len(), 2);
+        assert_eq!(pdf.extract_text(&[1])?.trim(), "Lead");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("figure print fixture");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn native_pdf_extracts_only_bullets_for_transformed_password_values() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -448,7 +513,7 @@ child.contentDocument.body.innerHTML = '<p>Iframe text</p>';
         page_vm.capture_screenshot(RendererCaptureScreenshotRequest::viewport_png())?;
         let warm = page_vm.vm().layout_snapshot_cache_observability_for_test().2;
         let mut invalid = RendererPrintToPdfRequest::default();
-        invalid.options.width = 0.0;
+        invalid.options.page_ranges.push(50..=50);
         assert!(matches!(page_vm.print_to_pdf(invalid)?, RendererPrintToPdfReply::Failed(_)));
         assert_eq!(page_vm.vm().layout_snapshot_cache_observability_for_test().2, warm);
         assert_eq!(page_vm.vm_mut().eval("matchMedia('print').matches")?, "false");

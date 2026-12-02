@@ -252,9 +252,6 @@ pub(super) fn build_cdp_print_to_pdf_command(
     if params.display_header_footer.unwrap_or(false) {
         return Err(unsupported_cdp_print_to_pdf_option("displayHeaderFooter"));
     }
-    if params.prefer_css_page_size.unwrap_or(false) {
-        return Err(unsupported_cdp_print_to_pdf_option("preferCSSPageSize"));
-    }
     // `generateTaggedPDF` defaults to the embedder's choice in Chromium, and
     // Puppeteer's page.pdf() sends `true` by default. Treat it as a preference
     // that this embedder declines: the PDF is produced without a structure tree.
@@ -289,6 +286,7 @@ pub(super) fn build_cdp_print_to_pdf_command(
         margin_right: params.margin_right,
         page_ranges: params.page_ranges,
         shrink_to_fit: None,
+        prefer_css_page_size: params.prefer_css_page_size,
         transfer_mode,
     })
 }
@@ -533,6 +531,7 @@ pub(super) fn start_devtools_print_to_pdf_command(
     match page.start_print_to_pdf(moli_core::page::RendererPrintToPdfRequest {
         options: options.into_renderer_options(),
         print_background: command.print_background.unwrap_or(false),
+        prefer_css_page_size: command.prefer_css_page_size.unwrap_or(false),
     }) {
         Ok(pending) => PageCommandTaskStep::Pending(PendingPageCommandDispatch {
             command_id,

@@ -1,10 +1,11 @@
 //! Native PDF output from owned paint snapshots. Layout and shaping remain in Moli.
 //!
-//! PDF pages are slices of the existing continuous print layout. Unsupported
+//! PDF pages are bands of a print layout. Unsupported
 //! effects are rasterized at their own clipped bounds; ordinary text stays text.
 
 mod image;
 mod links;
+mod pages;
 mod primitives;
 mod text;
 mod validation;
@@ -12,9 +13,10 @@ mod validation;
 use std::{collections::BTreeSet, fmt, ops::RangeInclusive};
 
 use krilla::{Document, geom::Size, page::PageSettings};
-use moli_layout::{PaintRect, PaintSnapshot};
+use moli_layout::{PaintRect, PaintSnapshot, PrintBreaks};
 use peniko::kurbo::{Affine, Rect};
 
+use pages::PdfPages;
 use primitives::PdfPainter;
 
 /// Page geometry in PDF points (72 per inch). Ranges are zero-based and inclusive.
@@ -45,6 +47,37 @@ impl Default for PdfOptions {
     }
 }
 
+impl PdfOptions {
+    pub fn printable_size(&self) -> (f64, f64) {
+        (
+            self.width - self.margin_left - self.margin_right,
+            self.height - self.margin_top - self.margin_bottom,
+        )
+    }
+
+    pub fn validate(&self) -> Result<(), PdfError> {
+        let (width, height) = self.printable_size();
+        if [self.width, self.height, width, height]
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+            || [
+                self.margin_top,
+                self.margin_right,
+                self.margin_bottom,
+                self.margin_left,
+            ]
+            .iter()
+            .any(|value| !value.is_finite() || *value < 0.0)
+            || self.width > 14_400.0
+            || self.height > 14_400.0
+            || !(0.1..=2.0).contains(&self.scale)
+        {
+            return Err(PdfError::InvalidParameters);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub enum PdfError {
     InvalidParameters,
@@ -71,47 +104,52 @@ impl From<crate::PaintError> for PdfError {
 }
 
 /// Writes embedded, subsetted fonts and native drawing commands. Device pixel
-/// ratio does not affect page geometry. This does not perform CSS fragmentation.
+/// ratio does not affect page geometry. Fits an existing snapshot to the paper.
 pub fn pdf_snapshot(snapshot: &PaintSnapshot, options: &PdfOptions) -> Result<Vec<u8>, PdfError> {
+    encode(snapshot, options, None)
+}
+
+/// Prints a page-width layout. `points_per_pixel` includes the print scale and
+/// any paper fitting already applied to the margins in `options`.
+pub fn pdf_print_snapshot(
+    snapshot: &PaintSnapshot,
+    options: &PdfOptions,
+    breaks: &PrintBreaks,
+    points_per_pixel: f64,
+) -> Result<Vec<u8>, PdfError> {
+    encode(snapshot, options, Some((breaks, points_per_pixel)))
+}
+
+fn encode(
+    snapshot: &PaintSnapshot,
+    options: &PdfOptions,
+    print: Option<(&PrintBreaks, f64)>,
+) -> Result<Vec<u8>, PdfError> {
     crate::validation::validate_fragment_stream(snapshot)?;
     validation::validate(snapshot)?;
     let width = f64::from(snapshot.surface.css_width);
     let height = f64::from(snapshot.surface.css_height);
-    let printable_width = options.width - options.margin_left - options.margin_right;
-    let printable_height = options.height - options.margin_top - options.margin_bottom;
-    if [
-        width,
-        height,
-        options.width,
-        options.height,
-        printable_width,
-        printable_height,
-        options.scale,
-    ]
-    .iter()
-    .any(|value| !value.is_finite() || *value <= 0.0)
-        || [
-            options.margin_top,
-            options.margin_bottom,
-            options.margin_left,
-            options.margin_right,
-        ]
+    let (printable_width, printable_height) = options.printable_size();
+    options.validate()?;
+    if [width, height]
         .iter()
-        .any(|value| !value.is_finite() || *value < 0.0)
-        || options.width > 14_400.0
-        || options.height > 14_400.0
-        || !(0.1..=2.0).contains(&options.scale)
+        .any(|value| !value.is_finite() || *value <= 0.0)
     {
         return Err(PdfError::InvalidParameters);
     }
-    // Preserve the existing shrink-to-printable-width contract.
-    let scale = printable_width * options.scale / width;
-    let page_height = printable_height / scale;
-    let page_count = (height / page_height).ceil().max(1.0);
-    if !page_count.is_finite() || page_count >= usize::MAX as f64 {
-        return Err(PdfError::InvalidParameters);
-    }
-    let page_count = page_count as usize;
+    let (scale, pages) = if let Some((breaks, points_per_pixel)) = print {
+        if !points_per_pixel.is_finite() || points_per_pixel <= 0.0 {
+            return Err(PdfError::InvalidParameters);
+        }
+        let scale = points_per_pixel.min(printable_width / width);
+        let pages = PdfPages::paginated(height, printable_height / scale, breaks)?;
+        (scale, pages)
+    } else {
+        let scale = printable_width * options.scale / width;
+        let pages = PdfPages::uniform(height, printable_height / scale)?;
+        (scale, pages)
+    };
+    let page_count = pages.len();
     let selected: BTreeSet<usize> = if options.page_ranges.is_empty() {
         (0..page_count).collect()
     } else {
@@ -137,13 +175,13 @@ pub fn pdf_snapshot(snapshot: &PaintSnapshot, options: &PdfOptions) -> Result<Ve
     let page_links = links::PageLinks {
         regions: &regions,
         selected: &selected,
-        page_height,
+        pages: &pages,
         scale,
         options,
     };
     for &page_index in selected.keys() {
-        let top = page_index as f64 * page_height;
-        let source = Rect::new(0.0, top, printable_width / scale, top + page_height);
+        let band = pages.band(page_index);
+        let source = Rect::new(0.0, band.start, printable_width / scale, band.end);
         let mut page = document.start_page_with(
             PageSettings::from_wh(options.width as f32, options.height as f32)
                 .ok_or(PdfError::InvalidParameters)?,
@@ -153,21 +191,21 @@ pub fn pdf_snapshot(snapshot: &PaintSnapshot, options: &PdfOptions) -> Result<Ve
             options.margin_left,
             options.margin_top,
             options.width - options.margin_right,
-            options.height - options.margin_bottom,
+            options.margin_top + (band.end - band.start) * scale,
         );
         surface.push_clip_path(
             &primitives::path(&target).ok_or(PdfError::InvalidParameters)?,
             &Default::default(),
         );
         surface.push_transform(&primitives::transform(
-            Affine::translate((options.margin_left, options.margin_top - top * scale))
+            Affine::translate((options.margin_left, options.margin_top - band.start * scale))
                 * Affine::scale(scale),
         ));
         let mut painter = PdfPainter::new(
             &mut surface,
             snapshot,
             source,
-            page_height,
+            &pages,
             page_index,
             &mut fonts,
             &mut images,

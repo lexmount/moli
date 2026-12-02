@@ -2,23 +2,32 @@ use moli_selector::{StyloDomHostBinding, StyloElement};
 use style::{
     Atom,
     animation::DocumentAnimationSet,
+    applicable_declarations::ApplicableDeclarationBlock,
     computed_value_flags::ComputedValueFlags,
     context::{
         QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters,
         SharedStyleContext, StyleContext, StyleSystemOptions, ThreadLocalStyleContext,
+        TreeCountingCaches,
     },
     data::{ElementDataFlags, ElementStyles},
     dom::{TElement, TNode},
     invalidation::element::restyle_hints::RestyleHint,
-    properties::ComputedValues,
+    properties::{
+        ComputedValues, FirstLineReparenting, Importance, PropertyDeclaration,
+        PropertyDeclarationBlock, cascade,
+    },
+    rule_cache::RuleCacheConditions,
+    rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags},
     selector_parser::{PseudoElement, SnapshotMap},
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
     shared_lock::StylesheetGuards,
+    stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
     thread_state::{self, ThreadState},
     traversal::{resolve_style, restyle_element},
     traversal_flags::TraversalFlags,
+    values::specified::{Margin, NoCalcLength},
 };
 
 #[cfg(test)]
@@ -193,6 +202,74 @@ pub(super) fn with_style_resolution_pass_in_world<R>(
 impl<'dom> StyleResolutionPass<'_, 'dom> {
     pub(crate) const fn document(&self) -> DomHandle {
         self.context.world.document
+    }
+
+    pub(crate) fn print_page_style(
+        &mut self,
+        margins: [f32; 4],
+    ) -> Option<ServoArc<ComputedValues>> {
+        let shared = self.context.shared;
+        let stylist = shared.stylist;
+        let mut rules = Vec::new();
+        for (extra, origin) in stylist.iter_extra_data_origins() {
+            extra.pages.match_and_append_rules(
+                &mut rules,
+                origin,
+                &shared.guards,
+                stylist.cascade_data(),
+                &None,
+                PagePseudoClassFlags::empty(),
+            );
+        }
+        if rules.is_empty() {
+            return None;
+        }
+        // Printer margins are the fallback for sides without a CSS declaration.
+        // Give them lower priority than page rules using the normal cascade.
+        let [top, right, bottom, left] =
+            margins.map(|px| Margin::LengthPercentage(NoCalcLength::from_px(px).into()));
+        let mut defaults = PropertyDeclarationBlock::new();
+        for declaration in [
+            PropertyDeclaration::MarginTop(top),
+            PropertyDeclaration::MarginRight(right),
+            PropertyDeclaration::MarginBottom(bottom),
+            PropertyDeclaration::MarginLeft(left),
+        ] {
+            defaults.push(declaration, Importance::Normal);
+        }
+        let defaults = ApplicableDeclarationBlock::from_declarations(
+            ServoArc::new(self.context.adapter.shared_lock().wrap(defaults)),
+            CascadeLevel::new(CascadeOrigin::UA),
+            LayerOrder::root(),
+        );
+        let node = stylist.rule_tree().insert_ordered_rules_with_important(
+            std::iter::once(defaults)
+                .chain(rules)
+                .map(ApplicableDeclarationBlock::for_rule_tree),
+            &shared.guards,
+        );
+        let root = self
+            .host
+            .document_element_handle_for_document(self.document())
+            .and_then(|root| self.prepare(root))
+            .and_then(|element| element.borrow_data()?.styles.get_primary().cloned());
+        Some(cascade::<StyloElement>(
+            stylist,
+            None,
+            &node,
+            &shared.guards,
+            root.as_deref(),
+            root.as_deref(),
+            FirstLineReparenting::No,
+            &Default::default(),
+            None,
+            ComputedValueFlags::empty(),
+            RuleCascadeFlags::empty(),
+            None,
+            &mut RuleCacheConditions::default(),
+            None,
+            &mut TreeCountingCaches::default(),
+        ))
     }
 
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {

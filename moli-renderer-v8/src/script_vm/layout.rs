@@ -355,7 +355,7 @@ impl ScriptVm {
         self.with_fresh_layout_pass_in_environment(request, publication, None, consume)
     }
 
-    pub(super) fn with_fresh_layout_pass_in_environment<T>(
+    pub(crate) fn with_fresh_layout_pass_in_environment<T>(
         &mut self,
         request: moli_layout::LayoutPassRequest,
         publication: LayoutPublicationRequest,
@@ -420,6 +420,19 @@ impl ScriptVm {
             self.queue_post_layout_observable_work(document);
         }
         result
+    }
+
+    pub(crate) fn print_page_style(
+        &self,
+        viewport: moli_layout::LayoutViewport,
+        environment: Option<crate::style_engine::StyloStyleEnvironment>,
+        margins: [f32; 4],
+    ) -> Option<style::servo_arc::Arc<style::properties::ComputedValues>> {
+        let host = self._context_host.borrow();
+        let document = host.document_handle();
+        let mut observation =
+            crate::layout_renderer::layout_style_read_scope(&host, document, viewport, environment);
+        observation.with_resolution_pass(document, |pass| pass.print_page_style(margins))
     }
 
     fn queue_post_layout_observable_work(&mut self, document: DomHandle) {

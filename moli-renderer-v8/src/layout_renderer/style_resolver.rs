@@ -95,7 +95,7 @@ impl NativeLayoutStyleResolver<'_, '_, '_> {
     }
 }
 
-pub(super) fn layout_style_read_scope<'a>(
+pub(crate) fn layout_style_read_scope<'a>(
     runtime: &'a PageScriptHost,
     document: DomHandle,
     viewport: LayoutViewport,

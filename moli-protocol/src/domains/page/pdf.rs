@@ -249,6 +249,7 @@ mod tests {
             margin_right: None,
             page_ranges: None,
             shrink_to_fit: None,
+            prefer_css_page_size: None,
             transfer_mode: Some(DevToolsPrintToPdfTransferMode::ReturnAsBase64),
         }
     }

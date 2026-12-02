@@ -425,7 +425,7 @@ pub(super) fn draw(
     clip: Rect,
     page_clip: Rect,
     clip_shapes: &[moli_layout::PaintFragment],
-    page_height: f64,
+    pages: &super::PdfPages,
     page_index: usize,
     invisible: bool,
 ) -> Result<(), PdfError> {
@@ -499,10 +499,6 @@ pub(super) fn draw(
                 end += 1;
             }
         }
-        let last_page = (f64::from(snapshot.surface.css_height) / page_height)
-            .ceil()
-            .max(1.0) as usize
-            - 1;
         let mut bounds: Option<Rect> = None;
         for (glyph, ink) in run.glyphs[start..end].iter().zip(&geometry.ink[start..end]) {
             let id = skrifa::GlyphId::new(glyph.id);
@@ -539,8 +535,7 @@ pub(super) fn draw(
         {
             // Use visible document-space ink before the page clip. If a clip
             // erases one half of boundary text, its remaining ink owns the text.
-            let owner =
-                ((visible.center().y / page_height).floor().max(0.0) as usize).min(last_page);
+            let owner = pages.at(visible.center().y);
             let on_page = visible.intersect(page_clip);
             if on_page.width() <= 0.0
                 || on_page.height() <= 0.0

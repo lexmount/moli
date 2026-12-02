@@ -716,6 +716,7 @@ pub struct DevToolsPrintToPdfCommand {
     pub margin_right: Option<f64>,
     pub page_ranges: Option<String>,
     pub shrink_to_fit: Option<bool>,
+    pub prefer_css_page_size: Option<bool>,
     pub transfer_mode: Option<DevToolsPrintToPdfTransferMode>,
 }
 
