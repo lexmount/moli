@@ -1616,3 +1616,5 @@ mod abort_controller_receivers;
 mod synthetic_exceptions;
 
 mod wasm_csp;
+
+mod observable_native;
