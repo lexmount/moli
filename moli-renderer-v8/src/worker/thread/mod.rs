@@ -900,7 +900,7 @@ fn drain_worker_dynamic_module_imports(
 ) {
     const MAX_DYNAMIC_IMPORT_DRAIN_STEPS: usize = 1_000;
     for _ in 0..MAX_DYNAMIC_IMPORT_DRAIN_STEPS {
-        if !run_next_worker_dynamic_module_import(scope) {
+        if !run_worker_task(scope, run_next_worker_dynamic_module_import) {
             break;
         }
         flush_worker_module_fetches(scope, state, module_graph_fetch_tx);
@@ -2018,13 +2018,17 @@ async fn worker_main(
             )
         };
 
+        enum WorkerModuleCompletion {
+            GraphFetch(Box<WorkerModuleGraphFetchCompletion>),
+            Evaluation(WorkerModuleEvaluationCompletion),
+        }
+
         enum WorkerLoopWake {
             FileReading,
             Message(Option<WorkerMessage>),
             Fetch(Option<WorkerFetchEvent>),
             Xhr(Option<WorkerXhrCompletion>),
-            ModuleGraphFetch(Option<Box<WorkerModuleGraphFetchCompletion>>),
-            ModuleEvaluation(Option<WorkerModuleEvaluationCompletion>),
+            ModuleCompletion(Option<WorkerModuleCompletion>),
             ModuleRuntime,
             IndexedDb,
             RuntimeWake(Option<()>),
@@ -2057,8 +2061,12 @@ async fn worker_main(
                 msg = next_message => WorkerLoopWake::Message(msg),
                 completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
                 completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
-                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),
-                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleEvaluation(completion),
+                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleCompletion(
+                    completion.map(|completion| WorkerModuleCompletion::GraphFetch(Box::new(completion))),
+                ),
+                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleCompletion(
+                    completion.map(WorkerModuleCompletion::Evaluation),
+                ),
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
@@ -2072,8 +2080,12 @@ async fn worker_main(
                 msg = next_message => WorkerLoopWake::Message(msg),
                 completion = fetch_completion_rx.recv() => WorkerLoopWake::Fetch(completion),
                 completion = xhr_completion_rx.recv() => WorkerLoopWake::Xhr(completion),
-                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),
-                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleEvaluation(completion),
+                completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleCompletion(
+                    completion.map(|completion| WorkerModuleCompletion::GraphFetch(Box::new(completion))),
+                ),
+                completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleCompletion(
+                    completion.map(WorkerModuleCompletion::Evaluation),
+                ),
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
@@ -3094,111 +3106,81 @@ async fn worker_main(
             WorkerLoopWake::Opfs(None) => {
                 // OPFS sender dropped, but other work may still be pending.
             }
-            WorkerLoopWake::ModuleGraphFetch(Some(completion)) => {
+            WorkerLoopWake::ModuleCompletion(Some(completion)) => {
                 let (isolate, runtime_inspector) =
                     worker_isolate.worker_isolate_and_runtime_inspector();
                 let scope = pin!(v8::HandleScope::new(isolate));
                 let scope = &mut scope.init();
                 let ctx = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, ctx);
-                let global = ctx.global(scope);
-                if let Some(outcome) = complete_worker_module_graph_fetch(scope, &completion) {
-                    for violation in completion.csp_violations() {
-                        let loader = state.borrow().loader.clone();
-                        dispatch_worker_csp_violation_event(scope, &loader, violation);
-                    }
-                    let resume =
-                        resume_worker_module_trees(scope, pending_module_bootstrap.as_deref_mut());
-                    flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
-                    if outcome.bootstrap_client
-                        && let Ok(source) = completion.result()
-                        && let Some(resource) = source.resource().cloned()
-                    {
-                        report_service_worker_module_script_resource(&state, resource);
-                    }
-                    if let Some(resume) = resume {
-                        match resume {
-                            WorkerModuleBootstrapResume::Complete => {
-                                pending_module_bootstrap = None;
-                                bootstrap_completion
-                                    .mark_success(worker_bootstrap_success(scope, global, &state));
-                                perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-                                drain_worker_dynamic_module_imports(
-                                    scope,
-                                    &state,
-                                    &module_graph_fetch_tx,
+                let mut bootstrap_finished = false;
+                let mut bootstrap_failed = false;
+                let ran = run_worker_task(scope, |scope| {
+                    let resume = match completion {
+                        WorkerModuleCompletion::GraphFetch(completion) => {
+                            let Some(outcome) =
+                                complete_worker_module_graph_fetch(scope, &completion)
+                            else {
+                                let result_summary = completion
+                                    .result()
+                                    .map(|source| {
+                                        format!(
+                                            "ok final_url={} bytes={}",
+                                            source.final_url(),
+                                            source.source().len()
+                                        )
+                                    })
+                                    .unwrap_or_else(|error| format!("error {}", error.message));
+                                trace!(
+                                    url = %script_url,
+                                    fetch_id = completion.fetch_id(),
+                                    result = result_summary.as_str(),
+                                    "worker module graph fetch completion received without active job"
                                 );
-                                forward_worker_script_loaded(&runtime_inspector, &parent_tx);
+                                return false;
+                            };
+                            for violation in completion.csp_violations() {
+                                let loader = state.borrow().loader.clone();
+                                dispatch_worker_csp_violation_event(scope, &loader, violation);
                             }
-                            WorkerModuleBootstrapResume::WaitingEvaluation => {}
-                            WorkerModuleBootstrapResume::Failed(error) => {
-                                bootstrap_completion.report_failure(
-                                    scope,
-                                    global,
-                                    *error,
-                                    &script_url,
-                                    WorkerErrorPhase::Bootstrap,
-                                    WorkerErrorSource::Runtime,
-                                    &parent_tx,
-                                );
-                                forward_worker_script_loaded(&runtime_inspector, &parent_tx);
-                                break;
+                            let resume = resume_worker_module_trees(
+                                scope,
+                                pending_module_bootstrap.as_deref_mut(),
+                            );
+                            flush_worker_module_fetches(scope, &state, &module_graph_fetch_tx);
+                            if outcome.bootstrap_client
+                                && let Ok(source) = completion.result()
+                                && let Some(resource) = source.resource().cloned()
+                            {
+                                report_service_worker_module_script_resource(&state, resource);
                             }
+                            resume
                         }
-                    }
-                    drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
-                } else {
-                    let result_summary = completion
-                        .result()
-                        .map(|source| {
-                            format!(
-                                "ok final_url={} bytes={}",
-                                source.final_url(),
-                                source.source().len()
-                            )
-                        })
-                        .unwrap_or_else(|error| format!("error {}", error.message));
-                    trace!(
-                        url = %script_url,
-                        fetch_id = completion.fetch_id(),
-                        result = result_summary.as_str(),
-                        "worker module graph fetch completion received without active job"
-                    );
-                }
-            }
-            WorkerLoopWake::ModuleGraphFetch(None) => {
-                // The worker thread owns the sender; None can only happen during teardown.
-            }
-            WorkerLoopWake::ModuleEvaluation(Some(completion)) => {
-                let (isolate, runtime_inspector) =
-                    worker_isolate.worker_isolate_and_runtime_inspector();
-                let scope = pin!(v8::HandleScope::new(isolate));
-                let scope = &mut scope.init();
-                let ctx = v8::Local::new(scope, &context);
-                let scope = &mut v8::ContextScope::new(scope, ctx);
-                let global = ctx.global(scope);
-                if resume_worker_dynamic_module_evaluation(scope, &completion) {
-                    drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
-                } else if pending_module_bootstrap.is_some() {
-                    let resume = pending_module_bootstrap
-                        .as_mut()
-                        .expect("checked pending module bootstrap")
-                        .resume_evaluation(scope, completion);
+                        WorkerModuleCompletion::Evaluation(completion) => {
+                            if resume_worker_dynamic_module_evaluation(scope, &completion) {
+                                return true;
+                            }
+                            let Some(bootstrap) = pending_module_bootstrap.as_mut() else {
+                                trace!(
+                                    url = %script_url,
+                                    evaluation_id = completion.evaluation_id(),
+                                    result = ?completion.result(),
+                                    "worker module evaluation completion received without active job"
+                                );
+                                return false;
+                            };
+                            Some(bootstrap.resume_evaluation(scope, completion))
+                        }
+                    };
+                    let global = ctx.global(scope);
                     match resume {
-                        WorkerModuleBootstrapResume::Complete => {
+                        Some(WorkerModuleBootstrapResume::Complete) => {
                             pending_module_bootstrap = None;
                             bootstrap_completion
                                 .mark_success(worker_bootstrap_success(scope, global, &state));
-                            perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-                            drain_worker_dynamic_module_imports(
-                                scope,
-                                &state,
-                                &module_graph_fetch_tx,
-                            );
-                            forward_worker_script_loaded(&runtime_inspector, &parent_tx);
+                            bootstrap_finished = true;
                         }
-                        WorkerModuleBootstrapResume::WaitingEvaluation => {}
-                        WorkerModuleBootstrapResume::Failed(error) => {
+                        Some(WorkerModuleBootstrapResume::Failed(error)) => {
                             bootstrap_completion.report_failure(
                                 scope,
                                 global,
@@ -3208,21 +3190,25 @@ async fn worker_main(
                                 WorkerErrorSource::Runtime,
                                 &parent_tx,
                             );
-                            forward_worker_script_loaded(&runtime_inspector, &parent_tx);
-                            break;
+                            bootstrap_finished = true;
+                            bootstrap_failed = true;
                         }
+                        Some(WorkerModuleBootstrapResume::WaitingEvaluation) | None => {}
                     }
-                } else {
-                    trace!(
-                        url = %script_url,
-                        evaluation_id = completion.evaluation_id(),
-                        result = ?completion.result(),
-                        "worker module evaluation completion received without active job"
-                    );
+                    true
+                });
+                if ran && !bootstrap_failed {
+                    drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
+                }
+                if bootstrap_finished {
+                    forward_worker_script_loaded(&runtime_inspector, &parent_tx);
+                }
+                if bootstrap_failed {
+                    break;
                 }
             }
-            WorkerLoopWake::ModuleEvaluation(None) => {
-                // The worker thread owns the sender; None can only happen during teardown.
+            WorkerLoopWake::ModuleCompletion(None) => {
+                // Both senders belong to this Worker and close during teardown.
             }
             WorkerLoopWake::WebSocket(Some(event)) => {
                 let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
