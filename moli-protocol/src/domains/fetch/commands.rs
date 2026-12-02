@@ -871,11 +871,27 @@ fn start_devtools_fulfill_intercepted_request_command(
         &request_id,
     ) {
         let pending = pending;
+        let (url, method, body, headers) =
+            pending.accumulated_request_stage_continue_modifications();
+        let request_overrides =
+            (url.is_some() || method.is_some() || body.is_some() || headers.is_some()).then_some(
+                moli_fetch::RequestOverrides {
+                    url,
+                    method,
+                    body,
+                    headers,
+                },
+            );
         if let Some(continuation) = pending.detached_parser_script_fetch_continuation() {
             let body = decoded_body
                 .unwrap_or_else(RendererSyntheticResponseBody::empty)
                 .into_body_bytes();
-            if !continuation.fulfill(response_code, response_headers, body) {
+            if !continuation.fulfill(
+                request_overrides.unwrap_or_default(),
+                response_code,
+                response_headers,
+                body,
+            ) {
                 return FetchCommandTaskStep::Complete(CommandOutputPlan::error(
                     -32000,
                     "RequestNotFound",
@@ -887,24 +903,13 @@ fn start_devtools_fulfill_intercepted_request_command(
         let websocket_socket_id = pending.websocket_socket_id;
         let register_synthetic_websocket =
             pending.resource_type == SubresourceResourceType::WebSocket && response_code == 101;
-        let (url, method, body, headers) =
-            pending.accumulated_request_stage_continue_modifications();
-        let request_overrides =
-            (url.is_some() || method.is_some() || body.is_some() || headers.is_some()).then(|| {
-                Box::new(moli_fetch::RequestOverrides {
-                    url,
-                    method,
-                    body,
-                    headers,
-                })
-            });
         let pending_page = match conn.start_subresource_command(
             owner,
             &pending.residence,
             RendererPageCommand::DevTools(
                 RendererDevToolsPageCommand::FulfillPendingSubresourceFetch {
                     internal_id: pending.internal_id,
-                    request_overrides,
+                    request_overrides: request_overrides.map(Box::new),
                     response_code,
                     response_headers: response_headers.clone(),
                     response_body: decoded_body
