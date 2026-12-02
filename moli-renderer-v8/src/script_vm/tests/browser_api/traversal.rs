@@ -1152,6 +1152,50 @@ fn node_iterator_filter_runs_incrementally_per_step() {
 
     assert_eq!(result, "r|r|a|r,a|a|a");
 }
+
+#[test]
+fn node_iterator_keeps_the_adjusted_reference_after_a_rejected_or_throwing_filter() {
+    let mut vm = new_parsed_test_vm(
+        "https://node-iterator-filter-removal.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              for (const throws of [false, true]) {
+                const root = document.createElement('div');
+                const a = root.appendChild(document.createElement('a'));
+                const b = root.appendChild(document.createElement('b'));
+                document.body.appendChild(root);
+                const error = new Error('filter');
+                const iterator = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT, node => {
+                  if (node !== b) return NodeFilter.FILTER_ACCEPT;
+                  a.remove();
+                  b.remove();
+                  if (throws) throw error;
+                  return NodeFilter.FILTER_REJECT;
+                });
+                if (iterator.nextNode() !== root || iterator.nextNode() !== a) return 'setup';
+                try {
+                  if (iterator.nextNode() !== null || throws) return 'result';
+                } catch (caught) {
+                  if (!throws || caught !== error) return 'exception';
+                }
+                if (iterator.referenceNode !== root || iterator.pointerBeforeReferenceNode)
+                  return 'reference';
+                const c = root.appendChild(document.createElement('c'));
+                if (iterator.nextNode() !== c) return 'resume';
+                root.remove();
+              }
+              return true;
+            })()
+            "#,
+        )
+        .expect("NodeIterator should continue after the filter mutates the tree");
+    assert_eq!(result, "true");
+}
+
 #[test]
 fn node_iterator_reference_node_updates_before_removing_subtree() {
     let mut vm = new_parsed_test_vm(

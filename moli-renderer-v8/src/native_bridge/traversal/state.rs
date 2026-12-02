@@ -16,9 +16,36 @@ struct NodeIteratorState {
     root: DomHandle,
     what_to_show: u32,
     filter: Option<TraversalFilter>,
-    reference_node: DomHandle,
-    pointer_before_reference_node: bool,
-    active: bool,
+    reference: NodeIteratorPosition,
+    candidate: Option<NodeIteratorPosition>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::native_bridge) struct NodeIteratorPosition {
+    pub(in crate::native_bridge::traversal) node: DomHandle,
+    pub(in crate::native_bridge::traversal) pointer_before: bool,
+}
+
+impl NodeIteratorPosition {
+    fn adjust_for_removal(
+        &mut self,
+        removed: DomHandle,
+        previous: DomHandle,
+        following: Option<DomHandle>,
+        is_inclusive_ancestor: &mut impl FnMut(DomHandle, DomHandle) -> bool,
+    ) {
+        if !is_inclusive_ancestor(removed, self.node) {
+            return;
+        }
+        if self.pointer_before
+            && let Some(following) = following
+        {
+            self.node = following;
+        } else {
+            self.node = previous;
+            self.pointer_before = false;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -34,8 +61,7 @@ pub(in crate::native_bridge) struct NodeIteratorSnapshot {
     pub(in crate::native_bridge::traversal) root: DomHandle,
     pub(in crate::native_bridge::traversal) what_to_show: u32,
     pub(in crate::native_bridge::traversal) filter: Option<Rc<PreparedTraversalFilter>>,
-    pub(in crate::native_bridge::traversal) reference_node: DomHandle,
-    pub(in crate::native_bridge::traversal) pointer_before_reference_node: bool,
+    pub(in crate::native_bridge::traversal) reference: NodeIteratorPosition,
 }
 
 pub(in crate::native_bridge) struct TreeWalkerSnapshot {
@@ -71,9 +97,11 @@ impl TraversalStore {
                 root,
                 what_to_show,
                 filter,
-                reference_node: root,
-                pointer_before_reference_node: true,
-                active: false,
+                reference: NodeIteratorPosition {
+                    node: root,
+                    pointer_before: true,
+                },
+                candidate: None,
             },
         );
         id
@@ -101,17 +129,20 @@ impl TraversalStore {
 
     pub(in crate::native_bridge) fn node_iterator_try_begin(&mut self, id: u32) -> bool {
         match self.node_iterators.get_mut(&id) {
-            Some(state) if !state.active => {
-                state.active = true;
+            Some(state) if state.candidate.is_none() => {
+                state.candidate = Some(state.reference);
                 true
             }
             _ => false,
         }
     }
 
-    pub(in crate::native_bridge) fn node_iterator_end(&mut self, id: u32) {
-        if let Some(state) = self.node_iterators.get_mut(&id) {
-            state.active = false;
+    pub(in crate::native_bridge) fn node_iterator_end(&mut self, id: u32, accepted: bool) {
+        if let Some(state) = self.node_iterators.get_mut(&id)
+            && let Some(candidate) = state.candidate.take()
+            && accepted
+        {
+            state.reference = candidate;
         }
     }
 
@@ -141,8 +172,7 @@ impl TraversalStore {
             root: state.root,
             what_to_show: state.what_to_show,
             filter: prepare_filter(scope, state.filter.as_ref()),
-            reference_node: state.reference_node,
-            pointer_before_reference_node: state.pointer_before_reference_node,
+            reference: state.reference,
         })
     }
 
@@ -160,15 +190,22 @@ impl TraversalStore {
         })
     }
 
-    pub(in crate::native_bridge) fn set_node_iterator_position(
+    pub(in crate::native_bridge) fn node_iterator_candidate(
+        &self,
+        id: u32,
+    ) -> Option<NodeIteratorPosition> {
+        self.node_iterators.get(&id)?.candidate
+    }
+
+    pub(in crate::native_bridge) fn set_node_iterator_candidate(
         &mut self,
         id: u32,
-        reference_node: DomHandle,
-        pointer_before_reference_node: bool,
+        position: NodeIteratorPosition,
     ) {
-        if let Some(state) = self.node_iterators.get_mut(&id) {
-            state.reference_node = reference_node;
-            state.pointer_before_reference_node = pointer_before_reference_node;
+        if let Some(state) = self.node_iterators.get_mut(&id)
+            && let Some(candidate) = state.candidate.as_mut()
+        {
+            *candidate = position;
         }
     }
 
@@ -182,23 +219,24 @@ impl TraversalStore {
         F: FnMut(DomHandle, DomHandle) -> bool,
     {
         for state in self.node_iterators.values_mut() {
-            if removed_node == state.root
-                || is_inclusive_ancestor(removed_node, state.root)
-                || !is_inclusive_ancestor(removed_node, state.reference_node)
-            {
+            if is_inclusive_ancestor(removed_node, state.root) {
                 continue;
             }
-
-            if !state.pointer_before_reference_node {
-                state.reference_node = previous_node;
-                continue;
-            }
-
-            if let Some(next) = next_after_removed_subtree {
-                state.reference_node = next;
-            } else {
-                state.reference_node = previous_node;
-                state.pointer_before_reference_node = false;
+            let following =
+                next_after_removed_subtree.filter(|&node| is_inclusive_ancestor(state.root, node));
+            state.reference.adjust_for_removal(
+                removed_node,
+                previous_node,
+                following,
+                &mut is_inclusive_ancestor,
+            );
+            if let Some(candidate) = state.candidate.as_mut() {
+                candidate.adjust_for_removal(
+                    removed_node,
+                    previous_node,
+                    following,
+                    &mut is_inclusive_ancestor,
+                );
             }
         }
     }
@@ -224,7 +262,7 @@ fn prepare_filter(
 
 #[cfg(test)]
 mod tests {
-    use super::TraversalStore;
+    use super::{NodeIteratorPosition, TraversalStore};
     use crate::document_runtime::DomHandle;
 
     fn handle(idx: usize) -> DomHandle {
@@ -258,7 +296,7 @@ mod tests {
         assert!(!store.node_iterator_try_begin(id));
 
         // After end() the iterator is reclaimable again.
-        store.node_iterator_end(id);
+        store.node_iterator_end(id, false);
         assert!(store.node_iterator_try_begin(id));
     }
 
@@ -293,10 +331,10 @@ mod tests {
         let b = store.register_node_iterator(handle(2), 0, None);
         assert!(store.node_iterator_try_begin(a));
         assert!(store.node_iterator_try_begin(b));
-        store.node_iterator_end(a);
+        store.node_iterator_end(a, false);
         // b stays active even after a ends.
         assert!(!store.node_iterator_try_begin(b));
-        store.node_iterator_end(b);
+        store.node_iterator_end(b, false);
         assert!(store.node_iterator_try_begin(b));
     }
 
@@ -305,7 +343,7 @@ mod tests {
         // end() on an unknown id must be a no-op (not panic). try_begin()
         // on an unknown id must return false (not claim a missing slot).
         let mut store = TraversalStore::default();
-        store.node_iterator_end(999);
+        store.node_iterator_end(999, false);
         store.tree_walker_end(999);
         assert!(!store.node_iterator_try_begin(999));
         assert!(!store.tree_walker_try_begin(999));
@@ -324,24 +362,25 @@ mod tests {
     }
 
     #[test]
-    fn set_node_iterator_position_updates_only_when_id_known() {
-        // The setter must be a no-op on a missing id — exercised in WPT
-        // when a callback fires after the iterator was reset.
+    fn node_iterator_end_commits_only_an_accepted_candidate() {
         let mut store = TraversalStore::default();
         let id = store.register_node_iterator(handle(0), 0, None);
-
-        store.set_node_iterator_position(id, handle(42), false);
-        // A read-back via the snapshot needs v8; instead, verify by trying
-        // a no-op on a bogus id and confirming the real id stays consistent.
-        store.set_node_iterator_position(9999, handle(7), true);
-
-        // Indirect check: register_node_iterator initialised state with
-        // pointer_before=true at root; after our set, position should be
-        // (handle(42), false). We can't snapshot without v8, but we can
-        // re-set to the same and confirm no panic + correct ordering of
-        // operations.
-        store.set_node_iterator_position(id, handle(42), false);
-        assert!(store.node_iterator_try_begin(id));
+        let reference = store.node_iterators[&id].reference;
+        let candidate = NodeIteratorPosition {
+            node: handle(1),
+            pointer_before: false,
+        };
+        for accepted in [false, true] {
+            assert!(store.node_iterator_try_begin(id));
+            store.set_node_iterator_candidate(id, candidate);
+            assert_eq!(store.node_iterators[&id].reference, reference);
+            store.node_iterator_end(id, accepted);
+            assert_eq!(store.node_iterator_candidate(id), None);
+            assert_eq!(
+                store.node_iterators[&id].reference,
+                if accepted { candidate } else { reference }
+            );
+        }
     }
 
     #[test]
@@ -352,16 +391,22 @@ mod tests {
         let pointer_before_with_next = store.register_node_iterator(handle(0), 0, None);
         let pointer_before_without_next = store.register_node_iterator(handle(0), 0, None);
 
-        store.set_node_iterator_position(untouched_root, handle(4), false);
-        store.set_node_iterator_position(pointer_after, handle(4), false);
-        store.set_node_iterator_position(pointer_before_with_next, handle(4), true);
-        store.set_node_iterator_position(pointer_before_without_next, handle(4), true);
+        for (id, pointer_before) in [
+            (untouched_root, false),
+            (pointer_after, false),
+            (pointer_before_with_next, true),
+        ] {
+            store.node_iterators.get_mut(&id).unwrap().reference = NodeIteratorPosition {
+                node: handle(4),
+                pointer_before,
+            };
+        }
 
         let is_ancestor = |ancestor: DomHandle, node: DomHandle| {
             ancestor == node
                 || matches!(
                     (ancestor.index(), node.index()),
-                    (1, 2..=4) | (2, 3..=4) | (3, 4)
+                    (0, 1..=5) | (1, 2..=4) | (2, 3..=4) | (3, 4)
                 )
         };
 
@@ -372,24 +417,37 @@ mod tests {
             is_ancestor,
         );
         let untouched = store.node_iterators.get(&untouched_root).unwrap();
-        assert_eq!(untouched.reference_node, handle(4));
-        assert!(!untouched.pointer_before_reference_node);
+        assert_eq!(untouched.reference.node, handle(4));
+        assert!(!untouched.reference.pointer_before);
 
         let after = store.node_iterators.get(&pointer_after).unwrap();
-        assert_eq!(after.reference_node, handle(1));
-        assert!(!after.pointer_before_reference_node);
+        assert_eq!(after.reference.node, handle(1));
+        assert!(!after.reference.pointer_before);
 
         let before_next = store.node_iterators.get(&pointer_before_with_next).unwrap();
-        assert_eq!(before_next.reference_node, handle(5));
-        assert!(before_next.pointer_before_reference_node);
+        assert_eq!(before_next.reference.node, handle(5));
+        assert!(before_next.reference.pointer_before);
 
-        store.set_node_iterator_position(pointer_before_without_next, handle(4), true);
-        store.apply_node_iterator_pre_remove_steps(handle(2), handle(1), None, is_ancestor);
+        assert!(store.node_iterator_try_begin(pointer_before_without_next));
+        store.set_node_iterator_candidate(
+            pointer_before_without_next,
+            NodeIteratorPosition {
+                node: handle(4),
+                pointer_before: true,
+            },
+        );
+        store.apply_node_iterator_pre_remove_steps(
+            handle(2),
+            handle(1),
+            Some(handle(6)),
+            is_ancestor,
+        );
+        store.node_iterator_end(pointer_before_without_next, true);
         let before_no_next = store
             .node_iterators
             .get(&pointer_before_without_next)
             .unwrap();
-        assert_eq!(before_no_next.reference_node, handle(1));
-        assert!(!before_no_next.pointer_before_reference_node);
+        assert_eq!(before_no_next.reference.node, handle(1));
+        assert!(!before_no_next.reference.pointer_before);
     }
 }

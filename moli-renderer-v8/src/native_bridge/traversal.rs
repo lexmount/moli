@@ -47,7 +47,9 @@ fn set_wrapped_traversal_node_or_null(
 }
 
 pub(super) use filters::TraversalFilter;
-pub(super) use state::{NodeIteratorSnapshot, TraversalStore, TreeWalkerSnapshot};
+pub(super) use state::{
+    NodeIteratorPosition, NodeIteratorSnapshot, TraversalStore, TreeWalkerSnapshot,
+};
 pub(crate) use wrappers::install_traversal_template_bindings;
 pub(super) use wrappers::{
     build_node_iterator_wrapper, build_node_iterator_wrapper_template, build_tree_walker_wrapper,
