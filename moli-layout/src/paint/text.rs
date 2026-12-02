@@ -6,10 +6,9 @@ use parley::{
 use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
-    PaintGlyph, PaintGlyphRun, PaintPoint, PaintShape, PaintSnapshot, PaintTextDecoration,
-    PaintTextShadow,
+    PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
     inline::{
-        InlineFormattingContext, InlinePaintBounds, InlineSelection, VerticalInlineCoordinates,
+        InlineCoordinates, InlineFormattingContext, InlinePaintBounds, InlineSelection,
         glyph_cluster_ranges,
     },
     stylo_to_parley::TextBrush,
@@ -114,20 +113,37 @@ fn project_text_phase<N>(
         && phase == TextPaintPhase::Foreground)
         .then(|| std::sync::Arc::from(context.text.as_str()));
     let paint = TextRunPaint {
+        coordinates: context.fragments.coordinates,
         origin_x,
         origin_y,
         transform,
         phase,
         text,
-        vertical: context.fragments.vertical,
-        logical_offset: PaintPoint::ZERO,
     };
     let visible_lines = context.visible_lines(text_layout.len());
     for (line_index, line) in text_layout.lines().take(visible_lines).enumerate() {
         let mut mapped_run = None;
         let mut cluster_ranges = Vec::new().into_iter();
         metrics.text_line_count = metrics.text_line_count.saturating_add(1);
-        if text_line_is_culled(context, line_index, origin_x, origin_y, local_cull) {
+        let line_is_culled =
+            local_cull.is_some_and(|cull| {
+                context.fragments.lines.get(line_index).is_some_and(|line| {
+                    match line.paint_bounds {
+                        InlinePaintBounds::Empty => true,
+                        InlinePaintBounds::Unbounded => false,
+                        InlinePaintBounds::Bounded(bounds) => {
+                            let bounds = LayoutRect::new(
+                                origin_x + bounds.x,
+                                origin_y + bounds.y,
+                                bounds.width,
+                                bounds.height,
+                            );
+                            !rects_intersect(bounds, cull)
+                        }
+                    }
+                })
+            });
+        if line_is_culled {
             metrics.culled_text_line_count = metrics.culled_text_line_count.saturating_add(1);
             continue;
         }
@@ -173,14 +189,16 @@ fn project_text_phase<N>(
                 context.clamp_marker(text_layout, &context.line_placements)
             && let Some(line) = marker.get(0)
         {
+            let (dx, dy) = if paint.coordinates.is_vertical() {
+                (-position.y, position.x)
+            } else {
+                (position.x, position.y)
+            };
             let marker_paint = TextRunPaint {
-                origin_x,
-                origin_y,
-                transform,
-                phase,
+                origin_x: origin_x + dx,
+                origin_y: origin_y + dy,
                 text: None,
-                vertical: paint.vertical,
-                logical_offset: position,
+                ..paint
             };
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
@@ -192,39 +210,13 @@ fn project_text_phase<N>(
     }
 }
 
-fn text_line_is_culled(
-    context: &InlineFormattingContext,
-    line_index: usize,
-    origin_x: f32,
-    origin_y: f32,
-    local_cull: Option<LayoutRect>,
-) -> bool {
-    let (Some(line), Some(cull)) = (context.fragments.lines.get(line_index), local_cull) else {
-        return false;
-    };
-    match line.paint_bounds {
-        InlinePaintBounds::Empty => true,
-        InlinePaintBounds::Unbounded => false,
-        InlinePaintBounds::Bounded(bounds) => !rects_intersect(
-            LayoutRect::new(
-                origin_x + bounds.x,
-                origin_y + bounds.y,
-                bounds.width,
-                bounds.height,
-            ),
-            cull,
-        ),
-    }
-}
-
 struct TextRunPaint {
+    coordinates: InlineCoordinates,
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
     phase: TextPaintPhase,
     text: Option<std::sync::Arc<str>>,
-    vertical: Option<VerticalInlineCoordinates>,
-    logical_offset: PaintPoint,
 }
 
 impl TextRunPaint {
@@ -236,31 +228,41 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
+        let (origin_x, origin_y, line_transform) = match self.coordinates {
+            InlineCoordinates::Horizontal => (self.origin_x, self.origin_y, self.transform),
+            InlineCoordinates::Vertical { right } => {
+                let rotation = LayoutTransform2D::new([
+                    0.0,
+                    1.0,
+                    -1.0,
+                    0.0,
+                    f64::from(self.origin_x + right),
+                    f64::from(self.origin_y),
+                ]);
+                (0.0, 0.0, self.transform.concatenate(rotation))
+            }
+        };
         let run = glyph_run.run();
         let metrics = run.font_metrics();
-        let block_baseline = self.logical_offset.y + glyph_run.baseline() + vertical_offset;
-        let glyphs = if let Some(vertical) = self.vertical {
-            let center = vertical.block_position(block_baseline);
-            glyph_run
-                .positioned_glyphs()
-                .map(|glyph| PaintGlyph {
-                    id: glyph.id,
-                    x: self.origin_x + center - glyph.advance * 0.5,
-                    y: self.origin_y
-                        + self.logical_offset.x
-                        + glyph.x
-                        + (glyph.advance + metrics.ascent - metrics.descent) * 0.5,
-                })
-                .collect::<Vec<_>>()
+        let baseline = origin_y + glyph_run.baseline() + vertical_offset;
+        let x = origin_x + glyph_run.offset();
+        let glyphs = glyph_run
+            .positioned_glyphs()
+            .map(|glyph| {
+                let (x, y) = match self.coordinates {
+                    InlineCoordinates::Vertical { right } => (
+                        self.origin_x + right - (glyph.y + vertical_offset),
+                        self.origin_y + glyph.x,
+                    ),
+                    _ => (origin_x + glyph.x, origin_y + glyph.y + vertical_offset),
+                };
+                PaintGlyph { id: glyph.id, x, y }
+            })
+            .collect::<Vec<_>>();
+        let transform = if self.coordinates.is_vertical() {
+            self.transform
         } else {
-            glyph_run
-                .positioned_glyphs()
-                .map(|glyph| PaintGlyph {
-                    id: glyph.id,
-                    x: (self.origin_x + self.logical_offset.x) + glyph.x,
-                    y: (self.origin_y + self.logical_offset.y) + glyph.y + vertical_offset,
-                })
-                .collect::<Vec<_>>()
+            line_transform
         };
         if glyphs.is_empty() {
             return;
@@ -291,7 +293,7 @@ impl TextRunPaint {
                 text: text.clone(),
                 clusters,
             }),
-            transform: self.transform,
+            transform,
             // Text clipping uses both fill and stroke as opaque ink,
             // even when the authored stroke color is transparent.
             stroke: brush.stroke.clone().map(|mut stroke| {
@@ -312,21 +314,6 @@ impl TextRunPaint {
             }
         }
 
-        let (x, baseline, decoration_transform) = if let Some(vertical) = self.vertical {
-            (
-                self.logical_offset.x + glyph_run.offset(),
-                (metrics.ascent - metrics.descent) * 0.5,
-                self.transform
-                    .concatenate(LayoutTransform2D::translation(self.origin_x, self.origin_y))
-                    .concatenate(vertical.line_transform(block_baseline)),
-            )
-        } else {
-            (
-                (self.origin_x + self.logical_offset.x) + glyph_run.offset(),
-                (self.origin_y + self.logical_offset.y) + glyph_run.baseline() + vertical_offset,
-                self.transform,
-            )
-        };
         let width = glyph_run.advance().max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
@@ -347,7 +334,7 @@ impl TextRunPaint {
                     thickness,
                     color: decoration_color,
                     style: decoration.style,
-                    transform: decoration_transform,
+                    transform: line_transform,
                 },
             ))
         };
@@ -414,14 +401,34 @@ impl<'a> InlineTextPaint<'a> {
         let text_layout = context.laid_out.as_ref().unwrap();
         let origin_x = layout_box.final_layout.border.left + layout_box.final_layout.padding.left;
         let origin_y = layout_box.final_layout.border.top + layout_box.final_layout.padding.top;
-        let culled = text_line_is_culled(context, line_index, origin_x, origin_y, local_cull);
+        let culled =
+            local_cull.is_some_and(|cull| {
+                context.fragments.lines.get(line_index).is_some_and(|line| {
+                    match line.paint_bounds {
+                        InlinePaintBounds::Empty => true,
+                        InlinePaintBounds::Unbounded => false,
+                        InlinePaintBounds::Bounded(bounds) => !rects_intersect(
+                            LayoutRect::new(
+                                origin_x + bounds.x,
+                                origin_y + bounds.y,
+                                bounds.width,
+                                bounds.height,
+                            ),
+                            cull,
+                        ),
+                    }
+                })
+            });
         let line = self.lines.entry(line_index).or_insert_with(|| {
             metrics.text_line_count = metrics.text_line_count.saturating_add(1);
             if culled {
                 metrics.culled_text_line_count = metrics.culled_text_line_count.saturating_add(1);
             }
-            let line = text_layout.get(line_index).unwrap();
-            let items = line.items().collect::<Vec<_>>();
+            let items = text_layout
+                .get(line_index)
+                .unwrap()
+                .items()
+                .collect::<Vec<_>>();
             let mut mapped_run = None;
             let mut ranges = Vec::new().into_iter();
             let clusters = items
@@ -463,13 +470,12 @@ impl<'a> InlineTextPaint<'a> {
             project_selection(layout_box, transform, local_cull, snapshot, Some(&range));
         }
         let paint = TextRunPaint {
+            coordinates: context.fragments.coordinates,
             origin_x,
             origin_y,
             transform,
             phase: TextPaintPhase::Foreground,
             text: self.text.clone(),
-            vertical: context.fragments.vertical,
-            logical_offset: PaintPoint::ZERO,
         };
         let vertical_offset = context
             .line_placements
@@ -614,7 +620,7 @@ pub(super) fn caret_rect<N>(layout_box: &LayoutBox<N>) -> Option<LayoutRect> {
         (rect.x1 - rect.x0).max(1.5) as f32,
         (rect.y1 - rect.y0).max(0.0) as f32,
     );
-    (rect.height > 0.0 && rect.width > 0.0).then_some(rect)
+    (rect.height > 0.0).then_some(rect)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -633,11 +639,10 @@ fn selection_rect(
         .get(line_index)
         .map(|placement| (placement.rect.y, placement.rect.height))
         .unwrap_or((fallback_y, fallback_height));
-    let logical = LayoutRect::new(x, y, width, height);
     let rect = context
         .fragments
-        .vertical
-        .map_or(logical, |coordinates| coordinates.rect(logical));
+        .coordinates
+        .rect(LayoutRect::new(x, y, width, height));
     LayoutRect::new(
         origin_x + rect.x,
         origin_y + rect.y,

@@ -136,8 +136,8 @@ glifo = { git = "https://github.com/lexmount/vello", rev = "34e7dcdbf7fc0c219c46
 [patch.crates-io]
 # Share AWS-LC 0.46 with aws-lc-rs until upstream openssl-sys updates its backend.
 openssl-sys = { git = "https://github.com/lexmount/rust-openssl", rev = "4497b245b09660f838dd00750616929b4cfe52ba" }
-parley = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }
-fontique = { git = "https://github.com/lexmount/parley", rev = "4d65ba4b8de4c7bb815b683d3dd66e78ddd46731" }
+parley = { git = "https://github.com/lexmount/parley", rev = "5366d3918273f239fa31bc3e776dcf7c612fa486" }
+fontique = { git = "https://github.com/lexmount/parley", rev = "5366d3918273f239fa31bc3e776dcf7c612fa486" }
 # Share fontations between shaping, raster rendering and PDF font subsetting.
 subsetter = { git = "https://github.com/lexmount/subsetter", rev = "8d3815245835af309559c3b4a872d6a0a54913a9" }
 url = { git = "https://github.com/lexmount/rust-url", rev = "ca9fcad2b99f20c30c28a618ad78410f6fd31161" }
