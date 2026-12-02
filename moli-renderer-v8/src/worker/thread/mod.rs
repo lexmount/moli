@@ -893,6 +893,31 @@ fn flush_worker_module_fetches(
 
 use crate::worker::script_loading::report_service_worker_script_resource as report_service_worker_module_script_resource;
 
+fn run_one_worker_dynamic_module_import(
+    scope: &mut v8::PinScope<'_, '_>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+) -> bool {
+    if !run_worker_task(scope, run_next_worker_dynamic_module_import) {
+        return false;
+    }
+    flush_worker_module_fetches(scope, state, module_graph_fetch_tx);
+    true
+}
+
+fn run_one_worker_dynamic_module_import_for_context(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+) {
+    let scope = pin!(v8::HandleScope::new(isolate));
+    let scope = &mut scope.init();
+    let ctx = v8::Local::new(scope, context);
+    let scope = &mut v8::ContextScope::new(scope, ctx);
+    run_one_worker_dynamic_module_import(scope, state, module_graph_fetch_tx);
+}
+
 fn drain_worker_dynamic_module_imports(
     scope: &mut v8::PinScope<'_, '_>,
     state: &Rc<RefCell<WorkerGlobalState>>,
@@ -900,10 +925,9 @@ fn drain_worker_dynamic_module_imports(
 ) {
     const MAX_DYNAMIC_IMPORT_DRAIN_STEPS: usize = 1_000;
     for _ in 0..MAX_DYNAMIC_IMPORT_DRAIN_STEPS {
-        if !run_worker_task(scope, run_next_worker_dynamic_module_import) {
+        if !run_one_worker_dynamic_module_import(scope, state, module_graph_fetch_tx) {
             break;
         }
-        flush_worker_module_fetches(scope, state, module_graph_fetch_tx);
     }
 }
 
@@ -2057,8 +2081,6 @@ async fn worker_main(
             && let Some(message) = pending_bootstrap_messages.pop_front()
         {
             WorkerLoopWake::Message(Some(message))
-        } else if has_runnable_module_runtime_activity {
-            WorkerLoopWake::ModuleRuntime
         } else if let Some(deadline) = nearest_timer {
             tokio::select! {
                 msg = next_message => WorkerLoopWake::Message(msg),
@@ -2074,6 +2096,7 @@ async fn worker_main(
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
                 completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
+                _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
                 _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
                 _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
                 _ = tokio::time::sleep_until(deadline) => WorkerLoopWake::Timer,
@@ -2093,6 +2116,7 @@ async fn worker_main(
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
                 completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
+                _ = async {}, if has_runnable_module_runtime_activity => WorkerLoopWake::ModuleRuntime,
                 _ = async {}, if has_pending_indexed_db_tasks => WorkerLoopWake::IndexedDb,
                 _ = async {}, if has_ready_file_reading_tasks => WorkerLoopWake::FileReading,
             }
@@ -2156,12 +2180,6 @@ async fn worker_main(
                     continue;
                 }
                 dispatch_message_event(worker_isolate.worker_isolate_mut(), &context, &payload);
-                drain_worker_dynamic_module_imports_for_context(
-                    worker_isolate.worker_isolate_mut(),
-                    &context,
-                    &state,
-                    &module_graph_fetch_tx,
-                );
             }
             WorkerLoopWake::Message(Some(WorkerMessage::MessagePortWake(port_id, task))) => {
                 if pending_module_bootstrap.is_some() {
@@ -2916,6 +2934,31 @@ async fn worker_main(
                 }
             }
             #[cfg(test)]
+            WorkerLoopWake::Message(Some(WorkerMessage::ModuleRuntimeDiagnostics {
+                response_tx,
+            })) => {
+                let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));
+                let scope = &mut scope.init();
+                let ctx = v8::Local::new(scope, &context);
+                let scope = &mut v8::ContextScope::new(scope, ctx);
+                let _ = response_tx.send(super::module_runtime::worker_module_runtime_diagnostics(
+                    scope,
+                ));
+            }
+            #[cfg(test)]
+            WorkerLoopWake::Message(Some(WorkerMessage::ArmRuntimeCooperationProbe {
+                armed_tx,
+                release_rx,
+                completed_tx,
+            })) => {
+                tokio::task::spawn_local(async move {
+                    if release_rx.await.is_ok() {
+                        let _ = completed_tx.send(());
+                    }
+                });
+                let _ = armed_tx.send(());
+            }
+            #[cfg(test)]
             WorkerLoopWake::Message(Some(WorkerMessage::ResourceOwnerSlotDiagnostics {
                 response_tx,
             })) => {
@@ -2984,12 +3027,14 @@ async fn worker_main(
                 // No message, but we might have timers or pending async work to process.
             }
             WorkerLoopWake::ModuleRuntime => {
-                drain_worker_dynamic_module_imports_for_context(
+                run_one_worker_dynamic_module_import_for_context(
                     worker_isolate.worker_isolate_mut(),
                     &context,
                     &state,
                     &module_graph_fetch_tx,
                 );
+                // V8 scopes and borrows are gone before yielding the runtime.
+                tokio::task::consume_budget().await;
             }
             WorkerLoopWake::IndexedDb => {
                 let scope = pin!(v8::HandleScope::new(worker_isolate.worker_isolate_mut()));

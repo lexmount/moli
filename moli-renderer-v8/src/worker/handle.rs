@@ -185,6 +185,16 @@ pub(crate) enum WorkerMessage {
     ResourceOwnerSlotDiagnostics {
         response_tx: oneshot::Sender<Result<WorkerResourceOwnerSlotDiagnostics, String>>,
     },
+    #[cfg(test)]
+    ModuleRuntimeDiagnostics {
+        response_tx: oneshot::Sender<WorkerModuleRuntimeDiagnostics>,
+    },
+    #[cfg(test)]
+    ArmRuntimeCooperationProbe {
+        armed_tx: oneshot::Sender<()>,
+        release_rx: oneshot::Receiver<()>,
+        completed_tx: oneshot::Sender<()>,
+    },
     /// Update the Network.setExtraHTTPHeaders state visible to worker-owned fetch/XHR.
     SetExtraHttpHeaders(moli_fetch::RequestHeaders),
     /// Update the Network.emulateNetworkConditions offline state visible to worker-owned fetch/XHR.
@@ -195,6 +205,15 @@ pub(crate) enum WorkerMessage {
     SetBlockedUrlPatterns(Vec<String>),
     /// Request the worker to terminate.
     Terminate,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct WorkerModuleRuntimeDiagnostics {
+    pub(crate) queued_imports: usize,
+    pub(crate) pending_evaluations: usize,
+    pub(crate) pending: bool,
+    pub(crate) runnable: bool,
 }
 
 #[cfg(test)]
@@ -1058,6 +1077,35 @@ impl WorkerHandle {
         response_rx
             .await
             .map_err(|_| "worker closed without resource-owner slot diagnostics".to_owned())?
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn module_runtime_diagnostics(&self) -> WorkerModuleRuntimeDiagnostics {
+        let (response_tx, response_rx) = oneshot::channel();
+        self.tx
+            .send(WorkerMessage::ModuleRuntimeDiagnostics { response_tx })
+            .expect("worker must accept module diagnostics");
+        response_rx
+            .await
+            .expect("worker must return module diagnostics")
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn arm_runtime_cooperation_probe(
+        &self,
+    ) -> (oneshot::Sender<()>, oneshot::Receiver<()>) {
+        let (armed_tx, armed_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let (completed_tx, completed_rx) = oneshot::channel();
+        self.tx
+            .send(WorkerMessage::ArmRuntimeCooperationProbe {
+                armed_tx,
+                release_rx,
+                completed_tx,
+            })
+            .expect("worker must accept runtime probe");
+        armed_rx.await.expect("worker must arm runtime probe");
+        (release_tx, completed_rx)
     }
 }
 
