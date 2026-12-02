@@ -448,23 +448,22 @@ impl<'a> ComputedStyleRead<'a> {
     }
 
     pub(in crate::native_bridge::element::styles) fn custom_property_names(&self) -> Vec<String> {
-        self.stylo_style
-            .as_ref()
-            .map(StyloComputedStyleSnapshot::custom_property_names)
-            .unwrap_or_default()
-    }
-
-    #[cfg(feature = "devtools")]
-    pub(in crate::native_bridge::element::styles) fn property_names(&self) -> Vec<String> {
-        super::super::computed_names::computed_property_names_for_read(self)
+        self.cssom_sample()
+            .1
+            .map_or_else(Vec::new, |style| style.custom_property_names())
     }
 
     #[cfg(feature = "devtools")]
     pub(in crate::native_bridge::element::styles) fn properties(&self) -> Vec<(String, String)> {
-        self.property_names()
+        let (measured, style) = self.cssom_sample();
+        let read = measured.as_ref().unwrap_or(self);
+        let custom_names = style
+            .as_ref()
+            .map_or_else(Vec::new, StyloComputedStyleSnapshot::custom_property_names);
+        super::super::computed_names::computed_property_names_with_custom(custom_names)
             .into_iter()
             .map(|name| {
-                let value = self.property_in_prepared_scope(&name);
+                let value = read.serialize_property(&name, style.as_ref());
                 (name, value)
             })
             .collect()
