@@ -12,6 +12,11 @@ use crate::util::{
 use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject, web_api_object_target};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
 pub(super) mod records;
 
@@ -22,11 +27,46 @@ const CALLBACK_INCUMBENT: &str = "__moliReportingObserverCallbackIncumbent";
 const TYPES: &str = "__moliReportingObserverTypes";
 const BUFFERED: &str = "__moliReportingObserverBuffered";
 const PENDING: &str = "__moliReportingObserverPending";
-const REPORT_BUFFER: &str = "__moliReportingObserverReportBuffer";
-const REPORTS_BY_TYPE: &str = "__moliReportingObserverReportsByType";
-const OLDEST_REPORT_INDEX: &str = "__moliReportingObserverOldestReportIndex";
-const MAX_REPORTS_PER_TYPE: u32 = 100;
+const MAX_REPORTS_PER_TYPE: usize = 100;
 const REPORT_TYPE: &str = "__moliReportingObserverReportType";
+
+#[derive(Default)]
+struct ReportBuffer {
+    next_sequence: u64,
+    by_type: HashMap<Rc<str>, VecDeque<Rc<BufferedReport>>>,
+}
+
+struct BufferedReport {
+    sequence: u64,
+    kind: Rc<str>,
+    url: Box<str>,
+    body_json: String,
+}
+
+impl ReportBuffer {
+    fn push(&mut self, kind: &str, url: &str, body: serde_json::Value) -> Rc<BufferedReport> {
+        let entry = self.by_type.entry(Rc::from(kind));
+        let report = Rc::new(BufferedReport {
+            sequence: self.next_sequence,
+            kind: Rc::clone(entry.key()),
+            url: url.into(),
+            body_json: body.to_string(),
+        });
+        self.next_sequence += 1;
+        let queue = entry.or_default();
+        if queue.len() == MAX_REPORTS_PER_TYPE {
+            queue.pop_front();
+        }
+        queue.push_back(Rc::clone(&report));
+        report
+    }
+
+    fn ordered_reports(&self) -> Vec<Rc<BufferedReport>> {
+        let mut reports = self.by_type.values().flatten().cloned().collect::<Vec<_>>();
+        reports.sort_unstable_by_key(|report| report.sequence);
+        reports
+    }
+}
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::ReportingObserver)]
@@ -149,15 +189,13 @@ fn observe<'s>(
     }
     let buffered = v8::Boolean::new(scope, false);
     set_private_value(scope, observer, BUFFERED, buffered.into());
-    let Some(buffer) = report_buffer(scope) else {
+    let Some(buffer) = context.get_slot::<RefCell<ReportBuffer>>() else {
         return;
     };
-    let reports = buffer.as_array(scope);
-    for index in 0..reports.length() {
-        let report = reports
-            .get_index(scope, index)
-            .expect("dense report buffer");
-        let data = v8::Array::new_with_elements(scope, &[observer.into(), report]);
+    let reports = buffer.borrow().ordered_reports();
+    for report in reports {
+        let report = records::create_snapshot(scope, &report);
+        let data = v8::Array::new_with_elements(scope, &[observer.into(), report.into()]);
         queue_task(scope, add_buffered_report, data.into());
     }
 }
@@ -205,15 +243,25 @@ pub(crate) fn notify_report(
     url: &str,
     body: serde_json::Value,
 ) {
-    let report = crate::util::new_null_prototype_object(scope);
-    records::initialize_snapshot(scope, report, url, &body);
-    let kind = v8_string(scope, report_type).expect("report type should allocate");
-    set_private_value(scope, report, REPORT_TYPE, kind.into());
-    for observer in registered(scope) {
+    // V8 Map and Set operations enter their JavaScript builtins. Report
+    // producers can run where JavaScript entry is disallowed.
+    let context = scope.get_current_context();
+    let buffer = context
+        .get_slot::<RefCell<ReportBuffer>>()
+        .unwrap_or_else(|| {
+            let buffer = Rc::new(RefCell::new(ReportBuffer::default()));
+            context.set_slot(Rc::clone(&buffer));
+            buffer
+        });
+    let report = buffer.borrow_mut().push(report_type, url, body);
+    let observers = registered(scope);
+    if observers.is_empty() {
+        return;
+    }
+    let report = records::create_snapshot(scope, &report);
+    for observer in observers {
         add_report(scope, observer, report);
     }
-
-    buffer_report(scope, kind, report);
 }
 
 fn add_buffered_report<'s>(
@@ -424,61 +472,6 @@ fn expose_reports<'s>(
         append(scope, reports, exposed.into());
     }
     reports
-}
-
-fn report_buffer<'s>(scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Set>> {
-    let global = scope.get_current_context().global(scope);
-    get_private_value(scope, global, REPORT_BUFFER)
-        .map(|value| v8::Local::<v8::Set>::try_from(value).expect("ordered report buffer"))
-}
-
-fn buffer_report<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    kind: v8::Local<'s, v8::String>,
-    report: v8::Local<'s, v8::Object>,
-) {
-    let buffer = report_buffer(scope).unwrap_or_else(|| {
-        let buffer = v8::Set::new(scope);
-        let by_type = v8::Map::new(scope);
-        set_private_value(scope, buffer.into(), REPORTS_BY_TYPE, by_type.into());
-        let global = scope.get_current_context().global(scope);
-        set_private_value(scope, global, REPORT_BUFFER, buffer.into());
-        buffer
-    });
-    let by_type = get_private_value(scope, buffer.into(), REPORTS_BY_TYPE)
-        .and_then(|value| v8::Local::<v8::Map>::try_from(value).ok())
-        .expect("report queues by type");
-    let queue = by_type
-        .get(scope, kind.into())
-        .and_then(|value| v8::Local::<v8::Array>::try_from(value).ok())
-        .unwrap_or_else(|| {
-            let queue = v8::Array::new(scope, 0);
-            by_type
-                .set(scope, kind.into(), queue.into())
-                .expect("report queue should initialize");
-            queue
-        });
-
-    // The per-type ring identifies the oldest report to evict. The ordered
-    // set keeps generation order across types and owns the same snapshots.
-    if queue.length() < MAX_REPORTS_PER_TYPE {
-        append(scope, queue, report.into());
-    } else {
-        let index = get_private_value(scope, queue.into(), OLDEST_REPORT_INDEX)
-            .and_then(|value| value.uint32_value(scope))
-            .unwrap_or_default();
-        let oldest = queue.get_index(scope, index).expect("dense report queue");
-        assert_eq!(buffer.delete(scope, oldest), Some(true));
-        assert_eq!(
-            define_v8_array_data_property(scope, queue, index, report.into()),
-            Some(())
-        );
-        let next = v8::Integer::new_from_unsigned(scope, (index + 1) % MAX_REPORTS_PER_TYPE);
-        set_private_value(scope, queue.into(), OLDEST_REPORT_INDEX, next.into());
-    }
-    buffer
-        .add(scope, report.into())
-        .expect("report should be buffered");
 }
 
 fn append<'s>(

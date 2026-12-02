@@ -3,6 +3,8 @@ use super::*;
 fn report(vm: &mut ScriptVm, report_type: &str, value: i32) {
     let context_ptr = &vm.current_main_world().unwrap().context as *const _;
     vm.with_context_scope_by_ptr_and_checkpoint_for_test(context_ptr, |scope, _| {
+        // Native report producers must work without entering JavaScript.
+        v8::disallow_javascript_execution_scope!(let scope, scope, v8::OnFailure::ThrowOnFailure);
         crate::context_bootstrap::notify_reporting_observers(
             scope,
             report_type,
