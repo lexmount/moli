@@ -882,6 +882,11 @@ pub struct PlaybackNotification {
     ready_update: ReadyPromiseUpdate,
 }
 impl PlaybackNotification {
+    /// The ready promise completed when the pending operation committed.
+    pub fn committed_ready_generation(self) -> Option<u64> {
+        (self.kind == PlaybackNotificationKind::Ready).then_some(self.ready)
+    }
+
     /// Commands and deferred native cancellation publish the same operation.
     /// The host can apply its promise actions once without suppressing the event.
     pub fn promise_update(self) -> Option<CommandOutcome> {
