@@ -1,5 +1,42 @@
 use super::*;
 
+#[tokio::test(flavor = "current_thread")]
+async fn scrollbar_feedback_keeps_inline_positioned_descendant_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/scrollbar-positioned.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_scrollbars_hidden(false);
+        vm.eval(r#"
+document.head.innerHTML = `<style>
+html, body { margin: 0 }
+.host { position: relative; width: 100px; height: 100px }
+.absolute { position: absolute; left: 0; top: 0; width: 100px; height: 50px }
+.marker { display: block; width: 20px; height: 20px; background: red }
+.scroller { width: 100px; height: 100px; overflow: auto }
+.scroller > div { width: 120px; height: 200px }
+</style>`;
+document.body.innerHTML = `<div class="host">X<span class="absolute"><span class="marker"></span></span></div>
+<div class="scroller"><div></div></div>`;
+"#)?;
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(400, 350, 1.0))?
+            .expect("scrollbar fixture layout");
+        let metrics = vm.layout_pass_observability_for_test().3.expect("layout metrics");
+        assert_eq!(metrics.numeric_layout_pass_count, 2);
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let offset = ((12 * image.width + 12) * 4) as usize;
+        assert_eq!(&image.rgba[offset..offset + 4], &[255, 0, 0, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("scrollbar feedback relayout fixture");
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn scrollbar_emulation_republishes_frames_hit_targets_and_screencast_pixels() {

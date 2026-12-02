@@ -29,6 +29,22 @@ enum MarginEdge {
 }
 
 #[derive(Default)]
+pub(crate) struct PrintMarginTrims(Vec<(LayoutBoxId, MarginEdge)>);
+
+impl PrintMarginTrims {
+    pub(crate) fn apply<N: Copy + Debug + Eq + Hash>(self, world: &mut LayoutWorld<N>) -> bool {
+        let changed = !self.0.is_empty();
+        for (id, edge) in self.0 {
+            world.boxes[id]
+                .style
+                .numeric
+                .trim_vertical_margin(matches!(edge, MarginEdge::Top));
+        }
+        changed
+    }
+}
+
+#[derive(Default)]
 struct PrintFlow {
     breaks: PrintBreaks,
     break_pending: bool,
@@ -38,15 +54,13 @@ struct PrintFlow {
 }
 
 impl PrintBreaks {
-    /// Resolve breaks in flow order. On the first measurement, trim negative
-    /// margins adjoining an overlapping forced break and return the boxes that
-    /// need another numeric layout. All projected geometry uses that layout.
-    pub(crate) fn prepare<N: Copy + Debug + Eq + Hash>(
-        world: &mut LayoutWorld<N>,
-        trim_overlaps: bool,
-    ) -> (Self, Vec<LayoutBoxId>) {
+    /// Resolve breaks in flow order. The first measurement can also record
+    /// negative margins to adjust before solving again.
+    pub(crate) fn collect<N: Copy + Debug + Eq + Hash>(
+        world: &LayoutWorld<N>,
+        mut trims: Option<&mut PrintMarginTrims>,
+    ) -> Self {
         let origins = world.global_layout_origins();
-        let mut trims = Vec::new();
         let mut flow = PrintFlow::default();
         let mut pending = vec![FlowVisit::Enter(world.root(), 0)];
         while let Some(visit) = pending.pop() {
@@ -86,16 +100,16 @@ impl PrintBreaks {
                 let top = origin;
                 let bottom = origin + height;
                 if flow.begin_content(top, || collapsed_leading_margin(world, &origins, id))
-                    && trim_overlaps
+                    && let Some(trims) = trims.as_deref_mut()
                 {
-                    note_margin_trims(world, &origins, id, MarginEdge::Top, &mut trims);
+                    note_margin_trims(world, &origins, id, MarginEdge::Top, &mut trims.0);
                     if let Some(previous) = flow.previous_box {
                         note_margin_trims(
                             world,
                             &origins,
                             previous,
                             MarginEdge::Bottom,
-                            &mut trims,
+                            &mut trims.0,
                         );
                         note_empty_sibling_margin_trims(
                             world,
@@ -103,7 +117,7 @@ impl PrintBreaks {
                             previous,
                             id,
                             sibling_index,
-                            &mut trims,
+                            &mut trims.0,
                         );
                     }
                 }
@@ -151,14 +165,6 @@ impl PrintBreaks {
             }
         }
 
-        let mut changed_boxes = Vec::with_capacity(trims.len());
-        for (id, edge) in trims {
-            world.boxes[id]
-                .style
-                .numeric
-                .trim_vertical_margin(matches!(edge, MarginEdge::Top));
-            changed_boxes.push(id);
-        }
         let mut breaks = flow.breaks;
         if let Some(first_end) = flow.first_end {
             // A leading block margin isn't a place to end the first page.
@@ -168,7 +174,7 @@ impl PrintBreaks {
         }
         breaks.opportunities.sort_unstable_by(f64::total_cmp);
         breaks.opportunities.dedup();
-        (breaks, changed_boxes)
+        breaks
     }
 }
 
