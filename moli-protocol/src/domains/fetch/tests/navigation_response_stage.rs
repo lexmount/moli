@@ -1366,7 +1366,10 @@ async fn response_stage_continue_response_publishes_one_main_document_network_co
 async fn continue_response_can_override_status_and_headers() {
     async fn handler() -> impl IntoResponse {
         (
-            [(CONTENT_TYPE.as_str(), "text/html")],
+            [
+                (CONTENT_TYPE.as_str(), "text/html"),
+                ("accept-ch", "Sec-CH-UA-Arch"),
+            ],
             "<!doctype html><html><body><main>response-stage</main></body></html>",
         )
     }
@@ -1374,9 +1377,20 @@ async fn continue_response_can_override_status_and_headers() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/page", get(handler)))
-            .await
-            .unwrap();
+        axum::serve(
+            listener,
+            Router::new().route("/page", get(handler)).route(
+                "/hint-probe",
+                get(|headers: HeaderMap| async move {
+                    axum::Json(json!({
+                        "arch": headers.contains_key("sec-ch-ua-arch"),
+                        "bitness": headers.contains_key("sec-ch-ua-bitness"),
+                    }))
+                }),
+            ),
+        )
+        .await
+        .unwrap();
     });
 
     let mut ctx = TestContext::new();
@@ -1390,7 +1404,8 @@ async fn continue_response_can_override_status_and_headers() {
     ctx.process_async(json!({
         "id": 350,
         "method": "Fetch.enable",
-        "sessionId": "SID-1"
+        "sessionId": "SID-1",
+        "params": {"patterns": [{"resourceType": "Document"}]},
     }))
     .await;
     ctx.expect_result(350, json!({}), Some("SID-1"));
@@ -1443,7 +1458,9 @@ async fn continue_response_can_override_status_and_headers() {
             "responseCode": 201,
             "responseHeaders": [
                 { "name": "content-type", "value": "text/html" },
-                { "name": "x-override", "value": "yes" }
+                { "name": "x-override", "value": "yes" },
+                { "name": "Accept-CH", "value": "Sec-CH-UA-Arch" },
+                { "name": "Accept-CH", "value": "Sec-CH-UA-Bitness" }
             ],
             "responsePhrase": "Created"
         }
@@ -1478,6 +1495,29 @@ async fn continue_response_can_override_status_and_headers() {
                 .any(|(name, value)| name == "x-override" && value == b"yes")
         );
     });
+
+    enable_runtime_async(&mut ctx, "SID-1", 354).await;
+    ctx.process_async(json!({
+        "id": 355,
+        "method": "Runtime.evaluate",
+        "sessionId": "SID-1",
+        "params": {
+            "expression": "fetch('/hint-probe').then(response => response.json())",
+            "awaitPromise": true,
+            "returnByValue": true,
+        }
+    }))
+    .await;
+    wait_until_message(&mut ctx, "SID-1", "client hint probe result", |message| {
+        message["id"] == json!(355)
+    })
+    .await;
+    let response = take_response_by_id(&mut ctx, 355);
+    assert_eq!(
+        response["result"]["result"]["value"],
+        json!({"arch": true, "bitness": true}),
+        "{response:?}",
+    );
 
     server.abort();
 }
@@ -2060,6 +2100,106 @@ async fn fulfill_request_at_response_stage_replaces_the_network_response_once() 
     .await;
     ctx.expect_result(373, json!({"cookies": []}), Some("SID-1"));
 
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilling_navigation_after_see_other_stores_cookie_at_final_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/form/submit",
+                    axum::routing::post(|| async { axum::response::Redirect::to("/landing/page") }),
+                )
+                .route("/landing/page", get(|| async { "network body" })),
+        )
+        .await
+        .unwrap();
+    });
+
+    let initial_url = format!("http://{addr}/form/submit");
+    let final_url = format!("http://{addr}/landing/page");
+    let mut ctx = TestContext::new();
+    ctx.with_fixture(|conn| {
+        conn.install_browser_context_fixture_for_test(attached_browser_context())
+    });
+    ctx.process_async(json!({
+        "id": 501, "method": "Fetch.enable", "sessionId": "SID-1",
+        "params": {"patterns": [{"urlPattern": initial_url, "resourceType": "Document"}]},
+    }))
+    .await;
+    ctx.expect_result(501, json!({}), Some("SID-1"));
+
+    ctx.process_async(json!({
+        "id": 502, "method": "Page.navigate", "sessionId": "SID-1",
+        "params": {"url": initial_url},
+    }))
+    .await;
+    let initial = take_main_document_request_pause(&mut ctx).await;
+
+    ctx.process_async(json!({
+        "id": 503, "method": "Fetch.enable", "sessionId": "SID-1",
+        "params": {"patterns": [{
+            "urlPattern": final_url, "resourceType": "Document", "requestStage": "Response",
+        }]},
+    }))
+    .await;
+    ctx.expect_result(503, json!({}), Some("SID-1"));
+    ctx.process_async(json!({
+        "id": 504, "method": "Fetch.continueRequest", "sessionId": "SID-1",
+        "params": {
+            "requestId": initial["params"]["requestId"],
+            "method": "POST",
+            "postData": "cGF5bG9hZA==",
+            "interceptResponse": true,
+        },
+    }))
+    .await;
+    let final_pause = |message: &Value| {
+        message["method"] == "Fetch.requestPaused"
+            && message["params"]["request"]["url"] == final_url
+            && message["params"]["responseStatusCode"] == 200
+    };
+    wait_until_scheduler_message(&mut ctx, "final navigation response pause", final_pause).await;
+    ctx.expect_result(504, json!({}), Some("SID-1"));
+    let paused = ctx.take_first_matching("final navigation response pause", final_pause);
+    assert_eq!(paused["params"]["request"]["method"], "GET");
+
+    ctx.process_async(json!({
+        "id": 505, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+        "params": {
+            "requestId": paused["params"]["requestId"],
+            "responseCode": 200,
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "text/html"},
+                {"name": "Set-Cookie", "value": "landed=1; HttpOnly"},
+            ],
+            "body": "ZnVsZmlsbGVk",
+        },
+    }))
+    .await;
+    ctx.expect_result(505, json!({}), Some("SID-1"));
+    ctx.expect_result(
+        502,
+        json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
+        Some("SID-1"),
+    );
+
+    ctx.process_async(json!({
+        "id": 506, "method": "Network.getCookies", "sessionId": "SID-1",
+        "params": {"urls": [final_url]},
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 506);
+    let cookies = response["result"]["cookies"].as_array().unwrap();
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies[0]["name"], "landed");
+    assert_eq!(cookies[0]["path"], "/landing");
+    assert_eq!(cookies[0]["httpOnly"], true);
     server.abort();
 }
 

@@ -7,11 +7,11 @@ use moli_cookie_jar::{
 use url::Url;
 
 use crate::{
-    client_hints::{ClientHintResponseAction, ClientHintResponsePolicy},
+    client_hints::{ClientHintResponseAction, ClientHintResponsePolicy, has_updated_accept_ch},
     decode_header_value, split_http_header_list,
 };
 
-/// Indicates which headers in a DevTools response are newly supplied.
+/// Distinguishes a new intercepted response from an update to a received response.
 #[derive(Clone, Copy)]
 pub enum InterceptedResponseKind<'a> {
     Fulfill,
@@ -27,21 +27,28 @@ impl InterceptedResponseKind<'_> {
     ) -> Cow<'a, [(String, Vec<u8>)]> {
         match self {
             Self::Fulfill => Cow::Borrowed(headers),
-            Self::Continue { previous_headers } => Cow::Owned(
-                headers
-                    .iter()
-                    .filter(|(name, value)| {
-                        can_apply_response_effect(name)
-                            && !previous_headers
-                                .iter()
-                                .any(|(previous_name, previous_value)| {
-                                    name.eq_ignore_ascii_case(previous_name)
-                                        && value == previous_value
-                                })
-                    })
-                    .cloned()
-                    .collect(),
-            ),
+            Self::Continue { previous_headers } => {
+                let update_accept_ch = has_updated_accept_ch(previous_headers, headers);
+                Cow::Owned(
+                    headers
+                        .iter()
+                        .filter(|(name, value)| {
+                            // Accept-CH replaces the opt-in with the complete declaration.
+                            if name.eq_ignore_ascii_case("accept-ch") {
+                                return update_accept_ch;
+                            }
+                            can_apply_response_effect(name)
+                                && !previous_headers.iter().any(
+                                    |(previous_name, previous_value)| {
+                                        name.eq_ignore_ascii_case(previous_name)
+                                            && value == previous_value
+                                    },
+                                )
+                        })
+                        .cloned()
+                        .collect(),
+                )
+            }
         }
     }
 }
