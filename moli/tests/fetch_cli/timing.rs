@@ -114,20 +114,29 @@ impl Drop for TimingFixture {
     }
 }
 
-#[test]
-fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()> {
+fn final_script_load_order(query: &str) -> Result<Vec<String>> {
     let runtime = fixture_runtime()?;
     let app = Router::new()
         .route(
             "/page",
             get(|| async {
                 Html(
-                    r#"<!doctype html><script>
+                    r#"<!doctype html><body><script>
                     const events = [];
-                    let finishTimer;
-                    const timerDone = new Promise(resolve => finishTimer = resolve);
+                    const { promise: timerWorkDone, resolve: finishTimerWork } = Promise.withResolvers();
+                    const { promise: messagesDone, resolve: finishMessages } = Promise.withResolvers();
                     addEventListener('load', () => events.push('load'));
+                    addEventListener('message', event => {
+                        events.push(event.data);
+                        if (event.data === 'message9') finishMessages();
+                    });
                     document.addEventListener('DOMContentLoaded', () => {
+                        if (location.search === '?descendant-recheck') {
+                            const frame = document.createElement('iframe');
+                            frame.id = 'slow-frame';
+                            frame.src = '/slow-frame';
+                            document.body.append(frame);
+                        }
                         const script = document.createElement('script');
                         script.src = '/last.js';
                         document.head.append(script);
@@ -141,51 +150,106 @@ fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()>
             get(|| async {
                 (
                     [("content-type", "application/javascript")],
-                    r#"setTimeout(() => {
+                    r#"const scenario = location.search;
+                    if (scenario === '?descendant-recheck') {
+                        document.querySelector('#slow-frame').remove();
+                    }
+                    if (scenario === '?messages') {
+                        for (let i = 1; i <= 9; i++) postMessage('message' + i, '*');
+                    } else {
+                        finishMessages();
+                    }
+                    setTimeout(() => {
                         events.push('timer');
-                        if (location.search === '?new-blocker') {
+                        if (['?new-blocker', '?descendant-recheck', '?messages'].includes(scenario)) {
                             const script = document.createElement('script');
                             script.src = '/another.js';
                             document.head.append(script);
+                        } else {
+                            finishTimerWork();
                         }
-                        finishTimer();
-                    }, location.search ? 0 : 40);
+                    }, scenario === '' || scenario === '?messages' ? 40 : 0);
                     const until = performance.now() + 80;
                     while (performance.now() < until) {}
                     events.push('script');"#,
                 )
             }),
         )
+        .route("/slow-frame", get(std::future::pending::<Html<&'static str>>))
         .route(
             "/another.js",
             get(|| async {
                 tokio::time::sleep(Duration::from_millis(40)).await;
                 (
                     [("content-type", "application/javascript")],
-                    "events.push('another');",
+                    "events.push('another'); finishTimerWork();",
                 )
             }),
         );
     let fixture = runtime.block_on(TimingFixture::serve(app))?;
+    let url = format!("{}{query}", fixture.url());
+    let output = run_fetch_cli_without_dump_with_args(
+        &url,
+        &[
+            "--wait-until",
+            "load",
+            "--timeout",
+            "10000",
+            "--eval",
+            "(async () => { await Promise.all([timerWorkDone, messagesDone]); return events.join(','); })()",
+        ],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    Ok(clean_output(&output.stdout)
+        .trim()
+        .split(',')
+        .map(str::to_owned)
+        .collect())
+}
+
+#[test]
+fn final_script_load_check_precedes_newly_runnable_delayed_timer() -> Result<()> {
     for (query, order) in [
-        ("", "script,load,timer"),
-        ("?immediate", "script,timer,load"),
-        ("?new-blocker", "script,timer,another,load"),
+        ("", ["script", "load", "timer"].as_slice()),
+        ("?immediate", &["script", "timer", "load"]),
+        ("?new-blocker", &["script", "timer", "another", "load"]),
     ] {
-        let url = format!("{}{query}", fixture.url());
-        let output = run_fetch_cli_without_dump_with_args(
-            &url,
-            &[
-                "--wait-until",
-                "load",
-                "--timeout",
-                "10000",
-                "--eval",
-                "(async () => { await timerDone; return events.join(','); })()",
-            ],
-        )?;
-        assert!(output.status.success(), "{}", clean_output(&output.stderr));
-        assert_eq!(clean_output(&output.stdout).trim(), order, "{url}");
+        assert_eq!(final_script_load_order(query)?, order, "{query}");
     }
+    Ok(())
+}
+
+#[test]
+fn source_fairness_keeps_load_ahead_of_newly_ready_timer() -> Result<()> {
+    let order = final_script_load_order("?messages")?;
+    let messages: Vec<_> = order
+        .iter()
+        .filter(|event| event.starts_with("message"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        messages,
+        (1..=9).map(|i| format!("message{i}")).collect::<Vec<_>>(),
+        "{order:?}"
+    );
+    let lifecycle_and_timer: Vec<_> = order
+        .iter()
+        .filter(|event| !event.starts_with("message"))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        lifecycle_and_timer,
+        ["script", "load", "timer", "another"],
+        "{order:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn descendant_recheck_cannot_dispatch_load_ahead_of_an_already_queued_timer() -> Result<()> {
+    assert_eq!(
+        final_script_load_order("?descendant-recheck")?,
+        ["script", "timer", "another", "load"]
+    );
     Ok(())
 }

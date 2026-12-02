@@ -116,6 +116,29 @@ impl DocumentRuntime {
         main_runtime_route_bound
     }
 
+    pub(crate) fn enqueue_main_document_window_load(
+        &mut self,
+        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+    ) -> bool {
+        self.script_lifecycle
+            .scripts_mut()
+            .enqueue_main_document_window_load(owner)
+    }
+
+    pub(crate) fn queued_main_document_window_load(
+        &self,
+    ) -> Option<crate::resource_ready::RendererPageTaskReadyMetadata> {
+        self.script_lifecycle
+            .scripts()
+            .queued_main_document_window_load()
+    }
+
+    pub(crate) fn begin_main_document_window_load_turn(&mut self) {
+        self.script_lifecycle
+            .scripts_mut()
+            .begin_main_document_window_load_turn();
+    }
+
     pub(crate) fn enqueue_main_document_completion_recheck(
         &mut self,
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,

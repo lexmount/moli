@@ -82,7 +82,7 @@ impl PageVm {
         {
             self.vm_mut()
                 .document_runtime
-                .enqueue_main_document_completion_recheck(owner);
+                .enqueue_main_document_window_load(owner);
         }
     }
 
@@ -212,21 +212,34 @@ impl PageVm {
                 }
                 RendererPageMainDocumentRuntimeAction::ExecuteReadyPostParseWork(work) => {
                     let mut work = work.into_post_parse_work();
-                    if let Some(PostParseLifecycleWork::CheckMainDocumentCompletion { owner }) =
-                        work.as_lifecycle_work()
-                    {
-                        let owner = *owner;
+                    let dispatches_window_load = work.is_window_load_task();
+                    if dispatches_window_load {
+                        self.vm_mut()
+                            .document_runtime
+                            .begin_main_document_window_load_turn();
+                        if self.ready_main_document_window_load_owner()
+                            != Some(owner.document_owner())
+                        {
+                            return Ok(PageMainDocumentRuntimeTurnOutcome::new(
+                                PageMainDocumentRuntimeTurnAction::remaining_or_runtime_owned(
+                                    owner,
+                                    kind,
+                                    PageMainDocumentRuntimeTargetEffect::CurrentOwnerHadNoMatchingWork,
+                                ),
+                            ));
+                        }
+                        work = self
+                            .page_task_queue
+                            .post_parse_pop_front()
+                            .expect("ready Window load must retain its post-parse boundary");
+                    } else if matches!(
+                        work.as_lifecycle_work(),
+                        Some(PostParseLifecycleWork::CheckMainDocumentCompletion { .. })
+                    ) {
                         self.vm_mut()
                             .document_runtime
                             .begin_main_document_completion_recheck_turn();
-                        if self.ready_main_document_window_load_owner() == Some(owner) {
-                            work = self
-                                .page_task_queue
-                                .post_parse_pop_front()
-                                .expect("ready Window load must retain its post-parse boundary");
-                        }
                     }
-                    let dispatches_window_load = work.is_window_load_task();
                     let completion = self
                         .execute_post_parse_page_owned_task_on_named_owner_lane(loader, work)
                         .await?;
