@@ -182,8 +182,7 @@ impl ControlledResourceLoad {
         if completed.info.network_request_handle.is_some() {
             // Keep each hop's transport metadata. Protocol delivery skips
             // redirect announcements already published at the native boundary.
-            self.interception
-                .record_subresource_network(completed.network_record.clone());
+            completed.publish_network(&self.interception);
         }
         self.publish_completed();
         ControlledResourceCompletion::Buffered(Box::new(completed))

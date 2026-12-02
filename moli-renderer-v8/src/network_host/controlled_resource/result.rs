@@ -4,8 +4,13 @@
 use moli_fetch::{FetchCancelHandle, Request, Response};
 
 use crate::{
+    network::interception_output::ResourceInterceptionContext,
     network::loads::ResourceLoadLease,
-    types::{PendingSubresourceFetchInfo, SubresourceNetworkRecord, SubresourceResponseBody},
+    types::{
+        PendingSubresourceFetchInfo, ScriptNetworkOutputItem, SubresourceBodyFinished,
+        SubresourceNetworkOutcome, SubresourceNetworkRecord, SubresourceResourceType,
+        SubresourceResponseBody, SubresourceResponseStarted,
+    },
 };
 
 /// The JS boundary needs a materialized Response, while Network can retain
@@ -34,6 +39,49 @@ pub(crate) struct ResourceLoadResult {
 }
 
 impl ResourceLoadResult {
+    /// Script HTTP errors fail source loading after receiving a response.
+    /// Keep that response fact, and choose the terminal in the loading layer;
+    /// output ports only transport the resulting Network facts.
+    pub(super) fn publish_network(&self, output: &ResourceInterceptionContext) -> bool {
+        let record = &self.network_record;
+        if record.resource_type() == SubresourceResourceType::Script
+            && let Some(handle) = record.request_handle()
+            && let SubresourceNetworkOutcome::Success {
+                redirect_chain,
+                final_url,
+                status,
+                status_text,
+                response_headers,
+                ..
+            } = record.outcome()
+            && *status >= 400
+        {
+            let response = SubresourceResponseStarted::new(
+                handle,
+                redirect_chain.clone(),
+                final_url.clone(),
+                *status,
+                response_headers.clone(),
+                record.cookie_set_reports().to_vec(),
+            )
+            .with_status_text(status_text.clone())
+            .with_from_cache(record.from_cache())
+            .with_negotiated_http_version(record.negotiated_http_version());
+            let response_published = output.publish_network(
+                ScriptNetworkOutputItem::SubresourceResponseStarted(Box::new(response)),
+            );
+            let terminal_published =
+                output.publish_network(ScriptNetworkOutputItem::SubresourceBodyFinished(Box::new(
+                    SubresourceBodyFinished::failed(
+                        handle,
+                        moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+                    ),
+                )));
+            return response_published && terminal_published;
+        }
+        output.record_subresource_network(record.clone())
+    }
+
     pub(super) fn new(
         info: PendingSubresourceFetchInfo,
         result: Result<BufferedResourceResponse, String>,
