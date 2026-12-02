@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Instant};
 
 use anyhow::Result;
 use moli_protocol::ParsedCdpCommand;
-use moli_protocol_cdp::CdpCommandParseError;
+use moli_protocol_cdp::{CdpCommandParseError, CdpFrontendRequest};
 use parking_lot::Mutex;
 use serde_json::Value;
 
@@ -40,7 +40,7 @@ impl CdpFrontendRouter {
     pub(crate) fn prepare_command(
         &self,
         frontend_id: u64,
-        command: Result<ParsedCdpCommand, CdpCommandParseError>,
+        command: Result<CdpFrontendRequest, CdpCommandParseError>,
     ) -> Option<CdpPreparedFrontendCommand> {
         self.routing
             .lock()

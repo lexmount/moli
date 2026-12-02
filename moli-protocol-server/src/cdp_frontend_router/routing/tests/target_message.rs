@@ -21,7 +21,7 @@ fn routing() -> CdpFrontendRoutingState {
     routing
 }
 
-fn send(id: u64, target: &str, payload: Value) -> ParsedCdpCommand {
+fn send(id: u64, target: &str, payload: Value) -> CdpFrontendRequest {
     parsed_command(
         json!({"id":id, "method":"Target.sendMessageToTarget", "params":{
             "sessionId":target, "message":payload.to_string(),
@@ -59,7 +59,7 @@ fn legacy_transport_admits_actual_command_and_routes_its_background_reply_once()
             70,
             "SID-page-1",
             json!({
-                "id":42, "method":"Page.navigate", "params":{"url":"https://example.test/"},
+                "id":-42, "method":"Page.navigate", "params":{"url":"https://example.test/"},
             }),
         ),
     ));
@@ -67,12 +67,12 @@ fn legacy_transport_admits_actual_command_and_routes_its_background_reply_once()
     let command = command.unwrap();
     assert_eq!(command.method(), "Page.navigate");
     assert_eq!(command.request().session_id(), Some("SID-page-1"));
-    assert_ne!(command.request().id(), 42);
+    assert!(command.request().id() > 0);
     // A different frontend can use both local ids while the navigation waits.
     let peer = expect_prepared_command(
         routing.prepare_command(
             6,
-            parsed_command(json!({"id":42,"method":"Browser.getVersion"}).to_string()),
+            parsed_command(json!({"id":-42,"method":"Browser.getVersion"}).to_string()),
         ),
         "peer",
     );
@@ -86,7 +86,7 @@ fn legacy_transport_admits_actual_command_and_routes_its_background_reply_once()
     assert!(event.session_id().is_none());
     assert_eq!(
         unwrap_message(event.value(), "SID-page-1"),
-        json!({"id":42,"result":{"loaderId":"LID-1"}})
+        json!({"id":-42,"result":{"loaderId":"LID-1"}})
     );
     assert!(
         routing
@@ -97,7 +97,7 @@ fn legacy_transport_admits_actual_command_and_routes_its_background_reply_once()
         .route_message(json!({"id":peer.request().id(),"result":{}}), None, None)
         .unwrap();
     assert_eq!(frontend.frontend_id(), 6);
-    assert_eq!(response.value(), &json!({"id":42,"result":{}}));
+    assert_eq!(response.value(), &json!({"id":-42,"result":{}}));
 }
 
 #[test]
@@ -110,11 +110,7 @@ fn recursive_transport_preserves_ack_paths_and_explicit_payload_session() {
     );
     let (acks, command) = target_command(routing.prepare_command(
         5,
-        send(
-            70,
-            "SID-page-1",
-            serde_json::from_str(inner.json()).unwrap(),
-        ),
+        send(70, "SID-page-1", serde_json::to_value(inner).unwrap()),
     ));
     assert_eq!(acks.len(), 2);
     assert_eq!(acks[0], json!({"id":70,"result":{}}));
@@ -143,14 +139,11 @@ fn recursive_transport_preserves_ack_paths_and_explicit_payload_session() {
 #[test]
 fn transport_with_explicit_carrier_keeps_only_that_carrier_on_outer_event() {
     let mut routing = routing();
-    let mut raw: Value = serde_json::from_str(
-        send(
-            70,
-            "SID-worker",
-            json!({"id":42,"method":"Runtime.evaluate"}),
-        )
-        .json(),
-    )
+    let mut raw = serde_json::to_value(send(
+        70,
+        "SID-worker",
+        json!({"id":42,"method":"Runtime.evaluate"}),
+    ))
     .unwrap();
     raw["sessionId"] = json!("SID-page-1");
     let (acks, command) =
@@ -211,11 +204,7 @@ fn recursive_transport_validates_direct_child_at_every_level() {
     );
     let (acks, command) = target_command(routing.prepare_command(
         5,
-        send(
-            70,
-            "SID-page-1",
-            serde_json::from_str(nested.json()).unwrap(),
-        ),
+        send(70, "SID-page-1", serde_json::to_value(nested).unwrap()),
     ));
     assert!(command.is_none());
     assert_eq!(acks.len(), 2);
@@ -256,14 +245,11 @@ fn nested_attach_keeps_normal_registration_and_disconnect_retires_pending_reply(
             send(
                 71,
                 "SID-page-1",
-                serde_json::from_str(
-                    send(
-                        72,
-                        "SID-other",
-                        json!({"id":43,"method":"Runtime.evaluate"}),
-                    )
-                    .json(),
-                )
+                serde_json::to_value(send(
+                    72,
+                    "SID-other",
+                    json!({"id":43,"method":"Runtime.evaluate"}),
+                ))
                 .unwrap(),
             ),
         ),
