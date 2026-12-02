@@ -2502,6 +2502,25 @@ fn domcontentloaded_turn_transitions_same_exact_document_to_load_residence() {
                     assert_eq!(pending.document, document);
                     assert_eq!(pending.stage, PageVmInitStage::Load);
 
+                    assert_eq!(
+                        page_vm
+                            .advance_post_parse_lifecycle_one_owner_turn(
+                                &mut pending_document_lifecycle_turn,
+                                document,
+                            )
+                            .await?,
+                        DocumentLifecycleTurnOutcome::blocked(
+                            DocumentLifecycleTurnAction::None,
+                            document,
+                        )
+                    );
+                    assert!(matches!(
+                        pending_document_lifecycle_turn
+                            .as_ref()
+                            .and_then(|pending| pending.completion_action),
+                        Some(PostParseLifecycleCompletionAction::Finalize(_))
+                    ));
+
                     let load_outcome = advance_unblocked_exact_lifecycle_to_stage(
                         &mut page_vm,
                         &mut pending_document_lifecycle_turn,

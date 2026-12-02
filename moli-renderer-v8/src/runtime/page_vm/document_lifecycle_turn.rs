@@ -13,7 +13,7 @@ use crate::PageVmInitStage;
 use crate::local_executor::is_on_named_owner_execution_lane_for;
 use crate::page_task_queue::PostParsePageOwnedWork;
 use crate::runtime::{RendererDocumentLifecycleIdentity, RendererDocumentLifecycleWaitOutcome};
-use crate::script_vm::PostParseLifecycleAdvance;
+use crate::script_vm::{PostParseLifecycleAdvance, PostParseLifecycleCompletionAction};
 
 use super::super::document_lifecycle_turn::{
     DocumentLifecycleTurnAction, DocumentLifecycleTurnOutcome, PendingDocumentLifecycleTurn,
@@ -328,63 +328,12 @@ impl PageVm {
             return Ok(outcome);
         }
         if let Some(completion_action) = completion_action {
-            let milestone = renderer_document_lifecycle_milestone_for_stage(stage);
-            if matches!(
-                self.document_lifecycle_wait_outcome(milestone),
-                RendererDocumentLifecycleWaitOutcome::Pending
-            ) {
-                return Ok(DocumentLifecycleTurnOutcome::blocked(
-                    DocumentLifecycleTurnAction::None,
-                    document,
-                ));
-            }
-            let pending = pending_document_lifecycle_turn
-                .take()
-                .expect("post-parse lifecycle state should remain installed");
-            self.finish_post_parse_lifecycle_completion_on_named_owner_lane(
-                stage,
-                pending.started,
-                completion_action,
-            )?;
-            if self.vm().has_pending_location_navigation()
-                && !self.vm().has_pending_javascript_location_navigation()
-            {
-                return Ok(self
-                    .transition_lifecycle_for_pending_top_level_navigation(
-                        pending_document_lifecycle_turn,
-                        document,
-                        stage,
-                    )
-                    .expect("pending cross-Document navigation must retire lifecycle residence"));
-            }
-            let settled = if let Some(replacement_document) = self
-                .install_replacement_post_parse_lifecycle_after_terminal_action(
-                    pending_document_lifecycle_turn,
-                    document,
-                    stage,
-                ) {
-                DocumentLifecycleTurnOutcome::runnable(
-                    DocumentLifecycleTurnAction::DocumentReplaced {
-                        previous: document,
-                        current: replacement_document,
-                    },
-                    replacement_document,
-                )
-            } else {
-                self.complete_stage_and_prepare_followup(
-                    pending_document_lifecycle_turn,
-                    document,
-                    stage,
-                )
-            };
-            if let Some(outcome) = self.transition_lifecycle_for_pending_top_level_navigation(
+            return self.settle_post_parse_completion(
                 pending_document_lifecycle_turn,
                 document,
                 stage,
-            ) {
-                return Ok(outcome);
-            }
-            return Ok(settled);
+                completion_action,
+            );
         }
 
         // Feed the previous exact task result into the driver before other
@@ -442,74 +391,84 @@ impl PageVm {
                 DocumentLifecycleTurnAction::None,
                 true,
             ),
-            PostParseLifecycleAdvance::Complete(completion_action) => {
-                if matches!(
-                    self.document_lifecycle_wait_outcome(
-                        renderer_document_lifecycle_milestone_for_stage(stage),
-                    ),
-                    RendererDocumentLifecycleWaitOutcome::Pending
-                ) {
-                    pending_document_lifecycle_turn
-                        .as_mut()
-                        .expect("post-parse lifecycle state should remain installed")
-                        .completion_action = Some(completion_action);
-                    return Ok(DocumentLifecycleTurnOutcome::blocked(
-                        DocumentLifecycleTurnAction::None,
-                        document,
-                    ));
-                }
-                let pending = pending_document_lifecycle_turn
-                    .take()
-                    .expect("post-parse lifecycle state should remain installed");
-                self.finish_post_parse_lifecycle_completion_on_named_owner_lane(
-                    stage,
-                    pending.started,
-                    completion_action,
-                )?;
-                if self.vm().has_pending_location_navigation()
-                    && !self.vm().has_pending_javascript_location_navigation()
-                {
-                    return Ok(self
-                        .transition_lifecycle_for_pending_top_level_navigation(
-                            pending_document_lifecycle_turn,
-                            document,
-                            stage,
-                        )
-                        .expect(
-                            "pending cross-Document navigation must retire lifecycle residence",
-                        ));
-                }
-                let settled = if let Some(replacement_document) = self
-                    .install_replacement_post_parse_lifecycle_after_terminal_action(
-                        pending_document_lifecycle_turn,
-                        document,
-                        stage,
-                    ) {
-                    DocumentLifecycleTurnOutcome::runnable(
-                        DocumentLifecycleTurnAction::DocumentReplaced {
-                            previous: document,
-                            current: replacement_document,
-                        },
-                        replacement_document,
-                    )
-                } else {
-                    self.complete_stage_and_prepare_followup(
-                        pending_document_lifecycle_turn,
-                        document,
-                        stage,
-                    )
-                };
-                if let Some(outcome) = self.transition_lifecycle_for_pending_top_level_navigation(
+            PostParseLifecycleAdvance::Complete(completion_action) => self
+                .settle_post_parse_completion(
                     pending_document_lifecycle_turn,
                     document,
                     stage,
-                ) {
-                    Ok(outcome)
-                } else {
-                    Ok(settled)
-                }
-            }
+                    completion_action,
+                ),
         }
+    }
+
+    fn settle_post_parse_completion(
+        &mut self,
+        pending_document_lifecycle_turn: &mut Option<PendingDocumentLifecycleTurn>,
+        document: RendererDocumentLifecycleIdentity,
+        stage: PageVmInitStage,
+        completion_action: PostParseLifecycleCompletionAction,
+    ) -> Result<DocumentLifecycleTurnOutcome> {
+        let milestone = renderer_document_lifecycle_milestone_for_stage(stage);
+        if matches!(
+            self.document_lifecycle_wait_outcome(milestone),
+            RendererDocumentLifecycleWaitOutcome::Pending
+        ) {
+            pending_document_lifecycle_turn
+                .as_mut()
+                .expect("post-parse lifecycle state should remain installed")
+                .completion_action = Some(completion_action);
+            return Ok(DocumentLifecycleTurnOutcome::blocked(
+                DocumentLifecycleTurnAction::None,
+                document,
+            ));
+        }
+
+        let pending = pending_document_lifecycle_turn
+            .take()
+            .expect("post-parse lifecycle state should remain installed");
+        self.finish_post_parse_lifecycle_completion_on_named_owner_lane(
+            stage,
+            pending.started,
+            completion_action,
+        )?;
+        if self.vm().has_pending_location_navigation()
+            && !self.vm().has_pending_javascript_location_navigation()
+        {
+            return Ok(self
+                .transition_lifecycle_for_pending_top_level_navigation(
+                    pending_document_lifecycle_turn,
+                    document,
+                    stage,
+                )
+                .expect("pending cross-Document navigation must retire lifecycle residence"));
+        }
+        let settled = if let Some(replacement_document) = self
+            .install_replacement_post_parse_lifecycle_after_terminal_action(
+                pending_document_lifecycle_turn,
+                document,
+                stage,
+            ) {
+            DocumentLifecycleTurnOutcome::runnable(
+                DocumentLifecycleTurnAction::DocumentReplaced {
+                    previous: document,
+                    current: replacement_document,
+                },
+                replacement_document,
+            )
+        } else {
+            self.complete_stage_and_prepare_followup(
+                pending_document_lifecycle_turn,
+                document,
+                stage,
+            )
+        };
+        Ok(self
+            .transition_lifecycle_for_pending_top_level_navigation(
+                pending_document_lifecycle_turn,
+                document,
+                stage,
+            )
+            .unwrap_or(settled))
     }
 
     pub(super) fn outcome_after_exact_post_parse_action(
