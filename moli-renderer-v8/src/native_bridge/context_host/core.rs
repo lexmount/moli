@@ -789,6 +789,7 @@ impl PageScriptHost {
             self.document_handle(),
             transition.retired_owner(),
             transition.current_owner(),
+            OwnerDispatchScope::Top,
         );
         let image_decode_retirement =
             self.retire_image_decode_requests_for_document_owner(scope, transition.retired_owner());

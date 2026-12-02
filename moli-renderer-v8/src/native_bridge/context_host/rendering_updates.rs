@@ -296,9 +296,13 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn retire_animation_transition_state(&mut self, owner: super::WindowDocumentOwner) {
+    pub(super) fn replace_animation_document_owner(
+        &self,
+        owner: super::WindowDocumentOwner,
+        replacement: Option<WindowDocumentTaskTarget>,
+    ) {
         self.cancel_animation_transition_deadline(owner);
-        super::super::animation::service::retire_document(self, owner);
+        super::super::animation::service::replace_document_owner(self, owner, replacement);
     }
 
     fn schedule_animation_transition_deadline(&self, target: WindowDocumentTaskTarget) {

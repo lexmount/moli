@@ -6,7 +6,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 use crate::animation_model::{
-    Animation, AnimationInstance, AnimationUpdates, EffectSample, QueuedAnimationEvent,
+    Animation, AnimationInstance, AnimationUpdates, CssLifecycleEvent, EffectSample,
+    QueuedAnimationEvent,
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{WindowDocumentOwner, WindowDocumentTaskTarget};
@@ -211,7 +212,11 @@ impl AnimationService {
         self.document_mut(owner).scheduled_wake = Some(ScheduledWake { key, task });
     }
 
-    pub(super) fn remove_document(&self, owner: WindowDocumentOwner) -> Vec<Animation> {
+    pub(super) fn remove_document(
+        &self,
+        owner: WindowDocumentOwner,
+        replacement: Option<WindowDocumentTaskTarget>,
+    ) -> (Vec<Animation>, AnimationUpdates) {
         let retired = self.documents.borrow_mut().remove(&owner);
         let indexed = self
             .effects
@@ -220,10 +225,24 @@ impl AnimationService {
             .flat_map(|effects| effects.iter().filter_map(std::rc::Weak::upgrade))
             .collect::<Vec<_>>();
         let mut css_associations = HashSet::new();
+        let mut updates = AnimationUpdates::default();
         let document_effects = retired
             .into_iter()
             .flat_map(|document| {
                 let mut instances = document.engine.into_instances().collect::<Vec<_>>();
+                if replacement.is_some() {
+                    updates = document.pending_updates;
+                    updates.retain_script_playback();
+                    instances.extend(updates.notifications.iter().map(|(a, _)| a.clone()));
+                    instances.extend(updates.events.iter().filter_map(
+                        |event| match &event.payload {
+                            CssLifecycleEvent::Playback(playback) => {
+                                Some(playback.animation.clone())
+                            }
+                            _ => None,
+                        },
+                    ));
+                }
                 for element in document.css.elements.into_values() {
                     for animation in element
                         .animations
@@ -260,6 +279,13 @@ impl AnimationService {
             {
                 state.service_owner = None;
             }
+            if let Some(replacement) = replacement
+                && state
+                    .execution_owner
+                    .is_some_and(|target| target.owner() == owner)
+            {
+                state.execution_owner = Some(replacement);
+            }
             retained.push(animation.clone());
         }
         self.effects.borrow_mut().retain(|_, effects| {
@@ -269,7 +295,7 @@ impl AnimationService {
             });
             !effects.is_empty()
         });
-        retained
+        (retained, updates)
     }
 
     pub(crate) fn index_effect(&self, target: DomHandle, animation: &Animation) {

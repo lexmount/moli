@@ -196,11 +196,16 @@ impl PageScriptHost {
         document: DomHandle,
         retired: FrameDocumentTaskOwner,
         current: FrameDocumentTaskOwner,
+        dispatch_scope: OwnerDispatchScope,
     ) {
         debug_assert_eq!(retired.local_window_id, current.local_window_id);
         self.retire_document_layout_publication(document, retired);
         let retired = WindowDocumentOwner::Frame(retired);
         let current = WindowDocumentOwner::Frame(current);
+        self.replace_animation_document_owner(
+            retired,
+            Some(WindowDocumentTaskTarget::new(current, dispatch_scope)),
+        );
         // Callback residence can follow document.open().
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
         let Some(state) = &self.realtime_layout_state else {

@@ -512,6 +512,15 @@ impl AnimationUpdates {
     pub(crate) fn is_empty(&self) -> bool {
         self.notifications.is_empty() && self.events.is_empty()
     }
+
+    pub(crate) fn retain_script_playback(&mut self) {
+        self.notifications
+            .retain(|(animation, _)| animation.borrow().css.is_none());
+        self.events.retain(|event| {
+            event.order.kind == AnimationKind::Script
+                && matches!(&event.payload, CssLifecycleEvent::Playback(_))
+        });
+    }
 }
 
 pub(crate) enum CssLifecycleEvent {

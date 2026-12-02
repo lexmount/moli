@@ -2,6 +2,67 @@ use super::playback_contracts::assert_async_sample;
 use super::*;
 
 #[tokio::test]
+async fn document_open_keeps_queued_script_animation_playback_snapshots() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-events.test/document-open",
+        "<!doctype html><body>old</body>",
+        &loader,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval(
+        r#"
+        window.finishTimes = [];
+        window.motion = new Animation(new KeyframeEffect(null, [], 1000));
+        motion.onfinish = event => finishTimes.push(event.currentTime);
+        motion.finish();
+        document.open();
+        document.write('<!doctype html><body>new</body>');
+        document.close();
+        motion.currentTime = 1700;
+        "#,
+    )
+    .unwrap();
+    wait_for_css_events(&mut vm, &loader, "JSON.stringify(finishTimes)", "[1000]").await;
+    assert_eq!(vm.eval("motion.currentTime").unwrap(), "1700");
+}
+
+#[tokio::test]
+async fn opening_the_document_during_playback_dispatch_keeps_the_rest_of_the_batch() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
+        "https://animation-events.test/document-open-during-dispatch",
+        "<!doctype html><body>old</body>",
+        &loader,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+    vm.eval(
+        r#"
+        window.finishTimes = [];
+        window.first = new Animation(new KeyframeEffect(null, [], 1000));
+        window.second = new Animation(new KeyframeEffect(null, [], 2000));
+        first.onfinish = event => {
+            finishTimes.push(event.currentTime);
+            document.open();
+            document.write('<!doctype html><body>new</body>');
+            document.close();
+        };
+        second.onfinish = event => finishTimes.push(event.currentTime);
+        first.finish();
+        second.finish();
+        "#,
+    )
+    .unwrap();
+    wait_for_css_events(
+        &mut vm,
+        &loader,
+        "JSON.stringify(finishTimes)",
+        "[1000,2000]",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn css_cancellation_rejects_the_old_promise_at_the_style_observation() {
     assert_async_sample(
         r#"<!doctype html><style>
