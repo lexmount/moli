@@ -24,7 +24,7 @@ use crate::module_runtime::{
     evaluate_wasm_synthetic_module, preserve_current_v8_module_exception, throw_wasm_link_error,
     throw_wasm_synthetic_module_error, wasm_dependency_export_value,
 };
-use crate::util::{get_private_value, v8_string, v8str};
+use crate::util::{v8_string, v8str};
 use crate::wasm_module_support::{prepare_wasm_module_record, wasm_evaluation_import_modules};
 use moli_fetch::{BrowserRequestMetadata, RequestCredentialsMode};
 use moli_webapi_declare::WebApiObject;
@@ -59,16 +59,6 @@ impl WorkerBootstrapError {
 }
 
 pub(super) type WorkerModuleGraphFetchId = u64;
-pub(super) type WorkerModuleEvaluationId = u64;
-
-const WORKER_MODULE_EVALUATION_REACTION_ID_SLOT: &str = "workerModuleEvaluationReactionId";
-
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct WorkerModuleEvaluationReactionDataDeclaration {
-    #[webapi(slot = WORKER_MODULE_EVALUATION_REACTION_ID_SLOT)]
-    evaluation_id: f64,
-}
 
 #[derive(WebApiObject)]
 #[webapi(plain)]
@@ -106,10 +96,7 @@ pub(super) enum WorkerModuleSource {
     Binary(Vec<u8>),
 }
 
-pub(super) struct WorkerModuleEvaluationCompletion {
-    evaluation_id: WorkerModuleEvaluationId,
-    result: Result<(), v8::Global<v8::Value>>,
-}
+pub(super) type WorkerBootstrapEvaluationResult = Result<(), v8::Global<v8::Value>>;
 
 #[derive(Clone, Copy)]
 enum WorkerDynamicModuleImportErrorKind {
@@ -347,26 +334,6 @@ impl WorkerModuleSource {
     }
 }
 
-impl WorkerModuleEvaluationCompletion {
-    fn new(
-        evaluation_id: WorkerModuleEvaluationId,
-        result: Result<(), v8::Global<v8::Value>>,
-    ) -> Self {
-        Self {
-            evaluation_id,
-            result,
-        }
-    }
-
-    pub(super) fn evaluation_id(&self) -> WorkerModuleEvaluationId {
-        self.evaluation_id
-    }
-
-    pub(super) fn result(&self) -> Result<(), &v8::Global<v8::Value>> {
-        self.result.as_ref().map(|_| ())
-    }
-}
-
 pub(super) fn evaluate_module_worker_bootstrap_source(
     scope: &mut v8::PinScope<'_, '_>,
     source: WorkerModuleSource,
@@ -374,7 +341,7 @@ pub(super) fn evaluate_module_worker_bootstrap_source(
     static_import_initiator_url: Option<Url>,
     credentials_mode: RequestCredentialsMode,
     referrer_policy: Option<String>,
-    evaluation_completion_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
+    evaluation_completion_tx: mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>,
 ) -> WorkerModuleBootstrapStart {
     let root_url = match Url::parse(script_url) {
         Ok(url) => url,
@@ -469,9 +436,7 @@ pub(super) struct WorkerModulePendingBootstrap {
 
 enum WorkerModulePendingBootstrapState {
     Tree(module_tree::ModuleTreeId),
-    Evaluation {
-        evaluation_id: WorkerModuleEvaluationId,
-    },
+    Evaluation,
 }
 
 impl WorkerModulePendingBootstrap {
@@ -497,8 +462,8 @@ impl WorkerModulePendingBootstrap {
         };
         match finish_worker_module_bootstrap(scope, &graph, &self.script_url) {
             Ok(WorkerModuleFinish::Complete) => WorkerModuleBootstrapResume::Complete,
-            Ok(WorkerModuleFinish::PendingEvaluation { evaluation_id }) => {
-                self.state = WorkerModulePendingBootstrapState::Evaluation { evaluation_id };
+            Ok(WorkerModuleFinish::PendingEvaluation) => {
+                self.state = WorkerModulePendingBootstrapState::Evaluation;
                 WorkerModuleBootstrapResume::WaitingEvaluation
             }
             Err(error) => WorkerModuleBootstrapResume::Failed(error),
@@ -508,13 +473,13 @@ impl WorkerModulePendingBootstrap {
     pub(super) fn resume_evaluation(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
-        completion: WorkerModuleEvaluationCompletion,
+        completion: WorkerBootstrapEvaluationResult,
     ) -> WorkerModuleBootstrapResume {
         assert!(
-            matches!(self.state, WorkerModulePendingBootstrapState::Evaluation { evaluation_id } if evaluation_id == completion.evaluation_id),
+            matches!(self.state, WorkerModulePendingBootstrapState::Evaluation),
             "module evaluation completion must match its bootstrap owner"
         );
-        match completion.result {
+        match completion {
             Ok(()) => WorkerModuleBootstrapResume::Complete,
             Err(reason) => {
                 let value = v8::Local::new(scope, reason);
@@ -531,9 +496,7 @@ impl WorkerModulePendingBootstrap {
 
 enum WorkerModuleFinish {
     Complete,
-    PendingEvaluation {
-        evaluation_id: WorkerModuleEvaluationId,
-    },
+    PendingEvaluation,
 }
 
 fn finish_worker_module_bootstrap(
@@ -641,11 +604,8 @@ fn finish_worker_module_bootstrap(
                 )));
             }
             v8::PromiseState::Pending => {
-                let evaluation_id = reserve_worker_module_evaluation_id(scope)
-                    .expect("worker evaluation slot installed");
-                let promise = v8::Global::new(scope, promise);
-                attach_worker_module_evaluation_reactions(scope, evaluation_id, promise)?;
-                return Ok(WorkerModuleFinish::PendingEvaluation { evaluation_id });
+                attach_worker_module_evaluation_reactions(scope, promise, None)?;
+                return Ok(WorkerModuleFinish::PendingEvaluation);
             }
         }
     }
@@ -657,16 +617,15 @@ fn finish_worker_module_bootstrap(
 struct WorkerModuleRuntime {
     modules: Rc<RefCell<WorkerModuleMap>>,
     trees: Rc<RefCell<WorkerModuleTrees>>,
-    next_evaluation_id: Rc<RefCell<WorkerModuleEvaluationId>>,
     dynamic_imports: Rc<RefCell<WorkerDynamicModuleResolver>>,
-    evaluation_completion_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
+    evaluation_completion_tx: mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>,
 }
 
 impl WorkerModuleRuntime {
     fn new(
         credentials_mode: RequestCredentialsMode,
         referrer_policy: Option<String>,
-        evaluation_completion_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
+        evaluation_completion_tx: mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>,
     ) -> Self {
         Self {
             modules: Rc::new(RefCell::new(WorkerModuleMap::new(
@@ -674,7 +633,6 @@ impl WorkerModuleRuntime {
                 referrer_policy,
             ))),
             trees: Rc::new(RefCell::new(WorkerModuleTrees::default())),
-            next_evaluation_id: Rc::new(RefCell::new(0)),
             dynamic_imports: Rc::new(RefCell::new(WorkerDynamicModuleResolver::default())),
             evaluation_completion_tx,
         }
@@ -683,10 +641,7 @@ impl WorkerModuleRuntime {
     fn install_context_slot(&self, context: v8::Local<'_, v8::Context>) {
         let _previous_modules = context.set_slot(self.modules.clone());
         let _previous_trees = context.set_slot(self.trees.clone());
-        let _previous_evaluation = context.set_slot(Rc::new(WorkerModuleRuntimeEvaluationSlot {
-            next_evaluation_id: self.next_evaluation_id.clone(),
-            evaluation_completion_tx: self.evaluation_completion_tx.clone(),
-        }));
+        let _previous_evaluation = context.set_slot(Rc::new(self.evaluation_completion_tx.clone()));
         let _previous_imports = context.set_slot(self.dynamic_imports.clone());
     }
 }
@@ -694,7 +649,7 @@ impl WorkerModuleRuntime {
 pub(super) fn install_classic_worker_dynamic_module_runtime(
     scope: &mut v8::PinScope<'_, '_>,
     referrer_policy: Option<String>,
-    evaluation_completion_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
+    evaluation_completion_tx: mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>,
 ) {
     WorkerModuleRuntime::new(
         RequestCredentialsMode::SameOrigin,
@@ -980,17 +935,17 @@ fn finish_worker_dynamic_module_tree(
         resolve_worker_dynamic_module_import(scope, job, root_entry);
         return;
     }
-    match finish_worker_dynamic_module_import_evaluation(scope, root_entry) {
+    match finish_worker_dynamic_module_import_evaluation(scope, root_entry, job.tree_id) {
         Ok(WorkerModuleFinish::Complete) => {
             resolve_worker_dynamic_module_import(scope, job, root_entry)
         }
-        Ok(WorkerModuleFinish::PendingEvaluation { evaluation_id }) => {
+        Ok(WorkerModuleFinish::PendingEvaluation) => {
             let imports = scope
                 .get_current_context()
                 .get_slot::<RefCell<WorkerDynamicModuleResolver>>()
                 .expect("worker import resolver installed");
             imports.borrow_mut().evaluations.insert(
-                evaluation_id,
+                job.tree_id,
                 WorkerDynamicModuleEvaluation { job, root_entry },
             );
         }
@@ -1078,47 +1033,38 @@ pub(super) fn retire_worker_module_runtime(context: v8::Local<'_, v8::Context>) 
     }
 }
 
-pub(super) fn resume_worker_dynamic_module_evaluation(
+fn finish_worker_dynamic_module_evaluation_reaction(
     scope: &mut v8::PinScope<'_, '_>,
-    completion: &WorkerModuleEvaluationCompletion,
-) -> bool {
+    tree_id: module_tree::ModuleTreeId,
+    result: Result<(), v8::Local<'_, v8::Value>>,
+) {
     let Some(imports) = scope
         .get_current_context()
         .get_slot::<RefCell<WorkerDynamicModuleResolver>>()
     else {
-        return false;
+        return;
     };
-    let Some(evaluation) = imports
-        .borrow_mut()
-        .evaluations
-        .remove(&completion.evaluation_id)
-    else {
-        return false;
+    let Some(evaluation) = imports.borrow_mut().evaluations.remove(&tree_id) else {
+        return;
     };
-    match completion.result() {
-        Ok(()) => {
-            resolve_worker_dynamic_module_import(scope, evaluation.job, evaluation.root_entry)
-        }
-        Err(reason) => {
-            if evaluation.job.audio_worklet_bootstrap {
-                resolve_worker_dynamic_module_import(scope, evaluation.job, evaluation.root_entry);
-            } else {
-                let value = v8::Local::new(scope, reason);
-                let error = WorkerDynamicModuleImportError::evaluation_rejection_value(
-                    scope,
-                    value,
-                    "dynamic import module evaluation rejected",
-                );
-                reject_worker_dynamic_module_import(scope, evaluation.job, error);
-            }
-        }
+    if let Err(reason) = result
+        && !evaluation.job.audio_worklet_bootstrap
+    {
+        let error = WorkerDynamicModuleImportError::evaluation_rejection_value(
+            scope,
+            reason,
+            "dynamic import module evaluation rejected",
+        );
+        reject_worker_dynamic_module_import(scope, evaluation.job, error);
+    } else {
+        resolve_worker_dynamic_module_import(scope, evaluation.job, evaluation.root_entry);
     }
-    true
 }
 
 fn finish_worker_dynamic_module_import_evaluation(
     scope: &mut v8::PinScope<'_, '_>,
     root_entry: usize,
+    tree_id: module_tree::ModuleTreeId,
 ) -> WorkerDynamicModuleImportResult<WorkerModuleFinish> {
     let try_catch = pin!(v8::TryCatch::new(scope));
     let mut scope = try_catch.init();
@@ -1159,7 +1105,7 @@ fn finish_worker_dynamic_module_import_evaluation(
             "dynamic import module evaluation failed",
         ));
     }
-    let Some(value) = crate::script_execution::evaluate_module(scope, root_module) else {
+    let Some(value) = evaluate_worker_module(scope, root_module) else {
         let exception = scope.exception();
         return Err(WorkerDynamicModuleImportError::caught_evaluation_exception(
             scope,
@@ -1167,12 +1113,12 @@ fn finish_worker_dynamic_module_import_evaluation(
             "dynamic import evaluation threw an exception",
         ));
     };
-    let evaluation_promise = v8::Local::<v8::Promise>::try_from(value).ok();
-    if let Some(promise) = evaluation_promise {
-        promise.mark_as_handled();
+    if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
+        // Attach even to settled promises. The task checkpoint owns their
+        // reactions and must see the import resolver registered below.
+        attach_worker_module_evaluation_reactions(scope, promise, Some(tree_id))?;
+        return Ok(WorkerModuleFinish::PendingEvaluation);
     }
-    scope.perform_microtask_checkpoint();
-    crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     if root_module.get_status() == v8::ModuleStatus::Errored {
         return Err(WorkerDynamicModuleImportError::evaluation_rejection_value(
             scope,
@@ -1180,27 +1126,29 @@ fn finish_worker_dynamic_module_import_evaluation(
             "dynamic import module evaluation failed",
         ));
     }
-    if let Ok(promise) = v8::Local::<v8::Promise>::try_from(value) {
-        match promise.state() {
-            v8::PromiseState::Fulfilled => Ok(WorkerModuleFinish::Complete),
-            v8::PromiseState::Rejected => {
-                let reason = promise.result(scope);
-                Err(WorkerDynamicModuleImportError::evaluation_rejection_value(
-                    scope,
-                    reason,
-                    "dynamic import module evaluation rejected",
-                ))
-            }
-            v8::PromiseState::Pending => {
-                let evaluation_id = reserve_worker_module_evaluation_id(scope)?;
-                let promise = v8::Global::new(scope, promise);
-                attach_worker_module_evaluation_reactions(scope, evaluation_id, promise)?;
-                Ok(WorkerModuleFinish::PendingEvaluation { evaluation_id })
-            }
-        }
-    } else {
-        Ok(WorkerModuleFinish::Complete)
+    Ok(WorkerModuleFinish::Complete)
+}
+
+fn evaluate_worker_module<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    module: v8::Local<'_, v8::Module>,
+) -> Option<v8::Local<'s, v8::Value>> {
+    let will_checkpoint = scope
+        .get_current_context()
+        .get_microtask_queue()
+        .is_some_and(|queue| {
+            queue.get_microtasks_scope_depth() == 0 && !queue.is_running_microtasks()
+        });
+    // Script cleanup precedes attaching the import resolver to the evaluation
+    // promise. Use the existing V8 nesting rule for that cleanup.
+    let value =
+        moli_v8_util::with_microtasks_policy(scope, v8::MicrotasksPolicy::Scoped, |scope| {
+            crate::script_execution::evaluate_module(scope, module)
+        });
+    if will_checkpoint && !scope.is_execution_terminating() {
+        crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
     }
+    value
 }
 
 fn resolve_worker_dynamic_module_import(
@@ -1290,7 +1238,7 @@ fn reject_worker_dynamic_module_import(
 struct WorkerDynamicModuleResolver {
     next_import_id: u64,
     pending_imports: VecDeque<WorkerDynamicModuleImportJob>,
-    evaluations: HashMap<WorkerModuleEvaluationId, WorkerDynamicModuleEvaluation>,
+    evaluations: HashMap<module_tree::ModuleTreeId, WorkerDynamicModuleEvaluation>,
 }
 
 impl WorkerDynamicModuleResolver {
@@ -1760,31 +1708,18 @@ fn create_worker_module_script(
     entry
 }
 
-fn reserve_worker_module_evaluation_id(
-    scope: &mut v8::PinScope<'_, '_>,
-) -> Result<WorkerModuleEvaluationId, String> {
-    let slot = scope
-        .get_current_context()
-        .get_slot::<WorkerModuleRuntimeEvaluationSlot>()
-        .ok_or_else(|| "worker module runtime evaluation slot is not installed".to_owned())?;
-    let mut next_evaluation_id = slot.next_evaluation_id.borrow_mut();
-    let evaluation_id = *next_evaluation_id;
-    *next_evaluation_id += 1;
-    Ok(evaluation_id)
-}
-
-fn attach_worker_module_evaluation_reactions(
-    scope: &mut v8::PinScope<'_, '_>,
-    evaluation_id: WorkerModuleEvaluationId,
-    promise: v8::Global<v8::Promise>,
+fn attach_worker_module_evaluation_reactions<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    promise: v8::Local<'s, v8::Promise>,
+    import_tree: Option<module_tree::ModuleTreeId>,
 ) -> WorkerModuleBootstrapResult<()> {
-    let data = WorkerModuleEvaluationReactionDataDeclaration {
-        evaluation_id: evaluation_id as f64,
-    }
-    .bind(scope)
-    .expect("worker module evaluation reaction data declaration should bind");
+    // The bootstrap has one evaluation. Dynamic imports already have tree ids.
+    let data = match import_tree {
+        Some(tree) => v8::BigInt::new_from_u64(scope, tree.0).into(),
+        None => v8::undefined(scope).into(),
+    };
     let on_fulfilled = v8::Function::builder(worker_module_evaluation_fulfilled_callback)
-        .data(data.into())
+        .data(data)
         .build(scope)
         .ok_or_else(|| {
             Box::new(worker_bootstrap_error(
@@ -1795,7 +1730,7 @@ fn attach_worker_module_evaluation_reactions(
             ))
         })?;
     let on_rejected = v8::Function::builder(worker_module_evaluation_rejected_callback)
-        .data(data.into())
+        .data(data)
         .build(scope)
         .ok_or_else(|| {
             Box::new(worker_bootstrap_error(
@@ -1805,7 +1740,6 @@ fn attach_worker_module_evaluation_reactions(
                 WorkerParentErrorEventKind::Event,
             ))
         })?;
-    let promise = v8::Local::new(scope, &promise);
     promise
         .then2(scope, on_fulfilled, on_rejected)
         .map(|_| ())
@@ -2128,11 +2062,6 @@ enum WorkerModuleDependencyLoad {
     Network,
 }
 
-struct WorkerModuleRuntimeEvaluationSlot {
-    next_evaluation_id: Rc<RefCell<WorkerModuleEvaluationId>>,
-    evaluation_completion_tx: mpsc::UnboundedSender<WorkerModuleEvaluationCompletion>,
-}
-
 pub(super) fn worker_bootstrap_error(
     scope: &mut v8::PinScope<'_, '_>,
     script_url: &str,
@@ -2246,16 +2175,7 @@ fn worker_module_evaluation_fulfilled_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(evaluation_id) = worker_module_evaluation_reaction_id(scope, args.data()) else {
-        return;
-    };
-    let context = scope.get_current_context();
-    let Some(slot) = context.get_slot::<WorkerModuleRuntimeEvaluationSlot>() else {
-        return;
-    };
-    let _ = slot
-        .evaluation_completion_tx
-        .send(WorkerModuleEvaluationCompletion::new(evaluation_id, Ok(())));
+    finish_worker_module_evaluation_reaction(scope, args.data(), Ok(()));
 }
 
 fn worker_module_evaluation_rejected_callback<'s>(
@@ -2263,30 +2183,31 @@ fn worker_module_evaluation_rejected_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(evaluation_id) = worker_module_evaluation_reaction_id(scope, args.data()) else {
-        return;
-    };
-    let reason = v8::Global::new(scope, args.get(0));
-    let context = scope.get_current_context();
-    let Some(slot) = context.get_slot::<WorkerModuleRuntimeEvaluationSlot>() else {
-        return;
-    };
-    let _ = slot
-        .evaluation_completion_tx
-        .send(WorkerModuleEvaluationCompletion::new(
-            evaluation_id,
-            Err(reason),
-        ));
+    finish_worker_module_evaluation_reaction(scope, args.data(), Err(args.get(0)));
 }
 
-fn worker_module_evaluation_reaction_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    data: v8::Local<'s, v8::Value>,
-) -> Option<WorkerModuleEvaluationId> {
-    let data = v8::Local::<v8::Object>::try_from(data).ok()?;
-    get_private_value(scope, data, WORKER_MODULE_EVALUATION_REACTION_ID_SLOT)?
-        .number_value(scope)
-        .map(|value| value as WorkerModuleEvaluationId)
+fn finish_worker_module_evaluation_reaction(
+    scope: &mut v8::PinScope<'_, '_>,
+    data: v8::Local<'_, v8::Value>,
+    result: Result<(), v8::Local<'_, v8::Value>>,
+) {
+    if scope.is_execution_terminating() || super::global_scope::worker_termination_requested(scope)
+    {
+        return;
+    }
+    if let Ok(tree) = v8::Local::<v8::BigInt>::try_from(data) {
+        finish_worker_dynamic_module_evaluation_reaction(
+            scope,
+            module_tree::ModuleTreeId(tree.u64_value().0),
+            result,
+        );
+    } else if data.is_undefined()
+        && let Some(sender) = scope
+            .get_current_context()
+            .get_slot::<mpsc::UnboundedSender<WorkerBootstrapEvaluationResult>>()
+    {
+        let _ = sender.send(result.map_err(|reason| v8::Global::new(scope, reason)));
+    }
 }
 
 pub(super) unsafe extern "C" fn worker_initialize_import_meta_object_callback(
