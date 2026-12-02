@@ -3,6 +3,8 @@ mod baseline_drag_views;
 mod beforeinput_target_validation;
 #[cfg(feature = "devtools")]
 mod captured_pointer_coordinates;
+#[cfg(feature = "devtools")]
+mod child_resource_interception;
 mod fetch_cache_modes;
 mod selection_worlds;
 

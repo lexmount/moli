@@ -725,12 +725,10 @@ impl PageScriptHost {
         // Fetch/XHR consumers that survive document.open(). Cancel them before
         // transferring the surviving loads to the replacement registry.
         self.retire_child_classic_script_network_loads(retired.load_diagnostics().registry_id);
-        let replacement = DocumentResourceLoader::for_committed_document(context, source);
+        let replacement = self.register_committed_document_resource_loader(context, source);
         let transferred_loads = retired.transfer_existing_loads_to(&replacement);
         self.retire_document_resource_loader(retired_owner)
             .expect("a committed Document transition must retire its exact resource authority");
-        self.document_resource_loaders
-            .register(current_owner, replacement.clone());
         tracing::debug!(
             ?retired_owner,
             ?current_owner,
