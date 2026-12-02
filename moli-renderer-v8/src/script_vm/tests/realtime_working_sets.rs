@@ -465,76 +465,115 @@ fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
 
 #[test]
 fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() {
-    let mut vm = fixture();
-    let child = install_child(&mut vm);
-    install_nested_frame(&mut vm);
-    vm.eval(
-        "globalThis.sibling=document.createElement('iframe');sibling.id='sibling';\
-         document.body.append(sibling);const doc=sibling.contentDocument;doc.open();\
-         doc.write('<!doctype html><div>stable sibling</div>');doc.close();sibling.offsetWidth",
-    )
-    .unwrap();
-    let outer = vm.document_runtime.get_element_by_id("frame").unwrap();
-    let sibling = vm.document_runtime.get_element_by_id("sibling").unwrap();
-    let host = vm._context_host.clone();
-    let (inner, sibling_document) = {
-        let host = host.borrow();
-        (
-            host.dom_host()
-                .element_handle_by_id_in_subtree(child, "inner")
-                .unwrap(),
-            host.child_browsing_context_document_handle(sibling)
-                .unwrap(),
-        )
-    };
-    let frames = || {
-        host.borrow()
-            .realtime_layout_working_set_frames_for_test()
-            .unwrap()
-    };
-    let builds = || host.borrow().layout_pass_observability_for_test().1;
-    assert_eq!(frames(), HashSet::from([outer, inner, sibling]));
+    for (frame_name, window_name) in [("inner", "nested"), ("frame", "child")] {
+        for (mutation, navigates) in [
+            (format!("{window_name}.document.open()"), false),
+            (
+                format!(
+                    "{frame_name}.srcdoc='<!doctype html><div id=next style=width:93px>navigated</div>'"
+                ),
+                true,
+            ),
+            (format!("{frame_name}.remove()"), false),
+        ] {
+            let mut vm = fixture();
+            let child = install_child(&mut vm);
+            install_nested_frame(&mut vm);
+            vm.eval(
+                "globalThis.sibling=document.createElement('iframe');sibling.id='sibling';\
+                 document.body.append(sibling);const doc=sibling.contentDocument;doc.open();\
+                 doc.write('<!doctype html><div>stable sibling</div>');doc.close();sibling.offsetWidth",
+            )
+            .unwrap();
+            let outer = vm.document_runtime.get_element_by_id("frame").unwrap();
+            let sibling = vm.document_runtime.get_element_by_id("sibling").unwrap();
+            let host = vm._context_host.clone();
+            let (inner, sibling_document) = {
+                let host = host.borrow();
+                (
+                    host.dom_host()
+                        .element_handle_by_id_in_subtree(child, "inner")
+                        .unwrap(),
+                    host.child_browsing_context_document_handle(sibling)
+                        .unwrap(),
+                )
+            };
+            let frames = || {
+                host.borrow()
+                    .realtime_layout_working_set_frames_for_test()
+                    .unwrap()
+            };
+            let builds = || host.borrow().layout_pass_observability_for_test().1;
+            assert_eq!(
+                frames(),
+                HashSet::from([outer, inner, sibling]),
+                "{mutation}"
+            );
 
-    let before_open = builds();
-    vm.eval("nested.document.open()").unwrap();
-    assert_eq!(frames(), HashSet::from([outer, sibling]));
-    assert_eq!(builds(), before_open);
-    vm.eval(
-        "nested.document.write('<!doctype html><div>replacement</div>');\
-         nested.document.close();inner.offsetWidth",
-    )
-    .unwrap();
-    assert_eq!(frames(), HashSet::from([outer, inner, sibling]));
+            let target = if frame_name == "inner" { inner } else { outer };
+            let (old_document, old_root) = {
+                let host = host.borrow();
+                let document = host.child_browsing_context_document_handle(target).unwrap();
+                let root = host
+                    .dom_host()
+                    .dom()
+                    .document_element_handle_for_document(document)
+                    .unwrap();
+                (document, root)
+            };
+            let old_owner_matches = || {
+                host.borrow()
+                    .screen_frame_layout_owner_matches(target, old_document, old_root)
+            };
+            assert!(old_owner_matches(), "{mutation}");
 
-    let before_navigation = builds();
-    vm.eval("frame.srcdoc='<!doctype html><div id=next style=width:93px>navigated</div>'")
-        .unwrap();
-    assert!(
-        vm.run_next_child_navigation_commit_body_for_test()
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(frames(), HashSet::from([sibling]));
-    assert_eq!(builds(), before_navigation);
-    assert_eq!(
-        vm.eval("String(frame.contentDocument.getElementById('next').offsetWidth)")
-            .unwrap(),
-        "93",
-    );
-    assert_eq!(frames(), HashSet::from([outer, sibling]));
-    let sibling_metrics = host
-        .borrow()
-        .realtime_layout_working_set_metrics_for_test(sibling_document)
-        .unwrap();
-    assert!(
-        sibling_metrics.retained_box_count > 0,
-        "{sibling_metrics:?}"
-    );
+            let before = builds();
+            vm.eval(&mutation).unwrap();
+            if navigates {
+                assert!(
+                    vm.run_next_child_navigation_commit_body_for_test()
+                        .unwrap()
+                        .is_some(),
+                    "{mutation}"
+                );
+            }
+            let mut remaining = HashSet::from([sibling]);
+            if target == inner {
+                remaining.insert(outer);
+            }
+            assert_eq!(frames(), remaining, "{mutation}");
+            assert_eq!(builds(), before, "{mutation}");
+            assert!(!old_owner_matches(), "{mutation}");
 
-    let before_detach = builds();
-    vm.eval("frame.remove()").unwrap();
-    assert_eq!(frames(), HashSet::from([sibling]));
-    assert_eq!(builds(), before_detach);
+            if navigates {
+                assert_eq!(
+                    vm.eval(&format!(
+                        "String({frame_name}.contentDocument.getElementById('next').offsetWidth)"
+                    ))
+                    .unwrap(),
+                    "93",
+                    "{mutation}",
+                );
+                remaining.insert(target);
+            } else {
+                assert_eq!(
+                    vm.eval("String(changing.offsetWidth)").unwrap(),
+                    "100",
+                    "{mutation}"
+                );
+            }
+            assert_eq!(builds(), before + 1, "{mutation}");
+            assert_eq!(frames(), remaining, "{mutation}");
+            let sibling_metrics = host
+                .borrow()
+                .realtime_layout_working_set_metrics_for_test(sibling_document)
+                .unwrap();
+            assert!(
+                sibling_metrics.retained_box_count > 0,
+                "{mutation}: {sibling_metrics:?}"
+            );
+        }
+    }
 }
 
 #[test]
