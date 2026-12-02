@@ -355,6 +355,28 @@ pub(super) fn perform_worker_microtask_checkpoint_and_report_pending_promise_rej
     crate::context_bootstrap::run_end_of_microtask_checkpoint_tasks(scope);
 }
 
+/// Run one selected Worker task. Return true from the task body when it
+/// consumed a task. A stale delivery can return false without a checkpoint.
+pub(super) fn run_worker_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    task: impl FnOnce(&mut v8::PinScope<'s, '_>) -> bool,
+) -> bool {
+    if scope.is_execution_terminating()
+        || !get_worker_state(scope)
+            .is_some_and(|state| state.borrow().callback_task_delivery_allowed())
+    {
+        return false;
+    }
+    if !task(scope) {
+        return false;
+    }
+    // close() stops future tasks. The current task still completes its microtasks.
+    if !scope.is_execution_terminating() && !crate::worker::worker_termination_requested(scope) {
+        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    }
+    true
+}
+
 pub(crate) fn perform_callback_cleanup_checkpoint_if_worker(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> bool {
@@ -3595,30 +3617,23 @@ pub(super) fn dispatch_message_port_event(
     let scope = &mut scope.init();
     let ctx = v8::Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, ctx);
-    if crate::worker::worker_termination_requested(scope) {
-        return true;
-    }
     let mut callback_errors = Vec::new();
-    let delivery = dispatch_one_message_port_event_for_port(
-        scope,
-        port_id,
-        Some(task),
-        Some(&mut callback_errors),
-    );
+    let consumed = run_worker_task(scope, |scope| {
+        matches!(
+            dispatch_one_message_port_event_for_port(
+                scope,
+                port_id,
+                Some(task),
+                Some(&mut callback_errors),
+            ),
+            MessagePortDeliveryRunResult::Consumed { .. }
+        )
+    });
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
         return true;
     }
-    let MessagePortDeliveryRunResult::Consumed {
-        callback_dispatched,
-    } = delivery
-    else {
+    if !consumed {
         return false;
-    };
-    if callback_dispatched {
-        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    }
-    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-        return true;
     }
     if !callback_errors.is_empty() {
         let global = ctx.global(scope);
