@@ -21,6 +21,7 @@ use crate::{
     {
         module_runtime::ModuleOwnerState,
         planning::{PreparedScript, ScriptSource},
+        resource_ready::RendererPageTaskReadyMetadata,
         types::{ScriptErrorConstructorKind, ScriptKind, ScriptMode, ScriptSourceKind},
     },
 };
@@ -55,6 +56,7 @@ pub(crate) struct HostScriptScheduler {
     page_task_tx: Option<PageTaskSender>,
     main_document_runtime_producer: Option<RendererPageMainDocumentRuntimeProducer>,
     main_document_completion_recheck_turn_queued: bool,
+    queued_main_document_window_load: Option<RendererPageTaskReadyMetadata>,
     dynamic_module_job_turn_queued: bool,
     native_module_owner_event_turn_queued: bool,
     module_owner: ModuleOwnerState,
@@ -301,6 +303,7 @@ impl Default for HostScriptScheduler {
             page_task_tx: None,
             main_document_runtime_producer: None,
             main_document_completion_recheck_turn_queued: false,
+            queued_main_document_window_load: None,
             dynamic_module_job_turn_queued: false,
             native_module_owner_event_turn_queued: false,
             module_owner: ModuleOwnerState::default(),
@@ -427,6 +430,7 @@ impl HostScriptScheduler {
         }
         self.main_document_runtime_producer = None;
         self.main_document_completion_recheck_turn_queued = false;
+        self.queued_main_document_window_load = None;
         self.dynamic_module_job_turn_queued = false;
         self.native_module_owner_event_turn_queued = false;
         self.module_owner.clear_for_document_replacement();
@@ -1220,6 +1224,7 @@ impl HostScriptScheduler {
             .is_none_or(|producer| producer.document_owner() != owner)
         {
             self.main_document_completion_recheck_turn_queued = false;
+            self.queued_main_document_window_load = None;
         }
         self.main_document_runtime_producer = self
             .page_task_tx
@@ -1291,6 +1296,33 @@ impl HostScriptScheduler {
             false,
             "exact main-Document runtime producer must be bound before post-DCL enqueue"
         );
+    }
+
+    pub(crate) fn enqueue_main_document_window_load(
+        &mut self,
+        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
+    ) -> bool {
+        let Some(producer) = self
+            .main_document_runtime_producer
+            .as_ref()
+            .filter(|producer| producer.document_owner() == owner)
+        else {
+            return false;
+        };
+        if self.queued_main_document_window_load.is_none() {
+            self.queued_main_document_window_load = producer.send_window_load().ok();
+        }
+        self.queued_main_document_window_load.is_some()
+    }
+
+    /// The actual Page task's enqueue metadata, including while it waits
+    /// behind an earlier main-runtime task in the same source.
+    pub(crate) fn queued_main_document_window_load(&self) -> Option<RendererPageTaskReadyMetadata> {
+        self.queued_main_document_window_load
+    }
+
+    pub(crate) fn begin_main_document_window_load_turn(&mut self) {
+        self.queued_main_document_window_load = None;
     }
 
     pub(crate) fn enqueue_main_document_completion_recheck(

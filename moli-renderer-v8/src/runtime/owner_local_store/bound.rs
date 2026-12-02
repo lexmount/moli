@@ -1,3 +1,5 @@
+use crate::runtime::page_turn_scheduler::include_timer_in_window_load_order;
+
 use super::*;
 
 pub(in crate::runtime) struct RenderRuntimeOwnerLocalStoreBinding;
@@ -802,7 +804,15 @@ pub(super) fn page_ready_descriptor_snapshot(
             }
         });
     if let Some(timer) = timer {
-        descriptors.push(timer);
+        include_timer_in_window_load_order(
+            &mut descriptors,
+            timer,
+            entry
+                .page_vm()
+                .vm()
+                .document_runtime
+                .queued_main_document_window_load(),
+        );
         due_deadline_was_ready = true;
     }
     PageReadyDescriptorSnapshot {

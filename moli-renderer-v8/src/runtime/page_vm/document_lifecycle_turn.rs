@@ -458,7 +458,7 @@ impl PageVm {
                     && self
                         .vm_mut()
                         .document_runtime
-                        .enqueue_main_document_completion_recheck(owner)
+                        .enqueue_main_document_window_load(owner)
                 {
                     // Leave the load boundary in the Document's post-parse plan
                     // until the queued check can claim it.

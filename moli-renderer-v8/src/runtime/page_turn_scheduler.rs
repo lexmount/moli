@@ -17,6 +17,7 @@ use crate::page_task_queue::RendererPageTimerSelection;
 use crate::page_task_queue::{
     RendererOwnerWakeSource, RendererPageReadyDescriptor, RendererPageTaskSourceKind,
 };
+use crate::resource_ready::RendererPageTaskReadyMetadata;
 use std::time::Instant;
 
 use super::RendererOwnerRuntimeActivitySource;
@@ -423,6 +424,23 @@ impl<Entry> PageTurnScheduler<Entry> {
             RendererPageEntryCheckout::Retired => ScheduledPageTurnCheckout::Retired,
         }
     }
+}
+
+/// Keep the enqueue order between the first Window load and the timer even
+/// when source fairness selects a different head. The Window load can wait
+/// behind earlier main-runtime tasks while the timer is already at its head.
+pub(super) fn include_timer_in_window_load_order(
+    descriptors: &mut Vec<RendererPageReadyDescriptor>,
+    timer: RendererPageReadyDescriptor,
+    window_load: Option<RendererPageTaskReadyMetadata>,
+) {
+    if let Some(load) = window_load {
+        if load.ready_at < timer.runnable_since() {
+            return;
+        }
+        descriptors.retain(|descriptor| descriptor.ready_metadata() != Some(load));
+    }
+    descriptors.push(timer);
 }
 
 fn next_ready_source_after(
@@ -1586,6 +1604,30 @@ mod tests {
                     .source_kind(),
                 expected_override
             );
+        }
+    }
+
+    #[test]
+    fn source_fairness_keeps_newer_timer_behind_load_with_main_runtime_backlog() {
+        let mut scheduler = PageTurnScheduler::new(());
+        let base = Instant::now();
+        let earlier = main_document_runtime_descriptor(base, 1);
+        let load = main_document_runtime_descriptor(base + std::time::Duration::from_millis(1), 2);
+        let timer = RendererPageReadyDescriptor::Timer {
+            deadline: base,
+            ready_at: base + std::time::Duration::from_millis(2),
+            selection: RendererPageTimerSelection::AnyReady,
+        };
+        for _ in 0..MAX_CONSECUTIVE_PAGE_TASKS_PER_SOURCE {
+            assert_eq!(scheduler.select_ready_descriptor([earlier]), Some(earlier));
+        }
+
+        // First the load is queued behind another main-runtime action.
+        // Then it is the source head while the fairness budget is still spent.
+        for head in [earlier, load] {
+            let mut candidates = vec![head];
+            include_timer_in_window_load_order(&mut candidates, timer, load.ready_metadata());
+            assert_eq!(scheduler.select_ready_descriptor(candidates), Some(head));
         }
     }
 
