@@ -88,6 +88,17 @@ impl FrameOwnerStore {
         }
     }
 
+    pub(crate) fn clear_document_completion_route(&mut self) {
+        self.document_completion_route = None;
+        if let Some(owner) = self.current_main_document_task_owner() {
+            self.documents
+                .get_mut(&owner.document_id)
+                .expect("current main Document must retain its lifecycle")
+                .lifecycle_progress
+                .unbind_completion_sender();
+        }
+    }
+
     fn bind_main_document_completion(&mut self, owner: FrameDocumentTaskOwner) {
         if let Some(route) = &self.document_completion_route {
             self.documents
