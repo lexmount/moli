@@ -1400,6 +1400,16 @@ async fn classic_session_runtime_loop(
                         }
                     }
                 }
+                if !detach_bidi && !shutdown_requested {
+                    detach_bidi = !attached
+                        .actor
+                        .advance_subscription_work(
+                            &mut adapter_scheduler,
+                            &mut scheduler,
+                            &mut receivers,
+                        )
+                        .await;
+                }
             }
             if shutdown_requested {
                 break;

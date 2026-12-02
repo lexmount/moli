@@ -12,7 +12,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use futures_util::SinkExt;
+use futures_util::{FutureExt, SinkExt};
 use moli_core::{RendererOutputTransportMessage, runtime::NavigationRuntimeConfig};
 use moli_protocol::{
     BackgroundCommandResponsePayload, BackgroundProtocolEvent, CdpInitialStoragePartition,
@@ -57,6 +57,8 @@ use crate::cdp_scheduler::{
 
 use super::webdriver_files::selected_files_from_paths;
 use super::{AppState, BrowserInstanceControl, protocol_local_executor::spawn_protocol_local_task};
+
+const SUBSCRIPTION_TURN_INTERVAL: usize = 4;
 
 pub(super) async fn ws_bidi_session_upgrade_handler(
     ws: WebSocketUpgrade,
@@ -158,11 +160,21 @@ async fn handle_bidi_session_socket_local(
     navigation_runtime_config: NavigationRuntimeConfig,
     control: BrowserInstanceControl,
 ) {
-    let mut actor = BidiSocketActor::new(socket, web_socket_url);
-    let (mut scheduler, mut receivers) = CdpScheduler::new_with_initial_state_runtime_config(
+    let actor = BidiSocketActor::new(socket, web_socket_url);
+    let (scheduler, receivers) = CdpScheduler::new_with_initial_state_runtime_config(
         initial_storage_partition,
         navigation_runtime_config,
     );
+    run_bidi_socket_actor(actor, scheduler, receivers, session_registry, control).await;
+}
+
+async fn run_bidi_socket_actor(
+    mut actor: BidiSocketActor,
+    mut scheduler: CdpScheduler,
+    mut receivers: CdpSchedulerEventReceivers,
+    session_registry: SharedBidiSessionRegistry,
+    control: BrowserInstanceControl,
+) {
     actor.install_runtime_response_ready_sender(&mut scheduler);
     let mut adapter_scheduler = ProtocolAdapterScheduler::default();
     loop {
@@ -262,6 +274,12 @@ async fn handle_bidi_session_socket_local(
                 }
             }
         }
+        if !actor
+            .advance_subscription_work(&mut adapter_scheduler, &mut scheduler, &mut receivers)
+            .await
+        {
+            break;
+        }
     }
     actor
         .release_event_sources(&mut scheduler, &mut receivers)
@@ -276,6 +294,7 @@ pub(in crate::protocol_server) struct BidiSocketActor {
     pending_navigation_responses: Vec<BidiPendingNavigationResponse>,
     pending_commands: VecDeque<BidiPendingCommand>,
     subscriptions: BidiSubscriptionWork,
+    subscription_input_turns: usize,
     runtime_response_ready_tx: mpsc::UnboundedSender<RuntimeInspectorResponseReady>,
     runtime_response_ready_rx: mpsc::UnboundedReceiver<RuntimeInspectorResponseReady>,
     automation_workflow_ready_tx: mpsc::UnboundedSender<AutomationWorkflowReady>,
@@ -303,6 +322,7 @@ impl BidiSocketActor {
             pending_navigation_responses: Vec::new(),
             pending_commands: VecDeque::new(),
             subscriptions: BidiSubscriptionWork::default(),
+            subscription_input_turns: 0,
             runtime_response_ready_tx,
             runtime_response_ready_rx,
             automation_workflow_ready_tx,
@@ -394,9 +414,8 @@ impl BidiSocketActor {
     ///
     /// The shared adapter scheduler remains outside the socket actor so a
     /// Classic-to-BiDi mode switch cannot replace its exact load residence.
-    /// Selection order intentionally remains socket, adapter terminal/turn,
-    /// then Runtime response, matching the pre-unification attached-session
-    /// contract.
+    /// The enclosing Classic loop also advances pending subscriptions between
+    /// inputs so traffic on either frontend cannot stall initialization.
     pub(in crate::protocol_server) async fn recv_attached_input(
         &mut self,
         adapter_scheduler: &mut ProtocolAdapterScheduler,
@@ -419,6 +438,64 @@ impl BidiSocketActor {
                 BidiSocketActorInput::SubscriptionReady(Box::new(ready))
             }
         }
+    }
+
+    pub(in crate::protocol_server) async fn advance_subscription_work(
+        &mut self,
+        adapter_scheduler: &mut ProtocolAdapterScheduler,
+        scheduler: &mut CdpScheduler,
+        receivers: &mut CdpSchedulerEventReceivers,
+    ) -> bool {
+        if self.subscriptions.is_empty() {
+            self.subscription_input_turns = 0;
+            return true;
+        }
+        self.subscription_input_turns += 1;
+        if self.subscription_input_turns < SUBSCRIPTION_TURN_INTERVAL {
+            return true;
+        }
+        self.subscription_input_turns = 0;
+
+        // Poll the subscription to submit its inventory, then advance the
+        // Renderer input and owner work that can release its receipts.
+        if let Some(ready) = self.subscriptions.recv_ready().now_or_never()
+            && !self.complete_subscription(ready).await
+        {
+            return false;
+        }
+        match receivers.renderer_publication_rx.try_recv() {
+            Ok(publication) => {
+                if !self
+                    .handle_renderer_publication(
+                        adapter_scheduler,
+                        scheduler,
+                        receivers,
+                        publication,
+                    )
+                    .await
+                {
+                    return false;
+                }
+            }
+            Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            Err(mpsc::error::TryRecvError::Empty) => {}
+        }
+        if let Some(advance) = scheduler.try_advance_ready_turn()
+            && !self
+                .send_or_route_protocol_output(
+                    scheduler,
+                    receivers,
+                    advance.into_protocol_output(),
+                    None,
+                )
+                .await
+        {
+            return false;
+        }
+        // Buffered WebSocket frames can be read without yielding to a newly
+        // started local owner task.
+        tokio::task::yield_now().await;
+        true
     }
 
     pub(in crate::protocol_server) async fn complete_subscription(
@@ -2668,6 +2745,95 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn realm_subscription_advances_before_renderer_backlog_ends() {
+        use axum::{Router, routing::get};
+        use futures_util::StreamExt;
+        use moli_core::{PageId, RendererOutputStreamControl, RendererOutputStreamIdentity};
+        use tokio::{net::TcpListener, task::LocalSet, time::timeout};
+        use tokio_tungstenite::{connect_async, tungstenite::Message as ClientMessage};
+
+        LocalSet::new()
+            .run_until(async {
+                let (socket_tx, mut socket_rx) = mpsc::channel(1);
+                let router = Router::new().route(
+                    "/session",
+                    get(move |upgrade: WebSocketUpgrade| async move {
+                        upgrade.on_upgrade(move |socket| async move {
+                            socket_tx.send(socket).await.expect("test actor is ready");
+                        })
+                    }),
+                );
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let endpoint = format!("ws://{}/session", listener.local_addr().unwrap());
+                let server = tokio::spawn(async move { axum::serve(listener, router).await });
+                let (mut client, _) = connect_async(&endpoint).await.unwrap();
+                let mut actor = BidiSocketActor::new(socket_rx.recv().await.unwrap(), endpoint);
+                let (mut scheduler, mut receivers) =
+                    CdpScheduler::new_with_initial_state_runtime_config(
+                        CdpInitialStoragePartition::memory(),
+                        NavigationRuntimeConfig::default(),
+                    );
+                let registry = SharedBidiSessionRegistry::default();
+                for command in [
+                    json!({"id": 1, "method": "session.new", "params": {}}),
+                    json!({"id": 2, "method": "session.subscribe", "params": {
+                        "events": ["script.realmCreated"],
+                    }}),
+                ] {
+                    assert!(
+                        actor
+                            .handle_socket_message(
+                                &mut scheduler,
+                                &mut receivers,
+                                &registry,
+                                Ok(Message::Text(command.to_string().into())),
+                            )
+                            .await
+                    );
+                }
+                assert!(!actor.subscriptions.is_empty());
+
+                // The controlled Renderer input stays ready up to its terminal.
+                // The subscription response must be written before that terminal
+                // ends the actor loop.
+                let (renderer_tx, renderer_rx) = moli_core::renderer_output_transport_channel();
+                let _native_renderer_rx =
+                    std::mem::replace(&mut receivers.renderer_publication_rx, renderer_rx);
+                for id in 200..232 {
+                    let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
+                        PageId::new_for_testing(id),
+                    );
+                    renderer_tx
+                        .send(RendererOutputStreamControl::Opened { stream }.into())
+                        .unwrap();
+                }
+                drop(renderer_tx);
+                let actor = tokio::task::spawn_local(run_bidi_socket_actor(
+                    actor,
+                    scheduler,
+                    receivers,
+                    registry,
+                    BrowserInstanceControl::new(),
+                ));
+                for id in [1, 2] {
+                    let Some(Ok(ClientMessage::Text(text))) =
+                        timeout(Duration::from_secs(5), client.next())
+                            .await
+                            .unwrap()
+                    else {
+                        panic!("BiDi socket ended before delivering response {id}");
+                    };
+                    let response: Value = serde_json::from_str(&text).unwrap();
+                    assert_eq!(response["id"], id);
+                    assert_eq!(response["type"], "success");
+                }
+                actor.await.unwrap();
+                server.abort();
+            })
+            .await;
+    }
 
     #[test]
     fn subscription_replay_and_live_notifications_share_realm_identity_per_channel() {

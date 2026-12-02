@@ -25,6 +25,10 @@ pub(in crate::protocol_server) struct BidiSubscriptionReady {
 }
 
 impl BidiSubscriptionWork {
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     pub(super) fn start(
         &mut self,
         scheduler: &mut CdpScheduler,
@@ -115,7 +119,7 @@ impl BidiSubscriptionWork {
     }
 
     pub(super) async fn recv_ready(&mut self) -> BidiSubscriptionReady {
-        if self.pending.is_empty() {
+        if self.is_empty() {
             return std::future::pending().await;
         }
         self.pending.next().await.expect("active BiDi subscription")

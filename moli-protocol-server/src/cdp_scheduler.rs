@@ -2619,7 +2619,7 @@ impl<T> CdpScheduler<T> {
         (head == Some(cursor)).then(|| self.deliver_renderer_output(cursor))
     }
 
-    fn try_advance_ready_turn(&mut self) -> Option<ProtocolAdapterSchedulerAdvance<T>> {
+    pub(crate) fn try_advance_ready_turn(&mut self) -> Option<ProtocolAdapterSchedulerAdvance<T>> {
         self.next_ready_turn()
             .map(|turn| self.complete_ready_turn(turn))
     }

@@ -693,6 +693,10 @@ struct SubscriptionTestPage {
 
 impl SubscriptionTestPage {
     async fn new() -> Self {
+        Self::with_classic_attachment(false).await
+    }
+
+    async fn with_classic_attachment(attached: bool) -> Self {
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let fixture = Router::new()
@@ -715,13 +719,19 @@ impl SubscriptionTestPage {
         let (origin_addr, origin) =
             spawn_dedicated_fixture_server(fixture, "bidi-cancel-subscription");
         let (server_addr, protocol_server) = spawn_test_protocol_server().await;
-        let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
-            .await
-            .expect("connect to BiDi websocket");
-        assert_eq!(
-            send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
-            "success"
-        );
+        let mut socket = if attached {
+            let session_id = classic_new_session_on_server(server_addr).await;
+            connect_classic_session_bidi_socket(server_addr, &session_id).await
+        } else {
+            let (mut socket, _) = connect_async(format!("ws://{server_addr}/session"))
+                .await
+                .expect("connect to BiDi websocket");
+            assert_eq!(
+                send_bidi_command(&mut socket, 1, "session.new", json!({})).await["type"],
+                "success"
+            );
+            socket
+        };
         let context = send_bidi_command(
             &mut socket,
             2,
@@ -820,6 +830,75 @@ async fn receive_subscription_test_responses(
         expected.is_empty()
     })
     .await
+}
+
+#[tokio::test]
+async fn websocket_bidi_replays_realms_before_draining_socket_backlog() {
+    const SUBSCRIBE_ID: u64 = 6;
+    const STATUS_COUNT: u64 = 256;
+    const STATUS_IDS: std::ops::Range<u64> = 100..100 + STATUS_COUNT;
+    for (attached, listener_installed) in [(false, true), (true, true), (false, false)] {
+        let mut page = SubscriptionTestPage::with_classic_attachment(attached).await;
+        if listener_installed {
+            assert_eq!(
+                send_bidi_command_with_channel(
+                    &mut page.socket,
+                    4,
+                    "session.subscribe",
+                    json!({"contexts": [page.context], "events": ["log.entryAdded"]}),
+                    "logs",
+                )
+                .await["type"],
+                "success",
+            );
+        }
+        let realms = send_bidi_command(
+            &mut page.socket,
+            5,
+            "script.getRealms",
+            json!({"context": page.context}),
+        )
+        .await;
+        let realm = realms["result"]["realms"][0]["realm"].as_str().unwrap();
+
+        queue_subscription_test_commands(
+            &mut page.socket,
+            std::iter::once(json!({
+                "id": SUBSCRIBE_ID, "method": "session.subscribe", "goog:channel": "audit",
+                "params": {"contexts": [page.context], "events": ["script.realmCreated"]},
+            }))
+            .chain(
+                STATUS_IDS.map(|id| json!({"id": id, "method": "session.status", "params": {}})),
+            ),
+        )
+        .await;
+        let messages = recv_until_id(&mut page.socket, SUBSCRIBE_ID).await;
+        assert_eq!(messages.last().unwrap()["type"], "success");
+        let preceding_status = messages
+            .iter()
+            .filter(|message| {
+                message["id"]
+                    .as_u64()
+                    .is_some_and(|id| STATUS_IDS.contains(&id))
+            })
+            .count();
+        assert!(
+            preceding_status < STATUS_COUNT as usize,
+            "realm subscribe waited behind all {preceding_status} status commands (attached={attached}, listener_installed={listener_installed})"
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| {
+                    message["method"] == "script.realmCreated"
+                        && message["goog:channel"] == "audit"
+                        && message["params"]["realm"] == realm
+                })
+                .count(),
+            1,
+            "the existing realm is delivered once before reply (attached={attached}, listener_installed={listener_installed})",
+        );
+    }
 }
 
 #[tokio::test]
