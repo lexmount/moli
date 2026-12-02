@@ -117,6 +117,7 @@ impl DomHost {
         inserted_roots: &[DomHandle],
         had_implicit_removal: bool,
         snapshot: FormInsertionSnapshot,
+        option_selections_before_move: &[(DomHandle, Option<DomHandle>)],
     ) {
         for control in snapshot.external_controls {
             self.clear_parser_associated_form_owner(control);
@@ -137,7 +138,10 @@ impl DomHost {
                 self.clear_parser_associated_form_owner(control);
             }
         }
-        self.normalize_selected_options_after_owner_select_changes(&snapshot.options);
+        self.normalize_selected_options_after_owner_select_changes(
+            &snapshot.options,
+            option_selections_before_move,
+        );
         self.normalize_checked_radio_groups_after_form_owner_changes(&snapshot.checked_radios);
     }
 
