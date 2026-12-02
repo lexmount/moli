@@ -583,9 +583,7 @@ where
     }
 
     fn end(&self) {
-        for elem in self.open_elems.borrow_mut().drain(..).rev() {
-            self.sink.pop(&elem);
-        }
+        self.pop_to_length(0);
     }
 
     fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
@@ -817,7 +815,7 @@ where
 
             let Some((furthest_block_index, furthest_block)) = maybe_furthest_block else {
                 // 10.
-                self.open_elems.borrow_mut().truncate(fmt_elem_stack_index);
+                self.pop_to_length(fmt_elem_stack_index);
                 self.active_formatting.borrow_mut().remove(fmt_elem_index);
                 return;
             };
@@ -857,13 +855,13 @@ where
                 if inner_counter > 3 {
                     self.position_in_active_formatting(&node)
                         .map(|position| self.active_formatting.borrow_mut().remove(position));
-                    self.open_elems.borrow_mut().remove(node_index);
+                    self.remove_open_element_at(node_index);
                     continue;
                 }
 
                 let Some(node_formatting_index) = self.position_in_active_formatting(&node) else {
                     // 13.6.
-                    self.open_elems.borrow_mut().remove(node_index);
+                    self.remove_open_element_at(node_index);
                     continue;
                 };
 
@@ -992,14 +990,32 @@ where
     }
 
     fn pop(&self) -> Handle {
-        let elem = self
-            .open_elems
-            .borrow_mut()
-            .pop()
-            .expect("no current element");
+        self.try_pop().expect("no current element")
+    }
 
-        self.sink.pop(&elem);
-        elem
+    fn try_pop(&self) -> Option<Handle> {
+        let elem = self.open_elems.borrow_mut().pop()?;
+        self.finish_open_element(&elem);
+        Some(elem)
+    }
+
+    fn pop_to_length(&self, len: usize) {
+        while self.open_elems.borrow().len() > len {
+            self.pop();
+        }
+    }
+
+    fn remove_open_element_at(&self, index: usize) {
+        let elem = self.open_elems.borrow_mut().remove(index);
+        self.finish_open_element(&elem);
+    }
+
+    fn finish_open_element(&self, elem: &Handle) {
+        let is_option = self.html_elem_named(elem, local_name!("option"));
+        self.sink.pop(elem);
+        if is_option {
+            self.sink.maybe_clone_an_option_into_selectedcontent(elem);
+        }
     }
 
     fn remove_from_stack(&self, elem: &Handle) {
@@ -1009,8 +1025,7 @@ where
             .iter()
             .rposition(|x| self.sink.same_node(elem, x));
         if let Some(position) = position {
-            self.open_elems.borrow_mut().remove(position);
-            self.sink.pop(elem);
+            self.remove_open_element_at(position);
         }
     }
 
@@ -1234,7 +1249,7 @@ where
         TagSet: Fn(ExpandedName) -> bool,
     {
         while !self.current_node_in(&tag_set) {
-            self.open_elems.borrow_mut().pop();
+            self.pop();
         }
     }
 
@@ -1247,7 +1262,7 @@ where
         let mut n = 0;
         loop {
             n += 1;
-            match self.open_elems.borrow_mut().pop() {
+            match self.try_pop() {
                 None => break,
                 Some(elem) => {
                     if pred(self.sink.elem_name(&elem).expanded()) {
@@ -1672,7 +1687,7 @@ where
             // mis-nested tags
             self.unexpected(&tag);
         }
-        self.open_elems.borrow_mut().truncate(match_idx);
+        self.pop_to_length(match_idx);
     }
 
     fn handle_misnested_a_tags(&self, tag: &Tag) {
