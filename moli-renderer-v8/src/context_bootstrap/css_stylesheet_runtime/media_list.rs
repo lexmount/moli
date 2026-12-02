@@ -428,13 +428,11 @@ pub(crate) fn media_list_delete_medium_callback<'s>(
         return;
     };
     let list = args.this();
-    let Some(media_text) =
-        delete_media_query_list_medium(&media_list_text(scope, list), &parsed.medium)
-    else {
-        webidl::throw_dom_exception(scope, "NotFoundError", "Medium was not found.");
-        return;
-    };
-    set_media_list_from_text(scope, list, &media_text, true);
+    match delete_media_query_list_medium(&media_list_text(scope, list), &parsed.medium) {
+        Ok(Some(media_text)) => set_media_list_from_text(scope, list, &media_text, true),
+        Ok(None) => {}
+        Err(_) => webidl::throw_dom_exception(scope, "NotFoundError", "Medium was not found."),
+    }
 }
 
 pub(crate) fn media_list_append_medium_callback<'s>(
