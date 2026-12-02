@@ -2,20 +2,32 @@ use super::playback_contracts::assert_async_sample;
 use super::*;
 
 #[tokio::test]
-async fn document_open_keeps_queued_script_animation_playback_snapshots() {
+async fn document_open_keeps_queued_animation_playback_snapshots() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animation-events.test/document-open",
-        "<!doctype html><body>old</body>",
+        r#"<!doctype html><style>
+            @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+        </style><div id="box"></div>"#,
         &loader,
     );
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
     vm.eval(
         r#"
         window.finishTimes = [];
+        window.cssFinishTimes = [];
         window.motion = new Animation(new KeyframeEffect(null, [], 1000));
         motion.onfinish = event => finishTimes.push(event.currentTime);
         motion.finish();
+
+        box.style.animation = 'fade 1s linear both paused';
+        window.cssMotion = box.getAnimations()[0];
+        cssMotion.effect.target = null;
+        cssMotion.onfinish = event => cssFinishTimes.push([
+            event.currentTime, event.target === cssMotion, event.isTrusted
+        ]);
+        cssMotion.finish();
+
         document.open();
         document.write('<!doctype html><body>new</body>');
         document.close();
@@ -23,7 +35,13 @@ async fn document_open_keeps_queued_script_animation_playback_snapshots() {
         "#,
     )
     .unwrap();
-    wait_for_css_events(&mut vm, &loader, "JSON.stringify(finishTimes)", "[1000]").await;
+    wait_for_css_events(
+        &mut vm,
+        &loader,
+        "JSON.stringify([finishTimes, cssFinishTimes])",
+        "[[1000],[[1000,true,true]]]",
+    )
+    .await;
     assert_eq!(vm.eval("motion.currentTime").unwrap(), "1700");
 }
 
