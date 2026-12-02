@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
+#[cfg(feature = "devtools")]
+use moli_layout::RetainedLayoutWorld;
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
-    RetainedLayoutWorld, ScrollProjectionRefresh,
+    ScrollProjectionRefresh,
 };
 
 use super::layout_snapshot::LatestLayoutTreeCache;
@@ -259,6 +261,7 @@ impl DocumentLayoutState {
         &self.retained_layouts
     }
 
+    #[cfg(feature = "devtools")]
     pub(super) fn discard_screen_paint(&mut self) {
         self.retained_layouts.discard_paint();
     }
