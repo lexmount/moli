@@ -1,5 +1,6 @@
 use super::super::timer_callback::WorkerTimerCallback;
 use super::*;
+use std::collections::HashSet;
 
 #[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "DedicatedWorkerGlobalScope.requestAnimationFrame")]
@@ -297,7 +298,7 @@ pub(super) struct WorkerGlobalTimerOperationsDeclaration {
 #[derive(Clone, Default)]
 pub(in crate::worker) struct WorkerIsolateTimerQueues {
     pending: Rc<RefCell<Vec<TimerInfo>>>,
-    cancelled: Rc<RefCell<Vec<u32>>>,
+    cancelled: Rc<RefCell<HashSet<u32>>>,
 }
 
 impl WorkerIsolateTimerQueues {
@@ -313,15 +314,19 @@ impl WorkerIsolateTimerQueues {
     }
 
     pub(in crate::worker) fn cancel_active(&self, timer_id: u32) {
-        self.cancelled.borrow_mut().push(timer_id);
+        self.cancelled.borrow_mut().insert(timer_id);
     }
 
     pub(in crate::worker) fn drain_pending(&self) -> Vec<TimerInfo> {
         self.pending.borrow_mut().drain(..).collect()
     }
 
-    pub(in crate::worker) fn drain_cancelled(&self) -> Vec<u32> {
-        self.cancelled.borrow_mut().drain(..).collect()
+    pub(in crate::worker) fn is_cancelled(&self, timer_id: u32) -> bool {
+        self.cancelled.borrow().contains(&timer_id)
+    }
+
+    pub(in crate::worker) fn drain_cancelled(&self) -> HashSet<u32> {
+        std::mem::take(&mut *self.cancelled.borrow_mut())
     }
 }
 
