@@ -513,13 +513,14 @@ impl AnimationUpdates {
         self.notifications.is_empty() && self.events.is_empty()
     }
 
-    pub(crate) fn retain_script_playback(&mut self) {
+    pub(crate) fn retain_after_document_open(&mut self) {
+        // The retiring CSS associations invalidate their pending notifications.
         self.notifications
             .retain(|(animation, _)| animation.borrow().css.is_none());
-        self.events.retain(|event| {
-            event.order.kind == AnimationKind::Script
-                && matches!(&event.payload, CssLifecycleEvent::Playback(_))
-        });
+        // Committed playback events target the Animation object, including
+        // CSSAnimation and CSSTransition objects whose owning elements are gone.
+        self.events
+            .retain(|event| matches!(&event.payload, CssLifecycleEvent::Playback(_)));
     }
 }
 

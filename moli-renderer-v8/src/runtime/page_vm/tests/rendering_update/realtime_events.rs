@@ -176,6 +176,51 @@ fn realtime_playback_finish_uses_the_frame_before_raf() {
 }
 
 #[test]
+fn realtime_document_open_finishes_the_playback_batch_before_raf() {
+    run_page_vm_large_stack_async_test("realtime-playback-document-open", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-document-open").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.events = [];
+                const first = new Animation(new KeyframeEffect(null, [], 1000));
+                const second = new Animation(new KeyframeEffect(null, [], 2000));
+                const later = new Animation(new KeyframeEffect(null, [], 3000));
+                first.onfinish = event => {
+                    events.push(event.currentTime);
+                    document.open();
+                    document.write('<!doctype html><body>replacement</body>');
+                    document.close();
+                    later.finish();
+                    requestAnimationFrame(() => events.push('raf'));
+                };
+                second.onfinish = event => events.push(event.currentTime);
+                later.onfinish = event => events.push(event.currentTime);
+                first.finish();
+                second.finish();
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[1000,2000,"raf"]"#
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[1000,2000,"raf",3000]"#
+        );
+    });
+}
+
+#[test]
 fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
     use std::time::Instant;
 
