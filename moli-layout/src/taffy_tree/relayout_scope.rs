@@ -144,67 +144,72 @@ pub(crate) struct RelayoutScope<N> {
     placeholders: PlaceholderLayouts,
 }
 
+#[inline]
+fn boundary_candidate<N>(item: &LayoutBox<N>) -> Option<BoundaryKind> {
+    match item.kind {
+        LayoutBoxKind::PrincipalBlock
+        | LayoutBoxKind::PrincipalFlowRoot
+        | LayoutBoxKind::PrincipalFlex
+            if item.style.is_absolute_positioned() =>
+        {
+            Some(BoundaryKind::IndependentPositioned)
+        }
+        LayoutBoxKind::PrincipalFlowRoot => Some(BoundaryKind::FixedSizeFlowRoot),
+        _ => None,
+    }
+}
+
 fn boundary_kind<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     id: LayoutBoxId,
 ) -> Option<BoundaryKind> {
-    let item = &world.boxes[id];
-    if id == world.root || item.source.is_none() {
-        return None;
-    }
-    if reusable_positioned_box(item) {
-        return Some(BoundaryKind::IndependentPositioned);
-    }
-    if item.kind == LayoutBoxKind::PrincipalFlowRoot
-        && matches!(
-            item.style.numeric().position(),
-            taffy::Position::Static | taffy::Position::Relative
-        )
-        && !item.style.is_floated()
-        && item.style.uses_horizontal_writing_mode()
-        && !item.style.has_deferred_intrinsic_sizing()
-        && is_generic_html_box(item)
-        && !world.is_viewport_defining_body(id)
-        && item.inline_context_owner.is_none()
-        && item.parent == item.structural_parent
-        && item.parent == item.layout_parent
-        && item.layout_parent.is_some_and(|parent| {
-            world.boxes[parent].style.uses_horizontal_writing_mode()
-                && original_parent_uses_block_layout(world, parent)
-        })
-        && item
-            .style
-            .overflow_modes()
-            .into_iter()
-            .all(|mode| matches!(mode, LayoutOverflowMode::Hidden | LayoutOverflowMode::Clip))
-        && has_fixed_size(&item.style.numeric())
-    {
-        return Some(BoundaryKind::FixedSizeFlowRoot);
-    }
-    None
+    let kind = boundary_candidate(&world.boxes[id])?;
+    kind.accepts_box(world, id).then_some(kind)
 }
 
-fn is_generic_html_box<N>(item: &LayoutBox<N>) -> bool {
-    item.element_semantics().is_some_and(|element| {
-        element.namespace == LayoutNamespace::Html
-            && element.replaced.is_none()
-            && element.category == LayoutElementCategory::Generic
-    })
-}
-
-pub(crate) fn reusable_positioned_box<N>(layout_box: &LayoutBox<N>) -> bool {
-    layout_box.style.is_absolute_positioned()
-        && !layout_box.style.has_auto_inset_axis()
-        && layout_box.style.uses_horizontal_writing_mode()
-        && !layout_box.style.has_deferred_intrinsic_sizing()
-        && has_independent_size(&layout_box.style.numeric())
-        && matches!(
-            layout_box.kind,
-            LayoutBoxKind::PrincipalBlock
-                | LayoutBoxKind::PrincipalFlowRoot
-                | LayoutBoxKind::PrincipalFlex
-        )
-        && is_generic_html_box(layout_box)
+impl BoundaryKind {
+    fn accepts_box<N: Copy + Debug + Eq + Hash>(
+        self,
+        world: &LayoutWorld<N>,
+        id: LayoutBoxId,
+    ) -> bool {
+        let item = &world.boxes[id];
+        if id == world.root
+            || item.source.is_none()
+            || !item.style.uses_horizontal_writing_mode()
+            || item.style.has_deferred_intrinsic_sizing()
+            || !item.element_semantics().is_some_and(|element| {
+                element.namespace == LayoutNamespace::Html
+                    && element.replaced.is_none()
+                    && element.category == LayoutElementCategory::Generic
+            })
+        {
+            return false;
+        }
+        match self {
+            Self::IndependentPositioned => {
+                !item.style.has_auto_inset_axis() && has_independent_size(&item.style.numeric())
+            }
+            Self::FixedSizeFlowRoot => {
+                matches!(
+                    item.style.numeric().position(),
+                    taffy::Position::Static | taffy::Position::Relative
+                ) && !item.style.is_floated()
+                    && !world.is_viewport_defining_body(id)
+                    && item.inline_context_owner.is_none()
+                    && item.parent == item.structural_parent
+                    && item.parent == item.layout_parent
+                    && item.layout_parent.is_some_and(|parent| {
+                        world.boxes[parent].style.uses_horizontal_writing_mode()
+                            && original_parent_uses_block_layout(world, parent)
+                    })
+                    && item.style.overflow_modes().into_iter().all(|mode| {
+                        matches!(mode, LayoutOverflowMode::Hidden | LayoutOverflowMode::Clip)
+                    })
+                    && has_fixed_size(&item.style.numeric())
+            }
+        }
+    }
 }
 
 fn has_fixed_size(style: &impl CoreStyle) -> bool {
@@ -652,16 +657,31 @@ fn inside_border_box(output: &LayoutOutput) -> bool {
         && rect.bottom <= output.size.height
 }
 
-#[inline(never)]
+#[inline]
 pub(super) fn observe_boundary_layout<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     id: LayoutBoxId,
+    inputs: &LayoutInput,
+    output: &LayoutOutput,
+) {
+    if world.relayout_boundaries.is_some()
+        && let Some(kind) = boundary_candidate(&world.boxes[id])
+    {
+        record_boundary_layout(world, id, kind, *inputs, output);
+    }
+}
+
+#[inline(never)]
+fn record_boundary_layout<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    id: LayoutBoxId,
+    kind: BoundaryKind,
     inputs: LayoutInput,
     output: &LayoutOutput,
 ) {
-    let Some(kind) = boundary_kind(world, id) else {
+    if !kind.accepts_box(world, id) {
         return;
-    };
+    }
     let layouts = world
         .relayout_boundaries
         .as_mut()
