@@ -42,6 +42,14 @@ fn viewport(vm: &StandaloneScriptVmHarness) -> LayoutViewport {
     host.layout_viewport_for_document(host.document_handle())
 }
 
+fn rebuild_cold_screen_layout(vm: &mut StandaloneScriptVmHarness) {
+    vm._context_host
+        .borrow()
+        .clear_realtime_layout_working_sets_for_test();
+    let screen = viewport(vm);
+    assert!(vm.refresh_layout_snapshot_for_test(screen).unwrap());
+}
+
 fn install_child(vm: &mut StandaloneScriptVmHarness) -> DomHandle {
     vm.eval(
         "globalThis.frame=document.createElement('iframe');frame.id='frame';frame.style.cssText='width:200px;height:100px';\
@@ -258,17 +266,7 @@ fn realtime_working_sets_rebuild_when_a_hidden_control_becomes_visible() {
     let visible_geometry: serde_json::Value = serde_json::from_str(&visible).unwrap();
     assert!(visible_geometry[1][2].as_f64().unwrap() > 0.0);
 
-    vm._context_host
-        .borrow()
-        .clear_realtime_layout_working_sets_for_test();
-    let screen = viewport(&vm);
-    vm.with_fresh_layout_pass(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-        LayoutPublicationRequest::Screen,
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
+    rebuild_cold_screen_layout(&mut vm);
     assert_eq!(vm.eval(read).unwrap(), visible);
 }
 
@@ -303,17 +301,7 @@ fn realtime_working_sets_follow_shadow_slot_reassignment() {
     let geometry: serde_json::Value = serde_json::from_str(&reordered).unwrap();
     assert!(geometry[0][1].as_f64().unwrap() > geometry[1][1].as_f64().unwrap());
 
-    vm._context_host
-        .borrow()
-        .clear_realtime_layout_working_sets_for_test();
-    let screen = viewport(&vm);
-    vm.with_fresh_layout_pass(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Test),
-        LayoutPublicationRequest::Screen,
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
+    rebuild_cold_screen_layout(&mut vm);
     assert_eq!(vm.eval(read).unwrap(), reordered);
 }
 
