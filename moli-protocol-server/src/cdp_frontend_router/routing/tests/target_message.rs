@@ -21,7 +21,7 @@ fn routing() -> CdpFrontendRoutingState {
     routing
 }
 
-fn send(id: u64, target: &str, payload: Value) -> CdpFrontendRequest {
+fn send(id: i64, target: &str, payload: Value) -> CdpFrontendRequest {
     parsed_command(
         json!({"id":id, "method":"Target.sendMessageToTarget", "params":{
             "sessionId":target, "message":payload.to_string(),
@@ -104,19 +104,19 @@ fn legacy_transport_admits_actual_command_and_routes_its_background_reply_once()
 fn recursive_transport_preserves_ack_paths_and_explicit_payload_session() {
     let mut routing = routing();
     let inner = send(
-        71,
+        -71,
         "SID-worker",
-        json!({"id":42,"method":"Runtime.evaluate","sessionId":"SID-worker","params":{"expression":"21*2"}}),
+        json!({"id":-42,"method":"Runtime.evaluate","sessionId":"SID-worker","params":{"expression":"21*2"}}),
     );
     let (acks, command) = target_command(routing.prepare_command(
         5,
-        send(70, "SID-page-1", serde_json::to_value(inner).unwrap()),
+        send(-70, "SID-page-1", serde_json::to_value(inner).unwrap()),
     ));
     assert_eq!(acks.len(), 2);
-    assert_eq!(acks[0], json!({"id":70,"result":{}}));
+    assert_eq!(acks[0], json!({"id":-70,"result":{}}));
     assert_eq!(
         unwrap_message(&acks[1], "SID-page-1"),
-        json!({"id":71,"result":{}})
+        json!({"id":-71,"result":{}})
     );
     let command = command.unwrap();
     assert_eq!(command.method(), "Runtime.evaluate");
@@ -132,7 +132,7 @@ fn recursive_transport_preserves_ack_paths_and_explicit_payload_session() {
     assert!(inner.get("sessionId").is_none());
     assert_eq!(
         unwrap_message(&inner, "SID-worker"),
-        json!({"id":42,"sessionId":"SID-worker","result":{"value":42}})
+        json!({"id":-42,"sessionId":"SID-worker","result":{"value":42}})
     );
 }
 
@@ -191,6 +191,22 @@ fn accepted_transport_reports_malformed_or_foreign_payload_without_dispatch() {
     assert_eq!(
         unwrap_message(&acks[1], "SID-page-1")["error"]["code"],
         -32700
+    );
+
+    let (acks, command) = target_command(routing.prepare_command(
+        5,
+        send(
+            -72,
+            "SID-page-1",
+            json!({"id":-9999,"method":"Runtime.evaluate","params":[]}),
+        ),
+    ));
+    assert!(command.is_none());
+    assert_eq!(acks.len(), 2);
+    assert_eq!(acks[0], json!({"id":-72,"result":{}}));
+    assert_eq!(
+        unwrap_message(&acks[1], "SID-page-1"),
+        json!({"id":-9999,"error":{"code":-32600,"message":"Invalid Request"}})
     );
 }
 

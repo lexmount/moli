@@ -1264,12 +1264,19 @@ fn raw_inspector_response_rewrites_frontend_ids_without_decoding_the_body() {
     routing
         .register_target_frontend(10, "TID-1".into(), "SID-page".into(), test_sink())
         .unwrap();
-    for frontend in [5, 10] {
+    for (frontend, client_id) in [
+        (5, 7),
+        (10, 7),
+        (5, -9999),
+        (10, -9999),
+        (5, i64::MIN),
+        (10, i64::MIN),
+    ] {
         let command = expect_prepared_command(
             routing.prepare_command(
                 frontend,
                 parsed_command(
-                    json!({"id":7,"method":"Runtime.evaluate","params":{"expression":"'x'"}})
+                    json!({"id":client_id,"method":"Runtime.evaluate","params":{"expression":"'x'"}})
                         .to_string(),
                 ),
             ),
@@ -1286,9 +1293,11 @@ fn raw_inspector_response_rewrites_frontend_ids_without_decoding_the_body() {
         let source = message.clone();
         let (destination, wire) = routing.route_message(message, None, None).unwrap();
         assert_eq!(destination.frontend_id(), frontend);
-        assert_eq!(wire.id_u64(), Some(7));
+        assert_eq!(wire.id_i64(), Some(client_id));
         assert_eq!(wire.session_id(), None);
-        assert!(wire.to_string().contains(r#""value":"\ud800""#));
+        let serialized = wire.to_string();
+        assert!(serialized.contains(&format!(r#""id":{client_id},"#)));
+        assert!(serialized.contains(r#""value":"\ud800""#));
         assert!(!wire.is_materialized());
         assert!(!source.is_materialized());
         assert!(

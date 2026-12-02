@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::Message;
 use futures_util::{Sink, SinkExt};
 use moli_bounded_json::{BoundedJsonError, json_string_between_with_limit, to_string_with_limit};
-use serde_json::Value;
+use serde_json::{Number, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use self::pending_bytes::{PendingByteBudget, PendingByteReservation};
@@ -284,7 +284,7 @@ impl CdpSocketSink {
 }
 
 struct OwnedOuterHtmlResponse {
-    id: u64,
+    id: Number,
     outer_html: String,
     session_id: Option<String>,
 }
@@ -320,7 +320,12 @@ fn take_owned_outer_html_response(message: Value) -> Result<OwnedOuterHtmlRespon
     let Value::Object(object) = &message else {
         return Err(message);
     };
-    let Some(id) = object.get("id").and_then(Value::as_u64) else {
+    let Some(id) = object
+        .get("id")
+        .and_then(Value::as_number)
+        .filter(|id| id.is_i64() || id.is_u64())
+        .cloned()
+    else {
         return Err(message);
     };
     let session_id = match object.get("sessionId") {
