@@ -181,9 +181,13 @@ pub(super) fn project_background_layers<N>(
                 let Some(clip_shape) = paint_space.pixel_snapped_box_shape(clip_shape, grid) else {
                     continue;
                 };
-                let Some(tiles) =
-                    gradient_tiles(positioning, clip_shape.bounds(), &layer, paint_space, grid)
+                let Some(tile_grid) =
+                    gradient_tile_grid(positioning, clip_shape.bounds(), &layer, paint_space, grid)
                 else {
+                    continue;
+                };
+                let print_canvas = canvas_positioning_rect.is_some();
+                if !print_canvas && exceeds_expanded_tile_budget(tile_grid) {
                     push_diagnostic_once(
                         snapshot,
                         "background-repeat-budget-exceeded",
@@ -193,10 +197,29 @@ pub(super) fn project_background_layers<N>(
                         ),
                     );
                     continue;
-                };
-                if tiles.is_empty() {
-                    continue;
                 }
+                let canvas_tiles = if print_canvas {
+                    // PDF playback visits the tiles visible on the current
+                    // page. The full document canvas may contain arbitrarily
+                    // many more repeats than one page.
+                    let source_rect =
+                        LayoutRect::new(0.0, 0.0, tile_grid.x.size as f32, tile_grid.y.size as f32);
+                    let Some(brush) = project_gradient(gradient, source_rect, &current_color)
+                    else {
+                        continue;
+                    };
+                    let mut tile_grid = paint_space.pre_transform_tile_grid(tile_grid);
+                    tile_grid.coverage = clip_shape.bounds();
+                    tile_grid.snap_tiles = false;
+                    Some(PaintTiles {
+                        source: PaintTileSource::Brush(brush),
+                        source_rect,
+                        grid: tile_grid,
+                        transform: clip_transform,
+                    })
+                } else {
+                    None
+                };
                 let text_clip_shape = if clips_to_text {
                     begin_background_text_clip_layer(&clip_shape, clip_transform, snapshot);
                     Some(clip_shape)
@@ -207,14 +230,18 @@ pub(super) fn project_background_layers<N>(
                     });
                     None
                 };
-                for tile in tiles {
-                    if let Some(brush) = project_gradient(gradient, tile, &current_color) {
-                        snapshot.push_fragment(PaintFragment::Fill {
-                            fill_rule: crate::PaintFillRule::NonZero,
-                            shape: PaintShape::Rect(tile),
-                            brush,
-                            transform: tile_transform,
-                        });
+                if let Some(tiles) = canvas_tiles {
+                    snapshot.push_fragment(PaintFragment::Tiles(Box::new(tiles)));
+                } else {
+                    for tile in gradient_tile_rects(tile_grid) {
+                        if let Some(brush) = project_gradient(gradient, tile, &current_color) {
+                            snapshot.push_fragment(PaintFragment::Fill {
+                                fill_rule: crate::PaintFillRule::NonZero,
+                                shape: PaintShape::Rect(tile),
+                                brush,
+                                transform: tile_transform,
+                            });
+                        }
                     }
                 }
                 if let Some(shape) = text_clip_shape {
@@ -311,35 +338,45 @@ pub(super) fn gradient_tiles(
     paint_space: PaintSpace,
     pixel_grid: PaintPixelGrid,
 ) -> Option<Vec<LayoutRect>> {
-    // Gradients have no intrinsic size. Resolve the positioning area on the
-    // clip's pixel grid and keep brush coordinates relative to the box.
-    let Some(origin) = paint_space.pixel_snapped_rect(origin, pixel_grid) else {
+    let Some(grid) = gradient_tile_grid(origin, clip, layer, paint_space, pixel_grid) else {
         return Some(Vec::new());
     };
-    let Some(grid) = background_tile_grid(
+    (!exceeds_expanded_tile_budget(grid)).then(|| gradient_tile_rects(grid).collect())
+}
+
+fn gradient_tile_grid(
+    origin: LayoutRect,
+    clip: LayoutRect,
+    layer: &ImageLayerStyles<'_>,
+    paint_space: PaintSpace,
+    pixel_grid: PaintPixelGrid,
+) -> Option<PaintTileGrid> {
+    // Gradients have no intrinsic size. Resolve the positioning area on the
+    // clip's pixel grid and keep brush coordinates relative to the box.
+    let origin = paint_space.pixel_snapped_rect(origin, pixel_grid)?;
+    background_tile_grid(
         paint_space.local_rect(origin),
         paint_space.local_rect(clip),
         layer,
         BackgroundSizeComputeMode::Auto,
-    ) else {
-        return Some(Vec::new());
-    };
-    let count = grid.x.count.saturating_mul(grid.y.count);
-    if count > 500 {
-        return None;
-    }
-    let mut tiles = Vec::with_capacity(count as usize);
-    for row in 0..grid.y.count {
-        for column in 0..grid.x.count {
-            tiles.push(LayoutRect::new(
+    )
+}
+
+fn exceeds_expanded_tile_budget(grid: PaintTileGrid) -> bool {
+    grid.x.count.saturating_mul(grid.y.count) > 500
+}
+
+fn gradient_tile_rects(grid: PaintTileGrid) -> impl Iterator<Item = LayoutRect> {
+    (0..grid.y.count).flat_map(move |row| {
+        (0..grid.x.count).map(move |column| {
+            LayoutRect::new(
                 (grid.x.start + f64::from(column) * grid.x.step) as f32,
                 (grid.y.start + f64::from(row) * grid.y.step) as f32,
                 grid.x.size as f32,
                 grid.y.size as f32,
-            ));
-        }
-    }
-    Some(tiles)
+            )
+        })
+    })
 }
 
 fn background_tile_grid(
