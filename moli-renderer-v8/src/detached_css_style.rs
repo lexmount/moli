@@ -190,6 +190,18 @@ struct LightweightCssStylePrototypeDeclaration {
     item: (),
 }
 
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::CSSStyleProperties, enumerable)]
+struct CssStylePropertiesPrototypeDeclaration {
+    #[webapi(
+        accessor_property = "cssFloat",
+        getter = style_named_property_getter_callback,
+        setter = style_named_property_setter_callback,
+        data = crate::util::v8str(scope, "float")
+    )]
+    css_float: (),
+}
+
 const LIGHTWEIGHT_STYLE_PROPERTIES: &[&str] = &[
     "accent-color",
     "all",
@@ -701,12 +713,10 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
                 None,
                 style_parent_rule_getter_callback,
             );
-            install_lightweight_style_named_property_template_accessor(
-                scope, prototype, "cssFloat",
-            );
         }
         "CSSStyleProperties" => {
             install_lightweight_css_style_prototype_template(scope, prototype, false);
+            CssStylePropertiesPrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "CSSFontFaceDescriptors" => {
             install_lightweight_css_style_prototype_template(scope, prototype, true);
