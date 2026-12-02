@@ -24,7 +24,7 @@ impl OptionNearestSelectTraversal {
         }
 
         match local_name {
-            "datalist" | "hr" | "option" => OptionNearestSelectStep::Blocked,
+            "datalist" | "hr" | "option" | "selectedcontent" => OptionNearestSelectStep::Blocked,
             "optgroup" if self.saw_optgroup => OptionNearestSelectStep::Blocked,
             "optgroup" => {
                 self.saw_optgroup = true;
