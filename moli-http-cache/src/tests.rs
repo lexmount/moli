@@ -1055,6 +1055,103 @@ fn quota_eviction_keeps_other_active_writers() -> Result<()> {
 }
 
 #[test]
+fn cancelling_last_replacement_writer_finishes_deferred_eviction() -> Result<()> {
+    let root = temp_root("quota-cancel-replacement");
+    let store = HttpCacheStore::with_max_bytes(&root, Some(3_000));
+    let first = "https://example.test/first";
+    let second = "https://example.test/second";
+    let first_key = HttpCacheStore::key_for_url(first);
+    let second_key = HttpCacheStore::key_for_url(second);
+    let body = &[b'x'; 1800];
+    store.store_body(
+        &first_key,
+        test_metadata(first, 200, Vec::new(), 1, None),
+        body,
+    )?;
+    let mut pending = store.create_body_writer(&first_key)?;
+    pending.write_all(b"replacement")?;
+    store.store_body(
+        &second_key,
+        test_metadata(second, 200, Vec::new(), 2, None),
+        body,
+    )?;
+    assert!(store.stats()?.total_bytes > 3_000);
+    assert!(load_test_entry(&store, &first_key)?.is_some());
+
+    drop(pending);
+
+    assert!(store.stats()?.total_bytes <= 3_000);
+    assert!(load_test_entry(&store, &first_key)?.is_none());
+    assert!(load_test_entry(&store, &second_key)?.is_some());
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn independently_constructed_stores_share_directory_quota() -> Result<()> {
+    let root = temp_root("quota-shared-by-root");
+    let first_store = HttpCacheStore::with_max_bytes(&root, Some(5_000));
+    let second_store = HttpCacheStore::with_max_bytes(root.join("."), Some(5_000));
+    let urls = [
+        "https://example.test/first",
+        "https://example.test/second",
+        "https://example.test/third",
+    ];
+    for (index, store) in [&first_store, &second_store, &first_store]
+        .into_iter()
+        .enumerate()
+    {
+        let url = urls[index];
+        store.store_body(
+            &HttpCacheStore::key_for_url(url),
+            test_metadata(url, 200, Vec::new(), index as u64, None),
+            &[b'x'; 1800],
+        )?;
+    }
+
+    assert!(second_store.stats()?.total_bytes <= 5_000);
+    assert!(load_test_entry(&first_store, &HttpCacheStore::key_for_url(urls[0]))?.is_none());
+    assert!(load_test_entry(&first_store, &HttpCacheStore::key_for_url(urls[2]))?.is_some());
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
+fn cache_can_read_and_retry_writes_during_directory_lock_contention() -> Result<()> {
+    let root = temp_root("quota-directory-lock");
+    let url = "https://example.test/script";
+    let key = HttpCacheStore::key_for_url(url);
+    {
+        let store = HttpCacheStore::with_max_bytes(&root, Some(3_000));
+        store.store_body(
+            &key,
+            test_metadata(url, 200, Vec::new(), 0, None),
+            b"cached",
+        )?;
+    }
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(root.join(".write.lock"))?;
+    lock.try_lock()?;
+    let contender = HttpCacheStore::with_max_bytes(&root, Some(3_000));
+    assert!(load_test_entry(&contender, &key)?.is_some());
+    assert!(contender.create_body_writer(&key).is_err());
+    drop(lock);
+
+    contender.store_body(
+        &key,
+        test_metadata(url, 200, Vec::new(), 1, None),
+        b"updated",
+    )?;
+    assert_eq!(load_test_entry(&contender, &key)?.unwrap().body, b"updated");
+    drop(contender);
+    let _ = fs::remove_dir_all(root);
+    Ok(())
+}
+
+#[test]
 fn store_prunes_oldest_entries_when_quota_is_exceeded() -> Result<()> {
     let root = temp_root("quota");
     let store = HttpCacheStore::with_max_bytes(&root, Some(3_000));

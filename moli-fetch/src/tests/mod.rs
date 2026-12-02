@@ -28,6 +28,7 @@ use std::{
     fs,
     io::Read,
     num::NonZeroU32,
+    path::{Path, PathBuf},
     process::Command,
     sync::{Arc, mpsc as std_mpsc},
     thread,
@@ -2881,6 +2882,19 @@ fn fetch_client_refetches_when_304_cached_body_replay_exceeds_limit() {
     let _ = std::fs::remove_dir_all(cache_dir);
 }
 
+fn single_disk_cache_entry(cache_dir: &Path) -> PathBuf {
+    let mut entries = fs::read_dir(cache_dir)
+        .expect("cache directory should exist")
+        .map(|entry| entry.expect("read cache directory entry").path())
+        .filter(|path| path.is_dir() && path.extension().is_some_and(|ext| ext == "entry"));
+    let entry = entries.next().expect("cache entry directory should exist");
+    assert!(
+        entries.next().is_none(),
+        "cache should contain one entry directory"
+    );
+    entry
+}
+
 #[test]
 fn fetch_client_persists_disk_cache_files_to_configured_dir() {
     let cache_dir = unique_test_cache_dir();
@@ -2895,18 +2909,10 @@ fn fetch_client_persists_disk_cache_files_to_configured_dir() {
         fetch_with_config_for_test(&config, Request::get(&server.url()).unwrap()).unwrap();
 
     assert_eq!(response.body_text(), "hit-1");
-    let entries = std::fs::read_dir(&cache_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
-    assert_eq!(entries.len(), 1, "cache dir should contain one entry dir");
+    let entry_dir = single_disk_cache_entry(&cache_dir);
+    assert!(entry_dir.join("meta.json").is_file());
     assert!(
-        entries[0].is_dir(),
-        "cache should use Chromium-like directory entries"
-    );
-    assert!(entries[0].join("meta.json").is_file());
-    assert!(
-        std::fs::read_dir(&entries[0]).unwrap().any(|entry| entry
+        std::fs::read_dir(&entry_dir).unwrap().any(|entry| entry
             .unwrap()
             .file_name()
             .to_string_lossy()
@@ -2930,12 +2936,7 @@ fn fetch_client_rejects_disk_cache_entry_when_request_url_differs() {
     config.set_http_cache_dir(Some(cache_dir.display().to_string()));
 
     let first = fetch_with_config_for_test(&config, Request::get(&server.url()).unwrap()).unwrap();
-    let entry_dir = std::fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let meta_path = entry_dir.join("meta.json");
     let metadata = std::fs::read_to_string(&meta_path).unwrap();
     let rewritten_metadata = metadata.replace(
@@ -3067,12 +3068,7 @@ fn fetch_client_cache_varies_by_effective_accept_language() {
         fetch_with_config_for_test(&config, Request::get(&server.url()).unwrap()).unwrap();
 
     assert_eq!(response.body_text(), "hit-1");
-    let entry_dir = fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let metadata = fs::read_to_string(entry_dir.join("meta.json")).unwrap();
     assert!(
         metadata.contains("\"name\":\"accept-language\""),
@@ -3142,12 +3138,7 @@ fn fetch_client_cache_vary_referer_partitions_hits() {
         "Vary: Referer should hit only when the effective Referer matches"
     );
 
-    let entry_dir = fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let metadata = fs::read_to_string(entry_dir.join("meta.json")).unwrap();
     assert!(
         metadata.contains("\"name\":\"referer\""),
@@ -3188,12 +3179,7 @@ fn fetch_client_cache_vary_navigation_browser_headers_are_cacheable() {
         "Vary over synthesized navigation headers should remain cacheable"
     );
 
-    let entry_dir = fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let metadata = fs::read_to_string(entry_dir.join("meta.json")).unwrap();
     for expected in [
         "\"name\":\"accept\"",
@@ -3236,12 +3222,7 @@ fn fetch_client_cache_vary_client_hints_are_cacheable() {
         "Vary over synthesized client hints should remain cacheable"
     );
 
-    let entry_dir = fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let metadata = fs::read_to_string(entry_dir.join("meta.json")).unwrap();
     for expected in [
         "\"name\":\"sec-ch-ua\"",
@@ -3439,12 +3420,7 @@ fn critical_client_hint_vary_remains_cacheable_after_restart() -> Result<()> {
         "the post-restart response should be reused"
     );
 
-    let entry_dir = fs::read_dir(&cache_dir)
-        .unwrap()
-        .next()
-        .expect("cache entry should exist")
-        .unwrap()
-        .path();
+    let entry_dir = single_disk_cache_entry(&cache_dir);
     let metadata = fs::read_to_string(entry_dir.join("meta.json"))?;
     assert!(
         metadata.contains("\"name\":\"sec-ch-ua-arch\""),
