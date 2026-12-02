@@ -220,6 +220,7 @@ fn encode(
                 &mut surface,
                 snapshot,
                 source,
+                scale,
                 &pages,
                 page_index,
                 &mut fonts,

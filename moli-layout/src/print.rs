@@ -253,8 +253,9 @@ fn note_empty_sibling_margin_trims<N: Copy + Debug + Eq + Hash>(
         return;
     }
 
-    // Only the adjoining run of empty block siblings can contribute
-    // collapsed margins to this boundary.
+    // The adjoining empty siblings can affect this boundary through their
+    // own margins, including when their formatting context stops collapse
+    // into descendants. The margin walk below handles that inner boundary.
     for &sibling in world.boxes[parent].children()[..next_index].iter().rev() {
         if sibling == previous {
             break;
@@ -265,7 +266,6 @@ fn note_empty_sibling_margin_trims<N: Copy + Debug + Eq + Hash>(
         }
         if layout_box.layout_parent != Some(parent)
             || layout_box.final_layout().size.height != 0.0
-            || !collapses_child_margins(layout_box)
             || layout_box
                 .inline_layout
                 .as_ref()
