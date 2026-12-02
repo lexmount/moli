@@ -232,7 +232,7 @@ impl AnimationService {
                 let mut instances = document.engine.into_instances().collect::<Vec<_>>();
                 if replacement.is_some() {
                     updates = document.pending_updates;
-                    updates.retain_script_playback();
+                    updates.retain_after_document_open();
                     instances.extend(updates.notifications.iter().map(|(a, _)| a.clone()));
                     instances.extend(updates.events.iter().filter_map(
                         |event| match &event.payload {
