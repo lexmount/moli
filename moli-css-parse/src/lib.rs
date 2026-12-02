@@ -13,6 +13,7 @@ mod font_palette;
 mod font_selection;
 mod math;
 mod media;
+pub use media::MediaQueryNotFound;
 mod root_margin;
 mod stylesheet_imports;
 mod stylo_prefs;

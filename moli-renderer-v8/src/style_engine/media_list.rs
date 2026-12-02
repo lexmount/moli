@@ -62,16 +62,18 @@ mod tests {
     }
 
     #[test]
-    fn media_query_list_mutation_uses_stylo_cssom_methods() {
+    fn media_query_list_mutation_follows_cssom_order_and_lookup() {
         assert_eq!(
-            append_media_query_list_medium("screen, print", "screen").as_deref(),
-            Some("print, screen")
+            append_media_query_list_medium("screen, print", "screen"),
+            None
         );
         assert_eq!(
-            delete_media_query_list_medium("screen, print", "screen").as_deref(),
+            delete_media_query_list_medium("screen, print", "screen")
+                .expect("screen query exists")
+                .as_deref(),
             Some("print")
         );
-        assert!(delete_media_query_list_medium("screen", "print").is_none());
+        assert!(delete_media_query_list_medium("screen", "print").is_err());
         assert!(append_media_query_list_medium("screen", "").is_none());
     }
 
