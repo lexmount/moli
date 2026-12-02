@@ -206,5 +206,6 @@ fn spawn_parser_blocking_script_source_load(
         client_id,
         document_url,
         None,
+        None,
     )
 }

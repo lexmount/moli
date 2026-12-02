@@ -94,7 +94,7 @@ impl TimingFixture {
         Self::serve(app).await
     }
 
-    async fn serve(app: Router) -> Result<Self> {
+    pub(super) async fn serve(app: Router) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}", listener.local_addr()?);
         let task = tokio::spawn(async move {

@@ -1,3 +1,7 @@
+use std::sync::{Arc, Weak};
+
+use crate::script_streaming::ClassicScriptStream;
+
 use super::*;
 
 impl ScriptVm {
@@ -482,6 +486,14 @@ impl ScriptVm {
         }
     }
 
+    pub(crate) fn admit_classic_script_streams(
+        &self,
+        streams: &mut Vec<Weak<ClassicScriptStream>>,
+    ) {
+        self.renderer_document_isolate
+            .admit_classic_script_streams(streams);
+    }
+
     pub(crate) async fn execute_loaded_prepared_script_source(
         &mut self,
         script: &PreparedScript,
@@ -502,6 +514,15 @@ impl ScriptVm {
             None
         };
         let source = inline_source.as_deref().unwrap_or(source);
+        let stream = if script.kind == ScriptKind::Classic
+            && script.mode == ScriptMode::Normal
+            && script.source_kind == ScriptSourceKind::External
+        {
+            self.document_runtime
+                .matching_classic_script_stream(script, source)
+        } else {
+            None
+        };
         let selector_before = self.document_runtime.selector_debug_snapshot();
         let started = Instant::now();
         debug!(url = %script.url, "execute_prepared_script_once executing source");
@@ -523,6 +544,7 @@ impl ScriptVm {
                 script.node_id,
                 &script.fetch_metadata,
                 completion_owner,
+                stream,
             )
             .await;
         if let Some(started) = dom_binding_source_started {
@@ -584,6 +606,7 @@ impl ScriptVm {
         script_node_id: NodeId,
         fetch_metadata: &crate::planning::ScriptFetchMetadata,
         completion_owner: ModuleScriptCompletionOwner,
+        stream: Option<Arc<ClassicScriptStream>>,
     ) -> std::result::Result<LoadedScriptExecutionOutcome, PreparedScriptExecutionError> {
         match kind {
             ScriptKind::Classic => {
@@ -607,6 +630,7 @@ impl ScriptVm {
                     },
                     fetch_metadata.nonce.as_deref(),
                     true,
+                    stream,
                 );
                 match result {
                     Ok(()) => Ok(LoadedScriptExecutionOutcome::Completed(

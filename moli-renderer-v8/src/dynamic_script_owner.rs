@@ -1503,6 +1503,7 @@ impl DynamicScriptOwner {
                             context.client_id,
                             context.document_url,
                             None,
+                            None,
                         )
                         .await
                     } else {

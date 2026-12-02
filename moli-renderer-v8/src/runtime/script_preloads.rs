@@ -1,6 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use html5ever::{
     Attribute,
@@ -30,6 +30,7 @@ use crate::runtime::page_vm::{
     PageVm, ScannedImageAdmission, ScannedImageDeferral, ScannedScriptAdmission,
     ScannedScriptDeferral, ScannedStylesheetAdmission, ScannedStylesheetDeferral,
 };
+use crate::script_streaming::ClassicScriptStream;
 use crate::service_worker_runtime::ServiceWorkerClientId;
 use crate::stylesheet_blocking::{
     DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
@@ -59,6 +60,7 @@ pub(super) struct BufferedDocumentPreloadState {
     pub(super) insertion_scanner: Option<Box<IncrementalHtmlPreloadScanner>>,
     meta_csp_preload_gate: MetaCspPreloadGate,
     pending_script_preloads: Vec<BufferedScriptPreloadRequest>,
+    pending_script_streams: Vec<Weak<ClassicScriptStream>>,
     pending_stylesheet_preloads: Vec<BufferedStylesheetPreloadRequest>,
     pending_image_preloads: Vec<BufferedImagePreloadRequest>,
 }
@@ -136,7 +138,13 @@ impl DocumentScriptPreloadStore {
     }
 
     pub(crate) fn clear(&self) {
-        self.entries.lock().clear();
+        let mut entries = self.entries.lock();
+        for entry in entries.values() {
+            if let Some(stream) = entry.load.stream() {
+                stream.cancel();
+            }
+        }
+        entries.clear();
     }
 
     #[cfg(test)]
@@ -165,6 +173,19 @@ impl DocumentScriptPreloadStore {
             .get(&key)
             .filter(|entry| entry.request.matches_script(script))?;
         Some((entry.load.clone(), entry.request.resource_type_hint))
+    }
+
+    pub(crate) fn matching_stream(
+        &self,
+        script: &PreparedScript,
+        source: &str,
+    ) -> Option<Arc<ClassicScriptStream>> {
+        let key = BufferedScriptPreloadKey::from_script(script)?;
+        let entries = self.entries.lock();
+        let entry = entries
+            .get(&key)
+            .filter(|entry| entry.request.matches_script(script))?;
+        entry.load.matching_stream(source)
     }
 
     pub(crate) fn shared_preload_for_script(
@@ -212,6 +233,7 @@ impl Default for BufferedDocumentPreloadState {
             insertion_scanner: None,
             meta_csp_preload_gate: MetaCspPreloadGate::default(),
             pending_script_preloads: Vec::new(),
+            pending_script_streams: Vec::new(),
             pending_stylesheet_preloads: Vec::new(),
             pending_image_preloads: Vec::new(),
         }
@@ -259,6 +281,16 @@ impl BufferedDocumentPreloadState {
 
             let script = request.to_preload_script();
             let document_character_set = self.document_character_set.to_owned();
+            let stream = if request.is_parser_blocking_classic()
+                && matches!(request.url.scheme(), "http" | "https")
+            {
+                ClassicScriptStream::try_new()
+            } else {
+                None
+            };
+            if let Some(stream) = &stream {
+                self.pending_script_streams.push(Arc::downgrade(stream));
+            }
             let load = if let Some(context) = service_worker_context {
                 crate::planning::spawn_service_worker_aware_external_script_source_load(
                     script,
@@ -271,6 +303,7 @@ impl BufferedDocumentPreloadState {
                     context.client_id,
                     context.document_url.clone(),
                     context.owner_wake.clone(),
+                    stream,
                 )
             } else {
                 SharedScriptSourceLoad::spawn_with_request_resource_type_and_owner_wake(
@@ -281,6 +314,7 @@ impl BufferedDocumentPreloadState {
                     Some(document_character_set),
                     Some(request.resource_type_hint),
                     self.owner_wake.clone(),
+                    stream,
                 )
             };
             self.entries
@@ -1079,6 +1113,11 @@ pub(super) fn admit_pending_preloads(
         loader,
         service_worker_context,
     );
+    if !state.pending_script_streams.is_empty() {
+        page_vm
+            .vm()
+            .admit_classic_script_streams(&mut state.pending_script_streams);
+    }
     admit_stylesheet_preloads(page_vm, stylesheet_preloads);
     admit_image_preloads(page_vm, image_preloads);
 }

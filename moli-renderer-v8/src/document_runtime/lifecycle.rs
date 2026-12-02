@@ -64,6 +64,15 @@ impl DocumentRuntime {
         self.main_document_script_preloads = store;
     }
 
+    pub(crate) fn matching_classic_script_stream(
+        &self,
+        script: &crate::parser::PreparedScript,
+        source: &str,
+    ) -> Option<std::sync::Arc<crate::script_streaming::ClassicScriptStream>> {
+        self.main_document_script_preloads
+            .matching_stream(script, source)
+    }
+
     pub(crate) fn clear_main_document_script_preload_store(&mut self) {
         self.main_document_script_preloads.clear();
     }

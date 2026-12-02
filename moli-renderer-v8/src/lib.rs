@@ -112,6 +112,7 @@ mod runtime_binding_data;
 mod script_execution;
 mod script_execution_control;
 mod script_provenance;
+mod script_streaming;
 mod script_vm;
 pub(crate) use moli_webapi::scroll_options;
 mod service_worker_request_ids;

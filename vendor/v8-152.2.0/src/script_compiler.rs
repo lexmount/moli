@@ -1,4 +1,8 @@
 // Copyright 2019-2021 the Deno authors. All rights reserved. MIT license.
+#[path = "script_compiler_streaming.rs"]
+mod streaming;
+pub use streaming::{ScriptStreamInput, StreamingScript};
+
 use std::{marker::PhantomData, mem::MaybeUninit};
 
 use crate::Function;
