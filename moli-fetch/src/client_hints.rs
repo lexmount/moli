@@ -269,6 +269,18 @@ fn configured_client_hint_names(config: &FetchConfig, request: &Request) -> BTre
         .collect()
 }
 
+pub(crate) fn has_updated_accept_ch(
+    previous_headers: &[(String, Vec<u8>)],
+    headers: &[(String, Vec<u8>)],
+) -> bool {
+    // An absent field leaves the opt-in in place, while an empty field
+    // explicitly declares an empty set.
+    let Some(hints) = parse_client_hint_header(headers, "accept-ch") else {
+        return false;
+    };
+    parse_client_hint_header(previous_headers, "accept-ch") != Some(hints)
+}
+
 fn parse_client_hint_header(
     headers: &[(String, Vec<u8>)],
     header_name: &str,
