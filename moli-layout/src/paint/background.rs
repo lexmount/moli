@@ -142,6 +142,7 @@ pub(super) fn project_background_color<N>(
 pub(super) fn project_background_layers<N>(
     layout_box: &LayoutBox<N>,
     areas: BoxAreas,
+    canvas_positioning_rect: Option<LayoutRect>,
     paint_space: PaintSpace,
     css_images: &crate::source::CssImageLookup<'_>,
     snapshot: &mut PaintSnapshot,
@@ -164,6 +165,7 @@ pub(super) fn project_background_layers<N>(
 
     for layer_index in (0..layer_count).rev() {
         let layer = ImageLayerStyles::from_background(background, layer_index);
+        let positioning = canvas_positioning_rect.unwrap_or_else(|| areas.rect(layer.origin));
         match layer.image {
             GenericImage::None => continue,
             GenericImage::Gradient(gradient) => {
@@ -179,13 +181,9 @@ pub(super) fn project_background_layers<N>(
                 let Some(clip_shape) = paint_space.pixel_snapped_box_shape(clip_shape, grid) else {
                     continue;
                 };
-                let Some(tiles) = gradient_tiles(
-                    areas.rect(layer.origin),
-                    clip_shape.bounds(),
-                    &layer,
-                    paint_space,
-                    grid,
-                ) else {
+                let Some(tiles) =
+                    gradient_tiles(positioning, clip_shape.bounds(), &layer, paint_space, grid)
+                else {
                     push_diagnostic_once(
                         snapshot,
                         "background-repeat-budget-exceeded",
@@ -238,7 +236,7 @@ pub(super) fn project_background_layers<N>(
                     layout_box,
                     &layer,
                     resource.ready(),
-                    areas.rect(layer.origin),
+                    positioning,
                     clip,
                     paint_space,
                     snapshot,

@@ -1019,6 +1019,8 @@ pub struct PaintSnapshot {
     pub content_size: PaintSize,
     /// Paint operations in back-to-front order.
     pub fragments: Vec<PaintFragment>,
+    /// Boundary between the print canvas layers and document paint.
+    pub(crate) print_canvas_end: usize,
     /// Print-only hyperlinks. No DOM handles or live layout borrows are retained.
     pub links: Vec<PaintLink>,
     /// Immutable resources referenced by glyph fragments.
@@ -1043,6 +1045,7 @@ impl PaintSnapshot {
             canvas_color,
             content_size: PaintSize::new(viewport.css_width as f32, viewport.css_height as f32),
             fragments: Vec::new(),
+            print_canvas_end: 0,
             links: Vec::new(),
             fonts: Vec::new(),
             images: Vec::new(),
@@ -1060,6 +1063,12 @@ impl PaintSnapshot {
     /// Appends a paint fragment.
     pub fn push_fragment(&mut self, fragment: PaintFragment) {
         self.fragments.push(fragment);
+    }
+
+    /// Returns independently clipped canvas and document paint for vector printing.
+    pub fn split_print_canvas(&self) -> (&[PaintFragment], &[PaintFragment]) {
+        self.fragments
+            .split_at(self.print_canvas_end.min(self.fragments.len()))
     }
 
     /// Interns a font by resource identity and collection index.

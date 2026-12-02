@@ -91,6 +91,7 @@ pub(crate) fn finish_layout_pass<N, S, F>(
     mut embedded_viewports: HashMap<LayoutBoxId, (N, LayoutViewport)>,
     frames: &mut F,
     overflow_projection: Option<OverflowProjection>,
+    print_breaks: Option<Box<crate::PrintBreaks>>,
     phase_metrics: LayoutPassPhaseMetrics,
 ) -> Result<LayoutPassResult<N>, LayoutError>
 where
@@ -99,16 +100,6 @@ where
     F: crate::EmbeddedFrameRenderer<N>,
 {
     let projection_started = Instant::now();
-    let mut overflow_projection = overflow_projection;
-    let print_breaks = paint_capture
-        .is_some_and(|capture| capture.region == crate::PaintCaptureRegion::PrintDocument)
-        .then(|| {
-            let (breaks, moved_content) = crate::PrintBreaks::prepare(&mut world);
-            if moved_content {
-                overflow_projection = None;
-            }
-            Box::new(breaks)
-        });
     // The final scrollbar iteration used these exact rounded box dimensions.
     // A pass with hidden scrollbars builds overflow here for the first time.
     let overflow = overflow_projection.unwrap_or_else(|| OverflowProjection::new(&world, viewport));

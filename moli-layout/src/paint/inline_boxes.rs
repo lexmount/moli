@@ -263,6 +263,7 @@ pub(super) fn project_inline_box_fragments<N>(
             project_background_layers(
                 inline_box,
                 areas,
+                None,
                 paint_space,
                 projection.css_images,
                 snapshot,
