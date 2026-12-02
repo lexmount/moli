@@ -35,8 +35,20 @@ use crate::worker::inspector_task_runner::{
 };
 use tokio::sync::mpsc;
 
-#[cfg(all(test, feature = "devtools"))]
+#[cfg(feature = "devtools")]
 use super::dispatch::perform_worker_microtask_checkpoint_and_report_pending_promise_rejections;
+
+/// Finish an owner-lane Inspector dispatch after its scoped V8 policy was
+/// restored. Interrupt and paused-stack dispatches use the enclosing turn's
+/// checkpoint.
+#[cfg(feature = "devtools")]
+pub(super) fn finish_worker_inspector_dispatch(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+        return false;
+    }
+    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+    true
+}
 
 const WORKER_INSPECTOR_CONTEXT_GROUP_ID: i32 = 1;
 #[cfg(feature = "devtools")]
@@ -771,7 +783,7 @@ impl WorkerRuntimeInspector {
         let messages = with_scoped_inspector_microtasks(scope, || {
             self.dispatch_protocol_message_scoped(inspector_session_id, raw_json, deferred_response)
         })?;
-        perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
+        finish_worker_inspector_dispatch(scope);
         Ok(messages)
     }
 
@@ -902,7 +914,13 @@ impl WorkerRuntimeInspector {
         Some(json!({"id":command["id"],"result":{}}))
     }
 
-    pub(super) fn execute_task(&self, isolate: &mut v8::Isolate, task: WorkerInspectorTask) {
+    /// Execute one Inspector route item. Successful protocol dispatches own an
+    /// embedder checkpoint when selected by the Worker owner loop.
+    pub(super) fn execute_task(
+        &self,
+        isolate: &mut v8::Isolate,
+        task: WorkerInspectorTask,
+    ) -> bool {
         // Owner messages for the two Inspector modes use separate queues. An
         // already-published notification must also precede DontInterrupt work
         // if that wake is selected before the environment fallback message.
@@ -912,9 +930,10 @@ impl WorkerRuntimeInspector {
         {
             invalidation.notify_isolate(isolate);
         }
-        match task {
+        let dispatched = match task {
             WorkerInspectorTask::EnvironmentInvalidation(invalidation) => {
-                invalidation.notify_isolate(isolate)
+                invalidation.notify_isolate(isolate);
+                false
             }
             #[cfg(feature = "devtools")]
             WorkerInspectorTask::Devtools(crate::worker::inspector_task_runner::WorkerInspectorProtocolTask::DispatchProtocolMessage {
@@ -947,7 +966,9 @@ impl WorkerRuntimeInspector {
                 {
                     self.frontend.task_runner.request_resume();
                 }
+                let dispatched = result.is_ok();
                 let _ = response_tx.send(result);
+                dispatched
             }
             #[cfg(feature = "devtools")]
             WorkerInspectorTask::Devtools(crate::worker::inspector_task_runner::WorkerInspectorProtocolTask::AttachSession {
@@ -960,6 +981,7 @@ impl WorkerRuntimeInspector {
                         &lifetime,
                     );
                 }
+                false
             }
             #[cfg(feature = "devtools")]
             WorkerInspectorTask::Devtools(crate::worker::inspector_task_runner::WorkerInspectorProtocolTask::DetachSession {
@@ -967,13 +989,16 @@ impl WorkerRuntimeInspector {
                 lifetime,
             }) => {
                 self.detach_session_incarnation(inspector_session_id.as_deref(), &lifetime);
+                false
             }
             #[cfg(feature = "devtools")]
             WorkerInspectorTask::Devtools(crate::worker::inspector_task_runner::WorkerInspectorProtocolTask::RunIfWaitingForDebugger) => {
                 self.frontend.task_runner.request_resume();
+                false
             }
-        }
+        };
         self.forward_pending_messages();
+        dispatched
     }
 
     #[cfg(feature = "devtools")]
@@ -1261,13 +1286,13 @@ mod tests {
             // involved, and a nested pause can consume these same notifications.
             if pump_interrupts {
                 while let Some(task) = task_runner.claim_interrupt_task() {
-                    inspector.execute_task(isolate, task);
+                    assert!(!inspector.execute_task(isolate, task));
                 }
             }
             let task = task_runner
                 .claim_task(WorkerInspectorTaskMode::DontInterrupt)
                 .unwrap();
-            inspector.execute_task(isolate, task);
+            assert!(inspector.execute_task(isolate, task));
             let messages = response_rx.try_recv().unwrap().unwrap();
             let response = protocol_response(&messages, 1);
             assert!(response.get("error").is_none(), "{response:#?}");
