@@ -1793,12 +1793,7 @@ where
                 // the outer numeric rectangle, so final-layout stores are also
                 // first-class overflow dependencies.
                 self.record_numeric_layout_touch(id);
-                if self.relayout_boundaries.is_some()
-                    && (self.boxes[id].style.is_absolute_positioned()
-                        || self.boxes[id].kind == LayoutBoxKind::PrincipalFlowRoot)
-                {
-                    relayout_scope::observe_boundary_layout(self, id, *inputs, &output);
-                }
+                relayout_scope::observe_boundary_layout(self, id, inputs, &output);
             }
             self.numeric_cache_mut(id).store(inputs, output);
         }
