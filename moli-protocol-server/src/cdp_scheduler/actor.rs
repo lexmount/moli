@@ -250,6 +250,18 @@ impl SchedulerInputReceivers {
 }
 
 impl SchedulerInputReceivers {
+    fn has_queued_input(&self) -> bool {
+        !self.protocol_work_completion_rx.is_empty()
+            || !self.document_activity_completion_rx.is_empty()
+            || !self.background_navigation_completion_rx.is_empty()
+            || !self.background_event_rx.is_empty()
+            || !self
+                .ready_background_inputs_before_runtime_response
+                .is_empty()
+            || !self.buffered_renderer_publications.is_empty()
+            || self.renderer_publication_rx.diagnostics().pending_messages != 0
+    }
+
     fn take_buffered_renderer_publication(&mut self) -> Option<RendererOutputTransportMessage> {
         self.buffered_renderer_publications.pop_front()
     }
@@ -418,18 +430,16 @@ async fn run_cdp_scheduler_actor(
         }
         let embedder_input_exclusive = embedder_input_is_exclusive(&in_flight_commands);
         let input_backlog = !frontend_receivers.command_rx.is_empty()
-            || scheduler_input_rx
-                .renderer_publication_rx
-                .diagnostics()
-                .pending_messages
-                != 0;
-        busy_input_turns = if input_backlog {
-            busy_input_turns + 1
-        } else {
-            0
-        };
-        // During sustained input traffic, service both resident work and the
-        // inputs that unblock it through the ordinary scheduler selectors.
+            || !frontend_receivers.control_rx.is_empty()
+            || !pending_command_completion_rx.is_empty()
+            || !page_screencast_completion_rx.is_empty()
+            || (!pending_runtime_deferred_replies.is_empty()
+                && !deferred_runtime_response_rx.is_empty())
+            || scheduler_input_rx.has_queued_input();
+        if !input_backlog {
+            busy_input_turns = 0;
+        }
+        // Give the scheduler a turn during a burst of already queued inputs.
         if busy_input_turns == SCHEDULER_TURN_INTERVAL {
             busy_input_turns = 0;
             if !embedder_input_exclusive
@@ -639,6 +649,7 @@ async fn run_cdp_scheduler_actor(
                 let Some(input) = maybe_input else {
                     break;
                 };
+                let adapter_turn = matches!(input, SchedulerInput::AdapterScheduler(_));
                 trace_scheduler_input(&input, "scheduler_input_received");
                 if !handle_scheduler_input(
                     &frontend_router,
@@ -657,8 +668,13 @@ async fn run_cdp_scheduler_actor(
                 {
                     break;
                 }
+                if adapter_turn {
+                    busy_input_turns = 0;
+                    continue;
+                }
             }
         }
+        busy_input_turns += 1;
     }
     // Revoke owned waits before releasing the connection. Their cancellation
     // completions can no longer consume an in-flight entry or publish a reply.
@@ -2619,14 +2635,16 @@ mod tests {
             RendererProtocolObservation,
         };
         const BACKLOG: u64 = 32;
+        const BACKGROUND_METHOD: &str = "Runtime.bindingCalled";
         const REPLY_ID: u64 = 100;
         tokio::task::LocalSet::new()
             .run_until(async {
-                for (command_backlog, renderer_backlog, depends_on_another_stream) in [
-                    (true, false, false),
-                    (false, true, false),
-                    (true, true, false),
-                    (true, true, true),
+                for (command_backlog, renderer_backlog, background_backlog, depends_on_another_stream) in [
+                    (true, false, false, false),
+                    (false, true, false, false),
+                    (true, true, false, false),
+                    (true, true, false, true),
+                    (false, false, true, false),
                 ] {
                     let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
                         PageId::new_for_testing(181),
@@ -2763,7 +2781,17 @@ mod tests {
                                 .expect("fixture renderer stream is open");
                         }
                     }
-                    let (_events_tx, background_event_rx) = mpsc::unbounded_channel();
+                    let (events_tx, background_event_rx) = mpsc::unbounded_channel();
+                    if background_backlog {
+                        for _ in 0..BACKLOG {
+                            events_tx
+                                .send(BackgroundProtocolEvent::inspector_message(
+                                    json!({"method": BACKGROUND_METHOD, "sessionId": "browser-session"}),
+                                    None,
+                                ))
+                                .expect("fixture background queue is open");
+                        }
+                    }
                     let (_navigation_tx, background_navigation_completion_rx) =
                         mpsc::unbounded_channel();
                     let (_activity_tx, document_activity_completion_rx) = mpsc::unbounded_channel();
@@ -2807,6 +2835,14 @@ mod tests {
                         .iter()
                         .filter(|message| message["id"].is_u64())
                         .count();
+                    let preceding_background = preceding_messages
+                        .iter()
+                        .filter(|message| message["method"] == BACKGROUND_METHOD)
+                        .count();
+                    assert!(
+                        preceding_background < BACKLOG as usize,
+                        "the fenced reply waited behind all {preceding_background} background events"
+                    );
                     if depends_on_another_stream {
                         assert_eq!(
                             preceding_messages.iter().filter_map(|message| message["method"].as_str()).collect::<Vec<_>>(),
