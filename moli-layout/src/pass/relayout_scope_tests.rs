@@ -1,203 +1,5 @@
 use super::*;
 
-struct Branch {
-    insert_child: bool,
-}
-
-impl LayoutSource for Branch {
-    type NodeId = u8;
-    type ChildIter<'a> = std::iter::Copied<std::slice::Iter<'a, u8>>;
-
-    fn root(&self) -> u8 {
-        0
-    }
-
-    fn flat_parent(&self, node: u8) -> Option<u8> {
-        match node {
-            1 | 2 => Some(0),
-            3 => Some(1),
-            4 => Some(3),
-            5 => Some(4),
-            7 => Some(2),
-            6 if self.insert_child => Some(4),
-            _ => None,
-        }
-    }
-
-    fn flat_children(&self, node: u8) -> Self::ChildIter<'_> {
-        let children: &[u8] = match node {
-            0 => &[1, 2],
-            1 => &[3],
-            2 => &[7],
-            3 => &[4],
-            4 if self.insert_child => &[5, 6],
-            4 => &[5],
-            _ => &[],
-        };
-        children.iter().copied()
-    }
-
-    fn node_kind(&self, _: u8) -> crate::LayoutSourceKind {
-        crate::LayoutSourceKind::Element
-    }
-
-    fn element_semantics(&self, _: u8) -> Option<crate::LayoutElementSemantics> {
-        Some(crate::LayoutElementSemantics::new(
-            crate::LayoutNamespace::Html,
-            "div",
-            crate::LayoutElementCategory::Generic,
-            None,
-        ))
-    }
-
-    fn text(&self, _: u8) -> Option<&str> {
-        None
-    }
-
-    fn label(&self, node: u8) -> String {
-        format!("branch-{node}")
-    }
-}
-
-struct BranchStyles;
-
-impl LayoutStyleResolver<u8> for BranchStyles {
-    fn element_styles(
-        &mut self,
-        node: u8,
-    ) -> Result<Option<crate::ResolvedLayoutElementStyles>, LayoutError> {
-        use taffy::{Dimension, Position, Rect, Size, Style};
-
-        let size = |width, height| Size {
-            width: Dimension::length(width),
-            height: Dimension::length(height),
-        };
-        let mut style = Style::default();
-        let display = match node {
-            1 => {
-                style.position = Position::Relative;
-                style.size = size(200.0, 90.0);
-                style.margin.left = taffy::LengthPercentageAuto::length(0.012);
-                style.inset.top = taffy::LengthPercentageAuto::length(0.009);
-                crate::LayoutDisplay::Block
-            }
-            2 => {
-                style.size = size(180.0, 40.0);
-                style.grid_template_columns =
-                    vec![taffy::style_helpers::fr(1.0), taffy::style_helpers::fr(2.0)];
-                style.grid_template_column_names = vec![Vec::new(); 3];
-                crate::LayoutDisplay::Grid
-            }
-            3 => {
-                style.position = Position::Absolute;
-                let zero = taffy::LengthPercentageAuto::length(0.0);
-                style.inset = Rect {
-                    left: taffy::LengthPercentageAuto::length(0.006),
-                    right: zero,
-                    top: zero,
-                    bottom: zero,
-                };
-                crate::LayoutDisplay::Flex
-            }
-            4 => {
-                style.size = size(100.0, 40.0);
-                crate::LayoutDisplay::Flex
-            }
-            0 => crate::LayoutDisplay::Block,
-            _ => {
-                style.size = size(20.007, 20.011);
-                crate::LayoutDisplay::Block
-            }
-        };
-        Ok(Some(crate::ResolvedLayoutElementStyles::from_primary(
-            crate::ResolvedLayoutStyle::synthetic(display, style, crate::PaintColor::TRANSPARENT),
-        )))
-    }
-
-    fn can_reuse_element_style(&mut self, _: u8, _: &crate::ResolvedLayoutStyle) -> bool {
-        true
-    }
-}
-
-#[test]
-fn relayout_scope_retains_outside_geometry_across_child_insertion() {
-    for retain_paint in [false, true] {
-        check_relayout_scope(retain_paint);
-    }
-}
-
-fn assert_same_source_geometry(
-    retained: &crate::FrozenLayoutTree<u8>,
-    fresh: &crate::FrozenLayoutTree<u8>,
-    source: u8,
-) {
-    // Compare the geometry through the source node. Output indices belong to
-    // each frozen tree and can change when boxes are inserted or removed.
-    assert_eq!(
-        retained.box_model_for_source(source).unwrap(),
-        fresh.box_model_for_source(source).unwrap(),
-        "box model of {source}"
-    );
-    assert_eq!(
-        retained.client_rects_for_source(source),
-        fresh.client_rects_for_source(source),
-        "client rects of {source}"
-    );
-}
-
-fn check_relayout_scope(retain_paint: bool) {
-    let request =
-        LayoutPassRequest::new(LayoutViewport::new(320, 200, 1.0), LayoutFlushReason::Test)
-            .with_retained_layout_world()
-            .with_screen_paint(retain_paint)
-            .with_environment(crate::LayoutEnvironment {
-                scrollbars_hidden: true,
-            });
-    let mut styles = BranchStyles;
-    let mut services =
-        DocumentLayoutServices::with_system_font_policy(crate::SystemFontPolicy::Disabled);
-    let before = Branch {
-        insert_child: false,
-    };
-    let mut first = build_layout_pass(&before, &mut styles, &mut services, request).unwrap();
-    let prior = first.take_retained_layout().unwrap();
-    let outside = prior.world.source_box(2).unwrap();
-    let after = Branch { insert_child: true };
-    let prepared = prepare_layout_pass_reusing(
-        &after,
-        &mut styles,
-        request,
-        Some(prior),
-        Some(&[LayoutSourceChange::Node(4)]),
-    )
-    .unwrap();
-    let root = prepared.world.source_box(3).unwrap();
-    assert!(
-        matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope) if scope.root == root)
-    );
-    assert_eq!(prepared.world.source_box(2), Some(outside));
-
-    let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
-    assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
-    assert_eq!(measured.numeric_metrics.pass_count, 1);
-    let retained = finish_measured_layout_pass(
-        measured,
-        &after,
-        &mut NoEmbeddedFrames,
-        crate::InlineSvgConsumers::default(),
-    )
-    .unwrap();
-    let exact = build_layout_pass(&after, &mut styles, &mut services, request).unwrap();
-    assert!(exact.used_grid_tracks_for_source(2).is_some());
-    assert_eq!(
-        retained.used_grid_tracks_for_source(2),
-        exact.used_grid_tracks_for_source(2)
-    );
-    for node in 0..=7 {
-        assert_same_source_geometry(&retained, &exact, node);
-    }
-}
-
 use std::collections::BTreeMap;
 
 use crate::{
@@ -467,14 +269,24 @@ fn relayout(
         ExpectedLayout::Document | ExpectedLayout::SubtreeFallback(_) => None,
     };
     assert_eq!(actual_root, expected_root);
+    finish_and_compare(measured, after, request, services)
+}
+
+#[track_caller]
+fn finish_and_compare(
+    measured: MeasuredLayoutPass<u8>,
+    source: &Fixture,
+    request: LayoutPassRequest,
+    services: &mut DocumentLayoutServices,
+) -> LayoutPassResult<u8> {
     let retained = finish_measured_layout_pass(
         measured,
-        after,
+        source,
         &mut NoEmbeddedFrames,
         crate::InlineSvgConsumers::default(),
     )
     .unwrap();
-    let exact = after.cold(services, request);
+    let exact = source.cold(services, request);
     assert_eq!(
         retained.answer_query(&crate::LayoutQuery::DocumentMetrics),
         exact.answer_query(&crate::LayoutQuery::DocumentMetrics),
@@ -505,31 +317,79 @@ fn relayout(
 }
 
 #[test]
-fn document_refresh_rebuilds_mixed_flow_when_absolute_box_enters_flow() {
-    let request = request(false);
-    let mut services = DocumentLayoutServices::default();
+fn relayout_scope_retains_outside_geometry_across_child_insertion() {
     let mut before = Fixture::panel(true);
-    before.children.insert(1, vec![8, 3, 9]);
-    before.text.extend([(8, "before"), (9, "after")]);
-    let retained = before
-        .cold(&mut services, request)
-        .take_retained_layout()
-        .unwrap();
-    let parent = retained.world.source_box(1).unwrap();
-    assert!(retained.world.boxes[parent].inline_formatting_context);
-
+    let wrapper = &mut before.styles.get_mut(&1).unwrap().1;
+    wrapper.size = size(200.0, 90.0);
+    wrapper.margin.left = LengthPercentageAuto::length(0.012);
+    wrapper.inset.top = LengthPercentageAuto::length(0.009);
+    before.set_size(2, 180.0, 40.0);
+    let zero = LengthPercentageAuto::length(0.0);
+    before.styles.insert(
+        3,
+        (
+            LayoutDisplay::Flex,
+            Style {
+                position: Position::Absolute,
+                inset: Rect {
+                    left: LengthPercentageAuto::length(0.006),
+                    right: zero,
+                    top: zero,
+                    bottom: zero,
+                },
+                ..Style::default()
+            },
+        ),
+    );
+    before.styles.insert(
+        4,
+        (
+            LayoutDisplay::Flex,
+            Style {
+                size: size(100.0, 40.0),
+                ..Style::default()
+            },
+        ),
+    );
+    before.children.insert(4, vec![5]);
+    before.set_size(5, 20.007, 20.011);
+    before.set_size(7, 20.007, 20.011);
     let mut after = before.clone();
-    after.styles.get_mut(&3).unwrap().1.position = Position::Static;
-    let prepared = prepare_layout_pass_reusing(
-        &after,
-        &mut after.styles_since(&before),
-        request,
-        Some(retained),
-        Some(&[LayoutSourceChange::ElementStyle(3)]),
-    )
-    .unwrap();
-    assert_eq!(prepared.world.source_box(1), Some(parent));
-    assert!(!prepared.world.boxes[parent].inline_formatting_context);
+    after.children.get_mut(&4).unwrap().push(6);
+    after.set_size(6, 20.007, 20.011);
+
+    for retain_paint in [false, true] {
+        let request = request(true).with_screen_paint(retain_paint);
+        let mut services =
+            DocumentLayoutServices::with_system_font_policy(crate::SystemFontPolicy::Disabled);
+        let prior = before
+            .cold(&mut services, request)
+            .take_retained_layout()
+            .unwrap();
+        let outside = prior.world.source_box(2).unwrap();
+        let root = prior.world.source_box(3).unwrap();
+        let prepared = prepare_layout_pass_reusing(
+            &after,
+            &mut after.styles_since(&before),
+            request,
+            Some(prior),
+            Some(&[LayoutSourceChange::Node(4)]),
+        )
+        .unwrap();
+        assert!(
+            matches!(&prepared.numeric_plan, NumericLayoutPlan::Subtree(scope) if scope.root == root)
+        );
+        assert_eq!(prepared.world.source_box(2), Some(outside));
+        let measured = measure_prepared_layout_pass(prepared, &mut services).unwrap();
+        assert_eq!(measured.numeric_metrics.relayout_root, Some(root));
+        assert_eq!(measured.numeric_metrics.pass_count, 1);
+        let mut retained = finish_and_compare(measured, &after, request, &mut services);
+        assert!(retained.used_grid_tracks_for_source(2).is_some());
+        assert_eq!(
+            retained.take_retained_layout().unwrap().has_full_paint(),
+            retain_paint
+        );
+    }
 }
 
 #[test]
@@ -561,6 +421,34 @@ fn root_child_insertion_and_removal_replay_the_absolute_boundary() {
         ExpectedLayout::Subtree(3),
     );
     assert!(removed.source_output(5).is_none());
+}
+
+#[test]
+fn document_refresh_rebuilds_mixed_flow_when_absolute_box_enters_flow() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::panel(true);
+    before.children.insert(1, vec![8, 3, 9]);
+    before.text.extend([(8, "before"), (9, "after")]);
+    let retained = before
+        .cold(&mut services, request)
+        .take_retained_layout()
+        .unwrap();
+    let parent = retained.world.source_box(1).unwrap();
+    assert!(retained.world.boxes[parent].inline_formatting_context);
+
+    let mut after = before.clone();
+    after.styles.get_mut(&3).unwrap().1.position = Position::Static;
+    let prepared = prepare_layout_pass_reusing(
+        &after,
+        &mut after.styles_since(&before),
+        request,
+        Some(retained),
+        Some(&[LayoutSourceChange::ElementStyle(3)]),
+    )
+    .unwrap();
+    assert_eq!(prepared.world.source_box(1), Some(parent));
+    assert!(!prepared.world.boxes[parent].inline_formatting_context);
 }
 
 #[test]
@@ -619,17 +507,7 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
         assert_eq!(item.positioned_containing_block, Some(owner));
         assert_eq!(item.layout_parent, Some(owner));
         assert_eq!(measured.numeric_metrics.reused_tree, owner == panel);
-        let mut result = finish_measured_layout_pass(
-            measured,
-            &after,
-            &mut NoEmbeddedFrames,
-            crate::InlineSvgConsumers::default(),
-        )
-        .unwrap();
-        let exact = after.cold(&mut services, request);
-        for node in 0..=7 {
-            assert_same_source_geometry(&result, &exact, node);
-        }
+        let mut result = finish_and_compare(measured, &after, request, &mut services);
         if let Some(width) = expected_width {
             assert_eq!(
                 result
