@@ -16,6 +16,9 @@ mod indexed_db_transaction;
 #[path = "web_apis/pipe_disturbed.rs"]
 mod pipe_disturbed;
 
+#[path = "web_apis/shared_worker_csp.rs"]
+mod shared_worker_csp;
+
 use moli_test_support as support;
 
 use anyhow::Result;

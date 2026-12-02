@@ -1793,6 +1793,7 @@ pub(super) fn build_router() -> Router {
             "/compat/module-wasm-csp-blocks-cross-origin",
             get(module_wasm_csp_blocks_cross_origin_page),
         )
+        .route("/compat/shared-worker-csp/{block_workers}", get(shared_worker_csp_page))
         .route(
             "/compat/wasm-api-csp-blocks-eval-from-response-header",
             get(wasm_api_csp_blocks_eval_from_response_header_page),
