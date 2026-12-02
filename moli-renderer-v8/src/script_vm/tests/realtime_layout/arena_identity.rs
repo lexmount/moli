@@ -407,3 +407,161 @@ fn unchanged_markers_keep_direct_item_paragraphs_and_rebuild_changed_text() {
         assert_published_layout_matches_fresh(&mut vm, &["first", "second"], edit);
     }
 }
+
+#[test]
+fn realtime_flow_root_keeps_grid_cssom_and_dom_geometry_in_sync() {
+    use moli_layout::{LayoutFlushReason, LayoutPassRequest};
+
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#panel{display:flow-root;overflow:hidden;width:240px;height:70px}",
+        "#inside{position:relative;display:grid;grid-template-columns:20px auto 1fr;",
+        "width:200px;height:40px}",
+        "#auto{grid-column:2;width:30px;height:20px}",
+        "#pin{position:absolute;grid-column:3/4;left:0;top:0;width:5px;height:5px}",
+        "#outside{display:grid;grid-template-columns:10px 40px}",
+        ".tall{height:90px}</style>",
+        "<div id=panel><div id=inside><div id=auto></div><div id=pin></div></div></div>",
+        "<div id=outside><div></div></div>",
+    ));
+    let sample = concat!(
+        "(() => {const {x,y}=pin.getBoundingClientRect();",
+        "return [panel.scrollHeight,x,y,getComputedStyle(inside).gridTemplateColumns,",
+        "getComputedStyle(outside).gridTemplateColumns].join('|')})()",
+    );
+    assert_eq!(
+        vm.eval(sample).unwrap(),
+        "70|50|0|20px 30px 150px|10px 40px"
+    );
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    for (edit, expected) in [
+        (
+            "window.tall=document.createElement('div');tall.className='tall';panel.append(tall)",
+            "130|50|0|20px 30px 150px|10px 40px",
+        ),
+        (
+            "auto.style.width='65px'",
+            "130|85|0|20px 65px 115px|10px 40px",
+        ),
+        (
+            "auto.style.width='45px';panel.scrollTop=25",
+            "130|65|-25|20px 45px 135px|10px 40px",
+        ),
+        ("tall.remove()", "70|65|0|20px 45px 135px|10px 40px"),
+    ] {
+        assert_eq!(
+            vm.eval(&format!("{edit};{sample}")).unwrap(),
+            expected,
+            "{edit}"
+        );
+        let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+        assert_eq!(metrics.subtree_layout_root_count, 1, "{edit}: {metrics:?}");
+        let host = host.borrow();
+        let fresh = host
+            .build_layout_pass_for_document(
+                document,
+                LayoutPassRequest::new(viewport, LayoutFlushReason::Test),
+            )
+            .unwrap()
+            .unwrap();
+        host.with_latest_layout_tree_for_document(document, |tree| {
+            for id in ["panel", "inside", "auto", "pin", "outside"] {
+                let node = vm.document_runtime.get_element_by_id(id).unwrap();
+                assert_eq!(
+                    tree.element_metrics_for_source(node),
+                    fresh.element_metrics_for_source(node),
+                    "{edit}: {id}",
+                );
+                assert_eq!(
+                    tree.used_grid_tracks_for_source(node),
+                    fresh.used_grid_tracks_for_source(node),
+                    "{edit}: {id}",
+                );
+            }
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn scoped_width_change_preserves_overflow_tracks_of_an_ancestor_grid() {
+    assert_grid_overflow_after_scoped_edits(
+        "<div id=outer><div id=wrapper><div id=panel><div id=child></div></div></div></div>",
+        &["child.style.width='20px'"],
+        true,
+    );
+}
+
+#[test]
+fn scoped_child_list_edit_preserves_overflow_tracks_of_a_sibling_grid() {
+    assert_grid_overflow_after_scoped_edits(
+        "<div id=panel><div id=child></div></div><div id=outer><div id=wrapper></div></div>",
+        &[
+            "window.extra=document.createElement('div');extra.style.height='5px';panel.append(extra)",
+            "extra.remove()",
+        ],
+        false,
+    );
+}
+
+fn assert_grid_overflow_after_scoped_edits(
+    body: &str,
+    edits: &[&str],
+    reuse_overflow_projection: bool,
+) {
+    use moli_layout::{LayoutFlushReason, LayoutPassRequest};
+
+    let style = concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#outer{display:grid;grid-template-columns:300px;grid-template-rows:40px;",
+        "width:100px;height:40px;overflow:hidden}",
+        "#wrapper{width:100px;height:40px}",
+        "#panel{display:flow-root;width:80px;height:30px;overflow:hidden}",
+        "#child{width:10px;height:10px}</style>",
+    );
+    let mut vm = realtime_vm(&format!("{style}{body}"));
+    let sample = "[outer.scrollWidth,getComputedStyle(outer).gridTemplateColumns].join('|')";
+    assert_eq!(vm.eval(sample).unwrap(), "300|300px");
+
+    let outer = vm.document_runtime.get_element_by_id("outer").unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    for edit in edits {
+        assert_eq!(
+            vm.eval(&format!("{edit};{sample}")).unwrap(),
+            "300|300px",
+            "{edit}"
+        );
+        let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+        assert_eq!(metrics.subtree_layout_root_count, 1, "{edit}: {metrics:?}");
+        assert_eq!(
+            metrics.reused_overflow_projection, reuse_overflow_projection,
+            "{edit}: {metrics:?}"
+        );
+
+        let host = host.borrow();
+        let fresh = host
+            .build_layout_pass_for_document(
+                document,
+                LayoutPassRequest::new(viewport, LayoutFlushReason::Test),
+            )
+            .unwrap()
+            .unwrap();
+        host.with_latest_layout_tree_for_document(document, |tree| {
+            assert_eq!(
+                tree.element_metrics_for_source(outer),
+                fresh.element_metrics_for_source(outer),
+                "{edit}"
+            );
+            assert_eq!(
+                tree.used_grid_tracks_for_source(outer),
+                fresh.used_grid_tracks_for_source(outer),
+                "{edit}"
+            );
+        })
+        .unwrap();
+    }
+}

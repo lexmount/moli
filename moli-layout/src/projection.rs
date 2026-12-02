@@ -64,7 +64,7 @@ pub(crate) struct LayoutPassPhaseMetrics {
     pub(crate) overflow_detection_elapsed: std::time::Duration,
 
     pub(crate) numeric_layout_pass_count: usize,
-
+    pub(crate) subtree_layout_root_count: usize,
     pub(crate) retained_box_count: usize,
     pub(crate) pruned_source_count: usize,
     pub(crate) retained_numeric_layout_hits: usize,
@@ -207,7 +207,7 @@ where
             .elapsed()
             .saturating_sub(embedded_frame_elapsed),
         numeric_layout_pass_count: phase_metrics.numeric_layout_pass_count,
-
+        subtree_layout_root_count: phase_metrics.subtree_layout_root_count,
         box_count: projection.boxes.len(),
         retained_box_count: phase_metrics.retained_box_count,
         pruned_source_count: phase_metrics.pruned_source_count,
@@ -260,13 +260,16 @@ where
     tree.frozen_inline_svg = frozen_inline_svg;
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
+        if let Some(boundaries) = &mut world.relayout_boundaries {
+            boundaries.accept(source, &world.boxes);
+        }
         if !reusable_layout
             || world
-                .positioned_layouts
+                .relayout_boundaries
                 .as_ref()
                 .is_none_or(|layouts| layouts.is_empty())
         {
-            world.resolved_grid_tracks = HashMap::new();
+            world.grid_layout_outputs = HashMap::new();
         }
         if !reusable_layout || world.numeric_tree.is_none() {
             world.table_structures = HashMap::new();
@@ -1608,8 +1611,9 @@ where
                         horizontal: layout_box.style.uses_horizontal_writing_mode(),
                     });
                     let resolved_grid_tracks = world
-                        .resolved_grid_tracks
+                        .grid_layout_outputs
                         .get(&self.world.boxes.id_at(geometry.id.index()))
+                        .and_then(|output| output.resolved_tracks.as_ref())
                         .cloned();
                     FrozenLayoutBox {
                         display,

@@ -36,7 +36,7 @@ use crate::{
 };
 
 mod measurement;
-pub(crate) mod positioned_scope;
+pub(crate) mod relayout_scope;
 pub(crate) use measurement::CompleteMeasureCache;
 use measurement::FullMeasurementTree;
 
@@ -157,7 +157,7 @@ fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
     world: &mut LayoutWorld<N>,
     reuse_numeric_layout: bool,
 ) {
-    world.resolved_grid_tracks.clear();
+    world.grid_layout_outputs.clear();
     world.native_grid_details.clear();
     if !reuse_numeric_layout {
         world.clear_all_layout_caches();
@@ -1852,8 +1852,11 @@ where
                 // the outer numeric rectangle, so final-layout stores are also
                 // first-class overflow dependencies.
                 self.record_numeric_layout_touch(id);
-                if self.positioned_layouts.is_some() {
-                    positioned_scope::observe_positioned_layout(self, id, *inputs, &output);
+                if self.relayout_boundaries.is_some()
+                    && (self.boxes[id].style.is_absolute_positioned()
+                        || self.boxes[id].kind == LayoutBoxKind::PrincipalFlowRoot)
+                {
+                    relayout_scope::observe_boundary_layout(self, id, *inputs, &output);
                 }
             }
             self.numeric_cache_mut(id).store(inputs, output);
@@ -1992,23 +1995,18 @@ where
             // width as the used `grid-template-columns` inline size. Keep the
             // computed value until logical Grid constraints land in Taffy.
             && layout_box.style.uses_horizontal_writing_mode();
-        let resolved_grid_tracks = expose_to_cssom
-            .then(|| {
-                crate::grid::project_resolved_grid_tracks(
-                    &layout_box.style.numeric(),
-                    &detailed_grid_info,
-                )
-            })
-            .flatten();
+        let output = crate::grid::GridLayoutOutput::new(
+            &layout_box.style.numeric(),
+            &detailed_grid_info,
+            expose_to_cssom,
+        );
+        self.grid_layout_outputs.insert(id, output);
         // The native OOF pass needs these positions even when the browser's
         // CSSOM projection deliberately retains the computed track value.
         self.native_grid_details.insert(
             id,
             taffy::DetailedLayoutInfo::Grid(Box::new(detailed_grid_info)),
         );
-        if let Some(tracks) = resolved_grid_tracks {
-            self.resolved_grid_tracks.insert(id, tracks);
-        }
     }
 }
 
