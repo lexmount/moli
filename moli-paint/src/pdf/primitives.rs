@@ -58,6 +58,14 @@ pub(super) fn fill(color: PaintColor) -> Fill {
     }
 }
 
+pub(super) fn fill_rect(surface: &mut Surface<'_>, rect: Rect, color: PaintColor) {
+    if let Some(path) = path(&rect) {
+        surface.set_fill(Some(fill(color)));
+        surface.set_stroke(None);
+        surface.draw_path(&path);
+    }
+}
+
 /// Resolve matching pops once and mark enclosing groups that must be isolated
 /// together. A destination mask must include the destination it modifies.
 pub(super) fn scope_ends(fragments: &[PaintFragment]) -> Result<Vec<(usize, bool)>, PdfError> {
@@ -150,17 +158,16 @@ impl<'a, 's> PdfPainter<'a, 's> {
         }
     }
     pub fn fill_canvas(&mut self) {
-        self.surface
-            .set_fill(Some(fill(self.snapshot.canvas_color)));
-        self.surface.set_stroke(None);
-        if let Some(path) = path(&self.source.intersect(Rect::new(
-            0.0,
-            0.0,
-            self.snapshot.surface.css_width as f64,
-            self.snapshot.surface.css_height as f64,
-        ))) {
-            self.surface.draw_path(&path);
-        }
+        fill_rect(
+            self.surface,
+            self.source.intersect(Rect::new(
+                0.0,
+                0.0,
+                f64::from(self.snapshot.surface.css_width),
+                f64::from(self.snapshot.surface.css_height),
+            )),
+            self.snapshot.canvas_color,
+        );
     }
     pub fn paint(
         &mut self,

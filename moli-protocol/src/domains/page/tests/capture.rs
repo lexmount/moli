@@ -1842,6 +1842,100 @@ a { display: block; width: 40px; height: 20px }
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn print_to_pdf_fits_to_requested_paper_in_css_page_orientation() {
+    let mut ctx = TestContext::new();
+    install_active_screenshot_page(
+        &mut ctx,
+        "BID-PDF-ORIENTATION",
+        "TID-PDF-ORIENTATION",
+        "SID-PDF-ORIENTATION",
+        "data:text/html,<!doctype html><style></style><p>Landscape report</p>",
+    )
+    .await;
+
+    for (id, css_size) in [(1320, "landscape"), (1322, "A4 landscape")] {
+        ctx.process_async(json!({
+            "id": id, "method": "Runtime.evaluate", "sessionId": "SID-PDF-ORIENTATION",
+            "params": {"expression": format!(
+                "document.querySelector('style').textContent = '@page {{size: {css_size}; margin: 0}}'"
+            )}
+        })).await;
+        let response = take_response_by_id(&mut ctx, id);
+        assert!(response.get("error").is_none(), "{response}");
+        assert!(
+            response["result"]["exceptionDetails"].is_null(),
+            "{response}"
+        );
+        ctx.process_async(json!({
+            "id": id + 1, "method": "Page.printToPDF", "sessionId": "SID-PDF-ORIENTATION"
+        }))
+        .await;
+        let bytes = screenshot_bytes(&take_response_by_id(&mut ctx, id + 1));
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let page = pdf.get_dictionary(pdf.get_pages()[&1]).unwrap();
+        let bounds = page.get(b"MediaBox").unwrap().as_array().unwrap();
+        assert_eq!(bounds[2].as_float().unwrap(), 792.0, "{css_size}");
+        assert_eq!(bounds[3].as_float().unwrap(), 612.0, "{css_size}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn print_to_pdf_uses_requested_margins_for_media_queries_and_css_margins_for_layout() {
+    let html = r#"<!doctype html><style>
+@page { margin: 100px }
+html, body { margin: 0 }
+a { display: block; width: 50vw; height: 20px }
+@media print and (width: 8.5in) and (height: 11in) {
+    div { break-before: page }
+}
+</style>
+First page
+<div><a href="https://example.test/second">Second page</a></div>"#;
+    let url = format!("data:text/html;base64,{}", BASE64_STANDARD.encode(html));
+    let mut ctx = TestContext::new();
+    install_active_screenshot_page(
+        &mut ctx,
+        "BID-PDF-MEDIA",
+        "TID-PDF-MEDIA",
+        "SID-PDF-MEDIA",
+        &url,
+    )
+    .await;
+
+    for (id, margin, page_count) in [(1330, 0.0, 2), (1331, 0.5, 1)] {
+        ctx.process_async(json!({
+            "id": id, "method": "Page.printToPDF", "sessionId": "SID-PDF-MEDIA",
+            "params": {
+                "marginTop": margin, "marginRight": margin,
+                "marginBottom": margin, "marginLeft": margin
+            }
+        }))
+        .await;
+        let bytes = screenshot_bytes(&take_response_by_id(&mut ctx, id));
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = pdf.get_pages();
+        assert_eq!(pages.len(), page_count as usize, "margin {margin}");
+        if page_count == 2 {
+            assert_eq!(pdf.extract_text(&[1]).unwrap().trim(), "First page");
+            assert_eq!(pdf.extract_text(&[2]).unwrap().trim(), "Second page");
+        }
+        let page = pdf.get_dictionary(pages[&page_count]).unwrap();
+        let annot = &page.get(b"Annots").unwrap().as_array().unwrap()[0];
+        let annot = pdf.get_dictionary(annot.as_reference().unwrap()).unwrap();
+        let rect = annot.get(b"Rect").unwrap().as_array().unwrap();
+        let left = rect[0].as_float().unwrap();
+        let right = rect[2].as_float().unwrap();
+        assert!((left - 75.0).abs() < 0.02, "CSS margin {left}");
+        // 50vw uses the 616px CSS page area, so it occupies 231pt.
+        assert!(
+            (right - left - 231.0).abs() < 0.02,
+            "link width {}",
+            right - left
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn print_to_pdf_preserves_shaped_text_webfonts_and_selected_pages() {
     let latin = BASE64_STANDARD.encode(include_bytes!(
         "../../../../../moli-paint/tests/fixtures/moli-pdf.ttf"

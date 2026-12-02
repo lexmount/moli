@@ -187,6 +187,18 @@ fn encode(
                 .ok_or(PdfError::InvalidParameters)?,
         );
         let mut surface = page.surface();
+        if print.is_some() {
+            primitives::fill_rect(
+                &mut surface,
+                Rect::new(
+                    options.margin_left,
+                    options.margin_top,
+                    options.width - options.margin_right,
+                    options.height - options.margin_bottom,
+                ),
+                snapshot.canvas_color,
+            );
+        }
         let target = Rect::new(
             options.margin_left,
             options.margin_top,
@@ -210,7 +222,9 @@ fn encode(
             &mut fonts,
             &mut images,
         );
-        painter.fill_canvas();
+        if print.is_none() {
+            painter.fill_canvas();
+        }
         let result = painter.paint(&snapshot.fragments, &scopes);
         drop(painter);
         surface.pop();

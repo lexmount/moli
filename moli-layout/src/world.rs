@@ -982,6 +982,28 @@ where
         self.viewport_scroll_policy.defining_body() == Some(id)
     }
 
+    pub(crate) fn inline_content_origin(&self, id: LayoutBoxId) -> LayoutPoint {
+        let layout_box = &self.boxes[id];
+        let layout = layout_box.final_layout;
+        let leading_gutter = |axis| {
+            if id == self.root || self.is_viewport_defining_body(id) {
+                0.0
+            } else {
+                layout_box
+                    .style
+                    .scrollbar_leading_gutter_thickness(axis, false)
+            }
+        };
+        LayoutPoint::new(
+            layout.border.left
+                + layout.padding.left
+                + leading_gutter(crate::LayoutScrollbarAxis::Vertical),
+            layout.border.top
+                + layout.padding.top
+                + leading_gutter(crate::LayoutScrollbarAxis::Horizontal),
+        )
+    }
+
     pub(crate) fn output_id(&self, id: LayoutBoxId) -> crate::LayoutOutputBoxId {
         crate::LayoutOutputBoxId::from_index(self.boxes.index_of(id))
     }

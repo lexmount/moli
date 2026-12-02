@@ -56,6 +56,7 @@ impl PageVm {
         }
         let environment_override = self.print_style_environment_override();
         let requested = request.options;
+        let media_viewport = print_layout_viewport(&requested);
         let default_margins = [
             requested.margin_top,
             requested.margin_right,
@@ -65,14 +66,23 @@ impl PageVm {
         .map(|margin| (margin / POINTS_PER_CSS_PIXEL) as f32);
         let mut paper = self
             .vm()
-            .print_page_style(
-                print_layout_viewport(&requested),
-                environment_override,
-                default_margins,
-            )
+            .print_page_style(media_viewport, environment_override, default_margins)
             .and_then(|style| css_page_options(&requested, &style))
             .unwrap_or_else(|| requested.clone());
         let viewport = print_layout_viewport(&paper);
+        let environment_override = if viewport == media_viewport {
+            environment_override
+        } else {
+            Some(
+                environment_override
+                    .unwrap_or_else(|| {
+                        StyloStyleEnvironment::from_emulated_media(
+                            &self.document_settings.emulated_media,
+                        )
+                    })
+                    .with_print_media_size(media_viewport.css_width, media_viewport.css_height),
+            )
+        };
         let mut points_per_pixel = POINTS_PER_CSS_PIXEL * paper.scale;
         if !request.prefer_css_page_size {
             points_per_pixel *= fit_css_page_to_paper(&mut paper, &requested);
@@ -154,16 +164,18 @@ fn css_page_options(
 }
 
 fn fit_css_page_to_paper(page: &mut RendererPdfOptions, paper: &RendererPdfOptions) -> f64 {
-    let fit = (paper.width / page.width)
-        .min(paper.height / page.height)
-        .min(1.0);
-    let center_x = (paper.width - page.width * fit) * 0.5;
-    let center_y = (paper.height - page.height * fit) * 0.5;
+    let (mut width, mut height) = (paper.width, paper.height);
+    if page.width != page.height && (width > height) != (page.width > page.height) {
+        std::mem::swap(&mut width, &mut height);
+    }
+    let fit = (width / page.width).min(height / page.height).min(1.0);
+    let center_x = (width - page.width * fit) * 0.5;
+    let center_y = (height - page.height * fit) * 0.5;
     page.margin_top = center_y + page.margin_top * fit;
     page.margin_right = center_x + page.margin_right * fit;
     page.margin_bottom = center_y + page.margin_bottom * fit;
     page.margin_left = center_x + page.margin_left * fit;
-    page.width = paper.width;
-    page.height = paper.height;
+    page.width = width;
+    page.height = height;
     fit
 }
