@@ -461,6 +461,9 @@ where
                 return self.template_insertion_point(elem);
             } else if self.html_elem_named(elem, local_name!("table")) {
                 let prev_element = *iter.peek().unwrap();
+                if let Some(point) = self.foster_parenting_template_point(elem, prev_element) {
+                    return point;
+                }
                 // A sanitized table can be absent from the DOM. Apply the
                 // template insertion rules to the fallback parent.
                 if self.html_elem_named(prev_element, local_name!("template"))
@@ -481,6 +484,17 @@ where
         InsertionPoint::LastChild(html_elem.clone())
     }
 
+    fn foster_parenting_template_point(
+        &self,
+        table: &Handle,
+        prev_element: &Handle,
+    ) -> Option<InsertionPoint<Handle>> {
+        let hooks = self.content_patching.as_ref()?;
+        let parent = (hooks.parent_node)(&self.sink, table);
+        let parent = parent.as_ref().unwrap_or(prev_element);
+        (hooks.is_html_template)(&self.sink, parent).then(|| self.template_insertion_point(parent))
+    }
+
     fn insert_at(&self, insertion_point: InsertionPoint<Handle>, child: NodeOrText<Handle>) {
         match insertion_point {
             InsertionPoint::LastChild(parent) => self.sink.append(&parent, child),
@@ -492,9 +506,15 @@ where
             InsertionPoint::TableFosterParenting {
                 element,
                 prev_element,
-            } => self
-                .sink
-                .append_based_on_parent_node(&element, &prev_element, child),
+            } => {
+                // Creating an element can run script that moves the table.
+                if let Some(point) = self.foster_parenting_template_point(&element, &prev_element)
+                {
+                    self.insert_at(point, child);
+                } else {
+                    self.sink.append_based_on_parent_node(&element, &prev_element, child);
+                }
+            },
         }
     }
 }
