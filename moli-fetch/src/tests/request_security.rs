@@ -813,6 +813,81 @@ async fn continued_http_response_applies_only_new_effect_headers() -> Result<()>
 }
 
 #[tokio::test]
+async fn continued_http_response_applies_the_complete_accept_ch_declaration() -> Result<()> {
+    const ARCH: &str = "Sec-CH-UA-Arch";
+    const BITNESS: &str = "Sec-CH-UA-Bitness";
+    const COMBINED: &str = "Sec-CH-UA-Arch, Sec-CH-UA-Bitness";
+    let mut config = FetchConfig::default();
+    config.set_tls_verify_host(false);
+
+    for (previous, replacement, clear_preferences, expected) in [
+        (
+            [ARCH].as_slice(),
+            [ARCH, BITNESS].as_slice(),
+            false,
+            [true, true],
+        ),
+        (
+            [ARCH, BITNESS].as_slice(),
+            [ARCH].as_slice(),
+            false,
+            [true, false],
+        ),
+        ([ARCH].as_slice(), [].as_slice(), false, [true, false]),
+        ([ARCH].as_slice(), [""].as_slice(), false, [false, false]),
+        (
+            [COMBINED].as_slice(),
+            [BITNESS, ARCH].as_slice(),
+            true,
+            [false, false],
+        ),
+    ] {
+        let response = previous
+            .iter()
+            .fold(ScriptedResponse::ok("original"), |response, hint| {
+                response.with_header("Accept-CH", hint)
+            });
+        let server = ScriptedHttps11Server::spawn(vec![response, ScriptedResponse::ok("probe")]);
+        let request = Request::get(&server.url())?;
+        let client = FetchClient::new(&config, new_shared_browser_cookie_store());
+        let response = client.fetch(request.clone()).await?;
+        let mut headers = replacement
+            .iter()
+            .map(|value| ("aCcEpT-cH".to_owned(), value.as_bytes().to_vec()))
+            .collect::<Vec<_>>();
+        if clear_preferences {
+            headers.push(("Clear-Site-Data".to_owned(), b"\"clientHints\"".to_vec()));
+        }
+        client.apply_intercepted_response_effects(
+            || request.clone(),
+            &response.final_url,
+            response.status,
+            &headers,
+            crate::InterceptedResponseKind::Continue {
+                previous_headers: &response.headers,
+            },
+        )?;
+        client
+            .fetch(Request::get(&server.url_path("/probe"))?)
+            .await?;
+
+        let requests = server.request_heads();
+        assert_eq!(requests.len(), 2);
+        let probe = requests[1].to_ascii_lowercase();
+        assert_eq!(
+            [
+                probe.contains("sec-ch-ua-arch:"),
+                probe.contains("sec-ch-ua-bitness:")
+            ],
+            expected,
+            "{previous:?} → {replacement:?}, clear={clear_preferences}, {probe}",
+        );
+        server.shutdown();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn fulfilled_navigation_shares_transport_client_hint_preferences() -> Result<()> {
     let server = ScriptedHttpServer::spawn(vec![
         ScriptedResponse::ok("after accept"),
