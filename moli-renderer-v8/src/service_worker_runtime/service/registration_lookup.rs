@@ -114,23 +114,22 @@ impl ServiceWorkerRuntimeService {
         storage_key: String,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
-    ) {
+    ) -> Option<ServiceWorkerRegistrationSnapshot> {
         let mut state = self.inner.state.lock();
-        let Some(registration) = state.registrations.get(&registration_id) else {
-            return;
-        };
+        let registration = state.registrations.get(&registration_id)?;
         if registration.storage_key != storage_key {
-            return;
+            return None;
         }
-        // Each Page deduplicates subscriptions for its own document owners.
-        state
-            .lifecycle_watchers
-            .push(ServiceWorkerLifecycleWatcher {
-                registration_id,
-                storage_key,
-                document_owner,
-                completion_tx,
-            });
+        if !state.add_lifecycle_watcher(ServiceWorkerLifecycleWatcher {
+            registration_id,
+            storage_key,
+            document_owner,
+            completion_tx,
+        }) {
+            return None;
+        }
+        let registration = state.registrations.get(&registration_id)?;
+        Some(service_worker_registration_snapshot(&state, registration))
     }
 
     pub(crate) fn navigation_preload_state_for_scope(

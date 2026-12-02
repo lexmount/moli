@@ -479,6 +479,78 @@ async fn navigator_service_worker_register_changed_main_script_fires_updatefound
         .expect("service worker changed update server should finish");
 }
 #[tokio::test]
+async fn service_worker_register_publishes_installing_before_queued_activation() {
+    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, browser_context_runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &format!("{base_url}/app/page.html"),
+            &loader,
+        );
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    browser_context_runtime.add_service_worker_owner_wake_sender(wake_tx);
+
+    vm.eval(
+        r#"
+        globalThis.registrationEvents = [];
+        navigator.serviceWorker.register('worker.js').then(registration => {
+          const worker = registration.installing;
+          registrationEvents.push(`register:${worker?.state}:${registration.active === null}`);
+          registration.addEventListener('updatefound', () => {
+            registrationEvents.push(`updatefound:${registration.installing === worker}`);
+          });
+          if (worker) {
+            worker.addEventListener('statechange', () => {
+              registrationEvents.push(worker.state);
+              if (worker.state === 'activated') {
+                registrationEvents.push(`active:${registration.active === worker}:${registration.installing === null}`);
+              }
+            });
+          }
+        });
+        "#,
+    )
+    .expect("start register job");
+
+    // Let the worker complete before selecting any Window task. Every stage
+    // still has to be delivered in order when the Window resumes.
+    let runtime = browser_context_runtime.service_worker_runtime();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            browser_context_runtime.drain_service_worker_service_lane();
+            if runtime.diagnostics_snapshot().activated_version_count == 1 {
+                break;
+            }
+            wake_rx.recv().await.expect("service lane wake source");
+        }
+    })
+    .await
+    .expect("worker should activate while the Window task source is paused");
+    assert_eq!(vm.eval("registrationEvents.join('|')").unwrap(), "");
+
+    let mut published = Vec::new();
+    for transition in [
+        "register:installing:true",
+        "updatefound:true",
+        "installed",
+        "activating",
+        "activated|active:true:true",
+    ] {
+        assert!(
+            vm.run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .expect("drain Window lifecycle task")
+        );
+        published.push(transition);
+        assert_eq!(
+            vm.eval("registrationEvents.join('|')").unwrap(),
+            published.join("|")
+        );
+    }
+    server.await.expect("worker script served");
+}
+
+#[tokio::test]
 async fn navigator_service_worker_registration_lifecycle_attributes_reflect_active_runtime() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/lifecycle-worker.js"]).await;
@@ -1398,6 +1470,7 @@ async fn service_worker_registration_update_resolves_for_identical_script_and_va
           globalThis.__swUpdateIdenticalProbe = "pending";
           (async () => {
             const reg = await navigator.serviceWorker.register("worker.js", { scope: "./" });
+            await navigator.serviceWorker.ready;
             let updateFoundCount = 0;
             reg.addEventListener("updatefound", () => {
               updateFoundCount += 1;
@@ -2080,8 +2153,12 @@ async fn service_worker_registration_update_uses_the_original_registration_after
     );
     vm.eval(
         r#"
+        const updateFound = new Promise(resolve => {
+            replacement.addEventListener("updatefound", resolve, {once: true});
+        });
         replacement.update().then(
-            updated => {
+            async updated => {
+                await updateFound;
                 updateReplacement = JSON.stringify({
                     sameRegistration: updated === replacement,
                     oldUpdateFound, newUpdateFound

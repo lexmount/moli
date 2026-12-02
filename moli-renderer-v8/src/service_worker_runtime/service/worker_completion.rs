@@ -44,7 +44,7 @@ impl ServiceWorkerRuntimeService {
             return;
         };
         let loaded_main_script_resource = script_resource.is_some();
-        let (lifecycle_start, register_completion, pending_events) = {
+        let (lifecycle_start, register_completion, update_found, pending_events) = {
             let mut state = self.inner.state.lock();
             let (registration_id, lifecycle_state, pending_events, run) = {
                 let Some(version) = state.versions.get_mut(&version_id) else {
@@ -133,18 +133,51 @@ impl ServiceWorkerRuntimeService {
             } else {
                 None
             };
+            let update_found = if let Some((callbacks, _)) = &register_completion {
+                let storage_key = state.registrations[&registration_id].storage_key.clone();
+                // Subscribe the registering Window before install can advance.
+                // Its binding may still be waiting for the register task.
+                for callback in callbacks {
+                    if let ServiceWorkerRegisterJob::Window {
+                        document_owner,
+                        completion_tx,
+                        ..
+                    } = callback
+                    {
+                        state.add_lifecycle_watcher(ServiceWorkerLifecycleWatcher {
+                            registration_id,
+                            storage_key: storage_key.clone(),
+                            document_owner: *document_owner,
+                            completion_tx: completion_tx.clone(),
+                        });
+                    }
+                }
+                lifecycle_notifications_for_registration_locked(
+                    &state,
+                    registration_id,
+                    vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
+                )
+            } else {
+                Vec::new()
+            };
             state.record_target_started(version_id, run);
-            (lifecycle_start, register_completion, pending_events)
+            (
+                lifecycle_start,
+                register_completion,
+                update_found,
+                pending_events,
+            )
         };
+        if let Some((callbacks, snapshot)) = register_completion {
+            ServiceWorkerRegisterJob::send_all(callbacks, Ok(snapshot));
+        }
+        for notification in update_found {
+            notification.send();
+        }
         if let Some(start) = lifecycle_start
             && let Some(progress) = Self::lifecycle_start_to_progress(start)
         {
             self.run_lifecycle_progress(progress);
-        }
-        if let Some((callbacks, snapshot)) = register_completion
-            && !callbacks.is_empty()
-        {
-            ServiceWorkerRegisterJob::send_all(callbacks, Ok(snapshot));
         }
         for event in pending_events {
             match event {
@@ -883,8 +916,23 @@ impl ServiceWorkerRuntimeService {
             } else if let Some(run) = target_run {
                 state.record_target_stopped(version_id, run, "start_failed");
             }
-            let queue_progress =
-                self.advance_registration_job_queue_locked(&mut state, registration_id);
+            let mut queue_progress = Vec::new();
+            if failed_installing_version {
+                queue_progress.extend(
+                    lifecycle_notifications_for_registration_locked(
+                        &state,
+                        registration_id,
+                        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                            version_id,
+                            state: "redundant",
+                        }],
+                    )
+                    .into_iter()
+                    .map(|notification| LifecycleProgress::NotifyLifecycle(Box::new(notification))),
+                );
+            }
+            queue_progress
+                .extend(self.advance_registration_job_queue_locked(&mut state, registration_id));
             if failed_installing_version {
                 prune_empty_registration_after_start_failure_locked(&mut state, registration_id);
             }
