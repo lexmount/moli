@@ -4,6 +4,7 @@ use crate::{
 };
 use moli_layout::{LayoutError, LayoutFlushReason, LayoutPassRequest, LayoutViewport};
 use moli_page_types::LayoutPolicy;
+use std::collections::HashSet;
 
 mod construction;
 mod grid;
@@ -51,6 +52,17 @@ fn install_child(vm: &mut StandaloneScriptVmHarness) -> DomHandle {
     let frame = vm.document_runtime.get_element_by_id("frame").unwrap();
     let host = vm._context_host.borrow();
     host.child_browsing_context_document_handle(frame).unwrap()
+}
+
+fn install_nested_frame(vm: &mut StandaloneScriptVmHarness) {
+    vm.eval(
+        "globalThis.inner=child.document.createElement('iframe');inner.id='inner';\
+         inner.style.cssText='width:100%;height:50px';\
+         child.document.body.style.margin='0';child.document.body.append(inner);\
+         globalThis.nested=inner.contentWindow;nested.document.open();\
+         nested.document.write('<!doctype html><body style=margin:0><div id=deep style=width:100%>nested</div>');\
+         nested.document.close();globalThis.deep=nested.document.getElementById('deep');deep.offsetWidth",
+    ).unwrap();
 }
 
 #[test]
@@ -169,7 +181,12 @@ fn realtime_working_sets_admit_and_reuse_the_1024_block_workload() {
 #[test]
 fn realtime_working_sets_preserve_screen_state_across_transient_views() {
     let mut vm = fixture();
-    vm.eval("changing.offsetWidth").unwrap();
+    vm.eval(
+        "const sheet=document.createElement('style');\
+         sheet.textContent='@media print { #changing { width: 90px !important } }';\
+         document.head.append(sheet);changing.offsetWidth",
+    )
+    .unwrap();
     vm.eval("changing.style.width='150px';changing.offsetWidth")
         .unwrap();
     let before = main_metrics(&vm).unwrap();
@@ -193,16 +210,25 @@ fn realtime_working_sets_preserve_screen_state_across_transient_views() {
         media.media = Some("print".to_owned());
         crate::style_engine::StyloStyleEnvironment::from_emulated_media(&media)
     };
-    vm.with_fresh_layout_pass_in_environment(
-        LayoutPassRequest::new(screen, LayoutFlushReason::Print),
-        LayoutPublicationRequest::Transient,
-        Some(environment),
-        |_| Ok(()),
-    )
-    .unwrap()
-    .unwrap();
+    let node = vm.document_runtime.get_element_by_id("changing").unwrap();
+    let print_width = vm
+        .with_fresh_layout_pass_in_environment(
+            LayoutPassRequest::new(screen, LayoutFlushReason::Print),
+            LayoutPublicationRequest::Transient,
+            Some(environment),
+            |pass| {
+                Ok(pass.tree.client_rects_for_source(node)[0]
+                    .bounding_rect()
+                    .width)
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(print_width, 90.0);
     assert_eq!(main_metrics(&vm), Some(before));
+    let builds = vm.layout_pass_observability_for_test().1;
     assert_eq!(vm.eval("String(changing.offsetWidth)").unwrap(), "150");
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
 }
 
 #[test]
@@ -411,13 +437,7 @@ fn realtime_working_sets_clear_on_main_replacement_missing_root_and_reset() {
 fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
     let mut vm = fixture();
     let child = install_child(&mut vm);
-    vm.eval(
-        "globalThis.inner=child.document.createElement('iframe');inner.style.cssText='width:100%;height:50px';\
-         child.document.body.style.margin='0';child.document.body.append(inner);\
-         globalThis.nested=inner.contentWindow;nested.document.open();\
-         nested.document.write('<!doctype html><body style=margin:0><div id=deep style=width:100%>nested</div>');\
-         nested.document.close();globalThis.deep=nested.document.getElementById('deep');deep.offsetWidth",
-    ).unwrap();
+    install_nested_frame(&mut vm);
     assert_eq!(count(&vm), 3);
     let read = "JSON.stringify([frame.offsetWidth,inner.offsetWidth,deep.offsetWidth])";
     let initial = vm.eval(read).unwrap();
@@ -441,6 +461,80 @@ fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
     vm.eval("frame.style.display='none';changing.offsetWidth")
         .unwrap();
     assert_eq!(count(&vm), 1, "prune unvisited descendants at every depth");
+}
+
+#[test]
+fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() {
+    let mut vm = fixture();
+    let child = install_child(&mut vm);
+    install_nested_frame(&mut vm);
+    vm.eval(
+        "globalThis.sibling=document.createElement('iframe');sibling.id='sibling';\
+         document.body.append(sibling);const doc=sibling.contentDocument;doc.open();\
+         doc.write('<!doctype html><div>stable sibling</div>');doc.close();sibling.offsetWidth",
+    )
+    .unwrap();
+    let outer = vm.document_runtime.get_element_by_id("frame").unwrap();
+    let sibling = vm.document_runtime.get_element_by_id("sibling").unwrap();
+    let host = vm._context_host.clone();
+    let (inner, sibling_document) = {
+        let host = host.borrow();
+        (
+            host.dom_host()
+                .element_handle_by_id_in_subtree(child, "inner")
+                .unwrap(),
+            host.child_browsing_context_document_handle(sibling)
+                .unwrap(),
+        )
+    };
+    let frames = || {
+        host.borrow()
+            .realtime_layout_working_set_frames_for_test()
+            .unwrap()
+    };
+    let builds = || host.borrow().layout_pass_observability_for_test().1;
+    assert_eq!(frames(), HashSet::from([outer, inner, sibling]));
+
+    let before_open = builds();
+    vm.eval("nested.document.open()").unwrap();
+    assert_eq!(frames(), HashSet::from([outer, sibling]));
+    assert_eq!(builds(), before_open);
+    vm.eval(
+        "nested.document.write('<!doctype html><div>replacement</div>');\
+         nested.document.close();inner.offsetWidth",
+    )
+    .unwrap();
+    assert_eq!(frames(), HashSet::from([outer, inner, sibling]));
+
+    let before_navigation = builds();
+    vm.eval("frame.srcdoc='<!doctype html><div id=next style=width:93px>navigated</div>'")
+        .unwrap();
+    assert!(
+        vm.run_next_child_navigation_commit_body_for_test()
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(frames(), HashSet::from([sibling]));
+    assert_eq!(builds(), before_navigation);
+    assert_eq!(
+        vm.eval("String(frame.contentDocument.getElementById('next').offsetWidth)")
+            .unwrap(),
+        "93",
+    );
+    assert_eq!(frames(), HashSet::from([outer, sibling]));
+    let sibling_metrics = host
+        .borrow()
+        .realtime_layout_working_set_metrics_for_test(sibling_document)
+        .unwrap();
+    assert!(
+        sibling_metrics.retained_box_count > 0,
+        "{sibling_metrics:?}"
+    );
+
+    let before_detach = builds();
+    vm.eval("frame.remove()").unwrap();
+    assert_eq!(frames(), HashSet::from([sibling]));
+    assert_eq!(builds(), before_detach);
 }
 
 #[test]
