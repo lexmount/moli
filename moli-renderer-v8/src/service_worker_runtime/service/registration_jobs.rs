@@ -1,5 +1,5 @@
 use crate::service_worker_request_ids::{
-    ServiceWorkerRegisterRequestId, ServiceWorkerUnregisterRequestId,
+    ServiceWorkerRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
 
 use super::*;
@@ -35,18 +35,13 @@ pub(super) fn newest_worker_for_update_locked<'a>(
     state: &'a ServiceWorkerRuntimeState,
     registration: &ServiceWorkerRegistration,
 ) -> Option<&'a ServiceWorkerVersion> {
-    // A script comparison reserves an installing slot before there is a worker
-    // to expose as the registration's newest worker.
-    let checking_version_id = state
-        .pending_main_script_update_checks
-        .get(&registration.id)
-        .map(|check| check.new_version_id);
-    let version_id = registration
-        .installing_version_id
-        .filter(|id| Some(*id) != checking_version_id)
-        .or(registration.waiting_version_id)
-        .or(registration.active_version_id)?;
-    state.versions.get(&version_id)
+    published_installing_version(state, registration).or_else(|| {
+        state.versions.get(
+            &registration
+                .waiting_version_id
+                .or(registration.active_version_id)?,
+        )
+    })
 }
 
 impl ServiceWorkerRuntimeService {
@@ -96,7 +91,7 @@ impl ServiceWorkerRuntimeService {
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
         update_via_cache: ServiceWorkerUpdateViaCache,
-        register_request_id: ServiceWorkerRegisterRequestId,
+        register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner_identity: u64,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -137,7 +132,7 @@ impl ServiceWorkerRuntimeService {
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
         update_via_cache: ServiceWorkerUpdateViaCache,
-        register_request_id: ServiceWorkerRegisterRequestId,
+        register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -180,7 +175,7 @@ impl ServiceWorkerRuntimeService {
         broadcast_channel_top_level_site: Option<String>,
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
-        register_request_id: ServiceWorkerRegisterRequestId,
+        register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
@@ -225,12 +220,12 @@ impl ServiceWorkerRuntimeService {
                     };
                     self.start_queued_register_job_locked(&mut state, queued_job)
                 }
-                None => vec![LifecycleProgress::RegisterFailed((
-                    vec![callback],
-                    ServiceWorkerRegistrationError::invalid_state(
+                None => {
+                    callback.send(Err(ServiceWorkerRegistrationError::invalid_state(
                         "Failed to update a ServiceWorkerRegistration: No service worker is available.",
-                    ),
-                ))],
+                    )));
+                    Vec::new()
+                }
             }
         };
         for progress in progress {
@@ -876,6 +871,7 @@ impl ServiceWorkerRuntimeService {
         let registration = state.registrations.get_mut(&registration_id)?;
         registration.script_url = queued_job.script_url.clone();
         registration.scope_url = queued_job.scope_url.clone();
+        let cache_mode_changed = registration.update_via_cache != queued_job.update_via_cache;
         registration.update_via_cache = queued_job.update_via_cache;
         registration.installing_version_id = Some(version_id);
         registration.pending_unregistration = false;
@@ -922,6 +918,9 @@ impl ServiceWorkerRuntimeService {
             queued_job.script_url.clone(),
             queued_job.scope_url.clone(),
         );
+        if cache_mode_changed {
+            publish_registration_lifecycle_locked(state, registration_id, Vec::new());
+        }
         Some((version_id, owner, launch_config, host))
     }
 
@@ -1028,7 +1027,7 @@ impl ServiceWorkerRuntimeService {
                             registration_id = None;
                         }
                     }
-                    progress.push(LifecycleProgress::UnregisterCompleted(queued_job, removed));
+                    queued_job.send_all(removed);
                 }
             }
         }
@@ -1041,20 +1040,13 @@ fn complete_register_job_locked(
     job: ServiceWorkerQueuedRegisterJob,
     result: Result<ServiceWorkerRegistrationSnapshot, ServiceWorkerRegistrationError>,
 ) -> Vec<LifecycleProgress> {
-    let mut progress = Vec::new();
-    if !job.callbacks.is_empty() {
-        progress.push(match result {
-            Ok(snapshot) => {
-                LifecycleProgress::RegisterCompleted(Box::new((job.callbacks, snapshot)))
-            }
-            Err(error) => LifecycleProgress::RegisterFailed((job.callbacks, error)),
-        });
+    match result {
+        Ok(snapshot) => ServiceWorkerRegisterJob::publish_locked(state, job.callbacks, snapshot),
+        Err(error) => ServiceWorkerRegisterJob::send_all(job.callbacks, Err(error)),
     }
-    progress.extend(force_update_waiter_completion_locked(
-        state,
-        job.force_update_page_load_waiter_ids,
-    ));
-    progress
+    force_update_waiter_completion_locked(state, job.force_update_page_load_waiter_ids)
+        .into_iter()
+        .collect()
 }
 
 fn force_update_waiter_completion_locked(

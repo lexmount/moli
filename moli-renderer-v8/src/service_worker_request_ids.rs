@@ -4,7 +4,7 @@
 //! carry the owner identity needed to locate that ledger.
 
 slotmap::new_key_type! {
-    pub(crate) struct ServiceWorkerRegisterRequestId;
+    pub(crate) struct ServiceWorkerRegistrationRequestId;
     pub(crate) struct ServiceWorkerReadyRequestId;
     pub(crate) struct ServiceWorkerUnregisterRequestId;
     pub(crate) struct ServiceWorkerClientQueryRequestId;

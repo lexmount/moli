@@ -465,7 +465,7 @@ impl PageScriptHost {
             blocked_url_patterns: Vec::new(),
             service_worker_client_id,
             service_worker_control: None,
-            pending_service_worker_registers: Default::default(),
+            pending_service_worker_registrations: Default::default(),
             pending_service_worker_unregisters: Default::default(),
             pending_service_worker_ready: Default::default(),
             service_worker_registration_watchers: Vec::new(),

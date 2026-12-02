@@ -160,21 +160,4 @@ impl ServiceWorkerRegistrationSnapshot {
     pub(crate) fn active(&self) -> Option<&ServiceWorkerVersionSnapshot> {
         self.active.as_ref()
     }
-
-    pub(crate) fn from_active_control_for_binding(state: ServiceWorkerControlState) -> Self {
-        let active_version_id = state.active_version_id.unwrap_or(ServiceWorkerVersionId(0));
-        Self::new(
-            state.registration_id,
-            state.scope_url,
-            ServiceWorkerUpdateViaCache::Imports,
-            ServiceWorkerNavigationPreloadState::default(),
-            None,
-            None,
-            Some(ServiceWorkerVersionSnapshot::new(
-                active_version_id,
-                state.script_url,
-                "activated",
-            )),
-        )
-    }
 }

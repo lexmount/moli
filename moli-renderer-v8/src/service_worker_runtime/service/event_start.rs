@@ -155,21 +155,17 @@ impl ServiceWorkerRuntimeService {
         else {
             return Vec::new();
         };
-        let mut progress = lifecycle_notifications_for_registration_locked(
+        publish_registration_lifecycle_locked(
             state,
             registration_id,
             vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
                 version_id: waiting_version_id,
                 state: "activating",
             }],
-        )
-        .into_iter()
-        .map(|notification| LifecycleProgress::NotifyLifecycle(Box::new(notification)))
-        .collect::<Vec<_>>();
-        if let Some(start_progress) = Self::lifecycle_start_to_progress(start) {
-            progress.push(start_progress);
-        }
-        progress
+        );
+        Self::lifecycle_start_to_progress(start)
+            .into_iter()
+            .collect()
     }
 
     pub(super) fn activation_progress_for_active_version_if_ready_locked(

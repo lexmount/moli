@@ -167,7 +167,7 @@ async fn run_page_service_worker_internal_task_for_test(
 #[derive(Clone, Copy)]
 enum PendingServiceWorkerInternalRequestForTest {
     Ready(crate::service_worker_request_ids::ServiceWorkerReadyRequestId),
-    Register(crate::service_worker_request_ids::ServiceWorkerRegisterRequestId),
+    Register(crate::service_worker_request_ids::ServiceWorkerRegistrationRequestId),
 }
 
 impl PendingServiceWorkerInternalRequestForTest {
@@ -182,7 +182,7 @@ impl PendingServiceWorkerInternalRequestForTest {
             Self::Register(request_id) => vm
                 ._context_host
                 .borrow()
-                .pending_service_worker_register_owners_for_test()
+                .pending_service_worker_registration_owners_for_test()
                 .into_iter()
                 .any(|(pending_id, _)| pending_id == request_id),
         }

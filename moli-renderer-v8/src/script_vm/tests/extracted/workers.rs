@@ -39,7 +39,7 @@ async fn service_worker_register_after_popup_close_settles_without_admitting_wor
     assert!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .is_empty(),
         "a closed popup must not admit a new service worker registration"
     );
@@ -82,7 +82,7 @@ async fn service_worker_register_argument_conversion_closes_popup_before_admissi
     assert!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .is_empty()
     );
 }
@@ -131,7 +131,7 @@ async fn service_worker_register_after_auxiliary_page_close_settles_without_admi
     assert!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .is_empty()
     );
 }
@@ -177,7 +177,7 @@ async fn service_worker_register_during_active_auxiliary_beforeunload_keeps_requ
     let pending = vm
         ._context_host
         .borrow()
-        .pending_service_worker_register_owners_for_test();
+        .pending_service_worker_registration_owners_for_test();
     assert_eq!(pending.len(), 1);
     assert_eq!(
         pending[0].1.dispatch_scope(),
@@ -496,7 +496,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     let (request_id, register_owner) = vm
         ._context_host
         .borrow()
-        .pending_service_worker_register_owners_for_test()
+        .pending_service_worker_registration_owners_for_test()
         .into_iter()
         .next()
         .expect("pending child service worker register");
@@ -504,14 +504,14 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert!(register_owner.dispatch_scope().child_window().is_some());
 
     vm.current_service_worker_task_sender_for_test()
-        .send_service_worker_register(crate::types::ServiceWorkerRegisterCompletion {
+        .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id,
             document_owner: register_owner.window_document_owner(),
-            result: Err(
+            result: crate::types::ServiceWorkerRegistrationResult::Register(Err(
                 crate::service_worker_runtime::ServiceWorkerRegistrationError::type_error(
                     "forced owner completion",
                 ),
-            ),
+            )),
         })
         .expect("owner-bound child register failure should enter the typed Page source");
     run_page_service_worker_internal_tasks_until_request_consumed_for_test(
@@ -557,7 +557,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     let (binding_request_id, binding_owner) = vm
         ._context_host
         .borrow()
-        .pending_service_worker_register_owners_for_test()
+        .pending_service_worker_registration_owners_for_test()
         .into_iter()
         .next()
         .expect("pending child registration binding");
@@ -569,10 +569,12 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             url::Url::parse("https://service-worker-owner.test/bound-worker.js").unwrap(),
         );
     vm.current_service_worker_task_sender_for_test()
-        .send_service_worker_register(crate::types::ServiceWorkerRegisterCompletion {
+        .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id: binding_request_id,
             document_owner: binding_owner.window_document_owner(),
-            result: Ok(registration_snapshot.clone()),
+            result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
+                registration_snapshot.clone(),
+            )),
         })
         .expect("owner-bound child registration should enter the typed Page source");
     run_page_service_worker_internal_tasks_until_request_consumed_for_test(
@@ -616,7 +618,8 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: "wrong-partition".to_owned(),
-            registration: registration_snapshot.clone(),
+            registration_id: registration_snapshot.registration_id(),
+            registration: Some(registration_snapshot.clone()),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("wrong-partition lifecycle completion should enter the typed Page source");
@@ -638,7 +641,8 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: lifecycle_storage_key,
-            registration: registration_snapshot,
+            registration_id: registration_snapshot.registration_id(),
+            registration: Some(registration_snapshot),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("owner-bound lifecycle completion should enter the typed Page source");
@@ -674,7 +678,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert_eq!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .len(),
         1
     );
@@ -699,7 +703,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .is_empty(),
         "child navigation must retire pending register work from the old document"
     );
@@ -723,7 +727,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert_eq!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .into_iter()
             .map(|(_, owner)| owner.document_owner())
             .collect::<Vec<_>>(),
@@ -735,7 +739,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert!(
         vm._context_host
             .borrow()
-            .pending_service_worker_register_owners_for_test()
+            .pending_service_worker_registration_owners_for_test()
             .is_empty(),
         "detaching the child document must retire its pending register resolver"
     );

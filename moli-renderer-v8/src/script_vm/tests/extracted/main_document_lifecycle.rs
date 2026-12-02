@@ -730,7 +730,7 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
     let (request_id, register_owner) = vm
         ._context_host
         .borrow()
-        .pending_service_worker_register_owners_for_test()
+        .pending_service_worker_registration_owners_for_test()
         .into_iter()
         .next()
         .expect("pending main service worker register");
@@ -742,10 +742,12 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
             url::Url::parse("https://service-worker-main-rebind.test/worker.js").unwrap(),
         );
     vm.current_service_worker_task_sender_for_test()
-        .send_service_worker_register(crate::types::ServiceWorkerRegisterCompletion {
+        .send_service_worker_registration(crate::types::ServiceWorkerRegistrationCompletion {
             request_id,
             document_owner: register_owner.window_document_owner(),
-            result: Ok(registration_snapshot.clone()),
+            result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
+                registration_snapshot.clone(),
+            )),
         })
         .expect("main service worker registration should enter the typed Page source");
     run_page_service_worker_internal_tasks_until_request_consumed_for_test(
@@ -784,11 +786,25 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
         })
         .expect("same-Window registration watcher must rebind to the replacement document");
 
+    run_page_service_worker_internal_task_for_test(
+        &mut vm,
+        &loader,
+        "registration state for the replacement Document",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("String(__mainServiceWorkerRegistration.active === null)")
+            .unwrap(),
+        "true",
+        "replacement must clear the old active phase",
+    );
+
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: register_owner.window_document_owner(),
             storage_key: storage_key.clone(),
-            registration: registration_snapshot.clone(),
+            registration_id: registration_snapshot.registration_id(),
+            registration: Some(registration_snapshot.clone()),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("retired-generation lifecycle completion should enter the typed Page source");
@@ -809,7 +825,8 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: rebound_owner.window_document_owner(),
             storage_key,
-            registration: registration_snapshot,
+            registration_id: registration_snapshot.registration_id(),
+            registration: Some(registration_snapshot),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("rebound lifecycle completion should enter the typed Page source");

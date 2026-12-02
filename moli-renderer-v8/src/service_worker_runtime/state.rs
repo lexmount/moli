@@ -22,8 +22,7 @@ use crate::{
     },
     types::{
         AsyncSubresourceNetworkContext, ServiceWorkerClientMessageCompletion,
-        ServiceWorkerControllerChangeCompletion, ServiceWorkerLifecycleClientEvent,
-        ServiceWorkerLifecycleNotification, ServiceWorkerReadyCompletion,
+        ServiceWorkerControllerChangeCompletion, ServiceWorkerReadyCompletion,
         ServiceWorkerWindowClientTarget,
     },
     worker::WorkerMessage,
@@ -35,7 +34,6 @@ use super::{
         ServiceWorkerClientFrameType, ServiceWorkerClientType, ServiceWorkerClientVisibilityState,
     },
     diagnostics::ServiceWorkerMainScriptUpdateCheckDiagnostics,
-    errors::ServiceWorkerRegistrationError,
     events::{
         ServiceWorkerDirectFetchResult, ServiceWorkerFetchRequestMetadata,
         ServiceWorkerLifecycleEvent, ServiceWorkerMessageEvent, ServiceWorkerNotificationEvent,
@@ -54,8 +52,7 @@ use super::{
     },
     jobs::{
         ServiceWorkerJobCoordinator, ServiceWorkerLaunchParams,
-        ServiceWorkerPendingMainScriptUpdateCheck, ServiceWorkerQueuedUnregisterJob,
-        ServiceWorkerRegisterJob, ServiceWorkerRegistrationKey,
+        ServiceWorkerPendingMainScriptUpdateCheck, ServiceWorkerRegistrationKey,
     },
     owner_wake::ServiceWorkerRuntimeOwnerWake,
     registration::ServiceWorkerRegistration,
@@ -706,21 +703,7 @@ pub(super) enum LifecycleProgress {
     Dispatch((SharedRendererServiceWorkerHost, ServiceWorkerLifecycleEvent)),
     TerminateHost(SharedRendererServiceWorkerHost),
     ScheduleIdleTimeout(ServiceWorkerIdleTimeout),
-    ReadyCompleted(Box<(ServiceWorkerReadyJob, ServiceWorkerRegistrationSnapshot)>),
-    RegisterCompleted(
-        Box<(
-            Vec<ServiceWorkerRegisterJob>,
-            ServiceWorkerRegistrationSnapshot,
-        )>,
-    ),
-    RegisterFailed(
-        (
-            Vec<ServiceWorkerRegisterJob>,
-            ServiceWorkerRegistrationError,
-        ),
-    ),
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
-    UnregisterCompleted(ServiceWorkerQueuedUnregisterJob, bool),
     FetchFailed(Box<(ServiceWorkerFetchJob, String)>),
     StartWorker(Box<ServiceWorkerQueuedLaunch>),
     StartMainScriptUpdateCheck(
@@ -729,7 +712,6 @@ pub(super) enum LifecycleProgress {
             ServiceWorkerScriptUpdateCheckParams,
         )>,
     ),
-    NotifyLifecycle(Box<ServiceWorkerLifecycleNotificationDelivery>),
     NotifyControllerChange(ServiceWorkerControllerChangeDelivery),
 }
 
@@ -865,7 +847,16 @@ pub(super) struct ServiceWorkerReadyJob {
 }
 
 impl ServiceWorkerReadyJob {
-    pub(super) fn send(self, registration: ServiceWorkerRegistrationSnapshot) {
+    pub(super) fn publish_locked(
+        self,
+        state: &mut ServiceWorkerRuntimeState,
+        registration: ServiceWorkerRegistrationSnapshot,
+    ) {
+        state.add_lifecycle_watcher(
+            registration.registration_id(),
+            self.document_owner,
+            self.completion_tx.clone(),
+        );
         let _ = self
             .completion_tx
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
@@ -885,38 +876,30 @@ pub(super) struct ServiceWorkerLifecycleWatcher {
 }
 
 impl ServiceWorkerRuntimeState {
-    pub(super) fn add_lifecycle_watcher(&mut self, watcher: ServiceWorkerLifecycleWatcher) -> bool {
+    pub(super) fn add_lifecycle_watcher(
+        &mut self,
+        registration_id: ServiceWorkerRegistrationId,
+        document_owner: crate::window_document_identity::WindowDocumentOwner,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    ) {
+        let Some(registration) = self.registrations.get(&registration_id) else {
+            return;
+        };
         if self.lifecycle_watchers.iter().any(|existing| {
-            existing.registration_id == watcher.registration_id
-                && existing.storage_key == watcher.storage_key
-                && existing.document_owner == watcher.document_owner
+            existing.registration_id == registration_id
+                && existing.document_owner == document_owner
                 && existing
                     .completion_tx
-                    .same_internal_route_as(&watcher.completion_tx)
+                    .same_internal_route_as(&completion_tx)
         }) {
-            return false;
+            return;
         }
-        self.lifecycle_watchers.push(watcher);
-        true
-    }
-}
-
-pub(super) struct ServiceWorkerLifecycleNotificationDelivery {
-    pub(super) watcher: ServiceWorkerLifecycleWatcher,
-    pub(super) registration: ServiceWorkerRegistrationSnapshot,
-    pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
-}
-
-impl ServiceWorkerLifecycleNotificationDelivery {
-    pub(super) fn send(self) {
-        let _ = self.watcher.completion_tx.send_service_worker_lifecycle(
-            ServiceWorkerLifecycleNotification {
-                document_owner: self.watcher.document_owner,
-                storage_key: self.watcher.storage_key,
-                registration: self.registration,
-                events: self.events,
-            },
-        );
+        self.lifecycle_watchers.push(ServiceWorkerLifecycleWatcher {
+            registration_id,
+            storage_key: registration.storage_key.clone(),
+            document_owner,
+            completion_tx,
+        });
     }
 }
 

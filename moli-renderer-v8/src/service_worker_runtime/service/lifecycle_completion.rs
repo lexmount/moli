@@ -32,44 +32,29 @@ impl ServiceWorkerRuntimeService {
                         version.lifecycle_state = ServiceWorkerVersionLifecycleState::Redundant;
                         version.last_start_error = Some(message.clone());
                         let registration_id = version.registration_id;
-                        let register_failed = state
-                            .registrations
-                            .get_mut(&registration_id)
-                            .and_then(|registration| {
+                        let pending_job = state.registrations.get_mut(&registration_id).and_then(
+                            |registration| {
                                 registration.installing_version_id = None;
                                 registration.pending_register_jobs.remove(&version_id)
-                            })
-                            .and_then(|mut pending_job| {
-                                let callbacks = pending_job.complete();
-                                if callbacks.is_empty() {
-                                    None
-                                } else {
-                                    Some(vec![LifecycleProgress::RegisterFailed((
-                                        callbacks,
-                                        register_error.clone(),
-                                    ))])
-                                }
-                            })
-                            .unwrap_or_default();
-                        let lifecycle_notifications =
-                            lifecycle_notifications_for_registration_locked(
-                                &state,
-                                registration_id,
-                                vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                    version_id,
-                                    state: "redundant",
-                                }],
+                            },
+                        );
+                        publish_registration_lifecycle_locked(
+                            &state,
+                            registration_id,
+                            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                                version_id,
+                                state: "redundant",
+                            }],
+                        );
+                        if let Some(mut pending_job) = pending_job {
+                            ServiceWorkerRegisterJob::send_all(
+                                pending_job.complete(),
+                                Err(register_error),
                             );
-                        let mut progress = lifecycle_notifications
-                            .into_iter()
-                            .map(|notification| {
-                                LifecycleProgress::NotifyLifecycle(Box::new(notification))
-                            })
-                            .chain(register_failed)
-                            .collect::<Vec<_>>();
-                        progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
+                        }
+                        let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                             state.take_force_update_page_load_waiters_for_version(version_id),
-                        ));
+                        )];
                         progress.extend(self.cleanup_failed_install_version_locked(
                             &mut state,
                             registration_id,
@@ -112,42 +97,26 @@ impl ServiceWorkerRuntimeService {
                                 {
                                     registration.waiting_version_id = previous_waiting_version_id;
                                 }
-                                let register_failed = pending_register_job
-                                    .and_then(|mut pending_job| {
-                                        let callbacks = pending_job.complete();
-                                        if callbacks.is_empty() {
-                                            None
-                                        } else {
-                                            Some(vec![LifecycleProgress::RegisterFailed((
-                                                callbacks,
-                                                register_error.clone(),
-                                            ))])
-                                        }
-                                    })
-                                    .unwrap_or_default();
-                                let lifecycle_notifications =
-                                    lifecycle_notifications_for_registration_locked(
-                                        &state,
-                                        registration_id,
-                                        vec![
-                                            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                                version_id,
-                                                state: "redundant",
-                                            },
-                                        ],
-                                    );
-                                let mut progress = lifecycle_notifications
-                                    .into_iter()
-                                    .map(|notification| {
-                                        LifecycleProgress::NotifyLifecycle(Box::new(notification))
-                                    })
-                                    .chain(register_failed)
-                                    .collect::<Vec<_>>();
-                                progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
-                                    state.take_force_update_page_load_waiters_for_version(
+                                publish_registration_lifecycle_locked(
+                                    &state,
+                                    registration_id,
+                                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
                                         version_id,
-                                    ),
-                                ));
+                                        state: "redundant",
+                                    }],
+                                );
+                                if let Some(mut pending_job) = pending_register_job {
+                                    ServiceWorkerRegisterJob::send_all(
+                                        pending_job.complete(),
+                                        Err(register_error),
+                                    );
+                                }
+                                let mut progress =
+                                    vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
+                                        state.take_force_update_page_load_waiters_for_version(
+                                            version_id,
+                                        ),
+                                    )];
                                 progress.extend(self.cleanup_failed_install_version_locked(
                                     &mut state,
                                     registration_id,
@@ -162,54 +131,39 @@ impl ServiceWorkerRuntimeService {
                                     });
                                 let should_skip_waiting =
                                     skip_waiting_requested || skip_waiting_after_install;
-                                let register_completed =
-                                    pending_register_job.and_then(|mut pending_job| {
-                                        let registration =
-                                            state.registrations.get(&registration_id)?;
+                                publish_registration_lifecycle_locked(
+                                    &state,
+                                    registration_id,
+                                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                                        version_id,
+                                        state: "installed",
+                                    }],
+                                );
+                                if let Some(mut job) = pending_register_job
+                                    && let Some(registration) =
+                                        state.registrations.get(&registration_id)
+                                {
+                                    let callbacks = job.complete();
+                                    if !callbacks.is_empty() {
                                         let snapshot = service_worker_registration_snapshot(
                                             &state,
                                             registration,
                                         );
-                                        let callbacks = pending_job.complete();
-                                        if callbacks.is_empty() {
-                                            None
-                                        } else {
-                                            Some(LifecycleProgress::RegisterCompleted(Box::new((
-                                                callbacks, snapshot,
-                                            ))))
-                                        }
-                                    });
-                                let installed_notifications =
-                                    lifecycle_notifications_for_registration_locked(
-                                        &state,
-                                        registration_id,
-                                        vec![
-                                            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                                version_id,
-                                                state: "installed",
-                                            },
-                                        ],
-                                    );
+                                        ServiceWorkerRegisterJob::publish_locked(
+                                            &mut state, callbacks, snapshot,
+                                        );
+                                    }
+                                }
                                 if should_skip_waiting
                                     && let Some(version) = state.versions.get_mut(&version_id)
                                 {
                                     version.skip_waiting_requested = true;
                                 }
-                                let mut progress = installed_notifications
-                                    .into_iter()
-                                    .map(|notification| {
-                                        LifecycleProgress::NotifyLifecycle(Box::new(notification))
-                                    })
-                                    .collect::<Vec<_>>();
-                                if let Some(register_completed) = register_completed {
-                                    progress.push(register_completed);
-                                }
-                                progress.extend(
-                                    self.activation_progress_for_registration_if_ready_locked(
+                                let mut progress = self
+                                    .activation_progress_for_registration_if_ready_locked(
                                         &mut state,
                                         registration_id,
-                                    ),
-                                );
+                                    );
                                 progress.extend(self.advance_registration_job_queue_locked(
                                     &mut state,
                                     registration_id,
@@ -352,36 +306,18 @@ impl ServiceWorkerRuntimeService {
                     {
                         // The new active worker is observable in controllerchange.
                         // Keep the worker's statechange events after that event.
-                        progress.extend(
-                            lifecycle_notifications_for_registration_locked(
-                                &state,
-                                registration_id,
-                                Vec::new(),
-                            )
-                            .into_iter()
-                            .map(|notification| {
-                                LifecycleProgress::NotifyLifecycle(Box::new(notification))
-                            }),
-                        );
-                        progress.extend(
-                            controller_change_deliveries_for_controlled_clients_locked(
-                                &state,
-                                registration_id,
-                            )
-                            .into_iter()
-                            .map(LifecycleProgress::NotifyControllerChange),
-                        );
-                    }
-                    progress.extend(
-                        lifecycle_notifications_for_registration_locked(
+                        publish_registration_lifecycle_locked(&state, registration_id, Vec::new());
+                        for delivery in controller_change_deliveries_for_controlled_clients_locked(
                             &state,
                             registration_id,
-                            lifecycle_events,
-                        )
-                        .into_iter()
-                        .map(|notification| {
-                            LifecycleProgress::NotifyLifecycle(Box::new(notification))
-                        }),
+                        ) {
+                            delivery.send();
+                        }
+                    }
+                    publish_registration_lifecycle_locked(
+                        &state,
+                        registration_id,
+                        lifecycle_events,
                     );
                     progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
                         state.take_force_update_page_load_waiters_for_version(version_id),
@@ -395,12 +331,9 @@ impl ServiceWorkerRuntimeService {
                     if should_claim_clients {
                         let claim_result =
                             claim_live_scope_clients_locked(&mut state, registration_id);
-                        progress.extend(
-                            claim_result
-                                .controller_change_deliveries
-                                .into_iter()
-                                .map(LifecycleProgress::NotifyControllerChange),
-                        );
+                        for delivery in claim_result.controller_change_deliveries {
+                            delivery.send();
+                        }
                         for changed_registration_id in claim_result.changed_registration_ids {
                             if state
                                 .registrations
@@ -425,10 +358,7 @@ impl ServiceWorkerRuntimeService {
                     }
                     for job in pending_ready_jobs.drain(..) {
                         if job.registration_id == registration_id {
-                            progress.push(LifecycleProgress::ReadyCompleted(Box::new((
-                                job,
-                                snapshot.clone(),
-                            ))));
+                            job.publish_locked(&mut state, snapshot.clone());
                         } else {
                             state.pending_ready_jobs.push(job);
                         }
@@ -446,22 +376,6 @@ impl ServiceWorkerRuntimeService {
                 }
             } else {
                 progress.extend(unregistration_progress);
-            }
-            // Queue the Window publications while the corresponding registry
-            // changes are still ordered by the state lock. A Window may clear
-            // an activated registration as soon as the lock is released.
-            for publication in progress.extract_if(.., |step| {
-                matches!(
-                    step,
-                    LifecycleProgress::NotifyLifecycle(_)
-                        | LifecycleProgress::NotifyControllerChange(_)
-                        | LifecycleProgress::RegisterCompleted(_)
-                        | LifecycleProgress::RegisterFailed(_)
-                        | LifecycleProgress::ReadyCompleted(_)
-                        | LifecycleProgress::UnregisterCompleted(..)
-                )
-            }) {
-                self.run_lifecycle_progress(publication);
             }
             (
                 progress,
@@ -494,31 +408,14 @@ impl ServiceWorkerRuntimeService {
             LifecycleProgress::ScheduleIdleTimeout(idle_timeout) => {
                 self.schedule_idle_timeout(idle_timeout);
             }
-            LifecycleProgress::ReadyCompleted(progress) => {
-                let (job, snapshot) = *progress;
-                job.send(snapshot);
-            }
-            LifecycleProgress::RegisterCompleted(progress) => {
-                let (jobs, snapshot) = *progress;
-                ServiceWorkerRegisterJob::send_all(jobs, Ok(snapshot));
-            }
-            LifecycleProgress::RegisterFailed((jobs, message)) => {
-                ServiceWorkerRegisterJob::send_all(jobs, Err(message));
-            }
             LifecycleProgress::ForceUpdatePageLoadCompleted(waiters) => {
                 for waiter in waiters {
                     let _ = waiter.send(());
                 }
             }
-            LifecycleProgress::UnregisterCompleted(job, removed) => {
-                job.send_all(removed);
-            }
             LifecycleProgress::FetchFailed(progress) => {
                 let (job, message) = *progress;
                 self.complete_fetch_with_failure(job, message);
-            }
-            LifecycleProgress::NotifyLifecycle(notification) => {
-                notification.send();
             }
             LifecycleProgress::NotifyControllerChange(delivery) => {
                 delivery.send();

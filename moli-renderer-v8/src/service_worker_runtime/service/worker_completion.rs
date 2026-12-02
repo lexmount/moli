@@ -44,7 +44,7 @@ impl ServiceWorkerRuntimeService {
             return;
         };
         let loaded_main_script_resource = script_resource.is_some();
-        let (lifecycle_start, register_completion, update_found, pending_events) = {
+        let (lifecycle_start, pending_events) = {
             let mut state = self.inner.state.lock();
             let (registration_id, lifecycle_state, pending_events, run) = {
                 let Some(version) = state.versions.get_mut(&version_id) else {
@@ -112,68 +112,31 @@ impl ServiceWorkerRuntimeService {
                 } else {
                     None
                 };
-            let register_completion = if lifecycle_start.is_some() {
-                let snapshot = state
-                    .registrations
-                    .get(&registration_id)
-                    .filter(|registration| registration.references_version(version_id))
-                    .map(|registration| service_worker_registration_snapshot(&state, registration));
-                snapshot.and_then(|snapshot| {
+            if lifecycle_start.is_some()
+                && installing_version_is_current
+                && let Some(pending_job) =
                     state
                         .registrations
                         .get_mut(&registration_id)
                         .and_then(|registration| {
                             registration.pending_register_jobs.get_mut(&version_id)
                         })
-                        .map(|pending_job| {
-                            let callbacks = pending_job.complete_install_started();
-                            (callbacks, snapshot)
-                        })
-                })
-            } else {
-                None
-            };
-            let update_found = if let Some((callbacks, _)) = &register_completion {
-                let storage_key = state.registrations[&registration_id].storage_key.clone();
-                // Subscribe the registering Window before install can advance.
-                // Its binding may still be waiting for the register task.
-                for callback in callbacks {
-                    if let ServiceWorkerRegisterJob::Window {
-                        document_owner,
-                        completion_tx,
-                        ..
-                    } = callback
-                    {
-                        state.add_lifecycle_watcher(ServiceWorkerLifecycleWatcher {
-                            registration_id,
-                            storage_key: storage_key.clone(),
-                            document_owner: *document_owner,
-                            completion_tx: completion_tx.clone(),
-                        });
-                    }
-                }
-                lifecycle_notifications_for_registration_locked(
+            {
+                let callbacks = pending_job.complete_install_started();
+                let snapshot = service_worker_registration_snapshot(
+                    &state,
+                    &state.registrations[&registration_id],
+                );
+                ServiceWorkerRegisterJob::publish_locked(&mut state, callbacks, snapshot);
+                publish_registration_lifecycle_locked(
                     &state,
                     registration_id,
                     vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-                )
-            } else {
-                Vec::new()
-            };
+                );
+            }
             state.record_target_started(version_id, run);
-            (
-                lifecycle_start,
-                register_completion,
-                update_found,
-                pending_events,
-            )
+            (lifecycle_start, pending_events)
         };
-        if let Some((callbacks, snapshot)) = register_completion {
-            ServiceWorkerRegisterJob::send_all(callbacks, Ok(snapshot));
-        }
-        for notification in update_found {
-            notification.send();
-        }
         if let Some(start) = lifecycle_start
             && let Some(progress) = Self::lifecycle_start_to_progress(start)
         {
@@ -440,7 +403,7 @@ impl ServiceWorkerRuntimeService {
         run: RendererServiceWorkerRunIdentity,
         loaded_script_resource: &ServiceWorkerScriptResource,
     ) -> bool {
-        let (register_completion, queue_progress, force_update_page_load_waiters) = {
+        let (queue_progress, force_update_page_load_waiters) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get(&version_id) else {
                 return false;
@@ -458,32 +421,8 @@ impl ServiceWorkerRuntimeService {
                 return false;
             }
             let registration_id = version.registration_id;
-            let script_url = version.script_url.clone();
-            let script_kind = version.script_kind;
-            let Some(registration) = state.registrations.get(&registration_id) else {
-                return false;
-            };
-            if registration.installing_version_id != Some(version_id)
-                || registration.active_version_id.is_none()
-            {
-                return false;
-            }
-            let newest_existing_version_id = registration
-                .waiting_version_id
-                .or(registration.active_version_id)
-                .filter(|candidate| *candidate != version_id);
-            let Some(newest_existing_version) =
-                newest_existing_version_id.and_then(|id| state.versions.get(&id))
-            else {
-                return false;
-            };
-            let Some(existing_resource) = newest_existing_version.main_script_resource.as_ref()
-            else {
-                return false;
-            };
-            if newest_existing_version.script_url != script_url
-                || newest_existing_version.script_kind != script_kind
-                || existing_resource.body_sha256 != loaded_script_resource.body_sha256
+            if comparison_resource_for_starting_version(&state, version)
+                .is_none_or(|resource| resource.body_sha256 != loaded_script_resource.body_sha256)
             {
                 return false;
             }
@@ -502,28 +441,24 @@ impl ServiceWorkerRuntimeService {
             };
             let force_update_page_load_waiters =
                 state.take_force_update_page_load_waiters_for_version(version_id);
-            let register_completion = state
+            if let Some(mut pending_job) = state
                 .registrations
                 .get_mut(&registration_id)
                 .and_then(|registration| registration.pending_register_jobs.remove(&version_id))
-                .map(|mut pending_job| {
-                    let callbacks = pending_job.complete();
-                    (callbacks, snapshot)
-                });
+            {
+                ServiceWorkerRegisterJob::publish_locked(
+                    &mut state,
+                    pending_job.complete(),
+                    snapshot,
+                );
+            }
             state.record_target_destroyed(version_id);
             state.versions.remove(&version_id);
             let queue_progress =
                 self.advance_registration_job_queue_locked(&mut state, registration_id);
-            (
-                register_completion,
-                queue_progress,
-                force_update_page_load_waiters,
-            )
+            (queue_progress, force_update_page_load_waiters)
         };
 
-        if let Some((jobs, snapshot)) = register_completion {
-            ServiceWorkerRegisterJob::send_all(jobs, Ok(snapshot));
-        }
         for waiter in force_update_page_load_waiters {
             let _ = waiter.send(());
         }
@@ -538,7 +473,7 @@ impl ServiceWorkerRuntimeService {
         registration_id: ServiceWorkerRegistrationId,
         result: ServiceWorkerScriptUpdateCheckCompletion,
     ) {
-        let (register_completion, launch, queue_progress) = {
+        let (launch, queue_progress) = {
             let mut state = self.inner.state.lock();
             let Some(pending_check) = state
                 .pending_main_script_update_checks
@@ -580,13 +515,12 @@ impl ServiceWorkerRuntimeService {
                     new_version_id,
                 )
             };
-            let cleanup_precreated_version_and_advance_queue =
-                |state: &mut ServiceWorkerRuntimeState| {
-                    let mut progress = cleanup_precreated_version(state);
-                    progress
-                        .extend(self.advance_registration_job_queue_locked(state, registration_id));
-                    progress
-                };
+            let reject_update = |state: &mut ServiceWorkerRuntimeState, callbacks, error| {
+                let mut progress = cleanup_precreated_version(state);
+                ServiceWorkerRegisterJob::send_all(callbacks, Err(error));
+                progress.extend(self.advance_registration_job_queue_locked(state, registration_id));
+                (None, progress)
+            };
             let registration_is_current =
                 state
                     .registrations
@@ -614,8 +548,7 @@ impl ServiceWorkerRuntimeService {
                     None,
                 );
                 let callbacks = std::mem::take(&mut queued_job.callbacks);
-                let queue_progress = cleanup_precreated_version_and_advance_queue(&mut state);
-                (Some((callbacks, Err(register_error))), None, queue_progress)
+                reject_update(&mut state, callbacks, register_error)
             } else {
                 match result {
                     Err(failure) => {
@@ -630,9 +563,7 @@ impl ServiceWorkerRuntimeService {
                             None,
                         );
                         let callbacks = std::mem::take(&mut queued_job.callbacks);
-                        let queue_progress =
-                            cleanup_precreated_version_and_advance_queue(&mut state);
-                        (Some((callbacks, Err(register_error))), None, queue_progress)
+                        reject_update(&mut state, callbacks, register_error)
                     }
                     Ok(update_check) => {
                         let ServiceWorkerScriptUpdateCheckResult {
@@ -660,15 +591,7 @@ impl ServiceWorkerRuntimeService {
                                             None,
                                         );
                                         let callbacks = std::mem::take(&mut queued_job.callbacks);
-                                        let queue_progress =
-                                            cleanup_precreated_version_and_advance_queue(
-                                                &mut state,
-                                            );
-                                        (
-                                            Some((callbacks, Err(register_error))),
-                                            None,
-                                            queue_progress,
-                                        )
+                                        reject_update(&mut state, callbacks, register_error)
                                     }
                                     Ok(_) => {
                                         record_update_check(
@@ -689,13 +612,16 @@ impl ServiceWorkerRuntimeService {
                                             registration,
                                         );
                                         let callbacks = std::mem::take(&mut queued_job.callbacks);
+                                        ServiceWorkerRegisterJob::publish_locked(
+                                            &mut state, callbacks, snapshot,
+                                        );
                                         queue_progress.extend(
                                             self.advance_registration_job_queue_locked(
                                                 &mut state,
                                                 registration_id,
                                             ),
                                         );
-                                        (Some((callbacks, Ok(snapshot))), None, queue_progress)
+                                        (None, queue_progress)
                                     }
                                 }
                             }
@@ -745,15 +671,7 @@ impl ServiceWorkerRuntimeService {
                                             imported_script_url,
                                         );
                                         let callbacks = std::mem::take(&mut queued_job.callbacks);
-                                        let queue_progress =
-                                            cleanup_precreated_version_and_advance_queue(
-                                                &mut state,
-                                            );
-                                        (
-                                            Some((callbacks, Err(register_error))),
-                                            None,
-                                            queue_progress,
-                                        )
+                                        reject_update(&mut state, callbacks, register_error)
                                     }
                                     Ok(_) => {
                                         record_update_check(
@@ -773,7 +691,7 @@ impl ServiceWorkerRuntimeService {
                                                 main_script,
                                             );
                                         if launch.is_some() {
-                                            (None, launch, Vec::new())
+                                            (launch, Vec::new())
                                         } else {
                                             let failure = stale_error();
                                             let message = failure.message.clone();
@@ -788,14 +706,10 @@ impl ServiceWorkerRuntimeService {
                                                 Some(message.clone()),
                                                 None,
                                             );
-                                            let queue_progress =
-                                                cleanup_precreated_version_and_advance_queue(
-                                                    &mut state,
-                                                );
-                                            (
-                                                Some((callbacks_if_failed, Err(register_error))),
-                                                None,
-                                                queue_progress,
+                                            reject_update(
+                                                &mut state,
+                                                callbacks_if_failed,
+                                                register_error,
                                             )
                                         }
                                     }
@@ -807,9 +721,6 @@ impl ServiceWorkerRuntimeService {
             }
         };
 
-        if let Some((callbacks, result)) = register_completion {
-            ServiceWorkerRegisterJob::send_all(callbacks, result);
-        }
         if let Some(launch) = launch {
             self.start_queued_launch(launch);
         }
@@ -856,7 +767,7 @@ impl ServiceWorkerRuntimeService {
     ) {
         let message = failure.to_diagnostic_message();
         let register_error = registration_error_for_start_failure(&failure, message.clone());
-        let (completion, queue_progress, failed_pending_events, force_update_page_load_waiters) = {
+        let (queue_progress, failed_pending_events, force_update_page_load_waiters) = {
             let mut state = self.inner.state.lock();
             let Some(version) = state.versions.get_mut(&version_id) else {
                 return;
@@ -916,36 +827,30 @@ impl ServiceWorkerRuntimeService {
             } else if let Some(run) = target_run {
                 state.record_target_stopped(version_id, run, "start_failed");
             }
-            let mut queue_progress = Vec::new();
             if failed_installing_version {
-                queue_progress.extend(
-                    lifecycle_notifications_for_registration_locked(
-                        &state,
-                        registration_id,
-                        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                            version_id,
-                            state: "redundant",
-                        }],
-                    )
-                    .into_iter()
-                    .map(|notification| LifecycleProgress::NotifyLifecycle(Box::new(notification))),
+                publish_registration_lifecycle_locked(
+                    &state,
+                    registration_id,
+                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                        version_id,
+                        state: "redundant",
+                    }],
                 );
             }
-            queue_progress
-                .extend(self.advance_registration_job_queue_locked(&mut state, registration_id));
+            if let Some(callbacks) = completion {
+                ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
+            }
+            let queue_progress =
+                self.advance_registration_job_queue_locked(&mut state, registration_id);
             if failed_installing_version {
                 prune_empty_registration_after_start_failure_locked(&mut state, registration_id);
             }
             (
-                completion,
                 queue_progress,
                 failed_pending_events,
                 force_update_page_load_waiters,
             )
         };
-        if let Some(callbacks) = completion {
-            ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
-        }
         for waiter in force_update_page_load_waiters {
             let _ = waiter.send(());
         }

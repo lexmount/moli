@@ -61,8 +61,8 @@ impl ScriptVm {
         authorization: AuthorizedCurrentPageServiceWorkerInternalTask,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
         match authorization.into_task().into_task() {
-            RendererServiceWorkerInternalTask::Register(completion) => {
-                self.apply_service_worker_register_body(completion)
+            RendererServiceWorkerInternalTask::Registration(completion) => {
+                self.apply_service_worker_registration_body(completion)
             }
             RendererServiceWorkerInternalTask::Ready(completion) => {
                 self.apply_service_worker_ready_body(completion)
