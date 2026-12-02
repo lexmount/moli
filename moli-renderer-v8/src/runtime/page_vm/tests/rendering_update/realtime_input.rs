@@ -239,6 +239,8 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
         page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
         page.vm_mut().eval(r#"
             document.documentElement.style.margin='0';document.body.style.margin='0';
+            document.head.insertAdjacentHTML('beforeend',
+                '<style>*::selection { background-color: orange }</style>');
             document.body.innerHTML=`
               <div style="position:absolute;left:0;top:0;width:400px;height:400px;background:white"></div>
               <div id=clipper style="position:absolute;left:20px;top:20px;width:100px;height:100px;overflow:hidden;padding:0;border:0">
@@ -282,7 +284,11 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
                 return JSON.stringify([scrolled,oldPoint,transformed,clipped,repeated,lifecycle.slice()]);
             })()
         "#).unwrap(), "[true,false,true,false,false,[]]");
-        assert_eq!(page.vm().layout_pass_observability_for_test().1, before + 2);
+        assert_eq!(
+            page.vm().layout_pass_observability_for_test().1,
+            before + 1,
+            "changing the transform preserves layout; resizing the clipper requires it",
+        );
         assert_eq!(page.current_realtime_rendering_opportunity(), Some(pending));
         assert_eq!(
             page.vm_mut().eval("JSON.stringify(lifecycle)").unwrap(),
@@ -302,7 +308,7 @@ fn realtime_synchronous_hits_refresh_scroll_transform_and_clip_without_callbacks
             .is_none(),
             "IO notification waits for rendering-phase sampling"
         );
-        assert_eq!(page.vm().layout_pass_observability_for_test().1, before + 2);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, before + 1);
         let metrics = page.vm().layout_pass_observability_for_test().3.unwrap();
         assert_eq!(metrics.paint_event_count, 0);
         assert_eq!(metrics.paint_operation_count, 0);

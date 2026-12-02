@@ -28,6 +28,7 @@ mod cleanup;
 mod computed;
 #[cfg(test)]
 pub(crate) use computed::take_style_resolution_context_count_for_test;
+pub(crate) use computed::visual_style_preserves_fragments;
 mod document_world;
 mod drain;
 mod invalidation;
@@ -361,9 +362,16 @@ impl MoliStyleEngine {
         }
     }
 
-    pub(crate) fn publish_screen_styles(&self, document: DomHandle, coverage: ScreenStyleCoverage) {
+    pub(crate) fn publish_screen_styles(
+        &self,
+        host: &DomHost,
+        document: DomHandle,
+        coverage: ScreenStyleCoverage,
+    ) {
         if let Some(world) = self.document_worlds.active_world(document) {
-            world.document_state.publish_screen_styles(coverage);
+            world
+                .document_state
+                .publish_screen_styles(host, document, coverage);
             self.dom_adapter
                 .consume_restyle_damage(document, world.document_state.consume_screen_style_work());
         }

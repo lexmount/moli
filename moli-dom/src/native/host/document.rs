@@ -12,7 +12,7 @@ pub(super) struct SubtreeRemovalContext {
 use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum LayoutInputChange {
     Native,
     InlineStyle,
@@ -224,14 +224,12 @@ impl DomHost {
             && document == Some(tracked.document)
         {
             tracked.targets.clear();
-            tracked.has_native_changes = false;
             return;
         }
         *tracking = document.map(|document| {
             Box::new(TrackedLayoutChanges {
                 document,
                 targets: IndexMap::new(),
-                has_native_changes: false,
             })
         });
     }
@@ -246,7 +244,10 @@ impl DomHost {
                 tracked
                     .targets
                     .iter()
-                    .map(|(&node, &scroll)| (node, scroll))
+                    .map(|(&node, target)| {
+                        let scroll_only = target.scroll && !target.native && !target.inline_style;
+                        (node, scroll_only)
+                    })
                     .collect()
             })
     }
@@ -257,11 +258,13 @@ impl DomHost {
             .as_ref()
             .is_some_and(|tracked| {
                 tracked.document == document
-                    && !tracked.targets.is_empty()
-                    && !tracked.has_native_changes
+                    && tracked.targets.values().all(|target| !target.native)
+                    && tracked.targets.values().any(|target| target.inline_style)
             })
     }
 
+    /// Scrolling updates projection and must also reach the next numeric
+    /// pass that reuses this DOM source.
     pub fn note_tracked_scroll_target(&self, target: DomHandle) {
         self.note_tracked_target(target, LayoutInputChange::Scroll);
     }
@@ -270,10 +273,36 @@ impl DomHost {
         self.note_tracked_target(target, LayoutInputChange::InlineStyle);
     }
 
+    pub fn consume_tracked_inline_style_changes(&self, document: DomHandle) {
+        if let Some(tracked) = self.tracked_layout_changes.borrow_mut().as_mut()
+            && tracked.document == document
+        {
+            tracked.targets.retain(|_, target| {
+                target.inline_style = false;
+                target.native || target.scroll
+            });
+        }
+    }
+
     fn note_tracked_target(&self, target: DomHandle, change: LayoutInputChange) {
         if let Some(document) = self.layout_document_for_mutation_target(target) {
             self.record_tracked_layout_target(document, target, change);
         }
+    }
+
+    /// Inline SVG source construction reads the original style attribute,
+    /// including on HTML descendants inside a foreignObject.
+    fn layout_uses_inline_style_attribute(&self, handle: DomHandle) -> bool {
+        const HTML: &str = "http://www.w3.org/1999/xhtml";
+        const SVG: &str = "http://www.w3.org/2000/svg";
+        self.element(handle)
+            .is_none_or(|element| element.namespace() != HTML)
+            || std::iter::successors(self.parent_node(handle), |&node| self.parent_node(node)).any(
+                |node| {
+                    self.element(node)
+                        .is_some_and(|element| element.namespace() == SVG)
+                },
+            )
     }
 
     fn record_tracked_layout_target(
@@ -288,13 +317,18 @@ impl DomHost {
         if let Some(tracked) = tracking.as_mut()
             && tracked.document == document
         {
-            let scroll_only = change == LayoutInputChange::Scroll;
-            tracked
-                .targets
-                .entry(target)
-                .and_modify(|previous_scroll_only| *previous_scroll_only &= scroll_only)
-                .or_insert(scroll_only);
-            tracked.has_native_changes |= change != LayoutInputChange::InlineStyle;
+            let input = tracked.targets.entry(target).or_default();
+            match change {
+                LayoutInputChange::Native => input.native = true,
+                LayoutInputChange::Scroll => input.scroll = true,
+                LayoutInputChange::InlineStyle => {
+                    if self.layout_uses_inline_style_attribute(target) {
+                        input.native = true;
+                    } else {
+                        input.inline_style = true;
+                    }
+                }
+            }
             if tracked.targets.len() > MAX_TRACKED_LAYOUT_TARGETS {
                 *tracking = None;
             }

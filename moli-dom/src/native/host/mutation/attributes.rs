@@ -908,6 +908,57 @@ mod tests {
     }
 
     #[test]
+    fn style_attributes_in_svg_remain_native_layout_inputs() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let document = host.document_handle();
+        let html = host.create_element("div");
+        assert!(host.append_child(document, html));
+        let foreign = host
+            .create_element_ns(Some("http://www.w3.org/2000/svg"), "foreignObject")
+            .unwrap();
+        assert!(host.append_child(html, foreign));
+        let child = host.create_element("div");
+        assert!(host.append_child(foreign, child));
+
+        host.track_layout_changes(Some(document));
+        assert!(host.set_attribute(html, "style", "opacity: .5"));
+        assert!(host.tracked_layout_changes_are_inline_style_only(document));
+        assert!(host.set_attribute(child, "style", "opacity: .5"));
+        assert!(!host.tracked_layout_changes_are_inline_style_only(document));
+    }
+
+    #[test]
+    fn consuming_inline_style_changes_keeps_a_pending_scroll() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let document = host.document_handle();
+        let scroller = host.create_element("div");
+        let child = host.create_element("span");
+        assert!(host.append_child(document, scroller));
+        assert!(host.append_child(scroller, child));
+
+        host.track_layout_changes(Some(document));
+        host.note_tracked_scroll_target(scroller);
+        assert!(host.set_attribute(scroller, "style", "opacity: .5"));
+        assert!(host.set_attribute(child, "style", "opacity: .5"));
+        assert!(host.tracked_layout_changes_are_inline_style_only(document));
+        assert_eq!(
+            host.tracked_layout_targets(document),
+            Some(vec![(scroller, false), (child, false)])
+        );
+
+        host.consume_tracked_inline_style_changes(document);
+        assert_eq!(
+            host.tracked_layout_targets(document),
+            Some(vec![(scroller, true)])
+        );
+        assert!(!host.tracked_layout_changes_are_inline_style_only(document));
+    }
+
+    #[test]
     fn removing_an_svg_reference_by_qualified_name_invalidates_layout() {
         let mut host = DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").unwrap(),

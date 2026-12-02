@@ -1681,23 +1681,39 @@ impl ResolvedLayoutStyle {
         self.vertical_align
     }
 
-    /// Some paint damage can still change data baked into our published
-    /// geometry or resource references. Preserve those projection inputs.
-    pub(crate) fn can_repaint_with(&self, next: &Self) -> bool {
+    /// Validate the new style against published geometry and retain the
+    /// scrollbar state chosen by that layout pass.
+    pub(crate) fn prepare_repaint_style(&self, next: &mut Self) -> bool {
         let (Some(old), Some(new)) = (&self.computed, &next.computed) else {
             return false;
         };
-        (std::ptr::eq(self.taffy.as_ref(), next.taffy.as_ref())
-            || self.taffy.as_ref() == next.taffy.as_ref())
-            && self.display == next.display
-            && self.visible == next.visible
-            && self.pointer_events == next.pointer_events
-            && self.scrollbar_width == next.scrollbar_width
-            && self.scrollbar_gutter == next.scrollbar_gutter
-            && self.scrollbar_colors == next.scrollbar_colors
-            && self.generated_content == next.generated_content
-            && old.background_image_equals(new)
-            && old.get_border().border_image_source == new.get_border().border_image_source
+        if self.display != next.display
+            || self.visible != next.visible
+            || self.pointer_events != next.pointer_events
+            || self.writing_mode != next.writing_mode
+            || self.overflow_modes() != next.overflow_modes()
+            || self.applies_any_viewport_containment() != next.applies_any_viewport_containment()
+            || self.scrollbar_width != next.scrollbar_width
+            || self.scrollbar_gutter != next.scrollbar_gutter
+            || self.scrollbar_colors != next.scrollbar_colors
+            || self.generated_content != next.generated_content
+            || !old.background_image_equals(new)
+            || old.get_border().border_image_source != new.get_border().border_image_source
+        {
+            return false;
+        }
+        // Numeric layout may transfer overflow to the viewport or reveal an
+        // automatic scrollbar while leaving the CSS overflow modes unchanged.
+        if next.taffy.overflow != self.taffy.overflow
+            || next.taffy.scrollbar_width.to_bits() != self.taffy.scrollbar_width.to_bits()
+        {
+            next.taffy.overflow = self.taffy.overflow;
+            next.taffy.scrollbar_width = self.taffy.scrollbar_width;
+        }
+        next.revealed_scrollbar_x = self.revealed_scrollbar_x;
+        next.revealed_scrollbar_y = self.revealed_scrollbar_y;
+        std::ptr::eq(self.taffy.as_ref(), next.taffy.as_ref())
+            || self.taffy.as_ref() == next.taffy.as_ref()
     }
 
     pub(crate) fn same_inline_preparation(&self, next: &Self) -> bool {

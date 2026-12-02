@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use moli_selector::{StyloDomHostBinding, StyloElement};
 use style::{
     Atom,
@@ -196,7 +198,24 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
     }
 
     pub(crate) fn screen_style_coverage(&self) -> crate::style_engine::ScreenStyleCoverage {
-        self.context.world.document_state.screen_style_coverage()
+        let mut coverage = self.context.world.document_state.screen_style_coverage();
+        coverage.layout_style_inputs = Some(HashSet::new());
+        coverage
+    }
+
+    pub(crate) fn record_layout_style_input(
+        &self,
+        handle: DomHandle,
+        inputs: &mut HashSet<DomHandle>,
+    ) {
+        let mut parent = self.context.adapter.element(self.host, handle);
+        while let Some(element) = parent {
+            let node = DomHandle::new(element.as_node().debug_id());
+            if !inputs.insert(node) {
+                break;
+            }
+            parent = element.traversal_parent();
+        }
     }
 
     pub(crate) fn resolve_screen_target_for_reuse(

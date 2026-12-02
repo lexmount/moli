@@ -161,6 +161,41 @@ fn realtime_html_attribute_changes_reuse_native_inputs_and_respect_css_selectors
 }
 
 #[test]
+fn realtime_first_style_read_inside_hidden_subtree_keeps_layout_current() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>",
+        "#panel{display:none}#visible{width:60px}#child.changed{width:90px;color:rgb(12,34,56)}",
+        "body:has(#sibling.wider) #visible{width:110px}",
+        "</style><div id=visible></div><section id=panel><div>",
+        "<div id=child>Hidden</div><span id=sibling>Sibling</span></div></section>",
+    ));
+    assert_eq!(vm.eval("String(visible.offsetWidth)").unwrap(), "60");
+    let builds = vm.layout_pass_observability_for_test().1;
+    assert_eq!(
+        vm.eval(
+            "child.className='changed';String([getComputedStyle(child).color,visible.offsetWidth])"
+        )
+        .unwrap(),
+        "rgb(12, 34, 56),60"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
+    assert_eq!(
+        vm.eval(
+            "sibling.className='wider';getComputedStyle(sibling).color;String(visible.offsetWidth)"
+        )
+        .unwrap(),
+        "110"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 1);
+    assert_eq!(
+        vm.eval("panel.style.display='block';String(child.offsetWidth)")
+            .unwrap(),
+        "90"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds + 2);
+}
+
+#[test]
 fn retained_layout_world_belongs_to_realtime_screen_publication() {
     for mode in [
         LayoutPolicy::Mock,
@@ -397,7 +432,8 @@ async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut vm = realtime_vm(concat!(
-                "<!doctype html><style>p{background:red;color:black;border:1px solid green}",
+                "<!doctype html><style>body{overflow:auto}",
+                "p{background:red;color:black;border:1px solid green}",
                 ".colored{background:blue;color:yellow;border-color:purple}",
                 ".wider{width:70px;font-size:22px}</style>",
                 "<p id=target>Recolor <em>this text</em></p>",
@@ -425,6 +461,8 @@ async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
                     "target.style.backgroundColor='purple'; target.style.color='white'",
                     false,
                 ),
+                ("document.body.style.backgroundColor='cyan'", false),
+                ("document.documentElement.style.overflow='hidden'", true),
                 ("target.classList.add('wider')", true),
             ] {
                 let publications = vm.layout_pass_observability_for_test().1;
@@ -1436,6 +1474,40 @@ fn realtime_nested_local_scroll_matches_full_coordinate_projection() {
             .unwrap();
         assert_eq!(current, fresh.client_rects_for_source(node), "{source}");
     }
+}
+
+#[test]
+fn realtime_projects_visual_styles_without_a_paint_consumer() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#target{width:20px;height:20px;transform:translateX(0)}</style>",
+        "<div id=target></div>",
+    ));
+    vm.set_scrollbars_hidden(true);
+    let geometry =
+        "[target.getBoundingClientRect().left,document.elementFromPoint(45,5).id].join(',')";
+    assert_eq!(vm.eval(geometry).unwrap(), "0,");
+    let publications = vm.layout_pass_observability_for_test().1;
+    for (edit, expected) in [
+        ("target.style.transform='translateX(40px)'", "40,target"),
+        ("target.style.transform='none'", "0,"),
+    ] {
+        vm.eval(edit).unwrap();
+        assert_eq!(vm.eval(geometry).unwrap(), expected);
+        assert_eq!(vm.layout_pass_observability_for_test().1, publications);
+    }
+    #[cfg(feature = "devtools")]
+    {
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        assert!(!host.borrow().has_screencast_paint_for_test());
+    }
+
+    assert_eq!(
+        vm.eval("target.style.width='52px'; String(target.offsetWidth)")
+            .unwrap(),
+        "52"
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, publications + 1);
 }
 
 #[test]

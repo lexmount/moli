@@ -73,6 +73,16 @@ pub(super) fn with_layout_styles<R>(
 }
 
 impl NativeLayoutStyleResolver<'_, '_, '_> {
+    fn record_layout_style_input(&mut self, node: DomHandle) {
+        if let Some(inputs) = self
+            .screen_style_coverage
+            .as_deref_mut()
+            .and_then(|coverage| coverage.layout_style_inputs.as_mut())
+        {
+            self.pass.record_layout_style_input(node, inputs);
+        }
+    }
+
     fn trace_profile(&self, document: DomHandle) {
         let Some(profile) = self.profile.as_ref() else {
             return;
@@ -136,6 +146,7 @@ fn layout_style_viewport(runtime: &PageScriptHost, viewport: LayoutViewport) -> 
 
 impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
     fn can_reuse_element_style(&mut self, node: DomHandle, previous: &ResolvedLayoutStyle) -> bool {
+        self.record_layout_style_input(node);
         // Pending damage schedules the check. Intermediate computed styles can
         // accumulate damage even when the published box already matches.
         self.pass.element_styles(node).is_some_and(|styles| {
@@ -154,6 +165,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         node: DomHandle,
     ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError> {
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
+        self.record_layout_style_input(node);
         let Some(style) = self.pass.element_styles(node) else {
             if let Some(profile) = self.profile.as_mut() {
                 profile.primary_count = profile.primary_count.saturating_add(1);
@@ -224,6 +236,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if let Some(coverage) = &mut self.screen_style_coverage {
             coverage.lazy_pseudo_owners.insert(node);
         }
+        self.record_layout_style_input(node);
         let phase_started = self.profile.as_ref().map(|_| Instant::now());
         let computed = self.pass.marker_for_generation(node);
         if let Some(profile) = self.profile.as_mut() {
@@ -265,6 +278,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if let Some(coverage) = &mut self.screen_style_coverage {
             coverage.lazy_pseudo_owners.insert(node);
         }
+        self.record_layout_style_input(node);
         Ok(self
             .pass
             .pseudo_style(node, "placeholder")

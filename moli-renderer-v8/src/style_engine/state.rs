@@ -103,6 +103,7 @@ pub(crate) struct ScreenRestyleTargets {
 pub(crate) struct ScreenStyleCoverage {
     context_generation: Option<u64>,
     pub(crate) lazy_pseudo_owners: HashSet<DomHandle>,
+    pub(crate) layout_style_inputs: Option<HashSet<DomHandle>>,
 }
 
 pub(super) struct StyleDocumentState {
@@ -118,6 +119,7 @@ pub(super) struct StyleDocumentState {
     visual_input_generation: Cell<u64>,
     screen_style_context_generation: Cell<u64>,
     screen_style_coverage: RefCell<Option<ScreenStyleCoverage>>,
+    first_style_outside_layout: Cell<bool>,
     pub(super) screen_style_invalidation: RefCell<ScreenStyleInvalidation>,
     // The damage itself belongs to Stylo ElementData. Keep the touched nodes
     // through a full-layout fallback so a successful publication can clear them.
@@ -150,6 +152,7 @@ impl StyleDocumentState {
             visual_input_generation: Cell::new(0),
             screen_style_context_generation: Cell::new(0),
             screen_style_coverage: RefCell::default(),
+            first_style_outside_layout: Cell::new(false),
             screen_style_invalidation: RefCell::default(),
             screen_damage_nodes: RefCell::default(),
             style_paths: StylePathCache::default(),
@@ -327,7 +330,10 @@ impl StyleDocumentState {
             || !self.style_paths.can_compare_after(*after)
         {
             *change = ScreenStyleInvalidation::Full;
-        } else if self.screen_damage_nodes.borrow().is_empty() && targets.is_empty() {
+        } else if self.screen_damage_nodes.borrow().is_empty()
+            && targets.is_empty()
+            && !self.first_style_outside_layout.get()
+        {
             *change = ScreenStyleInvalidation::Clean;
         }
     }
@@ -398,8 +404,53 @@ impl StyleDocumentState {
         }
     }
 
-    pub(super) fn publish_screen_styles(&self, coverage: ScreenStyleCoverage) {
-        *self.screen_style_coverage.borrow_mut() = Some(coverage);
+    pub(super) fn publish_screen_styles(
+        &self,
+        host: &DomHost,
+        document: DomHandle,
+        mut coverage: ScreenStyleCoverage,
+    ) {
+        let mut published = self.screen_style_coverage.borrow_mut();
+        if let Some(inputs) = &mut coverage.layout_style_inputs
+            && let Some(mut previous) = published
+                .as_mut()
+                .and_then(|coverage| coverage.layout_style_inputs.take())
+        {
+            // Clean retained construction branches need not consult the
+            // resolver in this pass. Keep their earlier observations.
+            previous.retain(|&node| {
+                host.is_connected(node) && host.owner_document_handle(node) == Some(document)
+            });
+            previous.extend(inputs.drain());
+            *inputs = previous;
+        }
+        *published = Some(coverage);
+    }
+
+    pub(super) fn note_first_style_outside_layout(&self, handle: DomHandle) -> bool {
+        if !matches!(
+            *self.screen_style_invalidation.borrow(),
+            ScreenStyleInvalidation::Pending { .. }
+        ) || !self.screen_style_dependencies_are_current()
+        {
+            return false;
+        }
+        let outside_layout = self
+            .screen_style_coverage
+            .borrow()
+            .as_ref()
+            .and_then(|coverage| coverage.layout_style_inputs.as_ref())
+            .is_some_and(|inputs| !inputs.contains(&handle));
+        if outside_layout {
+            self.first_style_outside_layout.set(true);
+            if moli_trace::cpu_profile_enabled() {
+                tracing::info!(
+                    target: "moli_cpu_profile", stage = "screen_first_style_outside_layout",
+                    node = handle.index_u32(),
+                );
+            }
+        }
+        outside_layout
     }
 
     pub(super) fn retire_screen_style_publication(&self) {
@@ -409,6 +460,7 @@ impl StyleDocumentState {
 
     pub(super) fn consume_screen_style_work(&self) -> IndexSet<DomHandle> {
         *self.screen_style_invalidation.borrow_mut() = ScreenStyleInvalidation::Clean;
+        self.first_style_outside_layout.set(false);
         self.screen_damage_nodes.take()
     }
 

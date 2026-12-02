@@ -131,13 +131,30 @@ impl LatestLayoutTreeCache {
         });
     }
 
-    pub(super) fn replace_projection(&mut self, tree: FrozenLayoutTree<DomHandle>) {
-        let snapshot = self
+    pub(super) fn update_style_projection(
+        &mut self,
+        document: DomHandle,
+        project: impl FnOnce(&mut FrozenLayoutTree<DomHandle>) -> bool,
+        #[cfg(feature = "devtools")] frame_geometry: impl FnOnce(
+            &FrozenLayoutTree<DomHandle>,
+        ) -> PublishedFrameGeometry,
+    ) -> bool {
+        let Some(snapshot) = self
             .latest
             .as_mut()
-            .expect("projection needs published layout");
-        *snapshot.tree = tree;
+            .filter(|snapshot| snapshot.document == document)
+        else {
+            return false;
+        };
+        if !project(&mut snapshot.tree) {
+            return false;
+        }
         snapshot.retention = None;
+        #[cfg(feature = "devtools")]
+        {
+            snapshot.frame_geometry = Rc::new(frame_geometry(&snapshot.tree));
+        }
+        true
     }
 
     pub(super) fn refresh_scroll_projection(
