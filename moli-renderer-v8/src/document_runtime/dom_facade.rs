@@ -583,6 +583,21 @@ impl DocumentRuntime {
         handle: DomHandle,
         deep: bool,
     ) -> Option<DomHandle> {
+        let clone = self.clone_node_before_upgrade(scope, host_ptr, handle, deep)?;
+        let upgraded =
+            custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
+                custom_elements::upgrade_subtree_if_defined(scope, host_ptr, clone)
+            });
+        upgraded.then_some(clone)
+    }
+
+    pub(super) fn clone_node_before_upgrade(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        deep: bool,
+    ) -> Option<DomHandle> {
         let character_set = self
             .document_character_set_for_handle(handle)
             .map(str::to_owned);
@@ -604,13 +619,6 @@ impl DocumentRuntime {
         let registry_retargets =
             custom_elements::registry_association_retargets_for_clone(host_ptr, clone, &sources);
         custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
-        let upgraded =
-            custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
-                custom_elements::upgrade_subtree_if_defined(scope, host_ptr, clone)
-            });
-        if !upgraded {
-            return None;
-        }
         Some(clone)
     }
 
