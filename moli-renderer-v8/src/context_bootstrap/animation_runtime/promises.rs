@@ -1,5 +1,6 @@
 use super::*;
 use crate::{animation_model::Animation, native_bridge::PageScriptHost};
+use moli_animation::{PlaybackNotification, PlaybackNotificationKind};
 
 const ANIMATION_FINISHED_RESOLVER_SLOT: &str = "__moliAnimationFinishedResolver";
 const ANIMATION_READY_RESOLVER_SLOT: &str = "__moliAnimationReadyResolver";
@@ -76,7 +77,7 @@ pub(super) fn synchronize_cancellations(
 ) {
     for (animation, notification) in runtime.animation_service().pending_cancellations() {
         for object in wrappers::animation_wrappers(scope, &animation) {
-            publish_playback_promises(scope, object, &animation, notification);
+            publish_playback_promises(scope, object, &animation, notification, None);
         }
     }
 }
@@ -169,11 +170,12 @@ fn finish_notification_microtask(
         let playback = &mut instance.playback;
         // A zero-length effect can finish before the next animation tick.
         (playback.finish_notification_is_pending(now) && playback.commit_pending(now))
-            .then(|| playback.notification(moli_animation::PlaybackNotificationKind::Ready))
+            .then(|| playback.notification(PlaybackNotificationKind::Ready))
     };
     if let Some(ready) = ready {
         runtime.invalidate_animation_layout();
-        publish_animation_playback(scope, runtime, &instance, ready);
+        PlaybackNotificationPublication::prepare(scope, instance.clone(), ready)
+            .publish(scope, runtime);
     }
     commit_finish_notification(scope, Some(runtime), Some(object), &instance);
 }
@@ -216,37 +218,77 @@ pub(super) fn commit_finish_notification<'s>(
     }
 }
 
-pub(crate) fn publish_animation_playback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    runtime: &PageScriptHost,
-    instance: &Animation,
-    notification: moli_animation::PlaybackNotification,
-) {
-    use moli_animation::PlaybackNotificationKind;
-    let now = runtime.animation_time();
-    let current = instance.borrow().playback.accepts(notification);
-    let wrappers = wrappers::animation_wrappers(scope, instance);
-    if notification.kind == PlaybackNotificationKind::Finish {
-        if current
-            && instance
-                .borrow()
-                .playback
-                .finish_notification_is_pending(now)
-            && !wrappers
-                .into_iter()
-                .any(|object| queue_finish_notification(scope, object))
-        {
-            commit_finish_notification(scope, Some(runtime), None, instance);
+pub(crate) struct PlaybackNotificationPublication<'s> {
+    animation: Animation,
+    notification: PlaybackNotification,
+    ready_resolvers: Vec<(
+        v8::Local<'s, v8::Object>,
+        v8::Local<'s, v8::PromiseResolver>,
+    )>,
+}
+
+impl<'s> PlaybackNotificationPublication<'s> {
+    pub(crate) fn prepare(
+        scope: &mut v8::PinScope<'s, '_>,
+        animation: Animation,
+        notification: PlaybackNotification,
+    ) -> Self {
+        let mut ready_resolvers = Vec::new();
+        if let Some(generation) = notification.committed_ready_generation() {
+            // Read only private slots here. Resolving any of these promises
+            // can synchronously cancel or start a new operation on an animation.
+            for object in wrappers::animation_wrappers(scope, &animation) {
+                let Some(realm) = object.get_creation_context(scope) else {
+                    continue;
+                };
+                let scope = &mut v8::ContextScope::new(scope, realm);
+                if ready_promise_generation(scope, object) == Some(generation)
+                    && let Some(resolver) = resolver(scope, object, ANIMATION_READY_RESOLVER_SLOT)
+                {
+                    ready_resolvers.push((object, resolver));
+                }
+            }
         }
-        return;
+        Self {
+            animation,
+            notification,
+            ready_resolvers,
+        }
     }
-    for object in wrappers {
-        if instance.borrow().playback.accepts(notification)
-            && wrappers::can_release_wrapper(instance, now)
-        {
-            wrapper_roots::release(scope, object);
+
+    pub(crate) fn publish(self, scope: &mut v8::PinScope<'s, '_>, runtime: &PageScriptHost) {
+        let Self {
+            animation,
+            notification,
+            ready_resolvers,
+        } = self;
+        let now = runtime.animation_time();
+        let wrappers = wrappers::animation_wrappers(scope, &animation);
+        if notification.kind == PlaybackNotificationKind::Finish {
+            if animation.borrow().playback.accepts(notification)
+                && animation
+                    .borrow()
+                    .playback
+                    .finish_notification_is_pending(now)
+                && !wrappers
+                    .into_iter()
+                    .any(|object| queue_finish_notification(scope, object))
+            {
+                commit_finish_notification(scope, Some(runtime), None, &animation);
+            }
+            return;
         }
-        publish_playback_promises(scope, object, instance, notification);
+        for object in wrappers {
+            let ready = ready_resolvers
+                .iter()
+                .find_map(|&(wrapper, resolver)| (wrapper == object).then_some(resolver));
+            if (ready.is_some() || animation.borrow().playback.accepts(notification))
+                && wrappers::can_release_wrapper(&animation, now)
+            {
+                wrapper_roots::release(scope, object);
+            }
+            publish_playback_promises(scope, object, &animation, notification, ready);
+        }
     }
 }
 
@@ -254,7 +296,8 @@ fn publish_playback_promises<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
     instance: &Animation,
-    notification: moli_animation::PlaybackNotification,
+    notification: PlaybackNotification,
+    ready: Option<v8::Local<'s, v8::PromiseResolver>>,
 ) {
     if !promise_execution_is_current(scope, object) {
         return;
@@ -264,6 +307,12 @@ fn publish_playback_promises<'s>(
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     sync_finished_promise(scope, object, instance);
+    if let Some(resolver) = ready {
+        // A canceled or replayed animation may now expose a different ready
+        // promise. Resolve the one whose native operation already committed.
+        resolve_ready_promise(scope, object, resolver);
+        return;
+    }
     let current = instance.borrow().playback.accepts(notification);
     if current && let Some(outcome) = notification.promise_update() {
         apply_promise_update(scope, object, instance, outcome);
@@ -343,14 +392,22 @@ fn resolver<'s>(
 
 fn resolve_ready<'s>(scope: &mut v8::PinScope<'s, '_>, object: v8::Local<'s, v8::Object>) {
     if let Some(resolver) = resolver(scope, object, ANIMATION_READY_RESOLVER_SLOT) {
-        set_private_value(
-            scope,
-            resolver.get_promise(scope).into(),
-            ANIMATION_PROMISE_OWNER_SLOT,
-            v8::undefined(scope).into(),
-        );
-        let _ = resolver.resolve(scope, object.into());
+        resolve_ready_promise(scope, object, resolver);
     }
+}
+
+fn resolve_ready_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+    resolver: v8::Local<'s, v8::PromiseResolver>,
+) {
+    set_private_value(
+        scope,
+        resolver.get_promise(scope).into(),
+        ANIMATION_PROMISE_OWNER_SLOT,
+        v8::undefined(scope).into(),
+    );
+    let _ = resolver.resolve(scope, object.into());
 }
 
 fn apply_promise_update<'s>(
@@ -402,9 +459,7 @@ fn sync_ready_promise<'s>(
             playback.is_pending(),
         )
     };
-    let previous = get_private_value(scope, object, ANIMATION_READY_GENERATION_SLOT)
-        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
-        .map(|v| v.u64_value().0);
+    let previous = ready_promise_generation(scope, object);
     if previous == Some(generation) {
         return false;
     }
@@ -458,6 +513,15 @@ fn sync_ready_promise<'s>(
         resolve_ready(scope, object);
     }
     true
+}
+
+fn ready_promise_generation<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<u64> {
+    get_private_value(scope, object, ANIMATION_READY_GENERATION_SLOT)
+        .and_then(|v| v8::Local::<v8::BigInt>::try_from(v).ok())
+        .map(|v| v.u64_value().0)
 }
 
 fn cancel_finished_promise<'s>(
