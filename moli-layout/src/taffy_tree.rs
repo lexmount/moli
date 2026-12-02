@@ -314,6 +314,7 @@ pub(crate) fn compute_prepared_world_layout<N>(
     world: &mut LayoutWorld<N>,
     viewport: PaintViewport,
     prepared: &mut PreparedWorldLayout,
+    save_for_relayout: bool,
 ) -> Vec<LayoutBoxId>
 where
     N: Copy + Debug + Eq + Hash,
@@ -348,9 +349,10 @@ where
             },
         );
     }
-    // The in-place geometry is ready for the first pass. Preserve the
-    // computed result only when scrollbar feedback can schedule another pass.
-    if !world.environment.scrollbars_hidden {
+    // Keep the solver's geometry when scrollbar feedback or print margin
+    // trimming can schedule another pass. A cache hit must start from these
+    // coordinates before the post-layout adapters run again.
+    if save_for_relayout {
         prepared.capture_numeric_geometry(world);
     }
     physicalize_vertical_block_flow(world);

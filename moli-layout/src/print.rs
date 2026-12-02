@@ -1,6 +1,7 @@
 use std::{fmt::Debug, hash::Hash, ops::Range};
 
 use style::values::specified::{BreakBetween, BreakWithin};
+use taffy::CoreStyle;
 
 use crate::{LayoutBox, LayoutBoxId, LayoutDisplay, LayoutPoint, LayoutWorld};
 
@@ -13,7 +14,7 @@ pub struct PrintBreaks {
 }
 
 enum FlowVisit {
-    Enter(LayoutBoxId),
+    Enter(LayoutBoxId, usize),
     Leave {
         id: LayoutBoxId,
         bottom: Option<f32>,
@@ -46,12 +47,11 @@ impl PrintBreaks {
     ) -> (Self, Vec<LayoutBoxId>) {
         let origins = world.global_layout_origins();
         let mut trims = Vec::new();
-        let mut empty_boxes = Vec::new();
         let mut flow = PrintFlow::default();
-        let mut pending = vec![FlowVisit::Enter(world.root())];
+        let mut pending = vec![FlowVisit::Enter(world.root(), 0)];
         while let Some(visit) = pending.pop() {
-            let id = match visit {
-                FlowVisit::Enter(id) => id,
+            let (id, sibling_index) = match visit {
+                FlowVisit::Enter(id, sibling_index) => (id, sibling_index),
                 FlowVisit::Leave {
                     id,
                     bottom,
@@ -97,15 +97,16 @@ impl PrintBreaks {
                             MarginEdge::Bottom,
                             &mut trims,
                         );
-                    }
-                    // A zero-height sibling can collapse its margins into
-                    // the interval between the two nonempty flow boxes.
-                    for empty in empty_boxes.iter().copied() {
-                        note_margin_trims(world, &origins, empty, MarginEdge::Top, &mut trims);
-                        note_margin_trims(world, &origins, empty, MarginEdge::Bottom, &mut trims);
+                        note_empty_sibling_margin_trims(
+                            world,
+                            &origins,
+                            previous,
+                            id,
+                            sibling_index,
+                            &mut trims,
+                        );
                     }
                 }
-                empty_boxes.clear();
                 flow.breaks.opportunities.push(f64::from(top));
                 if computed.is_some_and(|computed| {
                     matches!(
@@ -115,8 +116,6 @@ impl PrintBreaks {
                 }) {
                     flow.breaks.avoid.push(f64::from(top)..f64::from(bottom));
                 }
-            } else if trim_overlaps && !document_box {
-                empty_boxes.push(id);
             }
             // Empty blocks can carry a break to the next nonempty flow box.
             let break_after =
@@ -130,7 +129,6 @@ impl PrintBreaks {
                         .opportunities
                         .push(f64::from(content + line.rect.y));
                     flow.finish_content(id, content + line.rect.bottom());
-                    empty_boxes.clear();
                 }
             }
             if !document_box && (height > 0.0 || break_after) {
@@ -145,20 +143,20 @@ impl PrintBreaks {
                     layout_box
                         .children()
                         .iter()
-                        .rev()
                         .copied()
-                        .map(FlowVisit::Enter),
+                        .enumerate()
+                        .rev()
+                        .map(|(index, id)| FlowVisit::Enter(id, index)),
                 );
             }
         }
 
         let mut changed_boxes = Vec::with_capacity(trims.len());
         for (id, edge) in trims {
-            let margin = &mut world.boxes[id].style.taffy.margin;
-            match edge {
-                MarginEdge::Top => margin.top = taffy::LengthPercentageAuto::length(0.0),
-                MarginEdge::Bottom => margin.bottom = taffy::LengthPercentageAuto::length(0.0),
-            }
+            world.boxes[id]
+                .style
+                .numeric
+                .trim_vertical_margin(matches!(edge, MarginEdge::Top));
             changed_boxes.push(id);
         }
         let mut breaks = flow.breaks;
@@ -235,6 +233,65 @@ fn note_margin_trims<N: Copy + Debug + Eq + Hash>(
     });
 }
 
+fn note_empty_sibling_margin_trims<N: Copy + Debug + Eq + Hash>(
+    world: &LayoutWorld<N>,
+    origins: &[LayoutPoint],
+    previous: LayoutBoxId,
+    next: LayoutBoxId,
+    next_index: usize,
+    trims: &mut Vec<(LayoutBoxId, MarginEdge)>,
+) {
+    let Some(parent) = world.boxes[next].parent else {
+        return;
+    };
+    if world.boxes[previous].parent != Some(parent)
+        || world.boxes[previous].layout_parent != Some(parent)
+        || world.boxes[next].layout_parent != Some(parent)
+        || !world.boxes[parent].style().numeric().uses_block_layout()
+        || !world.boxes[parent].style().uses_horizontal_writing_mode()
+    {
+        return;
+    }
+
+    // Only the adjoining run of empty block siblings can contribute
+    // collapsed margins to this boundary.
+    for &sibling in world.boxes[parent].children()[..next_index].iter().rev() {
+        if sibling == previous {
+            break;
+        }
+        let layout_box = &world.boxes[sibling];
+        if !participates_in_print_flow(layout_box) {
+            continue;
+        }
+        if layout_box.layout_parent != Some(parent)
+            || layout_box.final_layout().size.height != 0.0
+            || !collapses_child_margins(layout_box)
+            || layout_box
+                .inline_layout
+                .as_ref()
+                .is_some_and(|inline| !inline.fragments.lines.is_empty())
+        {
+            break;
+        }
+        note_margin_trims(world, origins, sibling, MarginEdge::Top, trims);
+        note_margin_trims(world, origins, sibling, MarginEdge::Bottom, trims);
+    }
+}
+
+fn collapses_child_margins<N>(layout_box: &LayoutBox<N>) -> bool {
+    let style = layout_box.style();
+    let numeric = style.numeric();
+    numeric.is_block()
+        && !numeric.is_replaced()
+        && style.uses_horizontal_writing_mode()
+        && numeric.align_content() == taffy::AlignContent::NORMAL
+        && !numeric
+            .contain()
+            .establishes_independent_formatting_context()
+        && !numeric.overflow().x.is_scroll_container()
+        && !numeric.overflow().y.is_scroll_container()
+}
+
 fn visit_adjoining_boxes<N: Copy + Debug + Eq + Hash>(
     world: &LayoutWorld<N>,
     origins: &[LayoutPoint],
@@ -260,8 +317,7 @@ fn visit_adjoining_boxes<N: Copy + Debug + Eq + Hash>(
                 MarginEdge::Bottom => layout.margin.bottom,
             },
         );
-        let style = &layout_box.style().taffy;
-        if style.display != taffy::Display::Block {
+        if !collapses_child_margins(layout_box) {
             break;
         }
         let mut children = layout_box
@@ -273,7 +329,7 @@ fn visit_adjoining_boxes<N: Copy + Debug + Eq + Hash>(
             MarginEdge::Top if layout.border.top + layout.padding.top == 0.0 => children.next(),
             MarginEdge::Bottom
                 if layout.border.bottom + layout.padding.bottom == 0.0
-                    && style.size.height.is_auto() =>
+                    && layout_box.style().numeric().size().height.is_auto() =>
             {
                 children.next_back()
             }

@@ -1150,7 +1150,12 @@ where
     let print_breaks = loop {
         metrics.pass_count = metrics.pass_count.saturating_add(1);
         let phase_started = Instant::now();
-        let mut touched = compute_prepared_world_layout(world, viewport, &mut prepared);
+        let mut touched = compute_prepared_world_layout(
+            world,
+            viewport,
+            &mut prepared,
+            !scrollbars_hidden || trim_print_overlaps,
+        );
         let elapsed = phase_started.elapsed();
         if metrics.pass_count == 1 {
             metrics.first_pass_elapsed = preparation_elapsed + elapsed;

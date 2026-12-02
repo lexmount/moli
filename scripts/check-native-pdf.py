@@ -323,6 +323,7 @@ section {{ height: {height}px; line-height: 20px; break-after: page }}
     for kind, background in (
         ("color", "#00ff00"),
         ("gradient", "linear-gradient(#00ff00, #00ff00)"),
+        ("repeated-gradient", "linear-gradient(#00ff00, #00ff00) 0 0 / 10px 10px"),
         ("image", f'url("{image_url}")'),
     ):
         html = "<!doctype html>" + style + f"""<style>
@@ -344,6 +345,65 @@ section + section {{ background: blue }}
                 assert image.pixel(100, 65) == (0, 255, 0)
                 assert image.pixel(100, 150) == (0, 255, 0)
                 assert image.pixel(2, 2) == (255, 255, 255)
+    return results
+
+
+def check_print_relayout_scope(binary, output, style):
+    results = {}
+    html = "<!doctype html>" + style + """<style>
+@page { size: 400px 240px; margin: 0 }
+html, body { margin: 0 }
+body { height: 240px }
+.vertical { writing-mode: vertical-rl; direction: ltr; width: 100px;
+  height: 100px; overflow: hidden }
+.vertical div { width: 20px; height: 30px; background: red }
+.first { height: 100px; break-after: page }
+.second { height: 100px; margin-top: -50px }
+</style>
+<div class="vertical"><div></div></div>
+<div class="first">First</div><div class="second">Second</div>"""
+    name = "print-relayout-keeps-vertical-sibling"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert [page.get_text().strip() for page in document] == ["First", "Second"]
+        first = document[0].get_pixmap()
+        assert first.pixel(65, 10) == (255, 0, 0), first.pixel(65, 10)
+        assert first.pixel(10, 10) == (255, 255, 255)
+
+    html = "<!doctype html>" + style + """<style>
+@page { size: 400px 200px; margin: 0 }
+html, body { margin: 0 }
+.first { box-sizing: border-box; height: 100px; padding-top: 60px;
+  break-after: page }
+.anchor { height: 0; margin-top: -50px; position: relative }
+.marker { position: absolute; top: 0; width: 10px; height: 10px; background: red }
+.second { height: 100px; margin-top: -20px }
+</style>
+<div class="first"><div class="anchor"><i class="marker"></i></div></div>
+<div class="second">Second</div>"""
+    name = "print-relayout-keeps-interior-empty-margin"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert [page.get_text().strip() for page in document] == ["", "Second"]
+        first = document[0].get_pixmap()
+        assert first.pixel(4, 10) == (255, 0, 0), first.pixel(4, 10)
+        assert first.pixel(4, 47) == (255, 255, 255)
+
+    html = "<!doctype html>" + style + """<style>
+@page { size: 100px 100px; margin: 0 }
+html, body { margin: 0 }
+html {
+  background-image: linear-gradient(#00ff00, #00ff00);
+  background-size: 5px 5px;
+}
+</style><span>One</span>"""
+    name = "one-page-repeated-gradient"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert len(document) == 1
+        image = document[0].get_pixmap()
+        for x, y in ((60, 10), (32, 34), (68, 68)):
+            assert image.pixel(x, y) == (0, 255, 0), (x, y, image.pixel(x, y))
     return results
 
 
@@ -449,6 +509,7 @@ color:white;background:#325dff;border:0;border-radius:12px;font:20px PDFTest}
 
     results["links"] = check_links(args.moli.resolve(), args.output_dir, style)
     results.update(check_page_breaks_and_canvas(args.moli.resolve(), args.output_dir, style))
+    results.update(check_print_relayout_scope(args.moli.resolve(), args.output_dir, style))
 
     html = "<!doctype html>" + style + """<style>
 @page { size: A4; margin: 20mm }

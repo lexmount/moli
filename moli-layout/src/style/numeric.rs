@@ -68,6 +68,8 @@ impl BoxAdjustments {
     const REPLACED: u8 = 1 << 3;
     const COMPRESSIBLE_REPLACED: u8 = 1 << 4;
     const ASPECT_RATIO: u8 = 1 << 5;
+    const ZERO_TOP_MARGIN: u8 = 1 << 6;
+    const ZERO_BOTTOM_MARGIN: u8 = 1 << 7;
 
     fn initial(display: Display, is_table: bool) -> Self {
         let mut adjustments = Self::explicit(INITIAL_STYLE);
@@ -288,12 +290,27 @@ impl NumericStyle {
             .get_or_init(|| ComparisonLengths::for_style(&self.view()))
     }
 
-    pub(super) fn adjustments_mut(&mut self) -> &mut BoxAdjustments {
+    fn box_style_mut(&mut self) -> &mut BoxStyle {
         let source = match &mut self.0 {
             StyleStorage::Plain(source) => source,
             StyleStorage::Overridden(style) => &mut Rc::make_mut(style).source,
         };
-        &mut source.box_style_mut().adjustments
+        source.box_style_mut()
+    }
+
+    pub(super) fn adjustments_mut(&mut self) -> &mut BoxAdjustments {
+        &mut self.box_style_mut().adjustments
+    }
+
+    pub(crate) fn trim_vertical_margin(&mut self, top: bool) {
+        let flag = if top {
+            BoxAdjustments::ZERO_TOP_MARGIN
+        } else {
+            BoxAdjustments::ZERO_BOTTOM_MARGIN
+        };
+        let style = self.box_style_mut();
+        style.adjustments.set(flag, true);
+        style.comparison_lengths.take();
     }
 
     fn overrides_mut(&mut self) -> &mut BoxOverrides {
@@ -673,10 +690,16 @@ impl CoreStyle for LayoutStyleView<'_> {
 
     fn margin(&self) -> Rect<LengthPercentageAuto> {
         if self.table_cell_tracks().is_some() {
-            Rect::ZERO.map(taffy::style_helpers::length)
-        } else {
-            self.css_or(CoreStyle::margin, |style| style.margin)
+            return Rect::ZERO.map(taffy::style_helpers::length);
         }
+        let mut margin = self.css_or(CoreStyle::margin, |style| style.margin);
+        if self.adjustments.has(BoxAdjustments::ZERO_TOP_MARGIN) {
+            margin.top = LengthPercentageAuto::length(0.0);
+        }
+        if self.adjustments.has(BoxAdjustments::ZERO_BOTTOM_MARGIN) {
+            margin.bottom = LengthPercentageAuto::length(0.0);
+        }
+        margin
     }
 
     fn padding(&self) -> Rect<LengthPercentage> {
