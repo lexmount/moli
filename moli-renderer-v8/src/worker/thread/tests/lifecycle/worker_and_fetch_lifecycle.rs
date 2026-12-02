@@ -360,6 +360,67 @@ async fn worker_bootstrap_can_be_released_without_an_inspector_command() {
     handle.terminate_and_join();
 }
 
+#[tokio::test]
+async fn worker_foreground_wasm_task_resumes_module_bootstrap() {
+    ensure_v8();
+    let mut handle = spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(
+            r#"
+            const bytes = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+            const module = await WebAssembly.compile(bytes);
+            queueMicrotask(() => postMessage(module instanceof WebAssembly.Module));
+            "#
+            .to_owned(),
+            "https://example.test/wasm-bootstrap.js".to_owned(),
+        )
+        .with_script_kind(WorkerScriptKind::Module),
+    );
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("async WebAssembly compilation during bootstrap timed out")
+        .expect("worker closed during WebAssembly compilation");
+    assert_eq!(expect_post_json(message), "true");
+}
+
+#[cfg(feature = "devtools")]
+#[tokio::test]
+async fn worker_foreground_wasm_task_runs_while_bootstrap_is_paused() {
+    ensure_v8();
+    let mut handle = spawn_test_worker_with_options(
+        WorkerSpawnOptions::new(
+            r#"postMessage("started");"#.to_owned(),
+            "https://example.test/paused-wasm-worker.js".to_owned(),
+        )
+        .with_pause_evaluation_until_debugger(true),
+    );
+    let (response_tx, response_rx) = oneshot::channel();
+    assert!(handle.attach_runtime_inspector_session(None));
+    let command = serde_json::json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": "void WebAssembly.compile(Uint8Array.of(0,97,115,109,1,0,0,0)).then(() => postMessage('compiled'));"
+        }
+    });
+    assert!(handle.dispatch_runtime_protocol_message(None, command.to_string(), None, response_tx));
+    timeout(TIMEOUT, response_rx)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let post = timeout(TIMEOUT, async {
+        while let Some(message) = handle.recv().await {
+            if let WorkerToParentMessage::Post(payload) = message {
+                return stringify_payload(&payload);
+            }
+        }
+        panic!("paused worker closed before compilation");
+    })
+    .await
+    .expect("paused worker did not run its foreground task");
+    assert_eq!(post, r#""compiled""#);
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test]
 async fn worker_pause_evaluation_until_debugger_exposes_context_before_bootstrap() {

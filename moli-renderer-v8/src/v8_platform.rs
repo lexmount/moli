@@ -7,7 +7,7 @@
 //! explicit pumping. For a Page isolate, this platform transfers each concrete
 //! task into the stable Page-owned source so the owner scheduler can arbitrate
 //! and execute exactly one task per turn. Worker isolates retain their own
-//! thread-local wake-and-drain loop.
+//! thread-local task loop.
 
 use crate::page_task_queue::RendererPageV8ForegroundTaskSender;
 pub(crate) use moli_v8_platform::V8PlatformIsolateRegistration;
@@ -18,9 +18,8 @@ pub(crate) use page_routes::{RendererIsolateForegroundTaskRouter, RendererIsolat
 ///
 /// V8 posts foreground tasks when background work completes, including async
 /// WebAssembly compilation. Page registrations transfer the concrete task to
-/// the stable Page source. Worker registrations signal their thread-local loop,
-/// which then drains the platform task. Neither path relies on a polling
-/// timeout.
+/// the stable Page source. Worker registrations transfer it to their
+/// thread-local loop for execution there.
 ///
 /// This wake is isolate-scoped. Chromium's Gin platform also exposes foreground
 /// task runners from `V8Platform::GetForegroundTaskRunner(v8::Isolate*)`; Blink
@@ -34,7 +33,7 @@ pub(crate) struct V8ForegroundTaskWake {
 #[derive(Clone, Debug)]
 enum V8ForegroundTaskWakeKind {
     Page(RendererIsolateForegroundTaskRouter),
-    Worker(tokio::sync::mpsc::UnboundedSender<()>),
+    Worker(tokio::sync::mpsc::UnboundedSender<moli_v8_platform::V8ForegroundTask>),
 }
 
 impl V8ForegroundTaskWake {
@@ -51,7 +50,9 @@ impl V8ForegroundTaskWake {
         })
     }
 
-    pub(crate) fn worker(tx: tokio::sync::mpsc::UnboundedSender<()>) -> Self {
+    pub(crate) fn worker(
+        tx: tokio::sync::mpsc::UnboundedSender<moli_v8_platform::V8ForegroundTask>,
+    ) -> Self {
         Self {
             kind: V8ForegroundTaskWakeKind::Worker(tx),
         }
@@ -65,8 +66,8 @@ impl V8ForegroundTaskWake {
                 })
             }
             V8ForegroundTaskWakeKind::Worker(tx) => {
-                moli_v8_platform::V8ForegroundTaskWake::new(move || {
-                    let _ = tx.send(());
+                moli_v8_platform::V8ForegroundTaskWake::queued(move |task| {
+                    let _ = tx.send(task);
                 })
             }
         }

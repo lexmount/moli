@@ -940,6 +940,22 @@ fn run_worker_completion<T>(
     }
 }
 
+fn run_worker_v8_foreground_task(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    state: &Rc<RefCell<WorkerGlobalState>>,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
+    task: moli_v8_platform::V8ForegroundTask,
+) {
+    let scope = pin!(v8::HandleScope::new(isolate));
+    let scope = &mut scope.init();
+    let ctx = v8::Local::new(scope, context);
+    let scope = &mut v8::ContextScope::new(scope, ctx);
+    if run_worker_task(scope, |_| task.run()) {
+        drain_worker_dynamic_module_imports(scope, state, module_graph_fetch_tx);
+    }
+}
+
 #[cfg(feature = "devtools")]
 fn dispatch_worker_inspector_task(
     worker_isolate: &mut WorkerIsolateState,
@@ -960,13 +976,12 @@ fn dispatch_worker_inspector_task(
 
 async fn run_worker_pre_bootstrap_debugger_pause(
     worker_isolate: &mut WorkerIsolateState,
-    #[cfg(feature = "devtools")] context: &v8::Global<v8::Context>,
+    context: &v8::Global<v8::Context>,
     state: &Rc<RefCell<WorkerGlobalState>>,
-    #[cfg(feature = "devtools")] module_graph_fetch_tx: &mpsc::UnboundedSender<
-        WorkerModuleGraphFetchCompletion,
-    >,
+    module_graph_fetch_tx: &mpsc::UnboundedSender<WorkerModuleGraphFetchCompletion>,
     script_url: &str,
     rx: &mut mpsc::UnboundedReceiver<WorkerMessage>,
+    foreground_rx: &mut mpsc::UnboundedReceiver<moli_v8_platform::V8ForegroundTask>,
     pending_bootstrap_messages: &mut VecDeque<WorkerMessage>,
     inspector_task_runner: &WorkerInspectorTaskRunner,
 ) -> bool {
@@ -974,7 +989,18 @@ async fn run_worker_pre_bootstrap_debugger_pause(
         if inspector_task_runner.take_resume_requested() {
             return true;
         }
-        match rx.recv().await {
+        let message = tokio::select! {
+            message = rx.recv() => message,
+            Some(task) = foreground_rx.recv() => {
+                // DevTools can start asynchronous V8 work before the script
+                // starts, for example by evaluating WebAssembly.compile().
+                run_worker_v8_foreground_task(
+                    worker_isolate.worker_isolate_mut(), context, state, module_graph_fetch_tx, task,
+                );
+                continue;
+            }
+        };
+        match message {
             Some(WorkerMessage::Start) => return true,
             Some(WorkerMessage::RunEnvironmentNotification) => {
                 if let Some(invalidation) = inspector_task_runner.claim_environment_for_owner() {
@@ -1624,14 +1650,18 @@ async fn worker_main(
     });
     let worker_storage_bucket_store = Some(storage_bucket_store.clone());
     let (worker_runtime_wake_tx, mut worker_runtime_wake_rx) = mpsc::unbounded_channel::<()>();
+    let (foreground_tx, foreground_rx) = mpsc::unbounded_channel();
     let resource_owner_id = crate::resource_owner::ResourceOwnerId::new();
     let mut worker_isolate = WorkerIsolateState::new(
-        crate::v8_platform::V8ForegroundTaskWake::worker(worker_runtime_wake_tx.clone()),
+        crate::v8_platform::V8ForegroundTaskWake::worker(foreground_tx),
         inspector_task_runner.clone(),
         parent_tx.clone(),
         matches!(global_kind, WorkerGlobalKind::Shared { .. }),
         worker_context_runtime.debugger_enabled(),
     );
+    // Pending platform tasks are released before the isolate, including on
+    // an early bootstrap failure.
+    let mut foreground_rx = foreground_rx;
     #[cfg(feature = "devtools")]
     worker_isolate
         .worker_runtime_inspector()
@@ -1882,13 +1912,12 @@ async fn worker_main(
     if pause_evaluation_until_debugger
         && !run_worker_pre_bootstrap_debugger_pause(
             &mut worker_isolate,
-            #[cfg(feature = "devtools")]
             &context,
             &state,
-            #[cfg(feature = "devtools")]
             &module_graph_fetch_tx,
             &script_url,
             &mut rx,
+            &mut foreground_rx,
             &mut pending_bootstrap_messages,
             &inspector_task_runner,
         )
@@ -2028,6 +2057,7 @@ async fn worker_main(
             ModuleRuntime,
             IndexedDb,
             RuntimeWake(Option<()>),
+            V8Foreground(moli_v8_platform::V8ForegroundTask),
             WebSocket(Option<moli_websocket::Event>),
             WebCrypto(Option<WorkerWebCryptoCompletion>),
             Opfs(Option<WorkerOpfsCompletion>),
@@ -2060,6 +2090,7 @@ async fn worker_main(
                 completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),
                 completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleEvaluation(completion),
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
+                Some(task) = foreground_rx.recv() => WorkerLoopWake::V8Foreground(task),
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
                 completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
@@ -2075,6 +2106,7 @@ async fn worker_main(
                 completion = module_graph_fetch_rx.recv() => WorkerLoopWake::ModuleGraphFetch(completion.map(Box::new)),
                 completion = module_evaluation_rx.recv() => WorkerLoopWake::ModuleEvaluation(completion),
                 wake = worker_runtime_wake_rx.recv() => WorkerLoopWake::RuntimeWake(wake),
+                Some(task) = foreground_rx.recv() => WorkerLoopWake::V8Foreground(task),
                 event = websocket_event_rx.recv() => WorkerLoopWake::WebSocket(event),
                 completion = webcrypto_completion_rx.recv() => WorkerLoopWake::WebCrypto(completion),
                 completion = opfs_completion_rx.recv() => WorkerLoopWake::Opfs(completion),
@@ -2988,19 +3020,21 @@ async fn worker_main(
                 let scope = &mut scope.init();
                 let ctx = v8::Local::new(scope, &context);
                 let scope = &mut v8::ContextScope::new(scope, ctx);
-                if crate::context_bootstrap::indexed_db_has_pending_tasks(scope) {
-                    flush_one_worker_indexed_db_task(scope, &state, &module_graph_fetch_tx);
-                } else {
-                    perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(
-                        scope,
-                    );
-                    drain_worker_dynamic_module_imports(scope, &state, &module_graph_fetch_tx);
-                }
+                // IndexedDB consumes one ready task. Blob readiness is
+                // handled through the FileReading source on the next turn.
+                flush_one_worker_indexed_db_task(scope, &state, &module_graph_fetch_tx);
             }
             WorkerLoopWake::RuntimeWake(None) => {
-                // The platform registration owns the sender until isolate
-                // cleanup; if it is gone, other wake sources can still drive
-                // shutdown and pending work.
+                // Storage wake senders are scoped to this Worker.
+            }
+            WorkerLoopWake::V8Foreground(task) => {
+                run_worker_v8_foreground_task(
+                    worker_isolate.worker_isolate_mut(),
+                    &context,
+                    &state,
+                    &module_graph_fetch_tx,
+                    task,
+                );
             }
             WorkerLoopWake::Fetch(Some(completion)) => {
                 run_worker_completion(
@@ -3323,6 +3357,8 @@ async fn worker_main(
     // records and therefore cannot retain this WorkerGlobalScope.
     // Drop persistent rejection values while their isolate is alive, including
     // completions queued by a module that called close() before rejecting.
+    foreground_rx.close();
+    while foreground_rx.try_recv().is_ok() {}
     module_evaluation_rx.close();
     while module_evaluation_rx.try_recv().is_ok() {}
     inspector_task_runner.dispose(crate::runtime::WorkerInspectorError::Exited);
