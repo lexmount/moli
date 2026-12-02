@@ -1,5 +1,90 @@
 use super::*;
 
+#[test]
+fn reading_a_retargeted_effect_synchronizes_its_css_owner() {
+    let markup = r#"
+        <!doctype html>
+        <style>@keyframes fade { from { opacity: 0 } to { opacity: 1 } }</style>
+        <div id="owner"></div><div id="target"></div>
+    "#;
+    assert_eq!(
+        sample(
+            markup,
+            r#"
+            JSON.stringify((() => {
+                owner.style.animation = 'fade 1s linear both paused';
+                const motion = owner.getAnimations()[0];
+                motion.currentTime = 500;
+                motion.effect.target = target;
+                owner.style.animationDuration = '2s';
+                const sampled = getComputedStyle(target).opacity;
+                owner.style.animation = 'none';
+                const removed = target.getAnimations().length;
+                return [sampled, removed, getComputedStyle(target).opacity];
+            })())
+            "#
+        ),
+        r#"["0.25",0,"1"]"#
+    );
+}
+
+#[test]
+fn animation_container_units_agree_for_cssom_geometry_and_commit_styles() {
+    const MARKUP: &str = r#"
+        <!doctype html>
+        <style>#container { container-type: inline-size; width: 200px; }</style>
+        <div id="container"><div id="target"></div></div>
+        "#;
+    let mut vm = new_parsed_test_vm(
+        "https://animation-projection.test/container-lengths",
+        MARKUP,
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    let value = vm
+        .eval(
+            r#"
+            JSON.stringify((() => {
+                const motion = target.animate({
+                    width: ['0cqw', '100cqw'], outlineOffset: ['0cqw', '20cqw'],
+                }, 1000);
+                motion.pause();
+                motion.currentTime = 500;
+                const read = () => [
+                    getComputedStyle(target).outlineOffset,
+                    getComputedStyle(target).width, target.getBoundingClientRect().width,
+                ];
+                const first = read();
+                container.style.width = '320px';
+                const resized = read();
+                motion.commitStyles();
+                return [first, resized, target.style.width, target.style.outlineOffset];
+            })())
+            "#,
+        )
+        .unwrap();
+    assert_eq!(
+        value,
+        r#"[["20px","100px",100],["32px","160px",160],"160px","32px"]"#
+    );
+
+    for (first_read, expected) in [
+        ("getComputedStyle(target).outlineOffset", "20px"),
+        ("motion.commitStyles(); target.style.outlineOffset", "20px"),
+    ] {
+        let mut vm = new_parsed_test_vm("https://animation-projection.test/cold-container", MARKUP);
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+        let script = format!(
+            r#"
+            const motion = target.animate({{outlineOffset: ['0cqw', '20cqw']}}, 1000);
+            motion.pause();
+            motion.currentTime = 500;
+            {first_read}
+            "#
+        );
+        assert_eq!(vm.eval(&script).unwrap(), expected, "{first_read}");
+    }
+}
+
 #[tokio::test]
 async fn adopted_css_animation_wrappers_expose_the_native_document_timeline() {
     for into_child in [false, true] {
