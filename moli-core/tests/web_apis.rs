@@ -1289,7 +1289,10 @@ new Promise(resolve => {
     const order = [];
     function record(value) {
       order.push(value);
-      if (order.length === 5) postMessage(order.join("|"));
+      if (order.length === 5) {
+        queueMicrotask(() => postMessage(order.join("|")));
+        close();
+      }
     }
     a.port2.onmessage = ({data}) => record(data);
     b.port2.onmessage = ({data}) => {
