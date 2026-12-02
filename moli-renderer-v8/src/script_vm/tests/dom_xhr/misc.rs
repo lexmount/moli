@@ -918,6 +918,44 @@ fn node_move_before_preserves_option_selectedness() {
         "true,false,false|true,true,false|true,true,true|true,true,false"
     );
 }
+
+#[test]
+fn node_move_before_preserves_default_option_selection() {
+    let mut vm = new_parsed_test_vm(
+        "https://node-move-before-default-option.test/",
+        r#"<!doctype html><style>
+            option { color: red; }
+            option:checked { color: green; }
+        </style>
+        <select id="first"><option>A</option><option>B</option></select>
+        <select id="second"><option>C</option><option>D</option></select>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.getElementById('first');
+  const second = document.getElementById('second');
+  const [a, b] = first.options;
+  const [c] = second.options;
+  const initialColor = getComputedStyle(b).color;
+  first.moveBefore(b, a);
+  const reordered = first.value;
+  second.moveBefore(b, c);
+  const afterUnselectedMove = second.value;
+  first.moveBefore(c, a);
+  return [initialColor, reordered, afterUnselectedMove, first.value, second.value,
+          getComputedStyle(a).color, getComputedStyle(b).color].join('|');
+})()
+"#,
+        )
+        .expect("moving default selected options should update both selects");
+    assert_eq!(
+        result,
+        "rgb(255, 0, 0)|A|C|C|B|rgb(255, 0, 0)|rgb(0, 128, 0)"
+    );
+}
+
 #[test]
 fn node_move_before_dispatches_custom_element_move_reactions() {
     let mut vm = new_storage_test_vm("https://node-move-before-custom-elements.test/");
