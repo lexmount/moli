@@ -1222,7 +1222,7 @@ where
                 });
                 self.register_box_fragment(target, fragment);
             }
-            for text in context.fragments.text.iter(&context.source_map) {
+            for text in context.fragments.text_fragments(&context.source_map) {
                 let target = self.world.boxes.index_of(text.box_id);
                 let fragment = self.push_fragment(LayoutFragment {
                     id: LayoutFragmentId::from_index(0),
@@ -1316,8 +1316,10 @@ where
                             .clone();
                         let text_fragments =
                             &self.fragments[range][context.fragments.boxes.len()..];
-                        for (index, text) in
-                            context.fragments.text.iter(&context.source_map).enumerate()
+                        for (index, text) in context
+                            .fragments
+                            .text_fragments(&context.source_map)
+                            .enumerate()
                         {
                             lines[text.line_index]
                                 .1

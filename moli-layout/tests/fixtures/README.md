@@ -47,6 +47,14 @@ optical sizing and 38.4px with `font-optical-sizing: none`.
 
 SHA-256: `c6be9d7a90aceb210bee50989b38c50657d6dd46729f195475b343559ae238c0`.
 
+## Upright vertical faces
+
+`moli-upright-proportional.ttf` and `moli-vertical.ttf` are original fixtures licensed
+under MIT OR Apache-2.0. Both use a 1000-unit em with narrow `i` and wide `W` glyphs.
+The first has horizontal metrics. The second adds vertical metrics and a `vert`
+substitution for U+3001 whose alternate glyph has a 1250-unit vertical advance.
+Regenerate both with `uv run scripts/generate-vertical-test-fonts.py`.
+
 ## Subset fallback faces
 
 | Fixture | Included code points | Source and source SHA-256 | License | Fixture SHA-256 |

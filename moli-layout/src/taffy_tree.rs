@@ -2438,7 +2438,7 @@ where
         &mut self,
         id: LayoutBoxId,
         inputs: LayoutInput,
-        block_context: Option<&mut BlockContext<'_>>,
+        mut block_context: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         let scrollbar_insets = self.get_scrollbar_insets(id.to_taffy());
         let writing_mode = self.boxes[id].style.writing_mode();
@@ -2446,33 +2446,14 @@ where
         let is_floated = box_is_effectively_floated(self, id);
         let alignment = self.boxes[id].style.text_align();
         let final_layout_requested = inputs.run_mode == RunMode::PerformLayout;
-        // This path projects upright text and unadorned inline spans. Keep IFCs
-        // with actual inline objects or float exclusion slots on the existing
-        // measurement and positioning path.
-        let text_writing_mode = if matches!(
-            writing_mode,
-            taffy::WritingMode::VerticalRl | taffy::WritingMode::VerticalLr
-        ) && !self.boxes[id].kind.is_internal_table_box()
+        let upright = self.boxes[id]
+            .inline_layout
+            .as_ref()
+            .is_some_and(|context| context.has_upright_shaping())
             && !block_context
                 .as_ref()
-                .is_some_and(|context| context.has_floats())
-            && self.boxes[id]
-                .inline_layout
-                .as_ref()
-                .is_some_and(|context| {
-                    context.objects.iter().all(|object| {
-                        let style = self.boxes[object.box_id].style.numeric();
-                        matches!(
-                            object.role,
-                            InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
-                        ) && style.margin()
-                            == taffy::Rect::ZERO.map(taffy::LengthPercentageAuto::length)
-                            && style.padding()
-                                == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
-                            && style.border()
-                                == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
-                    })
-                }) {
+                .is_some_and(|context| context.has_floats());
+        let text_writing_mode = if upright {
             writing_mode
         } else {
             taffy::WritingMode::HorizontalTb
@@ -2568,79 +2549,102 @@ where
         // intrinsic -> final sequence. A later intrinsic probe clones lazily
         // from the accepted result, and only if Taffy actually invokes the
         // measure callback, so paint never observes probe line breaks.
-        let mut text_layout = inline_context.measurement_layout.take();
-        let final_reuses_accepted_layout = final_layout_requested && text_layout.is_none();
+        let mut text_layout = inline_context.measurement_slot(upright).take();
+        let final_reuses_accepted_layout = final_layout_requested
+            && text_layout.is_none()
+            && inline_context
+                .laid_out
+                .as_ref()
+                .is_some_and(|layout| layout.is_upright_vertical() == upright);
         if final_reuses_accepted_layout {
             text_layout = inline_context.laid_out.take();
         }
         let mut content_widths = std::mem::take(&mut inline_context.content_widths);
-        let mut measurement: Option<InlineMeasurement> = None;
         let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
-        let mut output = compute_leaf_layout_with_context(
-            leaf_inputs,
-            &style,
-            context,
-            resolve_stylo_calc_value,
-            |known_dimensions, available_space| {
-                // Taffy's known dimensions describe the border box, while
-                // this callback measures Parley's content box. For fixed axes,
-                // use the content space already resolved by the leaf adapter
-                // so padding, borders and scrollbars do not widen line breaks.
-                let known_dimensions = known_dimensions
-                    .zip_map(available_space, |known, available| {
-                        known.and_then(|_| available.into_option())
+        let mut measure_leaf = |used_height: Option<f32>| {
+            let mut leaf_inputs = leaf_inputs;
+            if let Some(size) = used_height {
+                leaf_inputs.known_dimensions.height = Some(size);
+            }
+            let mut measurement = None;
+            let output = compute_leaf_layout_with_context(
+                leaf_inputs,
+                &style,
+                context,
+                resolve_stylo_calc_value,
+                |known_dimensions, available_space| {
+                    // Convert the known border-box dimensions to the content
+                    // space Taffy resolved for the paragraph.
+                    let mut known_dimensions = known_dimensions
+                        .zip_map(available_space, |known, available| {
+                            known.and_then(|_| available.into_option())
+                        });
+                    if used_height.is_some() {
+                        known_dimensions.height = available_space.height.into_option();
+                    }
+                    let text_layout = text_layout.get_or_insert_with(|| {
+                        inline_context
+                            .laid_out
+                            .as_ref()
+                            .filter(|layout| layout.is_upright_vertical() == upright)
+                            .cloned()
+                            .unwrap_or_default()
                     });
-                let text_layout = text_layout
-                    .get_or_insert_with(|| inline_context.laid_out.clone().unwrap_or_default());
-                let result = self.measure_inline_context(
-                    id,
-                    inputs,
-                    known_dimensions,
-                    available_space,
-                    alignment,
-                    &inline_context,
-                    text_layout,
-                    &mut content_widths,
-                    is_floated,
-                    block_context,
-                    text_writing_mode,
-                );
-                let size = result.size;
-                measurement = Some(result);
-                size
-            },
-        );
+                    let result = self.measure_inline_context(
+                        id,
+                        inputs,
+                        known_dimensions,
+                        available_space,
+                        alignment,
+                        &inline_context,
+                        text_layout,
+                        &mut content_widths,
+                        is_floated,
+                        block_context.as_deref_mut(),
+                        text_writing_mode,
+                    );
+                    let size = result.size;
+                    measurement = Some(result);
+                    size
+                },
+            );
+            (output, measurement)
+        };
+        let (mut output, measurement) = measure_leaf(None);
         let measurement_was_produced = measurement.is_some();
 
         if let Some(mut measurement) = measurement {
+            let percentage_basis = inputs
+                .constraint_space(writing_mode)
+                .margin_padding_percentage_basis();
+            let padding = style
+                .padding()
+                .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
+            let border = style
+                .border()
+                .resolve_or_zero(percentage_basis, resolve_stylo_calc_value);
+            let content_insets = (padding + border + scrollbar_insets).sum_axes();
+            let resolve_content_size =
+                |size: Size<f32>| (size - content_insets).map(|value| value.max(0.0));
+            let mut content_box_size = resolve_content_size(output.size);
+            if upright && final_layout_requested {
+                let height = content_box_size.height;
+                let tolerance = height.abs().max(1.0) * f32::EPSILON * 8.0;
+                if (measurement.size.height - height).abs() > tolerance {
+                    // Taffy clamps an automatic height after the first measure.
+                    // Rebreak and align to the used size, and measure the resulting columns.
+                    let (resolved_output, resolved_measurement) =
+                        measure_leaf(Some(output.size.height));
+                    output = resolved_output;
+                    measurement =
+                        resolved_measurement.expect("final layout measures the used height");
+                    content_box_size = resolve_content_size(output.size);
+                }
+            }
             let text_layout = text_layout
                 .as_ref()
                 .expect("an inline measurement must retain its Parley layout");
-            let padding = style
-                .padding()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let border = style
-                .border()
-                .resolve_or_zero(inputs.parent_size.width, resolve_stylo_calc_value);
-            let content_box_height = (output.size.height
-                - padding.top
-                - padding.bottom
-                - border.top
-                - border.bottom
-                - scrollbar_insets.top
-                - scrollbar_insets.bottom)
-                .max(0.0);
-            let content_box_size = Size {
-                width: (output.size.width
-                    - padding.left
-                    - padding.right
-                    - border.left
-                    - border.right
-                    - scrollbar_insets.left
-                    - scrollbar_insets.right)
-                    .max(0.0),
-                height: content_box_height,
-            };
+            let content_box_height = content_box_size.height;
             let vertical_coordinates = (!text_writing_mode.is_horizontal()).then(|| {
                 crate::inline::VerticalInlineCoordinates::new(
                     text_writing_mode,
@@ -2730,14 +2734,10 @@ where
             }
         }
 
-        if final_layout_requested && measurement_was_produced {
-            inline_context.laid_out = text_layout;
-        } else if final_reuses_accepted_layout {
-            // Preserve the previously accepted lines if a future Taffy leaf
-            // fast path can satisfy PerformLayout without invoking measure.
-            inline_context.laid_out = text_layout;
+        if (final_layout_requested && measurement_was_produced) || final_reuses_accepted_layout {
+            inline_context.accept_layout(text_layout);
         } else {
-            inline_context.measurement_layout = text_layout;
+            *inline_context.measurement_slot(upright) = text_layout;
         }
         inline_context.content_widths = content_widths;
 
@@ -3052,14 +3052,12 @@ where
             .max(0.0);
         let owner_style = self.boxes[owner].style.numeric();
         if shrink_to_fit
+            && !(vertical && inputs.run_mode == RunMode::PerformLayout)
             && inputs.sizing_mode == SizingMode::InherentSize
-            && let Some(mut minimum) = owner_style
-                .min_size()
-                .get_abs(inline_axis)
-                .maybe_resolve(
-                    inputs.parent_size.get_abs(inline_axis),
-                    resolve_stylo_calc_value,
-                )
+            && let Some(mut minimum) = owner_style.min_size().get_abs(inline_axis).maybe_resolve(
+                inputs.parent_size.get_abs(inline_axis),
+                resolve_stylo_calc_value,
+            )
         {
             // The leaf adapter constrains the outer box after measuring. Its
             // minimum must also constrain the paragraph before line alignment.
@@ -3098,8 +3096,12 @@ where
             width
         };
         let max_advance = match available_space.width {
-            AvailableSpace::MaxContent => None,
-            AvailableSpace::MinContent | AvailableSpace::Definite(_) => Some(line_break_width),
+            AvailableSpace::MaxContent
+                if !(vertical && inputs.run_mode == RunMode::PerformLayout) =>
+            {
+                None
+            }
+            _ => Some(line_break_width),
         };
         let has_inline_float = context
             .objects
@@ -3679,6 +3681,7 @@ fn empty_inline_context(root_style: LayoutBoxId) -> InlineFormattingContext {
         text: "".into(),
         root_style,
         measurement_layout: Some(parley::Layout::default()),
+        upright: None,
         laid_out: None,
         line_clamp: None,
         content_widths: InlineContentWidthsMemo::default(),

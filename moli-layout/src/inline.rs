@@ -19,7 +19,7 @@ use std::{
 use parley::{
     BreakReason, InlineBox, InlineBoxBidi, InlineBoxKind, Layout, PositionedLayoutItem, TextStyle,
 };
-use taffy::{MaybeResolve as _, Point, Size, WritingMode};
+use taffy::{CoreStyle as _, MaybeResolve as _, Point, Size, WritingMode};
 
 use crate::text_normalization::{TextCharacter, TextTransformState, classify_text_character};
 
@@ -208,6 +208,9 @@ pub(crate) struct InlineFormattingContext {
     /// runs, clusters, glyphs, and their allocations, so probes must not clone
     /// the complete shaped paragraph.
     pub(crate) measurement_layout: Option<Layout<TextBrush>>,
+    // Float exclusions can make an otherwise upright paragraph use horizontal
+    // layout. Keep the second shaping only for paragraphs eligible for upright text.
+    pub(crate) upright: Option<Box<UprightInlineLayout>>,
     /// The accepted `PerformLayout` result consumed by paint and CSSOM. This is
     /// kept separate from the reusable measurement layout so a later intrinsic
     /// probe cannot overwrite the last accepted line layout.
@@ -246,6 +249,11 @@ pub(crate) struct InlineFormattingContext {
     pub(crate) fragments: InlineFragments,
 }
 
+#[derive(Debug)]
+pub(crate) struct UprightInlineLayout {
+    measurement: Option<Layout<TextBrush>>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct InlineContentWidthsMemo {
     entry: Option<InlineContentWidthsCache>,
@@ -258,14 +266,16 @@ struct InlineContentWidthsCacheKey {
     indent_bits: u32,
     each_line: bool,
     hanging: bool,
+    upright: bool,
 }
 
 impl InlineContentWidthsCacheKey {
-    fn new(indent: f32, options: parley::IndentOptions) -> Self {
+    fn new(indent: f32, options: parley::IndentOptions, upright: bool) -> Self {
         Self {
             indent_bits: indent.to_bits(),
             each_line: options.each_line,
             hanging: options.hanging,
+            upright,
         }
     }
 }
@@ -295,7 +305,7 @@ impl InlineContentWidthsMemo {
             return layout.calculate_content_widths();
         }
 
-        let key = InlineContentWidthsCacheKey::new(indent, options);
+        let key = InlineContentWidthsCacheKey::new(indent, options, layout.is_upright_vertical());
         if let Some(cached) = self.entry.filter(|cached| cached.key == key) {
             #[cfg(test)]
             {
@@ -538,6 +548,33 @@ struct InlineBoxBlockPlacement {
 }
 
 impl InlineFormattingContext {
+    pub(crate) fn has_upright_shaping(&self) -> bool {
+        self.upright.is_some()
+    }
+
+    pub(crate) fn measurement_slot(&mut self, upright: bool) -> &mut Option<Layout<TextBrush>> {
+        if upright {
+            &mut self
+                .upright
+                .as_mut()
+                .expect("upright paragraph shaping")
+                .measurement
+        } else {
+            &mut self.measurement_layout
+        }
+    }
+
+    pub(crate) fn accept_layout(&mut self, layout: Option<Layout<TextBrush>>) {
+        let upright = layout.as_ref().is_some_and(Layout::is_upright_vertical);
+        let previous = std::mem::replace(&mut self.laid_out, layout);
+        if let Some(previous) = previous
+            && previous.is_upright_vertical() != upright
+        {
+            self.measurement_slot(previous.is_upright_vertical())
+                .get_or_insert(previous);
+        }
+    }
+
     pub(crate) fn visible_lines(&self, total: usize) -> usize {
         self.line_clamp
             .as_ref()
@@ -586,19 +623,15 @@ impl InlineFormattingContext {
     /// entry can also keep its accepted lines and local fragments; all other
     /// IFCs retain preparation alone.
     pub(crate) fn prepare_for_retention(&mut self, preserve_numeric: bool) {
-        if preserve_numeric && self.laid_out.is_some() {
-            // Intrinsic probes clone lazily when required. Do not retain both
-            // that scratch paragraph and the accepted final output by default.
-            self.measurement_layout = None;
-            return;
-        }
-        // PerformLayout may have moved the only shaped paragraph into the
-        // accepted output. Transfer it back before retiring line placement;
-        // the next measurement replaces its lines for the new constraints.
-        if self.measurement_layout.is_none() {
-            self.measurement_layout = self.laid_out.take();
-        } else {
-            self.laid_out = None;
+        if let Some(upright) = self.laid_out.as_ref().map(Layout::is_upright_vertical) {
+            if preserve_numeric {
+                // Intrinsic probes clone the accepted paragraph lazily.
+                *self.measurement_slot(upright) = None;
+                return;
+            }
+            if let Some(layout) = self.laid_out.take() {
+                self.measurement_slot(upright).get_or_insert(layout);
+            }
         }
         self.line_placements = Vec::new();
         self.fragments = InlineFragments::default();
@@ -708,6 +741,15 @@ pub(crate) struct InlineFragments {
     pub(crate) text: InlineTextFragments,
     pub(crate) boxes: Vec<InlineBoxFragment>,
     pub(crate) vertical: Option<VerticalInlineCoordinates>,
+}
+
+impl InlineFragments {
+    pub(crate) fn text_fragments<'a>(
+        &'a self,
+        source_map: &'a [InlineSourceMapEntry],
+    ) -> impl Iterator<Item = InlineSourceFragment> + 'a {
+        self.text.iter(source_map, self.vertical)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -828,9 +870,10 @@ impl InlineTextFragments {
         });
     }
 
-    pub(crate) fn iter<'a>(
+    fn iter<'a>(
         &'a self,
         source_map: &'a [InlineSourceMapEntry],
+        vertical: Option<VerticalInlineCoordinates>,
     ) -> impl Iterator<Item = InlineSourceFragment> + 'a {
         self.runs.iter().enumerate().flat_map(move |(index, run)| {
             let end = self
@@ -846,6 +889,7 @@ impl InlineTextFragments {
                         .map_or(&source.output_range, |index| {
                             &self.output_range_overrides[index.get() - 1]
                         });
+                    let rect = PaintRect::new(cluster.x, run.y, cluster.width, run.height);
                     InlineSourceFragment {
                         line_index: run.line_index,
                         box_id: run.source,
@@ -854,7 +898,7 @@ impl InlineTextFragments {
                         source_byte_range: source.source_byte_range.clone(),
                         source_utf16_range: source.source_utf16_range.clone(),
                         rtl: run.rtl,
-                        rect: PaintRect::new(cluster.x, run.y, cluster.width, run.height),
+                        rect: vertical.map_or(rect, |coordinates| coordinates.rect(rect)),
                     }
                 })
         })
@@ -1157,7 +1201,7 @@ pub(crate) fn build_inline_fragments(
             key.line_index,
             key.rtl,
             accumulator.output_range,
-            physical_rect(rect),
+            rect,
         );
     }
     if let Some(coordinates) = vertical {
@@ -2642,6 +2686,19 @@ where
         if world.boxes[owner].inline_flattened {
             continue;
         }
+        if world.boxes[owner]
+            .inline_layout
+            .as_ref()
+            .is_some_and(|context| {
+                let upright = supports_upright_inline_text(world, owner, context.objects.iter());
+                context.has_upright_shaping() != upright
+            })
+        {
+            if let Some(numeric) = &mut world.inline_numeric_reuse {
+                numeric.discard_owner(owner);
+            }
+            world.boxes[owner].inline_layout = None;
+        }
         if world.boxes[owner].inline_layout.is_some() {
             // Restoration already checked graph/inline inputs and the
             // document font collection. The old collection only rebuilt
@@ -2700,6 +2757,29 @@ where
         );
     }
     reused_context_count
+}
+
+fn supports_upright_inline_text<'a, N>(
+    world: &LayoutWorld<N>,
+    owner: LayoutBoxId,
+    mut objects: impl Iterator<Item = &'a InlineObject>,
+) -> bool
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    matches!(
+        world.boxes[owner].style.writing_mode(),
+        WritingMode::VerticalRl | WritingMode::VerticalLr
+    ) && !world.boxes[owner].kind.is_internal_table_box()
+        && objects.all(|object| {
+            let style = world.boxes[object.box_id].style.numeric();
+            matches!(
+                object.role,
+                InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
+            ) && style.margin() == taffy::Rect::ZERO.map(taffy::LengthPercentageAuto::length)
+                && style.padding() == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
+                && style.border() == taffy::Rect::ZERO.map(taffy::LengthPercentage::length)
+        })
 }
 
 struct InlineBuildInput {
@@ -2865,46 +2945,62 @@ impl InlineBuildInput {
                 append_resolved_inline_run(&mut resolved_runs, start..end, style_slot);
             }
         }
-        let mut builder = parley.layout_context.style_run_builder(
-            &mut parley.font_context,
-            &self.text,
-            1.0,
-            quantize,
+        let upright = supports_upright_inline_text(
+            world,
+            self.root_style,
+            self.objects.iter().map(|(_, object, _)| object),
         );
+        let object_anchors = self.projected_object_anchors();
         let root_style = &world.boxes[self.root_style].style;
-        builder.set_base_direction(match (root_style.unicode_bidi(), root_style.direction()) {
+        let base_direction = match (root_style.unicode_bidi(), root_style.direction()) {
             (InlineUnicodeBidi::Plaintext, _) => parley::BaseDirection::Auto,
             (_, InlineDirection::Ltr) => parley::BaseDirection::Ltr,
             (_, InlineDirection::Rtl) => parley::BaseDirection::Rtl,
-        });
-        let style_indices = styles
-            .iter()
-            .map(|style| builder.push_style(style.clone()))
-            .collect::<Vec<_>>();
-        if resolved_runs.is_empty() {
-            let style_index = builder.push_style(root_text_style.clone());
-            builder.push_style_run(style_index, 0..0);
-        } else {
-            for (range, style_slot) in &resolved_runs {
-                builder.push_style_run(style_indices[*style_slot], range.clone());
-            }
-        }
-        let object_anchors = self.projected_object_anchors();
-        for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
-            builder.push_inline_box_with_bidi(
-                InlineBox {
-                    id: u64::try_from(object_id).expect("one IFC exceeded the u64 object limit"),
-                    kind: *kind,
-                    index: object_anchors[object_id],
-                    width: 0.0,
-                    height: 0.0,
-                    baseline: None,
-                    vertical_align: parley::VerticalAlign::default(),
-                },
-                object.role.parley_bidi(),
+        };
+        let mut build_layout = |upright| {
+            let mut builder = parley.layout_context.style_run_builder(
+                &mut parley.font_context,
+                &self.text,
+                1.0,
+                quantize,
             );
-        }
-        let layout = builder.build(&self.text);
+            builder.set_base_direction(base_direction);
+            builder.set_upright_vertical(upright);
+            let style_indices = styles
+                .iter()
+                .map(|style| builder.push_style(style.clone()))
+                .collect::<Vec<_>>();
+            if resolved_runs.is_empty() {
+                let style_index = builder.push_style(root_text_style.clone());
+                builder.push_style_run(style_index, 0..0);
+            } else {
+                for (range, style_slot) in &resolved_runs {
+                    builder.push_style_run(style_indices[*style_slot], range.clone());
+                }
+            }
+            for (object_id, (_, object, kind)) in self.objects.iter().enumerate() {
+                builder.push_inline_box_with_bidi(
+                    InlineBox {
+                        id: u64::try_from(object_id)
+                            .expect("one IFC exceeded the u64 object limit"),
+                        kind: *kind,
+                        index: object_anchors[object_id],
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: parley::VerticalAlign::default(),
+                    },
+                    object.role.parley_bidi(),
+                );
+            }
+            builder.build(&self.text)
+        };
+        let layout = build_layout(false);
+        let upright_layout = upright.then(|| {
+            Box::new(UprightInlineLayout {
+                measurement: Some(build_layout(true)),
+            })
+        });
         let font_metrics = styles
             .iter()
             .zip(style_samples)
@@ -2941,7 +3037,7 @@ impl InlineBuildInput {
                     InlineObjectRole::StartEdge | InlineObjectRole::EndEdge
                 )
             })
-            .then(|| InlineLineClamp::new(root_style, parley))
+            .then(|| InlineLineClamp::new(root_style, parley, upright))
             .flatten()
             .map(Box::new);
         let objects = self
@@ -2953,6 +3049,7 @@ impl InlineBuildInput {
             text: self.text,
             root_style: self.root_style,
             measurement_layout: Some(layout),
+            upright: upright_layout,
             laid_out: None,
             line_clamp,
             content_widths: InlineContentWidthsMemo::default(),
@@ -4210,7 +4307,7 @@ mod tests {
         assert_eq!(memo.hits, 1);
         assert_eq!(
             memo.entry.expect("cache must be populated").key,
-            InlineContentWidthsCacheKey::new(12.0, changed_options),
+            InlineContentWidthsCacheKey::new(12.0, changed_options, false),
         );
 
         let cached = memo.entry;
@@ -4256,6 +4353,7 @@ mod tests {
             text: "".into(),
             root_style: root,
             measurement_layout: Some(layout.clone()),
+            upright: None,
             laid_out: None,
             line_clamp: None,
             content_widths: InlineContentWidthsMemo::default(),
@@ -4381,6 +4479,7 @@ mod tests {
                     text: text.to_owned(),
                     root_style: root,
                     measurement_layout: None,
+                    upright: None,
                     laid_out: None,
                     line_clamp: None,
                     content_widths: InlineContentWidthsMemo::default(),
@@ -4400,7 +4499,7 @@ mod tests {
                 };
                 let fragments = build_inline_fragments(&context, &layout, &[], None);
                 assert_ne!(fragments.text.len(), 0);
-                for fragment in fragments.text.iter(&context.source_map) {
+                for fragment in fragments.text_fragments(&context.source_map) {
                     let line = layout.lines().nth(fragment.line_index).unwrap();
                     // Parley's independent, slower position API is the
                     // reference for CSSOM text geometry, including ligatures

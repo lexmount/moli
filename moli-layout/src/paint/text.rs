@@ -245,23 +245,16 @@ impl TextRunPaint {
         let metrics = run.font_metrics();
         let block_baseline = self.logical_offset.y + glyph_run.baseline() + vertical_offset;
         let glyphs = if let Some(vertical) = self.vertical {
-            let center = vertical.block_position(block_baseline);
+            let center = self.origin_x + vertical.block_position(block_baseline);
             glyph_run
                 .positioned_glyph_clusters()
                 .flat_map(|(cluster, inline_offset)| {
-                    // Keep the atom's layout position and center its upright
-                    // glyphs using their shaped advance.
-                    let glyphs = cluster.unspaced_glyphs();
-                    let advance = glyphs.clone().map(|glyph| glyph.advance).sum::<f32>();
-                    let mut pen = center - advance * 0.5;
-                    let y = inline_offset
-                        + self.logical_offset.x
-                        + (advance + metrics.ascent - metrics.descent) * 0.5;
-                    glyphs.map(move |glyph| {
+                    let mut pen = self.origin_y + self.logical_offset.x + inline_offset;
+                    cluster.unspaced_glyphs().map(move |glyph| {
                         let positioned = PaintGlyph {
                             id: glyph.id,
-                            x: (pen + glyph.x) + self.origin_x,
-                            y: (y + glyph.y) + self.origin_y,
+                            x: center - glyph.y,
+                            y: pen + glyph.x,
                         };
                         pen += glyph.advance;
                         positioned
