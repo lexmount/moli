@@ -2061,8 +2061,16 @@ impl DocumentRuntime {
         mut script: PreparedScript,
     ) {
         self.note_parser_script_start_position(node, start_line, start_column);
-        if script.host_script_handle.is_none() {
-            script.host_script_handle = Some(self.bind_parser_owned_script_handle_for_node(node));
+        let handle = script
+            .host_script_handle
+            .get_or_insert_with(|| self.bind_parser_owned_script_handle_for_node(node));
+        if script.mode == ScriptMode::Async {
+            // Its event and load-delay settlement must use the same runtime
+            // source as the script, including after the parser queue is idle.
+            self.set_script_handle_followup_lane(
+                handle,
+                DeferredPageTaskLane::PostDomContentLoaded,
+            );
         }
         let _ = self.dom_host_mut().set_script_already_started(node, true);
 
