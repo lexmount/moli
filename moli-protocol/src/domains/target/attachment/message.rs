@@ -58,7 +58,7 @@ impl PreparedTargetMessage {
                 return Err(CommandOutputPlan::error(-32001, "Session is closing"));
             }
             if let Ok(parsed) = command.as_ref()
-                && super::super::target_message_uses_implicit_session(parsed)
+                && super::super::target_message_uses_implicit_session(parsed.request())
             {
                 let parsed = command.expect("validated command");
                 let id = parsed.request().id();

@@ -1,6 +1,5 @@
 use anyhow::Context;
-use moli_protocol::ParsedCdpCommand;
-use moli_protocol_cdp::CdpCommandParseError;
+use moli_protocol_cdp::{CdpCommandParseError, CdpFrontendRequest, CdpRequestId};
 use serde_json::Value;
 
 use super::{
@@ -15,7 +14,7 @@ mod target_message;
 
 fn immediate_error_response(
     frontend_id: u64,
-    command_id: Option<u64>,
+    command_id: Option<CdpRequestId>,
     client_session_id: Option<&str>,
     code: i32,
     error_message: &str,
@@ -35,19 +34,19 @@ impl CdpFrontendRoutingState {
         frontend_id: u64,
         raw: String,
     ) -> Option<CdpPreparedFrontendCommand> {
-        self.prepare_parsed_command(frontend_id, ParsedCdpCommand::parse_str(raw))
+        self.prepare_parsed_command(frontend_id, CdpFrontendRequest::parse_str(&raw))
     }
 
     pub(in crate::cdp_frontend_router) fn prepare_parsed_command(
         &mut self,
         frontend_id: u64,
-        command: Result<ParsedCdpCommand, CdpCommandParseError>,
+        command: Result<CdpFrontendRequest, CdpCommandParseError>,
     ) -> Option<CdpPreparedFrontendCommand> {
         match command {
             Ok(command) => self.prepare_command(frontend_id, command),
             Err(error) => Some(immediate_error_response(
                 frontend_id,
-                error.command_id(),
+                error.frontend_request_id(),
                 None,
                 error.response_code(),
                 error.response_message(),
@@ -58,18 +57,17 @@ impl CdpFrontendRoutingState {
     pub(super) fn prepare_command(
         &mut self,
         frontend_id: u64,
-        command: ParsedCdpCommand,
+        request: CdpFrontendRequest,
     ) -> Option<CdpPreparedFrontendCommand> {
-        let output = command
-            .request()
+        let output = request
             .session_id()
             .and_then(|session| self.frontends.session(session))
             .filter(|session| session.frontend_id == frontend_id)
             .map(|session| session.output.clone());
-        let mut prepared = if command.method() == "Target.sendMessageToTarget" {
-            self.prepare_target_message(frontend_id, command)?
+        let mut prepared = if request.method() == "Target.sendMessageToTarget" {
+            self.prepare_target_message(frontend_id, request)?
         } else {
-            self.prepare_command_core(frontend_id, command)?
+            self.prepare_command_core(frontend_id, request)?
         };
         if let Some(output) = output
             && let CdpPreparedFrontendCommand::ImmediateResponse { message, .. } = &mut prepared
@@ -83,9 +81,8 @@ impl CdpFrontendRoutingState {
     fn prepare_command_core(
         &mut self,
         frontend_id: u64,
-        command: ParsedCdpCommand,
+        mut request: CdpFrontendRequest,
     ) -> Option<CdpPreparedFrontendCommand> {
-        let request = command.request();
         let client_command_id = request.id();
         let method = request.method().to_owned();
         let client_session_id = request.session_id().map(str::to_owned);
@@ -142,26 +139,9 @@ impl CdpFrontendRoutingState {
                 ));
             }
         };
-        let command = if let Some(session_id) = target_session_reference.as_deref() {
-            match command.rewrite_target_session_reference(session_id) {
-                Ok(command) => command,
-                Err(error) => {
-                    tracing::error!(
-                        ?error,
-                        "frontend routing could not serialize a Target session reference"
-                    );
-                    return Some(immediate_error_response(
-                        frontend_id,
-                        Some(client_command_id),
-                        client_session_id.as_deref(),
-                        -32603,
-                        "Internal error",
-                    ));
-                }
-            }
-        } else {
-            command
-        };
+        if let Some(session_id) = target_session_reference.as_deref() {
+            request.set_target_session_reference(session_id);
+        }
         let internal_command_id = match self
             .pending_commands
             .allocate_internal_command_id()
@@ -179,8 +159,8 @@ impl CdpFrontendRoutingState {
                 ));
             }
         };
-        let command = match command
-            .rewrite_frontend_route(internal_command_id, dispatch_session_id.as_deref())
+        let command = match request
+            .into_routed_command(internal_command_id, dispatch_session_id.as_deref())
         {
             Ok(command) => command,
             Err(error) => {

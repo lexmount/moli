@@ -1,5 +1,6 @@
 use anyhow::Result;
 use moli_inspector_json::InspectorJson;
+use moli_protocol_cdp::CdpRequestId;
 use serde_json::{Value, json};
 
 use crate::cdp_writer::CdpSocketSink;
@@ -108,9 +109,9 @@ fn set_top_level_session_id(message: &mut Value, session_id: Option<&str>) {
     }
 }
 
-fn cdp_error_response(id: Option<u64>, code: i32, message: &str) -> Value {
+fn cdp_error_response(id: Option<CdpRequestId>, code: i32, message: &str) -> Value {
     json!({
-        "id": id.map(Value::from).unwrap_or(Value::Null),
+        "id": id,
         "error": {
             "code": code,
             "message": message,

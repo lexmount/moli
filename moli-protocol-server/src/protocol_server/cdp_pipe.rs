@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use axum::extract::ws::Message;
-use moli_protocol::ParsedCdpCommand;
+use moli_protocol_cdp::CdpFrontendRequest;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
     ReadBuf,
@@ -161,7 +161,7 @@ async fn run_pipe(
             }
             let text = String::from_utf8(frame.clone()).context("CDP pipe message is not UTF-8")?;
             if !endpoint
-                .command(frontend_id, ParsedCdpCommand::parse_str(text))
+                .command(frontend_id, CdpFrontendRequest::parse_str(&text))
                 .await
             {
                 break;
@@ -255,7 +255,7 @@ mod tests {
         );
         if close_command {
             input
-                .write_all(b"{\"id\":3,\"method\":\"Browser.close\"}\0")
+                .write_all(b"{\"id\":-9999,\"method\":\"Browser.close\",\"params\":{}}\0")
                 .await
                 .unwrap();
         } else {
@@ -268,6 +268,15 @@ mod tests {
             .unwrap();
         let mut tail = Vec::new();
         output.read_to_end(&mut tail).await.unwrap();
+        if close_command {
+            assert!(
+                tail.split(|&byte| byte == 0)
+                    .filter(|frame| !frame.is_empty())
+                    .map(|frame| serde_json::from_slice::<Value>(frame).unwrap())
+                    .any(|reply| reply == serde_json::json!({"id": -9999, "result": {}})),
+                "Browser.close must acknowledge Playwright's request before shutting down"
+            );
+        }
     }
     async fn frame_result(input: &[u8], max: usize) -> Result<Option<Vec<u8>>> {
         let mut reader = BufReader::new(input);

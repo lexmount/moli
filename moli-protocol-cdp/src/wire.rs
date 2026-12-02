@@ -1,6 +1,32 @@
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Number, Value};
 use std::{error::Error, fmt};
+
+/// An integer CDP request ID supplied by a frontend.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CdpRequestId {
+    Unsigned(u64),
+    Signed(i64),
+}
+
+impl CdpRequestId {
+    fn from_json(value: &Value) -> Option<Self> {
+        value
+            .as_u64()
+            .map(Self::Unsigned)
+            .or_else(|| value.as_i64().map(Self::Signed))
+    }
+}
+
+impl From<CdpRequestId> for Number {
+    fn from(id: CdpRequestId) -> Self {
+        match id {
+            CdpRequestId::Unsigned(id) => Self::from(id),
+            CdpRequestId::Signed(id) => Self::from(id),
+        }
+    }
+}
 
 /// CDP response class for a command that could not enter the typed wire
 /// envelope.
@@ -23,7 +49,7 @@ pub enum CdpCommandParseErrorKind {
 #[derive(Debug)]
 pub struct CdpCommandParseError {
     kind: CdpCommandParseErrorKind,
-    command_id: Option<u64>,
+    command_id: Option<CdpRequestId>,
     source: serde_json::Error,
 }
 
@@ -41,7 +67,7 @@ impl CdpCommandParseError {
                 .as_ref()
                 .and_then(Value::as_object)
                 .and_then(|message| message.get("id"))
-                .and_then(Value::as_u64)
+                .and_then(CdpRequestId::from_json)
         } else {
             None
         };
@@ -52,7 +78,7 @@ impl CdpCommandParseError {
         }
     }
 
-    fn from_value(command_id: Option<u64>, source: serde_json::Error) -> Self {
+    fn from_value(command_id: Option<CdpRequestId>, source: serde_json::Error) -> Self {
         let kind = match source.classify() {
             serde_json::error::Category::Data => CdpCommandParseErrorKind::InvalidRequest,
             serde_json::error::Category::Io
@@ -75,6 +101,13 @@ impl CdpCommandParseError {
     }
 
     pub const fn command_id(&self) -> Option<u64> {
+        match self.command_id {
+            Some(CdpRequestId::Unsigned(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub const fn frontend_request_id(&self) -> Option<CdpRequestId> {
         self.command_id
     }
 
@@ -111,9 +144,9 @@ impl Error for CdpCommandParseError {
 /// retains unknown top-level fields so frontend routing can rewrite `id` and
 /// `sessionId` without discarding extensions from a newer CDP version.
 #[derive(Debug, Deserialize, Serialize)]
-#[serde(try_from = "IncomingCdpRequest")]
-pub struct CdpRequest {
-    id: u64,
+#[serde(try_from = "IncomingCdpRequest<Id>")]
+pub struct CdpRequest<Id = u64> {
+    id: Id,
     method: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     params: Option<Map<String, Value>>,
@@ -124,8 +157,8 @@ pub struct CdpRequest {
 }
 
 #[derive(Deserialize)]
-struct IncomingCdpRequest {
-    id: u64,
+struct IncomingCdpRequest<Id> {
+    id: Id,
     method: String,
     #[serde(default)]
     params: Option<Value>,
@@ -147,10 +180,10 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
-impl TryFrom<IncomingCdpRequest> for CdpRequest {
+impl<Id> TryFrom<IncomingCdpRequest<Id>> for CdpRequest<Id> {
     type Error = &'static str;
 
-    fn try_from(incoming: IncomingCdpRequest) -> Result<Self, Self::Error> {
+    fn try_from(incoming: IncomingCdpRequest<Id>) -> Result<Self, Self::Error> {
         // Chromium's parameterless Browser.close ignores its entire params
         // value. Keep that rule in the canonical parser, including arrays and
         // scalars, so transport control uses the same validated envelope.
@@ -173,8 +206,11 @@ impl TryFrom<IncomingCdpRequest> for CdpRequest {
     }
 }
 
-impl CdpRequest {
-    pub fn id(&self) -> u64 {
+impl<Id> CdpRequest<Id> {
+    pub fn id(&self) -> Id
+    where
+        Id: Copy,
+    {
         self.id
     }
 
@@ -190,19 +226,47 @@ impl CdpRequest {
         self.session_id.as_deref()
     }
 
-    fn rewrite_frontend_route(
-        &mut self,
+    fn with_frontend_route(
+        self,
         internal_command_id: u64,
         dispatch_session_id: Option<&str>,
-    ) {
-        self.id = internal_command_id;
+    ) -> CdpRequest {
+        CdpRequest {
+            id: internal_command_id,
+            method: self.method,
+            params: self.params,
+            session_id: dispatch_session_id.map(str::to_owned),
+            extension_fields: self.extension_fields,
+        }
+    }
+
+    pub fn set_session_id(&mut self, dispatch_session_id: Option<&str>) {
         self.session_id = dispatch_session_id.map(str::to_owned);
     }
 
-    fn rewrite_target_session_reference(&mut self, session_id: &str) {
+    pub fn set_target_session_reference(&mut self, session_id: &str) {
         self.params
             .get_or_insert_default()
             .insert("sessionId".to_owned(), Value::String(session_id.to_owned()));
+    }
+}
+
+/// Validated request at the frontend boundary, before allocating a command ID.
+pub type CdpFrontendRequest = CdpRequest<CdpRequestId>;
+
+impl CdpFrontendRequest {
+    pub fn parse_str(json: &str) -> Result<Self, CdpCommandParseError> {
+        serde_json::from_str(json).map_err(|source| CdpCommandParseError::from_str(json, source))
+    }
+
+    pub fn into_routed_command(
+        self,
+        internal_command_id: u64,
+        dispatch_session_id: Option<&str>,
+    ) -> serde_json::Result<ParsedCdpCommand> {
+        let request = self.with_frontend_route(internal_command_id, dispatch_session_id);
+        let json = serde_json::to_string(&request)?;
+        Ok(ParsedCdpCommand::from_request(json, request))
     }
 }
 
@@ -342,11 +406,12 @@ impl ParsedCdpCommand {
         let command_id = value
             .as_object()
             .and_then(|message| message.get("id"))
-            .and_then(Value::as_u64);
+            .and_then(CdpRequestId::from_json);
         let request: CdpRequest = serde_json::from_value(value)
             .map_err(|source| CdpCommandParseError::from_value(command_id, source))?;
-        let json = serde_json::to_string(&request)
-            .map_err(|source| CdpCommandParseError::from_value(Some(request.id()), source))?;
+        let json = serde_json::to_string(&request).map_err(|source| {
+            CdpCommandParseError::from_value(Some(CdpRequestId::Unsigned(request.id())), source)
+        })?;
         Ok(Self::from_request(json, request))
     }
 
@@ -387,8 +452,9 @@ impl ParsedCdpCommand {
         internal_command_id: u64,
         dispatch_session_id: Option<&str>,
     ) -> serde_json::Result<Self> {
-        self.request
-            .rewrite_frontend_route(internal_command_id, dispatch_session_id);
+        self.request = self
+            .request
+            .with_frontend_route(internal_command_id, dispatch_session_id);
         self.json = serde_json::to_string(&self.request)?;
         Ok(self)
     }
@@ -403,7 +469,7 @@ impl ParsedCdpCommand {
         mut self,
         session_id: &str,
     ) -> serde_json::Result<Self> {
-        self.request.rewrite_target_session_reference(session_id);
+        self.request.set_target_session_reference(session_id);
         self.json = serde_json::to_string(&self.request)?;
         Ok(self)
     }
@@ -740,6 +806,36 @@ mod tests {
 
     fn parse(raw: impl Into<String>) -> ParsedCdpCommand {
         ParsedCdpCommand::parse_str(raw).expect("test command must be valid CDP JSON")
+    }
+
+    #[test]
+    fn frontend_request_ids_preserve_signed_and_unsigned_integers() {
+        for id in [
+            serde_json::json!(-9999),
+            serde_json::json!(i64::MIN),
+            serde_json::json!(0),
+            serde_json::json!(u64::MAX),
+        ] {
+            let raw = serde_json::json!({"id": id, "method": "Browser.getVersion"}).to_string();
+            let request = CdpFrontendRequest::parse_str(&raw).unwrap();
+            assert_eq!(serde_json::json!(request.id()), id);
+
+            let command = request
+                .into_routed_command(15, Some("SID-browser"))
+                .unwrap();
+            assert_eq!(command.request().id(), 15);
+            assert_eq!(command.session_id(), Some("SID-browser"));
+        }
+    }
+
+    #[test]
+    fn frontend_request_ids_reject_noninteger_values() {
+        for id in ["1.0", "1.5", "\"-9999\"", "null", "true"] {
+            let raw = format!(r#"{{"id":{id},"method":"Browser.getVersion"}}"#);
+            let error = CdpFrontendRequest::parse_str(&raw).unwrap_err();
+            assert_eq!(error.kind(), CdpCommandParseErrorKind::InvalidRequest);
+            assert_eq!(error.frontend_request_id(), None);
+        }
     }
 
     #[test]

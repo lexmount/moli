@@ -1,4 +1,5 @@
-use moli_protocol::{ParsedCdpCommand, domains::target::target_message_uses_implicit_session};
+use moli_protocol::domains::target::target_message_uses_implicit_session;
+use moli_protocol_cdp::CdpFrontendRequest;
 use serde_json::{Value, json};
 
 use super::super::{CdpFrontendRoutingState, cdp_error_response};
@@ -11,14 +12,14 @@ impl CdpFrontendRoutingState {
     pub(super) fn prepare_target_message(
         &mut self,
         frontend_id: u64,
-        mut command: ParsedCdpCommand,
+        mut request: CdpFrontendRequest,
     ) -> Option<CdpPreparedFrontendCommand> {
-        let carrier_session_id = command.request().session_id().map(str::to_owned);
+        let carrier_session_id = request.session_id().map(str::to_owned);
         if carrier_session_id
             .as_deref()
             .is_some_and(|id| !self.frontends.owns_client_session(frontend_id, id))
         {
-            return self.prepare_command_core(frontend_id, command);
+            return self.prepare_command_core(frontend_id, request);
         }
         let base_session_id = self.frontends.base_session_id(frontend_id)?.to_owned();
         let mut route = self
@@ -29,10 +30,9 @@ impl CdpFrontendRoutingState {
         let mut nested = false;
         let mut acknowledgements = Vec::new();
         loop {
-            if command.method() != "Target.sendMessageToTarget" {
+            if request.method() != "Target.sendMessageToTarget" {
                 break;
             }
-            let request = command.request();
             let Some(raw) = request
                 .params()
                 .and_then(|params| params.get("message"))
@@ -65,13 +65,13 @@ impl CdpFrontendRoutingState {
             acknowledgements.push(route.encode(ack).into_value());
             route.nest(&target_session_id);
             nested = true;
-            let parsed = match ParsedCdpCommand::parse_str(raw) {
+            let mut parsed = match CdpFrontendRequest::parse_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     acknowledgements.push(
                         route
                             .encode(cdp_error_response(
-                                error.command_id(),
+                                error.frontend_request_id(),
                                 error.response_code(),
                                 error.response_message(),
                             ))
@@ -84,33 +84,13 @@ impl CdpFrontendRoutingState {
                     });
                 }
             };
-            let payload_session_id = parsed.request().session_id().map(str::to_owned);
-            route.set_payload_session_id(payload_session_id.as_deref());
-            let id = parsed.request().id();
-            let session = payload_session_id.as_deref().or_else(|| {
-                target_message_uses_implicit_session(&parsed).then_some(target_session_id.as_str())
-            });
-            command = match parsed.rewrite_frontend_route(id, session) {
-                Ok(command) => command,
-                Err(error) => {
-                    tracing::error!(
-                        ?error,
-                        "legacy Target message could not preserve its validated routing envelope"
-                    );
-                    acknowledgements.push(
-                        route
-                            .encode(cdp_error_response(Some(id), -32603, "Internal error"))
-                            .into_value(),
-                    );
-                    return Some(CdpPreparedFrontendCommand::TargetMessage {
-                        frontend_id,
-                        acknowledgements,
-                        command: None,
-                    });
-                }
-            };
+            route.set_payload_session_id(parsed.session_id());
+            if target_message_uses_implicit_session(&parsed) {
+                parsed.set_session_id(Some(&target_session_id));
+            }
+            request = parsed;
         }
-        let prepared = self.prepare_command_core(frontend_id, command)?;
+        let prepared = self.prepare_command_core(frontend_id, request)?;
         if !nested {
             return Some(prepared);
         }
