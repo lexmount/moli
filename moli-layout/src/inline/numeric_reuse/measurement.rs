@@ -3,14 +3,10 @@
 use std::num::NonZeroU32;
 
 use slotmap::SecondaryMap;
-use style::Atom;
-use taffy::{
-    AvailableSpace, CompactLength, LayoutOutput, Line, RequestedAxis, RunMode, Size, Style,
-    WritingMode,
-};
+use taffy::{AvailableSpace, LayoutOutput, Line, RequestedAxis, RunMode, Size, WritingMode};
 
-use super::{InlineNumericInputs, cache_slot};
-use crate::{LayoutBoxId, style::NumericLayoutStyle};
+use super::{ComparisonLengths, InlineNumericInputs, cache_slot};
+use crate::{LayoutBoxId, style::NumericStyle};
 
 // Each owner can be probed under several intrinsic/definite constraints. Keep
 // a small LRU rather than replacing its accepted final-layout result.
@@ -26,8 +22,8 @@ pub(crate) struct InlineMeasurementInputs {
 }
 
 impl InlineMeasurementInputs {
-    fn comparison_key(mut self, style: &Style<Atom>) -> Self {
-        self.numeric = self.numeric.comparison_key(style);
+    fn comparison_key(mut self, lengths: ComparisonLengths) -> Self {
+        self.numeric = self.numeric.comparison_key(lengths);
         let layout = &mut self.numeric.layout;
         // The pure-text leaf computes both axes. These inputs affect only
         // child sizing, and an eligible inline context has no inline objects.
@@ -41,18 +37,7 @@ impl InlineMeasurementInputs {
             // Text uses the available inline width and its measured line height.
             // A known height already overrides available height in the leaf.
             layout.available_space.height = AvailableSpace::MaxContent;
-            if layout.parent_writing_mode == WritingMode::HorizontalTb
-                && [
-                    style.size.height.into_raw(),
-                    style.min_size.height.into_raw(),
-                    style.max_size.height.into_raw(),
-                ]
-                .into_iter()
-                .all(|raw| {
-                    raw.tag() == CompactLength::AUTO_TAG
-                        || (raw.tag() == CompactLength::LENGTH_TAG && raw.value().is_finite())
-                })
-            {
+            if layout.parent_writing_mode == WritingMode::HorizontalTb && lengths.height {
                 // Keep the basis for percentage box edges and height constraints.
                 // With horizontal axes and absolute/auto heights, only width is used.
                 layout.parent_size.height = None;
@@ -65,7 +50,7 @@ impl InlineMeasurementInputs {
 #[derive(Debug)]
 struct ResultEntry {
     inputs: InlineMeasurementInputs,
-    style: NumericLayoutStyle,
+    style: NumericStyle,
     output: LayoutOutput,
     restored: bool,
 }
@@ -137,14 +122,14 @@ impl InlineMeasurements {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: &Style<Atom>,
+        style: &NumericStyle,
     ) -> Option<LayoutOutput> {
         let slot = (self.slots.get(owner)?.get() - 1) as usize;
-        let inputs = inputs.comparison_key(style);
+        let inputs = inputs.comparison_key(style.comparison_lengths());
         let results = &mut self.owners[slot].results;
         let index = results
             .iter()
-            .position(|result| result.inputs == inputs && result.style.as_ref() == style)?;
+            .position(|result| result.inputs == inputs && style.same_snapshot(&result.style))?;
         let result = results.remove(index);
         let output = result.output.clone();
         if result.restored {
@@ -158,11 +143,11 @@ impl InlineMeasurements {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: NumericLayoutStyle,
+        style: NumericStyle,
         output: LayoutOutput,
     ) {
         assert_eq!(inputs.numeric.layout.run_mode, RunMode::ComputeSize);
-        let inputs = inputs.comparison_key(&style);
+        let inputs = inputs.comparison_key(style.comparison_lengths());
         let slot = if let Some(slot) = self.slots.get(owner) {
             (slot.get() - 1) as usize
         } else {
@@ -177,7 +162,7 @@ impl InlineMeasurements {
         let results = &mut self.owners[slot].results;
         if let Some(index) = results
             .iter()
-            .position(|result| result.inputs == inputs && result.style.as_ref() == style.as_ref())
+            .position(|result| result.inputs == inputs && result.style.same_snapshot(&style))
         {
             results.remove(index);
         } else if results.len() == CAPACITY {
@@ -196,7 +181,7 @@ impl InlineMeasurements {
 mod tests {
     use super::*;
     use crate::{LayoutDisplay, style::InlineDirection};
-    use taffy::{Dimension, Rect};
+    use taffy::{Dimension, Rect, Style};
 
     fn inputs(width: f32) -> InlineMeasurementInputs {
         InlineMeasurementInputs {
@@ -225,7 +210,7 @@ mod tests {
     fn dense_owner_indices_reject_a_retired_generation_without_removing_its_replacement() {
         let mut arena = slotmap::SlotMap::<LayoutBoxId, ()>::with_key();
         let retired = arena.insert(());
-        let style = NumericLayoutStyle::text_leaf();
+        let style = NumericStyle::explicit(Style::default());
         let input = inputs(100.0);
         let mut measurement = InlineMeasurements::new();
         let mut accepted = super::super::InlineNumericReuse::new();
@@ -262,12 +247,12 @@ mod tests {
         changed.numeric.layout.available_space.height = AvailableSpace::Definite(90.0);
         changed.numeric.layout.axis = RequestedAxis::Horizontal;
 
-        let auto = Style::default();
+        let auto = Style::<style::Atom>::default();
         assert_eq!(
-            original.comparison_key(&auto),
-            changed.comparison_key(&auto)
+            original.comparison_key(ComparisonLengths::for_style(&auto)),
+            changed.comparison_key(ComparisonLengths::for_style(&auto))
         );
-        let percent = Style {
+        let percent = Style::<style::Atom> {
             size: Size {
                 width: Dimension::length(100.0),
                 height: Dimension::percent(0.5),
@@ -275,28 +260,28 @@ mod tests {
             ..Style::default()
         };
         assert_ne!(
-            original.comparison_key(&percent),
-            changed.comparison_key(&percent)
+            original.comparison_key(ComparisonLengths::for_style(&percent)),
+            changed.comparison_key(ComparisonLengths::for_style(&percent))
         );
 
         original.numeric.writing_mode = WritingMode::VerticalRl;
         changed.numeric.writing_mode = WritingMode::VerticalRl;
         assert_ne!(
-            original.comparison_key(&auto),
-            changed.comparison_key(&auto)
+            original.comparison_key(ComparisonLengths::for_style(&auto)),
+            changed.comparison_key(ComparisonLengths::for_style(&auto))
         );
         changed = original;
         changed.numeric.layout.known_dimensions.height = Some(25.0);
         assert_ne!(
-            original.comparison_key(&auto),
-            changed.comparison_key(&auto)
+            original.comparison_key(ComparisonLengths::for_style(&auto)),
+            changed.comparison_key(ComparisonLengths::for_style(&auto))
         );
     }
 
     #[test]
     fn inline_measurements_bound_results_and_distinguish_retained_hits() {
         let owner = LayoutBoxId::from_index(0);
-        let style = NumericLayoutStyle::text_leaf();
+        let style = NumericStyle::explicit(Style::default());
         let mut cache = InlineMeasurements::new();
         for width in 0..CAPACITY {
             cache.store(
@@ -334,12 +319,43 @@ mod tests {
     fn inline_measurement_owner_retirement_releases_keys_and_never_revives_them() {
         let mut cache = InlineMeasurements::new();
         let owner = LayoutBoxId::from_index(2);
-        let style = NumericLayoutStyle::text_leaf();
+        let style = NumericStyle::explicit(Style::default());
         cache.store(owner, inputs(100.0), style.clone(), LayoutOutput::DEFAULT);
         cache.retain_owners(|id| id != owner);
         assert!(!cache.contains(owner));
         assert!(cache.owners.is_empty());
         cache.retain_owners(|_| true);
         assert!(cache.lookup(owner, inputs(100.0), &style).is_none());
+    }
+
+    #[test]
+    fn a_size_override_invalidates_memoized_length_checks() {
+        let mut style = NumericStyle::explicit(Style::default());
+        let mut probe = inputs(100.0);
+        probe.numeric.layout.parent_writing_mode = WritingMode::HorizontalTb;
+        probe.numeric.layout.parent_size.height = Some(240.0);
+        assert_eq!(
+            probe
+                .comparison_key(style.comparison_lengths())
+                .numeric
+                .layout
+                .parent_size
+                .height,
+            None,
+        );
+
+        style.set_size(Size {
+            width: Dimension::auto(),
+            height: Dimension::percent(0.5),
+        });
+        assert_eq!(
+            probe
+                .comparison_key(style.comparison_lengths())
+                .numeric
+                .layout
+                .parent_size
+                .height,
+            Some(240.0),
+        );
     }
 }

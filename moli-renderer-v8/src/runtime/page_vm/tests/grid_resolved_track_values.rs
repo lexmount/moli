@@ -1,6 +1,118 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn grid_pseudos_use_css_tracks_and_tables_use_their_row_and_column_structure() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/grid-track-sources.html")?,
+        );
+        page.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+  #generated::before {
+    content: 'A'; display:grid; line-height:8px;
+    grid-template-rows:[first] 12px [second] 24px;
+  }
+  table { width:160px; table-layout:fixed; border-spacing:5px; }
+  #styled {
+    grid-template-columns:[start] 100px [end] 100px;
+    grid-template-areas: 'a a a a a' 'a a a a a' 'a a a a a';
+    grid-auto-columns:50px; grid-auto-rows:50px;
+  }
+</style>`;
+document.body.innerHTML = `<div id="generated"></div>
+  <table id="plain"><tr><td>A</td><td>B</td></tr></table>
+  <table id="styled"><tr><td>A</td><td>B</td></tr></table>`;
+"#,
+        )?;
+        page.vm_mut().sync_live_document_style_sources();
+        page.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(400, 300, 1.0))?
+            .expect("Grid pseudo and table layout");
+        let values: serde_json::Value = serde_json::from_str(&page.vm_mut().eval(
+            r#"
+const tableGeometry = id => {
+  const table = document.getElementById(id);
+  const rect = table.getBoundingClientRect();
+  return [rect.width, rect.height, ...Array.from(table.querySelectorAll('td'), cell => {
+    const box = cell.getBoundingClientRect();
+    return [box.x - rect.x, box.y - rect.y, box.width, box.height];
+  })];
+};
+JSON.stringify([document.getElementById('generated').offsetHeight,
+                tableGeometry('plain'), tableGeometry('styled')]);
+"#,
+        )?)?;
+        assert_eq!(values[0], 36);
+        assert_eq!(values[1], values[2]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("Grid pseudo and table fixture should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn grid_item_keeps_placement_and_uses_authored_tracks_when_it_becomes_a_grid() {
+    run_page_vm_async_test(async move {
+        let loader =
+            crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/grid-display-transition.html")?,
+        );
+        page.vm_mut().eval(
+            r#"
+document.head.innerHTML = `<style>
+  #parent { display:grid; grid-template-columns:40px 80px; width:120px }
+  #item { display:block; grid-column:2; grid-template-columns:[first] 20px [second] repeat(2,30px) [last] }
+  #child { grid-column:second; height:11px }
+</style>`;
+document.body.innerHTML = '<div id=parent><div id=item><div id=child></div></div></div>';
+globalThis.observeGridTransition = () => {
+  const parent = document.getElementById('parent');
+  const item = document.getElementById('item');
+  const child = document.getElementById('child');
+  const itemRect = item.getBoundingClientRect();
+  const childRect = child.getBoundingClientRect();
+  return JSON.stringify([
+    itemRect.x - parent.getBoundingClientRect().x,
+    childRect.x - itemRect.x,
+    childRect.width,
+    getComputedStyle(item).gridTemplateColumns,
+  ]);
+};
+"#,
+        )?;
+        let authored = "[first] 20px [second] repeat(2, 30px) [last]";
+        let used = "[first] 20px [second] 30px 30px [last]";
+        for (display, expected) in [
+            ("block", serde_json::json!([40, 0, 80, authored])),
+            ("grid", serde_json::json!([40, 20, 30, used])),
+            ("block", serde_json::json!([40, 0, 80, authored])),
+        ] {
+            page.vm_mut().eval(&format!(
+                "document.getElementById('item').style.display='{display}'"
+            ))?;
+            page.vm_mut().sync_live_document_style_sources();
+            page.vm_mut()
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(400, 300, 1.0))?
+                .expect("Grid display transition screenshot layout");
+            let observation: serde_json::Value =
+                serde_json::from_str(&page.vm_mut().eval("observeGridTransition()")?)?;
+            assert_eq!(observation, expected, "display: {display}");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("Grid display transition fixture should run");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn computed_style_serializes_used_grid_tracks_from_the_frozen_layout_tree() {
     run_page_vm_async_test(async move {
         let loader =

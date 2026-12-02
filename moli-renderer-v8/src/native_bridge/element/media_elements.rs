@@ -50,6 +50,11 @@ pub(super) struct HtmlMediaElementPrototypeDeclaration {
     )]
     src: (),
     #[webapi(
+        accessor_property = "currentSrc",
+        getter = media::media_current_src_getter_function
+    )]
+    current_src: (),
+    #[webapi(
         accessor_property,
         getter = media_volume_getter_function,
         setter = media_volume_setter_function

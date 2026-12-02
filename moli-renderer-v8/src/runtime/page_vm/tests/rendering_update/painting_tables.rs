@@ -855,6 +855,71 @@ document.body.innerHTML = `<table><tr>
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn table_cell_text_baselines_survive_row_height_changes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/table-cell-text-baseline.html")?,
+        );
+        page.vm_mut().set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-ahem.ttf"
+        )));
+        page.vm_mut().eval(&format!(r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family:MoliAhem; src:url(data:font/ttf;base64,{font}) }}
+body {{ margin:0 }}
+table {{ border-spacing:0; table-layout:fixed }}
+td {{ padding:0; vertical-align:baseline; font:0/0 MoliAhem }}
+#outer {{ width:160px }}
+#inner {{ width:80px }}
+#small {{ font:10px/10px MoliAhem }}
+#large {{ font:20px/20px MoliAhem }}
+#peer {{ display:inline-block; width:1px; height:24px }}
+</style>`;
+document.body.innerHTML = `<table id=outer><tr><td><table id=inner><tr id=row>
+<td id=small>x</td><td id=large>x</td></tr></table></td><td><span id=peer></span></td></tr></table>`;
+"#))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+
+        for height in [32, 64] {
+            page.vm_mut().eval(&format!("document.getElementById('row').style.height='{height}px'"))?;
+            let snapshot = page.vm_mut()
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 160, 1.0))?
+                .expect("text baseline table root");
+            let geometry = page.vm_mut().eval(r#"(() => {
+const outer = document.getElementById('outer').getBoundingClientRect();
+const inner = document.getElementById('inner').getBoundingClientRect();
+return [outer.height, inner.height, inner.top - outer.top].join('|');
+})()"#)?;
+            // MoliAhem has a 0.8em ascent. The outer row consumes the inner
+            // table's 16px baseline during measurement and adds 8px of height
+            // to align it with the peer's 24px baseline.
+            assert_eq!(geometry, format!("{}|{height}|8", height + 8));
+
+            let baselines: Vec<_> = snapshot
+                .fragments
+                .iter()
+                .filter_map(|fragment| match fragment {
+                    moli_layout::PaintFragment::GlyphRun(run) => Some(run),
+                    _ => None,
+                })
+                .flat_map(|run| run.glyphs_in_surface())
+                .map(|glyph| glyph.y)
+                .collect();
+            assert_eq!(baselines, [24.0, 24.0], "row height {height}px");
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("text baselines should stay aligned as the row grows");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn table_cell_nested_percentage_baseline_reaches_parent_measurement() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

@@ -8,7 +8,7 @@ use crate::automation::{
 };
 use crate::conn::{
     BackgroundProtocolEvent, BrowserContext, CdpConnection, Cmd, CommandOwnerScope,
-    ParsedCdpCommand, TargetAttachSessionCommit, TargetHandlerAccessMode,
+    TargetAttachSessionCommit, TargetHandlerAccessMode,
 };
 use crate::domains::actions::TargetAction;
 use crate::domains::command_output::CommandOutputPlan;
@@ -174,9 +174,11 @@ fn target_action_requires_browser_access(action: TargetAction) -> bool {
 /// Browser-only Target operations retain their unscoped browser access.
 /// Explicit payload sessions are preserved for ordinary ownership and access
 /// validation rather than replaced with an implicit session.
-pub fn target_message_uses_implicit_session(command: &ParsedCdpCommand) -> bool {
-    command.session_id().is_none()
-        && !command
+pub fn target_message_uses_implicit_session<Id>(
+    request: &moli_protocol_cdp::CdpRequest<Id>,
+) -> bool {
+    request.session_id().is_none()
+        && !request
             .method()
             .strip_prefix("Target.")
             .and_then(|action| action.parse::<TargetAction>().ok())

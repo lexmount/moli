@@ -1,4 +1,7 @@
 use super::*;
+use crate::taffy_tree::positioned_scope::{
+    PositionedScope, reusable_positioned_box, scope_members, supported_scope_member,
+};
 use crate::{LayoutNamespace, LayoutSourceChange};
 
 #[cfg(test)]
@@ -92,6 +95,7 @@ struct RestyledChildren {
 }
 
 struct RetainedBoxes<N> {
+    positioned_scope: bool,
     sources: HashMap<N, LayoutBoxId>,
     display_contents: HashMap<N, Vec<LayoutBoxId>>,
     css_image_sources: HashSet<N>,
@@ -109,7 +113,6 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
     fn collect(
         source: &impl LayoutSource<NodeId = N>,
         world: &LayoutWorld<N>,
-        split_inline_sources: &HashSet<N>,
         changes: &[LayoutSourceChange<N>],
     ) -> Option<Self> {
         let mut dirty = Self {
@@ -118,7 +121,9 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
         };
         for &change in changes {
             let node = match change {
-                LayoutSourceChange::Node(node) => {
+                LayoutSourceChange::Node(node)
+                | LayoutSourceChange::ElementStyle(node)
+                | LayoutSourceChange::Scroll(node) => {
                     // A transparent wrapper supplies inherited styles to
                     // children without having its own retained style owner.
                     if world.display_contents_mapping.contains_key(&node) {
@@ -144,18 +149,12 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
                 dirty.mark_path(source, node)?;
             }
         }
-        for node in world
-            .display_contents_mapping
-            .keys()
-            .copied()
-            .chain(
-                world
-                    .css_image_references
-                    .iter()
-                    .map(|reference| reference.source),
-            )
-            .chain(split_inline_sources.iter().copied())
-        {
+        for node in world.display_contents_mapping.keys().copied().chain(
+            world
+                .css_image_references
+                .iter()
+                .map(|reference| reference.source),
+        ) {
             dirty.mark_path(source, node)?;
         }
         Some(dirty)
@@ -167,6 +166,193 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> DirtyBoxPaths<N> {
         }
         Some(())
     }
+}
+
+fn layout_root_matches_source<S: LayoutSource>(source: &S, world: &LayoutWorld<S::NodeId>) -> bool {
+    let root = source.root();
+    let root_box = &world.boxes[world.root];
+    root_box.source == Some(root)
+        && source.flat_parent(root).is_none()
+        && source.root_is_document_element() == world.root_is_document_element
+        && source.quirks_mode() == world.quirks_mode
+        && source.disables_viewport_user_scrolling()
+            == world.viewport_scroll_policy.disables_user_scrolling()
+        && !construction_semantics_changed(source, root, root_box)
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn select_positioned_scope<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &LayoutWorld<S::NodeId>,
+    changes: &[LayoutSourceChange<S::NodeId>],
+) -> Option<(Box<PositionedScope>, HashSet<LayoutBoxId>)>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let layouts = world.positioned_layouts.as_ref()?;
+    if layouts.is_empty() || !layout_root_matches_source(source, world) {
+        return None;
+    }
+    let mut root = None;
+    for &change in changes {
+        let node = match change {
+            LayoutSourceChange::Node(node)
+            | LayoutSourceChange::ElementStyle(node)
+            | LayoutSourceChange::Subtree(node) => node,
+            LayoutSourceChange::Scroll(_) => continue,
+        };
+        let boundary =
+            std::iter::successors(source.flat_parent(node), |&node| source.flat_parent(node))
+                .enumerate()
+                .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
+                .filter_map(|(_, ancestor)| world.source_box(ancestor))
+                .find(|&id| layouts.contains(id));
+        if let Some(boundary) = boundary
+            && root.is_none_or(|root| root == boundary)
+        {
+            root = Some(boundary);
+        } else if !matches!(change, LayoutSourceChange::ElementStyle(_))
+            || !world.source_box(node).is_some_and(|id| {
+                styles.can_reuse_element_style(node, &world.boxes[id].style)
+                    && !world
+                        .boxes
+                        .values()
+                        .any(|item| item.owner == Some(node) && item.pseudo.is_some())
+            })
+        {
+            return None;
+        }
+    }
+    let root = root?;
+    let item = &world.boxes[root];
+    let node = item.source?;
+    if !reusable_positioned_box(item) || !styles.can_reuse_element_style(node, &item.style) {
+        return None;
+    }
+    let members = scope_members(world, root);
+    let scope = PositionedScope::prepare(world, root, &members)?;
+    Some((Box::new(scope), members))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn refresh_positioned_scope<S, R>(
+    source: &S,
+    styles: &mut R,
+    world: &mut LayoutWorld<S::NodeId>,
+    root: LayoutBoxId,
+    previous_members: HashSet<LayoutBoxId>,
+    changes: &[LayoutSourceChange<S::NodeId>],
+) -> Result<Option<(usize, usize)>, LayoutError>
+where
+    S: LayoutSource,
+    R: LayoutStyleResolver<S::NodeId>,
+{
+    let original_count = world.boxes.len();
+    let node = world.boxes[root]
+        .source
+        .expect("selected boundary has a source");
+    let mut builder = BoxBuilder::new(source, styles);
+    builder.source_root = Some(source.root());
+    let mut cursor = source.flat_parent(node);
+    while let Some(parent) = cursor {
+        builder.enter_source(parent)?;
+        cursor = source.flat_parent(parent);
+    }
+    let mut previous_sources: HashSet<_> = previous_members
+        .iter()
+        .filter_map(|&id| world.boxes[id].source)
+        .collect();
+    previous_sources.extend(world.display_contents_mapping.iter().filter_map(
+        |(&node, children)| {
+            children
+                .iter()
+                .any(|id| *id != root && previous_members.contains(id))
+                .then_some(node)
+        },
+    ));
+    let previous_images = std::mem::take(&mut world.css_image_references);
+    let mut retained = RetainedBoxes {
+        positioned_scope: true,
+        sources: std::mem::take(&mut world.source_mapping),
+        display_contents: std::mem::take(&mut world.display_contents_mapping),
+        css_image_sources: previous_images.iter().map(|image| image.source).collect(),
+        split_inline_sources: previous_members
+            .iter()
+            .filter_map(|&id| {
+                let item = &world.boxes[id];
+                (item.kind == LayoutBoxKind::InlineContinuation)
+                    .then_some(item.owner)
+                    .flatten()
+            })
+            .collect(),
+        rebuilt_in_place: HashSet::new(),
+        pruned_sources: false,
+    };
+    let mut roots = Vec::new();
+    builder.refresh_box(world, root, node, None, None, &mut retained, &mut roots)?;
+    if roots.as_slice() != [root]
+        || !scope_members(world, root)
+            .iter()
+            .all(|&id| supported_scope_member(&world.boxes[id]))
+    {
+        return Ok(None);
+    }
+    for node in &previous_sources {
+        retained.sources.remove(node);
+        retained.display_contents.remove(node);
+    }
+    let pruned = retained.sources.len();
+    if world
+        .source_mapping
+        .keys()
+        .any(|node| retained.sources.contains_key(node))
+    {
+        return Ok(None);
+    }
+    retained.sources.extend(world.source_mapping.drain());
+    world.source_mapping = retained.sources;
+    world
+        .display_contents_mapping
+        .extend(retained.display_contents);
+    world.css_image_references = previous_images
+        .into_iter()
+        .filter(|image| !previous_sources.contains(&image.source))
+        .chain(std::mem::take(&mut builder.css_image_references))
+        .collect();
+    for node in changes
+        .iter()
+        .filter_map(|change| match *change {
+            LayoutSourceChange::Scroll(node) => Some(node),
+            _ => None,
+        })
+        .chain(std::iter::once(source.root()))
+    {
+        if let Some(id) = world.source_box(node) {
+            let item = &mut world.boxes[id];
+            item.scroll_offset = builder.sample_scroll_offset(node, &item.style);
+        }
+    }
+    let mut count = 0;
+    let mut live_count = 0;
+    for (id, _, depth) in world.boxes_in_tree_order() {
+        crate::error::check_layout_depth(depth)?;
+        live_count += 1;
+        count += usize::from(
+            world.boxes.index_of(id) < original_count && !retained.rebuilt_in_place.contains(&id),
+        );
+    }
+    if live_count != world.boxes.len() {
+        let live = world
+            .boxes_in_tree_order()
+            .map(|(id, _, _)| (id, ()))
+            .collect();
+        world.retain_reachable(&live);
+    }
+    Ok(Some((count, pruned)))
 }
 
 /// Refresh the owned formatting tree between publications. Construction
@@ -185,14 +371,7 @@ where
     let root = world.root;
     let root_source = source.root();
     let root_box = &world.boxes[root];
-    if root_box.source != Some(root_source)
-        || source.flat_parent(root_source).is_some()
-        || source.root_is_document_element() != world.root_is_document_element
-        || source.quirks_mode() != world.quirks_mode
-        || source.disables_viewport_user_scrolling()
-            != world.viewport_scroll_policy.disables_user_scrolling()
-        || construction_semantics_changed(source, root_source, root_box)
-    {
+    if !layout_root_matches_source(source, world) {
         return Ok(None);
     }
 
@@ -229,9 +408,9 @@ where
             split_inline_sources.insert(owner);
         }
     }
-    let dirty = changes
-        .and_then(|changes| DirtyBoxPaths::collect(source, world, &split_inline_sources, changes));
+    let dirty = changes.and_then(|changes| DirtyBoxPaths::collect(source, world, changes));
     let mut retained = RetainedBoxes {
+        positioned_scope: false,
         sources: std::mem::take(&mut world.source_mapping),
         display_contents: std::mem::take(&mut world.display_contents_mapping),
         css_image_sources: world
@@ -392,7 +571,14 @@ where
             &mut children,
         )?;
         children.extend(self.build_pseudo(world, node, LayoutPseudo::After, after)?);
-        if restyled || reattach || children != world.boxes[id].children {
+        // A split inline's principal box holds only its first run. Rebuild
+        // the complete contribution to its parent, keeping reusable source
+        // children such as the blocks promoted by the previous split.
+        if retained.split_inline_sources.contains(&node)
+            || restyled
+            || reattach
+            || children != world.boxes[id].children
+        {
             let old_children = std::mem::take(&mut world.boxes[id].children);
             let style = world.boxes[id].style.clone();
             let was_ifc = world.boxes[id].inline_formatting_context;
@@ -459,11 +645,16 @@ where
             }
             if let Some(previous) = previous {
                 let old = &world.boxes[previous];
-                // A previously split inline's boxes can extend beyond its
-                // principal subtree. Rebuild its full contribution to the
-                // parent's child stream together.
-                if can_refresh_box(old) && !retained.split_inline_sources.contains(&child) {
-                    if dirty.is_some_and(|dirty| !dirty.paths.contains(&child)) {
+                let was_split = retained.split_inline_sources.contains(&child);
+                // Incomplete change tracking sends split streams through
+                // full construction to avoid revalidating every descendant.
+                if (!was_split || dirty.is_some())
+                    && (can_refresh_box(old)
+                        || (retained.positioned_scope && reusable_positioned_box(old)))
+                {
+                    // A previously split inline contributes more than its
+                    // principal box, even when its source is clean.
+                    if !was_split && dirty.is_some_and(|dirty| !dirty.paths.contains(&child)) {
                         if let Some(element) = old.element_semantics() {
                             self.record_viewport_body_candidate(child, element, &old.style);
                         }
@@ -500,7 +691,8 @@ where
                             .refresh_box(world, previous, child, None, dirty, retained, children)?;
                         continue;
                     }
-                    if !semantics_changed
+                    if !was_split
+                        && !semantics_changed
                         && !old.children.is_empty()
                         && let Some(styles) =
                             self.restyle_existing_container(world, previous, child)?

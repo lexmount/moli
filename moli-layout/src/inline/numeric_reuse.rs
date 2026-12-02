@@ -9,15 +9,14 @@
 use std::num::NonZeroU32;
 
 use slotmap::SecondaryMap;
-use style::Atom;
 use taffy::{
-    AvailableSpace, CompactLength, LayoutInput, LayoutOutput, Rect, ResolvedAspectRatio, RunMode,
-    Style, WritingMode,
+    AvailableSpace, CompactLength, CoreStyle, LayoutInput, LayoutOutput, Rect, ResolvedAspectRatio,
+    RunMode, WritingMode,
 };
 
 use crate::{
     LayoutBoxId, LayoutDisplay,
-    style::{InlineDirection, NumericLayoutStyle},
+    style::{InlineDirection, NumericStyle},
 };
 
 fn cache_slot(index: usize) -> NonZeroU32 {
@@ -49,16 +48,67 @@ pub(crate) struct InlineNumericInputs {
     pub(crate) parent_is_flex_or_grid: bool,
 }
 
-impl InlineNumericInputs {
-    fn comparison_key(mut self, style: &Style<Atom>) -> Self {
-        fn finite_nonnegative(value: f32) -> bool {
-            value.is_finite() && value >= 0.0
-        }
+#[derive(Clone, Copy)]
+pub(crate) struct ComparisonLengths {
+    width: bool,
+    pub(super) height: bool,
+}
+
+impl ComparisonLengths {
+    pub(crate) fn for_style(style: &impl CoreStyle) -> Self {
         fn absolute(value: CompactLength) -> bool {
             value.tag() == CompactLength::LENGTH_TAG && value.value().is_finite()
         }
         fn absolute_or_auto(value: CompactLength) -> bool {
             value.tag() == CompactLength::AUTO_TAG || absolute(value)
+        }
+        let size = style.size();
+        let min_size = style.min_size();
+        let max_size = style.max_size();
+        let margin = style.margin();
+        let padding = style.padding();
+        let border = style.border();
+        let width = [
+            size.width.into_raw(),
+            size.height.into_raw(),
+            min_size.width.into_raw(),
+            min_size.height.into_raw(),
+            max_size.width.into_raw(),
+            max_size.height.into_raw(),
+            margin.left.into_raw(),
+            margin.right.into_raw(),
+            margin.top.into_raw(),
+            margin.bottom.into_raw(),
+        ]
+        .into_iter()
+        .all(absolute_or_auto)
+            && [
+                padding.left.into_raw(),
+                padding.right.into_raw(),
+                padding.top.into_raw(),
+                padding.bottom.into_raw(),
+                border.left.into_raw(),
+                border.right.into_raw(),
+                border.top.into_raw(),
+                border.bottom.into_raw(),
+            ]
+            .into_iter()
+            .all(absolute);
+        let height = [
+            size.height.into_raw(),
+            min_size.height.into_raw(),
+            max_size.height.into_raw(),
+        ]
+        .into_iter()
+        .all(absolute_or_auto);
+        Self { width, height }
+    }
+}
+
+impl InlineNumericInputs {
+    fn comparison_key(mut self, lengths: ComparisonLengths) -> Self {
+        fn finite_nonnegative(value: f32) -> bool {
+            value.is_finite() && value >= 0.0
         }
 
         if !matches!(
@@ -77,33 +127,11 @@ impl InlineNumericInputs {
                 .width
                 .is_some_and(finite_nonnegative)
             || !matches!(self.layout.available_space.width, AvailableSpace::Definite(width) if finite_nonnegative(width))
-            || ![
-                style.size.width.into_raw(),
-                style.size.height.into_raw(),
-                style.min_size.width.into_raw(),
-                style.min_size.height.into_raw(),
-                style.max_size.width.into_raw(),
-                style.max_size.height.into_raw(),
-                style.margin.left.into_raw(),
-                style.margin.right.into_raw(),
-                style.margin.top.into_raw(),
-                style.margin.bottom.into_raw(),
-            ]
-            .into_iter()
-            .all(absolute_or_auto)
-            || ![
-                style.padding.left.into_raw(),
-                style.padding.right.into_raw(),
-                style.padding.top.into_raw(),
-                style.padding.bottom.into_raw(),
-                style.border.left.into_raw(),
-                style.border.right.into_raw(),
-                style.border.top.into_raw(),
-                style.border.bottom.into_raw(),
-            ]
-            .into_iter()
-            .all(absolute)
         {
+            return self;
+        }
+
+        if !lengths.width {
             return self;
         }
 
@@ -132,10 +160,9 @@ impl InlineNumericInputs {
 struct InlineNumericEntry {
     owner: LayoutBoxId,
     inputs: InlineNumericInputs,
-    // Compare the actual numeric projection at the call boundary, including
-    // temporary adapter overrides. Retained construction inputs keep the
-    // computed owner alive for any calc pointers held by this projection.
-    style: NumericLayoutStyle,
+    // Keep the CSS input alive and compare the box adjustments present at
+    // the call boundary, including temporary numeric overrides.
+    style: NumericStyle,
     output: LayoutOutput,
     restored: bool,
 }
@@ -227,7 +254,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: &Style<Atom>,
+        style: &NumericStyle,
     ) -> Option<LayoutOutput> {
         self.measurements.as_mut()?.lookup(owner, inputs, style)
     }
@@ -236,7 +263,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineMeasurementInputs,
-        style: NumericLayoutStyle,
+        style: NumericStyle,
         output: LayoutOutput,
     ) {
         self.measurements
@@ -248,11 +275,13 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineNumericInputs,
-        style: &Style<Atom>,
+        style: &NumericStyle,
     ) -> Option<LayoutOutput> {
         let slot = (self.owner_slots.get(owner)?.get() - 1) as usize;
         let entry = &self.entries[slot];
-        if entry.inputs != inputs.comparison_key(style) || entry.style.as_ref() != style {
+        if entry.inputs != inputs.comparison_key(style.comparison_lengths())
+            || !style.same_snapshot(&entry.style)
+        {
             return None;
         }
         if entry.restored {
@@ -276,7 +305,7 @@ impl InlineNumericReuse {
         &mut self,
         owner: LayoutBoxId,
         inputs: InlineNumericInputs,
-        style: NumericLayoutStyle,
+        style: NumericStyle,
         output: LayoutOutput,
     ) {
         self.remove(owner);
@@ -284,7 +313,7 @@ impl InlineNumericReuse {
         // the persistent construction graph's index.
         self.owner_slots
             .insert(owner, cache_slot(self.entries.len()));
-        let inputs = inputs.comparison_key(&style);
+        let inputs = inputs.comparison_key(style.comparison_lengths());
         self.entries.push(InlineNumericEntry {
             owner,
             inputs,

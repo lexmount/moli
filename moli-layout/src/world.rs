@@ -712,6 +712,8 @@ where
     pub(crate) viewport_scroll_policy: ViewportScrollPolicy,
     pub(crate) viewport_layout: ViewportLayoutState,
     pub(crate) numeric_tree: Option<crate::taffy_tree::NumericTree>,
+    pub(crate) positioned_layouts:
+        Option<Box<crate::taffy_tree::positioned_scope::PositionedLayouts>>,
     pub(crate) fixed_viewport_layout: Option<Box<ViewportLayoutState>>,
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
@@ -761,6 +763,7 @@ where
             viewport_scroll_policy: ViewportScrollPolicy::default(),
             viewport_layout: ViewportLayoutState::default(),
             numeric_tree: None,
+            positioned_layouts: None,
             fixed_viewport_layout: None,
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
@@ -838,6 +841,7 @@ where
     pub(crate) fn release_numeric_cache_storage(&mut self) {
         self.inline_numeric_reuse = None;
         self.numeric_tree = None;
+        self.positioned_layouts = None;
         self.retained_inline_fonts = None;
         self.box_caches = Vec::new();
         for layout_box in self.boxes.values_mut() {
@@ -858,6 +862,13 @@ where
                     .is_some_and(|context| context.laid_out.is_some())
             });
         }
+        // A closed positioned subtree can reuse accepted geometry outside
+        // its scope, including paragraphs with inline objects. Keep those
+        // results for layout even when nobody has requested paint.
+        let preserve_accepted_geometry = self
+            .positioned_layouts
+            .as_ref()
+            .is_some_and(|layouts| !layouts.is_empty());
         for (id, layout_box) in self.boxes.keyed_mut() {
             let had_final_lines = layout_box
                 .inline_layout
@@ -866,10 +877,11 @@ where
             if self.retained_inline_fonts.is_none() {
                 layout_box.inline_layout = None;
             } else if let Some(context) = &mut layout_box.inline_layout {
-                let preserve_numeric = self
-                    .inline_numeric_reuse
-                    .as_ref()
-                    .is_some_and(|numeric| numeric.contains(id));
+                let preserve_numeric = preserve_accepted_geometry
+                    || self
+                        .inline_numeric_reuse
+                        .as_ref()
+                        .is_some_and(|numeric| numeric.contains(id));
                 context.prepare_for_retention(preserve_numeric);
             }
             if had_final_lines {
@@ -1160,6 +1172,9 @@ where
         self.numeric_tree = None;
         self.boxes.retain(|id| live.contains_key(id));
         assert_eq!(self.boxes.len(), live.len());
+        if let Some(layouts) = self.positioned_layouts.as_mut() {
+            layouts.retain(|id| live.contains_key(id));
+        }
         for layout_box in self.boxes.values_mut() {
             layout_box.structural_parent = layout_box
                 .structural_parent
@@ -1489,14 +1504,14 @@ where
         mut style: ResolvedLayoutStyle,
         text: Option<Arc<str>>,
     ) -> LayoutBox<N> {
-        if kind.is_internal_table_box() && style.taffy.aspect_ratio.is_some() {
+        if kind.is_internal_table_box() {
             // Keep the authored/computed value in `preferred_aspect_ratio`.
             // Only the numeric backend projection is suppressed: CSS Sizing
             // excludes internal table boxes from `aspect-ratio`, and the table
             // formatter supplies their used track and cell sizes. Chromium
             // represents the same boundary with its table-cell constraint
             // space before generic block-size resolution.
-            style.taffy.aspect_ratio = None;
+            style.numeric.suppress_aspect_ratio();
         }
         let capability_diagnostics =
             default_capability_diagnostics(kind, element_semantics.as_ref(), &style);

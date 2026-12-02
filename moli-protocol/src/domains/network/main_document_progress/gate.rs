@@ -5,9 +5,12 @@ use std::sync::Arc;
 use crate::automation::AutomationEvent;
 use serde_json::Value;
 
-use crate::conn::{BackgroundEventSender, BackgroundProtocolEvent, build_event};
+use crate::conn::{BackgroundEventSender, BackgroundProtocolEvent, CdpConnection, build_event};
 
-use super::{MainDocumentNavigationProgressEvent, MainDocumentNavigationProgressEventBatches};
+use super::{
+    MainDocumentNavigationProgressEvent, MainDocumentNavigationProgressEventBatches,
+    StreamingMainDocumentProgress,
+};
 
 #[derive(Clone)]
 pub(crate) struct MainDocumentProgressGate {
@@ -28,6 +31,12 @@ pub(crate) struct MainDocumentProgressBackgroundEventBarrier<'a> {
 
 pub(super) struct MainDocumentProgressDrain {
     output_queue: MainDocumentProgressOutputQueue,
+    body_completion: MainDocumentBodyCompletion,
+}
+
+enum MainDocumentBodyCompletion {
+    Buffered,
+    Streaming(Option<Box<StreamingMainDocumentProgress>>),
 }
 
 #[derive(Clone)]
@@ -146,6 +155,82 @@ impl MainDocumentProgressGate {
         Self { queue }
     }
 
+    pub(super) fn with_streaming_body(self, body: StreamingMainDocumentProgress) -> Self {
+        self.queue.lock_drain().body_completion =
+            MainDocumentBodyCompletion::Streaming(Some(Box::new(body)));
+        self
+    }
+
+    pub(crate) fn publish_captured_body(
+        &mut self,
+        conn: &mut CdpConnection,
+        out: &mut Vec<BackgroundProtocolEvent>,
+    ) {
+        self.record_captured_body(conn);
+        self.drain_visible_until_into_background_events(
+            MainDocumentProgressOutputBoundary::BodyFinishedVisible,
+            out,
+        );
+    }
+
+    fn record_captured_body(&self, conn: &mut CdpConnection) {
+        let captured = {
+            let mut transaction = self.queue.lock_drain();
+            match &mut transaction.body_completion {
+                MainDocumentBodyCompletion::Buffered => None,
+                MainDocumentBodyCompletion::Streaming(progress) => progress
+                    .as_ref()
+                    .and_then(|progress| progress.take_captured_body())
+                    .map(|body| (progress.take().expect("transaction owns the capture"), body)),
+            }
+        };
+        if let Some((progress, body)) = captured
+            && let Some(event) = progress.record_captured_body(conn, body)
+        {
+            self.queue.lock_drain().append_source_ready_emission(
+                MainDocumentProgressPhase::BodyFinished,
+                MainDocumentProgressEmission::new(
+                    MainDocumentProgressPhase::BodyFinished,
+                    MainDocumentProgressEventBatch::from_events(vec![event]),
+                ),
+            );
+        }
+    }
+
+    pub(super) fn expose_body_captured_by_navigation(&self, conn: &mut CdpConnection) {
+        if self.is_streaming() {
+            self.record_captured_body(conn);
+            let mut drain = self.queue.lock_drain();
+            if drain.output_queue.response_received_emitted {
+                drain.mark_output_visible_until(
+                    MainDocumentProgressOutputBoundary::BodyFinishedVisible,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn publish_prepared_response_metadata(
+        &mut self,
+        out: &mut Vec<BackgroundProtocolEvent>,
+    ) {
+        // A buffered response is ready before the native commit. Streaming
+        // navigation still owns its request and header prefix, which may be
+        // carried by the command that started the request.
+        if !self.is_streaming() {
+            self.drain_visible_until_into_background_events(
+                MainDocumentProgressOutputBoundary::ResponseMetadataVisible,
+                out,
+            );
+        }
+    }
+
+    fn is_streaming(&self) -> bool {
+        matches!(
+            self.queue.lock_drain().body_completion,
+            MainDocumentBodyCompletion::Streaming(_)
+        )
+    }
+
     fn drain_visible_until_into_background_events(
         &mut self,
         boundary: MainDocumentProgressOutputBoundary,
@@ -204,7 +289,10 @@ impl MainDocumentProgressDrain {
     pub(super) fn new() -> Self {
         let mut output_queue = MainDocumentProgressOutputQueue::new();
         output_queue.mark_output_visible_until(MainDocumentProgressPhase::RequestStarted);
-        Self { output_queue }
+        Self {
+            output_queue,
+            body_completion: MainDocumentBodyCompletion::Buffered,
+        }
     }
 
     #[cfg(test)]

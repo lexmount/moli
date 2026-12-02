@@ -11,6 +11,7 @@
 //! a FrozenLayoutTree and can retain the inputs for an active screen paint
 //! consumer. Clip inheritance and paint order remain separate relations.
 
+use taffy::CoreStyle;
 mod coordinates;
 mod paint_space;
 mod paint_view;
@@ -273,7 +274,14 @@ where
     tree.frozen_inline_svg = frozen_inline_svg;
     let retained_layout = (reusable_layout || retain_screen_paint).then(|| {
         world.native_grid_details = HashMap::new();
-        world.resolved_grid_tracks = HashMap::new();
+        if !reusable_layout
+            || world
+                .positioned_layouts
+                .as_ref()
+                .is_none_or(|layouts| layouts.is_empty())
+        {
+            world.resolved_grid_tracks = HashMap::new();
+        }
         if !reusable_layout || world.numeric_tree.is_none() {
             world.table_structures = HashMap::new();
         }
@@ -417,7 +425,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             {
                 return None;
             }
-            let next = crate::ResolvedLayoutStyle::from_stylo_for_repaint(computed, &old.style);
+            let next = crate::ResolvedLayoutStyle::from_stylo(computed);
             if !old.style.can_repaint_with(&next) {
                 return None;
             }
@@ -1580,7 +1588,7 @@ where
                         )
                         && (!display.is_inline_flow() || layout_box.is_replaced()))
                     .then_some(CssSizing {
-                        box_kind: match layout_box.style.taffy.box_sizing {
+                        box_kind: match layout_box.style.numeric().box_sizing() {
                             taffy::BoxSizing::ContentBox => CssSizingBox::Content,
                             taffy::BoxSizing::BorderBox => CssSizingBox::Border,
                         },
@@ -1685,15 +1693,16 @@ where
     let containing_width = containing_width.max(0.0);
     let inline_box = &world.boxes[fragment.box_id];
     let style = &inline_box.style;
-    let padding = style.taffy.padding.resolve_or_zero(
+    let numeric = style.numeric();
+    let padding = numeric.padding().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
-    let border = style.taffy.border.resolve_or_zero(
+    let border = numeric.border().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
-    let margin = style.taffy.margin.resolve_or_zero(
+    let margin = numeric.margin().resolve_or_zero(
         Some(containing_width),
         crate::style::resolve_stylo_calc_value,
     );
@@ -1762,10 +1771,10 @@ mod dependency_tests {
     use super::*;
 
     #[test]
-    fn repaint_preserves_shared_numeric_styles_and_applies_new_paint() {
+    fn repaint_applies_new_paint_with_unchanged_layout_style() {
         use crate::{
             LayoutBoxKind, LayoutElementCategory, LayoutElementSemantics, LayoutNamespace,
-            LayoutNumericStyleCache, PaintColor,
+            PaintColor,
         };
         use style::{
             properties::{ComputedValues, style_structs::Font},
@@ -1777,8 +1786,7 @@ mod dependency_tests {
         let mut computed = (*initial).clone();
         computed.mutate_box().set_display(Display::Block);
         let computed = Arc::new(computed);
-        let mut cache = LayoutNumericStyleCache::default();
-        let mut box_for = |source: usize| {
+        let box_for = |source: usize| {
             LayoutWorld::new_box(
                 Some(source),
                 None,
@@ -1793,14 +1801,13 @@ mod dependency_tests {
                 )),
                 None,
                 LayoutBoxKind::PrincipalBlock,
-                cache.project(computed.clone()),
+                crate::ResolvedLayoutStyle::from_stylo(computed.clone()),
                 None,
             )
         };
         let mut world = LayoutWorld::new(box_for(0), false);
         let first = world.root;
         let second = world.boxes.insert(box_for(1));
-        drop(cache);
         world.source_mapping.extend([(0, first), (1, second)]);
         let mut retained = RetainedLayoutWorld {
             world,
@@ -1809,12 +1816,6 @@ mod dependency_tests {
             frames: HashMap::new(),
             paint: None,
         };
-        let numeric = retained.world.boxes[first].style.taffy.clone();
-        assert!(std::ptr::eq(
-            numeric.as_ref(),
-            retained.world.boxes[second].style.taffy.as_ref()
-        ));
-
         let mut painted = (*computed).clone();
         painted
             .mutate_background()
@@ -1823,7 +1824,6 @@ mod dependency_tests {
         assert!(retained.update_repaint_styles(vec![(0, painted.clone()), (1, painted)]));
         for id in [first, second] {
             let style = &retained.world.boxes[id].style;
-            assert!(std::ptr::eq(numeric.as_ref(), style.taffy.as_ref()));
             assert_eq!(
                 style.background_color(),
                 PaintColor::new(0.0, 0.0, 0.0, 1.0)
@@ -1833,10 +1833,10 @@ mod dependency_tests {
         let mut grid = (*computed).clone();
         grid.mutate_box().set_display(Display::Grid);
         assert!(!retained.update_repaint_styles(vec![(0, Arc::new(grid))]));
-        assert!(std::ptr::eq(
-            numeric.as_ref(),
-            retained.world.boxes[first].style.taffy.as_ref()
-        ));
+        assert_eq!(
+            retained.world.boxes[first].style.display(),
+            crate::LayoutDisplay::Block,
+        );
     }
 
     #[test]

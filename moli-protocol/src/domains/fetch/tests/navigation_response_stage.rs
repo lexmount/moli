@@ -1249,7 +1249,7 @@ async fn response_stage_continue_request_rejects_file_url_override_without_consu
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn response_stage_continue_response_streams_network_events_through_background_sink() {
+async fn response_stage_continue_response_publishes_one_main_document_network_completion() {
     async fn handler() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -1349,21 +1349,15 @@ async fn response_stage_continue_response_streams_network_events_through_backgro
                 && event["params"]["requestId"] == LOADER_ID),
         "responseReceived should be emitted through the streaming background sink: {background_events:?}"
     );
-    assert!(
+    let count = |method| {
         background_events
             .iter()
-            .any(|event| event["method"] == json!("Network.loadingFinished")
-                && event["params"]["requestId"] == LOADER_ID),
-        "loadingFinished should be emitted through the streaming background sink: {background_events:?}"
-    );
-    assert!(
-        ctx.sent.iter().all(|event| {
-            event["method"] != json!("Network.responseReceived")
-                && event["method"] != json!("Network.loadingFinished")
-        }),
-        "completion-time output should not duplicate streamed main-document Network events: {:?}",
-        ctx.sent
-    );
+            .chain(&ctx.sent)
+            .filter(|event| event["method"] == method && event["params"]["requestId"] == LOADER_ID)
+            .count()
+    };
+    assert_eq!(count("Network.responseReceived"), 1);
+    assert_eq!(count("Network.loadingFinished"), 1);
 
     server.abort();
 }

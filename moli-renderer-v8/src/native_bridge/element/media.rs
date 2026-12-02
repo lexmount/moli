@@ -13,12 +13,12 @@ pub(crate) use attributes::{
 pub(in crate::native_bridge) use attributes::{
     media_autoplay_getter_function, media_autoplay_setter_function, media_controls_getter_function,
     media_controls_setter_function, media_cross_origin_getter_function,
-    media_cross_origin_setter_function, media_default_muted_getter_function,
-    media_default_muted_setter_function, media_loading_getter_function,
-    media_loading_setter_function, media_loop_getter_function, media_loop_setter_function,
-    media_plays_inline_getter_function, media_plays_inline_setter_function,
-    media_preload_getter_function, media_preload_setter_function, media_src_getter_function,
-    media_src_setter_function,
+    media_cross_origin_setter_function, media_current_src_getter_function,
+    media_default_muted_getter_function, media_default_muted_setter_function,
+    media_loading_getter_function, media_loading_setter_function, media_loop_getter_function,
+    media_loop_setter_function, media_plays_inline_getter_function,
+    media_plays_inline_setter_function, media_preload_getter_function,
+    media_preload_setter_function, media_src_getter_function, media_src_setter_function,
 };
 pub(in crate::native_bridge) use methods::{
     media_can_play_type_callback, media_load_callback, media_pause_callback, media_play_callback,

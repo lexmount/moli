@@ -2,7 +2,7 @@
 mod ace_page_tasks;
 
 use anyhow::{Context, Result, bail};
-use moli_protocol_cdp::{CdpCommandParseError, ParsedCdpCommand};
+use moli_protocol_cdp::{CdpCommandParseError, CdpFrontendRequest, ParsedCdpCommand};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::cdp_writer::CdpSocketSink;
@@ -70,7 +70,7 @@ pub(crate) enum CdpFrontendControlRequest {
 
 pub(crate) struct CdpFrontendCommand {
     pub(crate) frontend_id: u64,
-    pub(crate) command: Result<ParsedCdpCommand, CdpCommandParseError>,
+    pub(crate) command: Result<CdpFrontendRequest, CdpCommandParseError>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -235,7 +235,7 @@ impl CdpFrontendEndpoint {
     pub(crate) async fn command(
         &self,
         frontend_id: u64,
-        command: Result<ParsedCdpCommand, CdpCommandParseError>,
+        command: Result<CdpFrontendRequest, CdpCommandParseError>,
     ) -> bool {
         tokio::select! {
             biased;

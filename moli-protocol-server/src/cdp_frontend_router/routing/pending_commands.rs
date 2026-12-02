@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use moli_protocol_cdp::CdpRequestId;
 
 use super::session_output::SessionOutputRoute;
 
@@ -24,7 +25,7 @@ pub(super) enum PendingCommandEffect {
 
 pub(super) struct PendingCommandRoute {
     pub(super) frontend: CdpCommandFrontend,
-    pub(super) client_command_id: u64,
+    pub(super) client_command_id: CdpRequestId,
     pub(super) effect: PendingCommandEffect,
     pub(super) output: SessionOutputRoute,
 }
@@ -77,7 +78,7 @@ mod tests {
                 frontend_id,
                 dispatch_session_id: None,
             },
-            client_command_id: 7,
+            client_command_id: CdpRequestId::Unsigned(7),
             effect: PendingCommandEffect::None,
             output: SessionOutputRoute::default(),
         }

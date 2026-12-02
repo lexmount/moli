@@ -431,35 +431,6 @@ macro_rules! define_background_protocol_event_payloads {
     };
 }
 
-/// A producer can complete a dependency without claiming the stream position.
-#[derive(Clone, Debug)]
-struct ReservedRendererOutput(std::sync::Arc<std::sync::OnceLock<Vec<BackgroundProtocolEvent>>>);
-
-impl PartialEq for ReservedRendererOutput {
-    fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct RendererOutputReservation(ReservedRendererOutput);
-
-impl RendererOutputReservation {
-    pub(crate) fn resolve(self, events: Vec<BackgroundProtocolEvent>) {
-        assert!(
-            self.0.0.set(events).is_ok(),
-            "renderer output resolves once"
-        );
-    }
-}
-
-impl Drop for RendererOutputReservation {
-    fn drop(&mut self) {
-        // A replaced or interrupted Document revokes its outstanding prefix.
-        self.0.0.get_or_init(Vec::new);
-    }
-}
-
 define_background_protocol_event_payloads!(
     Protocol => wrap_protocol(BackgroundProtocolMessageEvent),
     CommandResponse => wrap_command_response_event(Box<BackgroundCommandResponseEvent>),
@@ -516,7 +487,6 @@ define_background_protocol_event_payloads!(
     TargetReceivedMessageFromTarget => wrap_target_received_message_from_target_event(Box<BackgroundTargetReceivedMessageFromTargetEvent>),
     AutomationOnly => wrap_automation_only_event(Box<AutomationEvent>),
     RuntimeInspectorResponseReady => wrap_runtime_inspector_response_ready_event(Box<RuntimeInspectorResponseReady>),
-    ReservedRendererOutput => wrap_reserved_renderer_output(ReservedRendererOutput),
 );
 
 impl BackgroundProtocolEventPayload {
@@ -575,9 +545,7 @@ impl BackgroundProtocolEventPayload {
                 .map(crate::automation::DevToolsSessionId::as_str),
             Self::TargetDestroyed(event) => event.session_id.as_deref(),
             Self::TargetCrashed(event) => event.session_id.as_deref(),
-            Self::TargetReceivedMessageFromTarget(_)
-            | Self::AutomationOnly(_)
-            | Self::ReservedRendererOutput(_) => None,
+            Self::TargetReceivedMessageFromTarget(_) | Self::AutomationOnly(_) => None,
             Self::RuntimeInspectorResponseReady(response) => response.session_id(),
         }
     }
@@ -2267,8 +2235,7 @@ impl ProtocolDeliveryEnvelope {
             }
             BackgroundProtocolEventPayload::TargetReceivedMessageFromTarget(_) => {}
             BackgroundProtocolEventPayload::AutomationOnly(_)
-            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_)
-            | BackgroundProtocolEventPayload::ReservedRendererOutput(_) => {}
+            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => {}
         }
         self.route.ensure_wire_session_id(session_id);
     }
@@ -2641,9 +2608,7 @@ impl ProtocolDeliveryEnvelope {
                     "message": "InternalAutomationOnlyEventNotRouted",
                 },
             }),
-            BackgroundProtocolEventPayload::ReservedRendererOutput(_) => {
-                unreachable!("renderer reservation must be resolved before encoding")
-            }
+
             BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => json!({
                 "error": {
                     "code": -32000,
@@ -2752,9 +2717,7 @@ impl ProtocolDeliveryEnvelope {
                 }),
                 Some(*event),
             ),
-            BackgroundProtocolEventPayload::ReservedRendererOutput(_) => {
-                unreachable!("renderer reservation must be resolved before adapter conversion")
-            }
+
             BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => (
                 json!({
                     "error": {
@@ -2765,63 +2728,6 @@ impl ProtocolDeliveryEnvelope {
                 None,
             ),
         }
-    }
-
-    pub(crate) fn reserve_renderer_output() -> (RendererOutputReservation, Self) {
-        let output = ReservedRendererOutput(Default::default());
-        (
-            RendererOutputReservation(output.clone()),
-            Self::wrap_reserved_renderer_output(output),
-        )
-    }
-
-    fn is_renderer_output_reservation(&self) -> bool {
-        matches!(
-            self.payload,
-            BackgroundProtocolEventPayload::ReservedRendererOutput(_)
-        )
-    }
-
-    pub fn renderer_output_is_ready(&self) -> bool {
-        match &self.payload {
-            BackgroundProtocolEventPayload::ReservedRendererOutput(output) => {
-                output.0.get().is_some()
-            }
-            _ => true,
-        }
-    }
-
-    fn append_resolved_renderer_output(self, out: &mut Vec<Self>) {
-        match self.payload {
-            BackgroundProtocolEventPayload::ReservedRendererOutput(output) => {
-                let resolved = match std::sync::Arc::try_unwrap(output.0) {
-                    Ok(output) => output.into_inner(),
-                    Err(output) => output.get().cloned(),
-                };
-                out.extend(resolved.expect("renderer output is ready for delivery"));
-            }
-            _ => out.push(self),
-        }
-    }
-
-    /// Removes the deliverable prefix of one Renderer publication. An
-    /// unresolved dependency retains the suffix in the original stream.
-    pub fn take_ready_renderer_output_prefix(events: &mut Vec<Self>) -> Vec<Self> {
-        let ready = match events
-            .iter()
-            .position(|event| !event.renderer_output_is_ready())
-        {
-            Some(index) => events.drain(..index).collect::<Vec<_>>(),
-            None => std::mem::take(events),
-        };
-        if !ready.iter().any(Self::is_renderer_output_reservation) {
-            return ready;
-        }
-        let mut output = Vec::with_capacity(ready.len());
-        for event in ready {
-            event.append_resolved_renderer_output(&mut output);
-        }
-        output
     }
 
     pub fn take_runtime_inspector_response_ready(
@@ -2908,8 +2814,7 @@ impl ProtocolDeliveryEnvelope {
             BackgroundProtocolEventPayload::TargetCrashed(_) => None,
             BackgroundProtocolEventPayload::TargetReceivedMessageFromTarget(_) => None,
             BackgroundProtocolEventPayload::AutomationOnly(_) => None,
-            BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_)
-            | BackgroundProtocolEventPayload::ReservedRendererOutput(_) => None,
+            BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => None,
         }
     }
 
@@ -3017,8 +2922,7 @@ impl ProtocolDeliveryEnvelope {
                 Some("Target.receivedMessageFromTarget")
             }
             BackgroundProtocolEventPayload::AutomationOnly(_)
-            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_)
-            | BackgroundProtocolEventPayload::ReservedRendererOutput(_) => None,
+            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => None,
         }
     }
 
@@ -3113,8 +3017,7 @@ impl ProtocolDeliveryEnvelope {
             | BackgroundProtocolEventPayload::TargetCrashed(_)
             | BackgroundProtocolEventPayload::TargetReceivedMessageFromTarget(_) => None,
             BackgroundProtocolEventPayload::AutomationOnly(_)
-            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_)
-            | BackgroundProtocolEventPayload::ReservedRendererOutput(_) => None,
+            | BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => None,
         }
     }
 
@@ -3239,8 +3142,7 @@ impl ProtocolDeliveryEnvelope {
             BackgroundProtocolEventPayload::TargetCrashed(_) => None,
             BackgroundProtocolEventPayload::TargetReceivedMessageFromTarget(_) => None,
             BackgroundProtocolEventPayload::AutomationOnly(_) => None,
-            BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_)
-            | BackgroundProtocolEventPayload::ReservedRendererOutput(_) => None,
+            BackgroundProtocolEventPayload::RuntimeInspectorResponseReady(_) => None,
         }
     }
 }

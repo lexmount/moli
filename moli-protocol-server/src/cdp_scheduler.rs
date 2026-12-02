@@ -385,18 +385,6 @@ impl ProtocolOutputSequence {
         })
     }
 
-    fn renderer_output_has_ready_prefix(&self) -> bool {
-        self.events
-            .first()
-            .is_none_or(BackgroundProtocolEvent::renderer_output_is_ready)
-    }
-
-    fn take_ready_renderer_output_prefix(&mut self) -> Self {
-        Self::from_background_events(BackgroundProtocolEvent::take_ready_renderer_output_prefix(
-            &mut self.events,
-        ))
-    }
-
     pub(crate) fn append(&mut self, mut other: Self) {
         self.events.append(&mut other.events);
     }

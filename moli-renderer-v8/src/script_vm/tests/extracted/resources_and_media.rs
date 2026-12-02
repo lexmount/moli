@@ -885,6 +885,52 @@ async fn removing_pending_image_preserves_request_and_document_delay_until_event
     server.await.expect("detached image server should finish");
 }
 #[test]
+fn media_selection_skips_an_unparseable_source_url() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-source-selection.test/",
+        concat!(
+            "<!doctype html><body>",
+            "<audio id='clip' preload='none'>",
+            "<source src='http://['>",
+            "<source src='data:audio/mpeg;base64,AA=='>",
+            "</audio>",
+        ),
+    );
+    let owner = vm.current_main_document_task_owner().unwrap();
+    let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+    vm.apply_main_document_interactive_lifecycle_action(interactive)
+        .unwrap();
+    assert_eq!(
+        vm.eval("document.getElementById('clip').currentSrc")
+            .unwrap(),
+        "data:audio/mpeg;base64,AA=="
+    );
+}
+
+#[test]
+fn media_selection_resolves_whitespace_source_urls_against_the_document() {
+    let mut vm = new_parsed_test_vm(
+        "https://media-whitespace-source.test/page.html",
+        concat!(
+            "<!doctype html><body>",
+            "<audio id='attribute' preload='none' src='  '></audio>",
+            "<audio id='candidate' preload='none'><source src='  '></audio>",
+        ),
+    );
+    let owner = vm.current_main_document_task_owner().unwrap();
+    let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
+    vm.apply_main_document_interactive_lifecycle_action(interactive)
+        .unwrap();
+    assert_eq!(
+        vm.eval(
+            "JSON.stringify(['attribute', 'candidate'].map(id => document.getElementById(id).currentSrc))",
+        )
+        .unwrap(),
+        r#"["https://media-whitespace-source.test/page.html","https://media-whitespace-source.test/page.html"]"#,
+    );
+}
+
+#[test]
 fn media_preload_none_defers_automatic_load_until_explicit_load() {
     let mut vm = new_parsed_test_vm(
         "https://media-preload-none.test/",
@@ -923,6 +969,10 @@ fn media_preload_none_defers_automatic_load_until_explicit_load() {
             .pending_media_load_sequence(media)
             .is_none(),
         "automatic resource selection must not start preload=none media"
+    );
+    assert_eq!(
+        vm.eval("clip.currentSrc").unwrap(),
+        "data:audio/mpeg;base64,AA=="
     );
     assert_eq!(
         vm.eval(

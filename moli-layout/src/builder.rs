@@ -25,7 +25,9 @@ use crate::{
 };
 
 mod retained;
-pub(crate) use retained::{can_retain_root, update_layout_world};
+pub(crate) use retained::{
+    can_retain_root, refresh_positioned_scope, select_positioned_scope, update_layout_world,
+};
 
 /// Constructs a complete pass-local CSS box tree from a borrowed source view.
 pub fn build_layout_world<S, R>(

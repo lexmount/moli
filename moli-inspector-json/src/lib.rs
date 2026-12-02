@@ -148,11 +148,11 @@ impl InspectorJson {
         }
     }
 
-    pub fn set_id(&mut self, id: u64) {
+    pub fn set_id(&mut self, id: impl Into<Number>) {
+        let id = id.into();
         match self {
-            Self::Parsed(value) => value["id"] = Value::from(id),
+            Self::Parsed(value) => value["id"] = Value::Number(id),
             Self::Raw(raw) => {
-                let id = Number::from(id);
                 if raw.id.as_ref() == Some(&id) {
                     return;
                 }

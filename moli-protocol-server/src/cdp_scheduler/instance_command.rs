@@ -56,6 +56,7 @@ mod tests {
     use super::*;
     use crate::{cdp_frontend_router::CdpPreparedFrontendCommand, cdp_writer::CdpSocketSink};
     use futures_util::FutureExt;
+    use moli_protocol_cdp::CdpFrontendRequest;
 
     fn prepare_request(
         router: &CdpFrontendRouter,
@@ -65,9 +66,10 @@ mod tests {
         router
             .register_browser_frontend(1, "hidden-browser".into(), sink)
             .unwrap();
-        let parsed = ParsedCdpCommand::parse_value(json!({
+        let request = json!({
             "id": 42, "method": method,
-        }));
+        });
+        let parsed = CdpFrontendRequest::parse_str(&request.to_string());
         let Some(CdpPreparedFrontendCommand::Command(command)) = router.prepare_command(1, parsed)
         else {
             panic!("registered frontend must route normally");

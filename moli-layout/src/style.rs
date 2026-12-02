@@ -43,7 +43,8 @@ use style::{
     },
 };
 use taffy::{
-    BoxSizing, Display as TaffyDisplay, Position as TaffyPosition, ResolvedAspectRatio, Size, Style,
+    BlockItemStyle, BoxSizing, CoreStyle, Display as TaffyDisplay, FlexboxContainerStyle,
+    Position as TaffyPosition, ResolvedAspectRatio, Size, Style,
 };
 
 use crate::{
@@ -262,13 +263,6 @@ impl PreferredAspectRatio {
         Self::from_components(false, ratio)
     }
 
-    fn numeric_ratio(self) -> Option<f32> {
-        match self {
-            Self::Auto => None,
-            Self::Ratio(ratio) | Self::AutoAndRatio(ratio) => Some(ratio),
-        }
-    }
-
     fn resolve(
         self,
         natural_ratio: Option<f32>,
@@ -453,20 +447,12 @@ impl ResolvedLayoutTransform {
 }
 
 mod numeric;
-pub use numeric::LayoutNumericStyleCache;
-pub(crate) use numeric::NumericLayoutStyle;
-
-enum NumericStyleStorage<'a> {
-    New,
-    Intern(&'a mut LayoutNumericStyleCache),
-    Reuse(&'a NumericLayoutStyle),
-}
+pub(crate) use numeric::{LayoutStyleView, NumericStyle};
 
 /// Owned style input for one pass-local layout box.
 #[derive(Clone)]
 pub struct ResolvedLayoutStyle {
-    pub(crate) computed: Option<ServoArc<ComputedValues>>,
-    pub(crate) taffy: NumericLayoutStyle,
+    pub(crate) numeric: NumericStyle,
     preferred_aspect_ratio: PreferredAspectRatio,
     display: LayoutDisplay,
     background_color: PaintColor,
@@ -525,7 +511,10 @@ impl std::fmt::Debug for ResolvedLayoutStyle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ResolvedLayoutStyle")
-            .field("has_computed_values", &self.computed.is_some())
+            .field(
+                "has_computed_values",
+                &self.stylo_computed_values().is_some(),
+            )
             .field("display", &self.display)
             .field("preferred_aspect_ratio", &self.preferred_aspect_ratio)
             .field("background_color", &self.background_color)
@@ -590,20 +579,6 @@ impl ResolvedLayoutStyle {
     /// Converts one retained Stylo style while preserving its allocation for
     /// the full lifetime of the pass-local Taffy projection.
     pub fn from_stylo(computed: ServoArc<ComputedValues>) -> Self {
-        Self::from_stylo_with_storage(computed, NumericStyleStorage::New)
-    }
-
-    pub(crate) fn from_stylo_for_repaint(
-        computed: ServoArc<ComputedValues>,
-        previous: &Self,
-    ) -> Self {
-        Self::from_stylo_with_storage(computed, NumericStyleStorage::Reuse(&previous.taffy))
-    }
-
-    fn from_stylo_with_storage(
-        computed: ServoArc<ComputedValues>,
-        storage: NumericStyleStorage<'_>,
-    ) -> Self {
         let display = LayoutDisplay::from(&*computed);
         let background_color = stylo_background_color(&computed);
         let border_colors = stylo_border_colors(&computed);
@@ -791,80 +766,39 @@ impl ResolvedLayoutStyle {
             position_style.aspect_ratio.auto,
             specified_aspect_ratio,
         );
-        let mut taffy = stylo_taffy::to_taffy_style(&computed);
-        if computed.clone_display().inside() == DisplayInside::WebkitBox {
-            use style::computed_values::_webkit_box_orient::T as BoxOrient;
-
-            taffy.display = TaffyDisplay::Flex;
-            taffy.flex_direction = match computed.clone__webkit_box_orient() {
-                BoxOrient::Vertical | BoxOrient::BlockAxis => taffy::FlexDirection::Column,
-                BoxOrient::Horizontal | BoxOrient::InlineAxis => taffy::FlexDirection::Row,
-            };
-        }
-        taffy.size = Size {
-            width: taffy_size_dimension(&position_style.width, taffy.size.width),
-            height: taffy_size_dimension(&position_style.height, taffy.size.height),
-        };
-        taffy.min_size = Size {
-            width: taffy_size_dimension(&position_style.min_width, taffy.min_size.width.into())
-                .into(),
-            height: taffy_size_dimension(&position_style.min_height, taffy.min_size.height.into())
-                .into(),
-        };
-        taffy.max_size = Size {
-            width: taffy_max_size_dimension(&position_style.max_width, taffy.max_size.width.into())
-                .into(),
-            height: taffy_max_size_dimension(
-                &position_style.max_height,
-                taffy.max_size.height.into(),
-            )
-            .into(),
-        };
-        // Taffy's generic leaf algorithm transfers aspect ratios before a
-        // replaced-element measure callback runs. CSS Sizing 4 defines zero,
-        // infinite and NaN ratios as degenerate, so normalize them at the
-        // Stylo/Taffy seam instead of relying only on replaced measurement.
-        taffy.aspect_ratio = preferred_aspect_ratio.numeric_ratio();
-        taffy.item_is_table = matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable);
-        let sticky_inset = taffy.inset;
+        let sticky_inset = stylo_taffy::convert::inset_rect(&computed);
         let establishes_transform_containing_block =
             computed.get_box().has_transform_or_perspective()
                 || will_change.intersects(WillChangeBits::TRANSFORM | WillChangeBits::PERSPECTIVE);
+        let visible = computed.clone_visibility() == style::computed_values::visibility::T::Visible;
+        let pointer_events =
+            computed.clone_pointer_events() != style::computed_values::pointer_events::T::None;
+        let legacy_box_orient = (computed.clone_display().inside() == DisplayInside::WebkitBox)
+            .then(|| computed.clone__webkit_box_orient());
+        let mut numeric = NumericStyle::from_computed(computed);
+        if let Some(orient) = legacy_box_orient {
+            use style::computed_values::_webkit_box_orient::T as BoxOrient;
+
+            numeric.adjustments_mut().display = TaffyDisplay::Flex;
+            numeric.set_flex_direction(match orient {
+                BoxOrient::Vertical | BoxOrient::BlockAxis => taffy::FlexDirection::Column,
+                BoxOrient::Horizontal | BoxOrient::InlineAxis => taffy::FlexDirection::Row,
+            });
+        }
+        numeric.adjustments_mut().set_table(matches!(
+            display,
+            LayoutDisplay::Table | LayoutDisplay::InlineTable
+        ));
         if matches!(display, LayoutDisplay::Block | LayoutDisplay::BlockListItem)
             && (layout_containment || paint_containment)
         {
             // Layout and paint containment establish an independent formatting
             // context. Taffy's FlowRoot keeps the computed CSS display intact
             // in `display` while selecting the non-collapsing block algorithm.
-            taffy.display = TaffyDisplay::FlowRoot;
+            numeric.adjustments_mut().display = TaffyDisplay::FlowRoot;
         }
-        let visible = computed.clone_visibility() == style::computed_values::visibility::T::Visible;
-        let pointer_events =
-            computed.clone_pointer_events() != style::computed_values::pointer_events::T::None;
-        if matches!(position, LayoutPosition::Static | LayoutPosition::Sticky) {
-            // Static insets do not affect layout. Sticky thresholds are saved
-            // separately and applied by the browser after normal-flow layout.
-            taffy.inset = taffy::Rect {
-                left: taffy::LengthPercentageAuto::auto(),
-                right: taffy::LengthPercentageAuto::auto(),
-                top: taffy::LengthPercentageAuto::auto(),
-                bottom: taffy::LengthPercentageAuto::auto(),
-            };
-        }
-        let taffy = match storage {
-            NumericStyleStorage::Intern(cache) => cache.intern(taffy, Some(computed.clone())),
-            NumericStyleStorage::Reuse(previous)
-                if previous.is_shared() && previous.matches_values(&taffy) =>
-            {
-                previous.clone()
-            }
-            NumericStyleStorage::New | NumericStyleStorage::Reuse(_) => {
-                NumericLayoutStyle::new(taffy, Some(computed.clone()))
-            }
-        };
         Self {
-            computed: Some(computed),
-            taffy,
+            numeric,
             preferred_aspect_ratio,
             display,
             background_color,
@@ -942,8 +876,7 @@ impl ResolvedLayoutStyle {
         };
         let sticky_inset = taffy.inset;
         Self {
-            computed: None,
-            taffy: NumericLayoutStyle::new(taffy, None),
+            numeric: NumericStyle::explicit(taffy),
             preferred_aspect_ratio,
             display,
             background_color,
@@ -1059,14 +992,13 @@ impl ResolvedLayoutStyle {
     pub fn with_out_of_flow(mut self) -> Self {
         self.out_of_flow = true;
         self.position = LayoutPosition::Absolute;
-        self.taffy.position = TaffyPosition::Absolute;
+        self.numeric.adjustments_mut().position = TaffyPosition::Absolute;
         self
     }
 
     /// Sets float/clear for deterministic BFC and IFC tests.
     pub fn with_float(mut self, float: taffy::Float, clear: taffy::Clear) -> Self {
-        self.taffy.float = float;
-        self.taffy.clear = clear;
+        self.numeric.set_float_clear(float, clear);
         self.out_of_flow = float != taffy::Float::None;
         self
     }
@@ -1075,8 +1007,9 @@ impl ResolvedLayoutStyle {
     pub fn with_position(mut self, position: LayoutPosition) -> Self {
         self.out_of_flow = matches!(position, LayoutPosition::Absolute | LayoutPosition::Fixed);
         self.position = position;
-        self.sticky_inset = self.taffy.inset;
-        self.taffy.position = match position {
+        self.sticky_inset = self.numeric().inset();
+        let adjustments = self.numeric.adjustments_mut();
+        adjustments.position = match position {
             LayoutPosition::Static => TaffyPosition::Static,
             LayoutPosition::Relative => TaffyPosition::Relative,
             LayoutPosition::Absolute => TaffyPosition::Absolute,
@@ -1084,12 +1017,7 @@ impl ResolvedLayoutStyle {
             LayoutPosition::Sticky => TaffyPosition::Sticky,
         };
         if matches!(position, LayoutPosition::Static | LayoutPosition::Sticky) {
-            self.taffy.inset = taffy::Rect {
-                left: taffy::LengthPercentageAuto::auto(),
-                right: taffy::LengthPercentageAuto::auto(),
-                top: taffy::LengthPercentageAuto::auto(),
-                bottom: taffy::LengthPercentageAuto::auto(),
-            };
+            adjustments.clear_insets();
         }
         self
     }
@@ -1154,10 +1082,14 @@ impl ResolvedLayoutStyle {
     /// it as `original_display`, exactly as Blitz and Chromium retain the
     /// pre-blockification value for out-of-flow layout.
     pub(crate) fn hypothetical_display_is_inline_level(&self) -> bool {
-        self.computed.as_ref().map_or_else(
+        self.stylo_computed_values().map_or_else(
             || self.display.is_inline_level(),
             |computed| computed.get_box().original_display.outside() == DisplayOutside::Inline,
         )
+    }
+
+    pub(crate) fn numeric(&self) -> LayoutStyleView<'_> {
+        self.numeric.view()
     }
 
     /// Returns the retained Stylo allocation backing this pass-local style.
@@ -1166,7 +1098,7 @@ impl ResolvedLayoutStyle {
     /// values as the inheritance input to `Stylist::style_for_anonymous`.
     /// Synthetic construction tests deliberately return `None` here.
     pub fn stylo_computed_values(&self) -> Option<&ServoArc<ComputedValues>> {
-        self.computed.as_ref()
+        self.numeric.computed_values()
     }
 
     pub fn background_color(&self) -> PaintColor {
@@ -1178,7 +1110,7 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn border_styles(&self) -> PaintBorderStyles {
-        self.computed.as_ref().map_or_else(
+        self.stylo_computed_values().map_or_else(
             || PaintBorderStyles::all(PaintBorderStyle::Solid),
             |computed| {
                 let border = computed.get_border();
@@ -1193,7 +1125,7 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn border_radii(&self, width: f32, height: f32) -> PaintCornerRadii {
-        let Some(computed) = self.computed.as_ref() else {
+        let Some(computed) = self.stylo_computed_values() else {
             return PaintCornerRadii::ZERO;
         };
         let width = CSSPixelLength::new(width.max(0.0));
@@ -1219,7 +1151,7 @@ impl ResolvedLayoutStyle {
         radii: PaintCornerRadii,
         transform: LayoutTransform2D,
     ) -> Vec<PaintBoxShadow> {
-        let Some(computed) = self.computed.as_ref() else {
+        let Some(computed) = self.stylo_computed_values() else {
             return Vec::new();
         };
         let current_color = computed.clone_color();
@@ -1247,7 +1179,7 @@ impl ResolvedLayoutStyle {
         radii: PaintCornerRadii,
         transform: LayoutTransform2D,
     ) -> Option<PaintFragment> {
-        let computed = self.computed.as_ref()?;
+        let computed = self.stylo_computed_values()?;
         let outline = computed.get_outline();
         let style = match outline.outline_style {
             StyloOutlineStyle::Auto => PaintBorderStyle::Solid,
@@ -1329,7 +1261,7 @@ impl ResolvedLayoutStyle {
         if !self.position.is_absolute() && self.position != LayoutPosition::Fixed {
             return None;
         }
-        let ClipRectOrAuto::Rect(clip) = self.computed.as_ref()?.clone_clip() else {
+        let ClipRectOrAuto::Rect(clip) = self.stylo_computed_values()?.clone_clip() else {
             return None;
         };
         let edge = |value, auto| match value {
@@ -1387,8 +1319,7 @@ impl ResolvedLayoutStyle {
     /// remove the factor when they are published. Synthetic styles have no
     /// Stylo value and therefore use the initial factor.
     pub(crate) fn effective_zoom(&self) -> f32 {
-        self.computed
-            .as_ref()
+        self.stylo_computed_values()
             .map_or(1.0, |computed| computed.effective_zoom.value())
     }
 
@@ -1410,7 +1341,7 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn caret_color(&self) -> PaintColor {
         use style::values::generics::color::ColorOrAuto;
-        let Some(computed) = self.computed.as_ref() else {
+        let Some(computed) = self.stylo_computed_values() else {
             return self.current_color();
         };
         match computed.clone_caret_color().0 {
@@ -1434,8 +1365,7 @@ impl ResolvedLayoutStyle {
             };
         }
         let mut resolved = self
-            .computed
-            .as_ref()
+            .stylo_computed_values()
             .map_or(ResolvedLayoutTransform::IDENTITY, |computed| {
                 resolve_stylo_2d_transform(computed.get_box(), width, height)
             });
@@ -1508,24 +1438,27 @@ impl ResolvedLayoutStyle {
     /// an automatic or max-content-sized table through automatic layout;
     /// Blink exposes this combined decision as `IsFixedTableLayout()`.
     pub(crate) fn uses_fixed_table_layout(&self) -> bool {
-        let authored_fixed = self.computed.as_ref().is_some_and(|computed| {
+        let authored_fixed = self.stylo_computed_values().is_some_and(|computed| {
             computed.clone_table_layout() == style::computed_values::table_layout::T::Fixed
         });
         if !authored_fixed {
             return false;
         }
-        let preferred_inline_size = self.writing_mode().to_logical(self.taffy.size).inline_size;
+        let preferred_inline_size = self
+            .writing_mode()
+            .to_logical(self.numeric().size())
+            .inline_size;
         !preferred_inline_size.is_auto() && !preferred_inline_size.is_max_content()
     }
 
     pub(crate) fn table_border_is_collapsed(&self) -> bool {
-        self.computed.as_ref().is_some_and(|computed| {
+        self.stylo_computed_values().is_some_and(|computed| {
             computed.clone_border_collapse() == style::computed_values::border_collapse::T::Collapse
         })
     }
 
     pub(crate) fn table_border_spacing(&self) -> Size<f32> {
-        self.computed.as_ref().map_or(Size::ZERO, |computed| {
+        self.stylo_computed_values().map_or(Size::ZERO, |computed| {
             let spacing = computed.clone_border_spacing().0;
             Size {
                 width: spacing.width.px(),
@@ -1535,13 +1468,13 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn caption_is_bottom(&self) -> bool {
-        self.computed.as_ref().is_some_and(|computed| {
+        self.stylo_computed_values().is_some_and(|computed| {
             computed.clone_caption_side() == style::values::computed::table::CaptionSide::Bottom
         })
     }
 
     pub(crate) fn is_floated(&self) -> bool {
-        self.taffy.float != taffy::Float::None
+        self.numeric().float() != taffy::Float::None
     }
 
     pub(crate) fn has_deferred_intrinsic_sizing(&self) -> bool {
@@ -1553,8 +1486,9 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn has_auto_inset_axis(&self) -> bool {
-        (self.taffy.inset.left.is_auto() && self.taffy.inset.right.is_auto())
-            || (self.taffy.inset.top.is_auto() && self.taffy.inset.bottom.is_auto())
+        let inset = self.numeric().inset();
+        (inset.left.is_auto() && inset.right.is_auto())
+            || (inset.top.is_auto() && inset.bottom.is_auto())
     }
 
     /// Creates a zero-sized, non-painted absolute placeholder that asks the
@@ -1563,35 +1497,9 @@ impl ResolvedLayoutStyle {
     /// containing block in the numeric tree.
     pub(crate) fn positioned_static_placeholder(&self) -> Self {
         let mut placeholder = self.clone();
-        let zero_dimension = taffy::Dimension::length(0.0);
-        let zero_length = taffy::LengthPercentage::length(0.0);
         placeholder.display = LayoutDisplay::Block;
-        placeholder.taffy.display = TaffyDisplay::Block;
-        placeholder.taffy.size = Size {
-            width: zero_dimension,
-            height: zero_dimension,
-        };
-        placeholder.taffy.min_size = Size {
-            width: zero_dimension.into(),
-            height: zero_dimension.into(),
-        };
-        placeholder.taffy.max_size = Size {
-            width: zero_dimension.into(),
-            height: zero_dimension.into(),
-        };
-        placeholder.taffy.padding = taffy::Rect {
-            left: zero_length,
-            right: zero_length,
-            top: zero_length,
-            bottom: zero_length,
-        };
-        placeholder.taffy.border = taffy::Rect {
-            left: zero_length,
-            right: zero_length,
-            top: zero_length,
-            bottom: zero_length,
-        };
-        placeholder.taffy.aspect_ratio = None;
+        placeholder.numeric.adjustments_mut().display = TaffyDisplay::Block;
+        placeholder.numeric.zero_box();
         placeholder.preferred_aspect_ratio = PreferredAspectRatio::Auto;
         placeholder.background_color = PaintColor::TRANSPARENT;
         placeholder.border_colors = PaintBorderColors::all(PaintColor::TRANSPARENT);
@@ -1622,7 +1530,7 @@ impl ResolvedLayoutStyle {
     /// attribute after Stylo has produced the underlying computed values.
     pub fn force_display_none(&mut self) {
         self.display = LayoutDisplay::None;
-        self.taffy.display = TaffyDisplay::None;
+        self.numeric.adjustments_mut().display = TaffyDisplay::None;
     }
 
     /// Assigns the structural display selected by box construction.
@@ -1633,12 +1541,12 @@ impl ResolvedLayoutStyle {
     /// separate instead of manufacturing a retained computed style.
     pub fn force_layout_display(&mut self, display: LayoutDisplay) {
         self.display = display;
-        let taffy_display = taffy_display(display);
-        let item_is_table = matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable);
-        if self.taffy.display != taffy_display || self.taffy.item_is_table != item_is_table {
-            self.taffy.display = taffy_display;
-            self.taffy.item_is_table = item_is_table;
-        }
+        let adjustments = self.numeric.adjustments_mut();
+        adjustments.display = taffy_display(display);
+        adjustments.set_table(matches!(
+            display,
+            LayoutDisplay::Table | LayoutDisplay::InlineTable
+        ));
     }
 
     /// Returns the computed CSS font size sampled for this pass.
@@ -1684,12 +1592,14 @@ impl ResolvedLayoutStyle {
     /// Some paint damage can still change data baked into our published
     /// geometry or resource references. Preserve those projection inputs.
     pub(crate) fn can_repaint_with(&self, next: &Self) -> bool {
-        let (Some(old), Some(new)) = (&self.computed, &next.computed) else {
+        let (Some(old), Some(new)) = (self.stylo_computed_values(), next.stylo_computed_values())
+        else {
             return false;
         };
-        (std::ptr::eq(self.taffy.as_ref(), next.taffy.as_ref())
-            || self.taffy.as_ref() == next.taffy.as_ref())
+        (self.numeric.same_snapshot(&next.numeric)
+            || self.numeric().same_scalar_values(&next.numeric()))
             && self.display == next.display
+            && (!self.display.is_grid_container() || numeric::same_grid_tracks(old, new))
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events
             && self.scrollbar_width == next.scrollbar_width
@@ -1715,7 +1625,7 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn legacy_line_clamp(&self) -> Option<usize> {
-        let computed = self.computed.as_ref()?;
+        let computed = self.stylo_computed_values()?;
         let style = computed.get_box();
         let clamp = &style.line_clamp;
         // Stylo adjusts a vertical legacy box to a flow root, preserving its
@@ -1732,7 +1642,7 @@ impl ResolvedLayoutStyle {
     pub(crate) fn parley_text_style(
         &self,
     ) -> parley::TextStyle<'static, 'static, crate::stylo_to_parley::TextBrush> {
-        if let Some(computed) = self.computed.as_ref() {
+        if let Some(computed) = self.stylo_computed_values() {
             return crate::stylo_to_parley::text_style(computed);
         }
         parley::TextStyle {
@@ -1751,7 +1661,7 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn text_indent(&self, containing_width: f32) -> (f32, parley::IndentOptions) {
-        let Some(computed) = self.computed.as_ref() else {
+        let Some(computed) = self.stylo_computed_values() else {
             return (0.0, parley::IndentOptions::default());
         };
         let indent = computed.clone_text_indent();
@@ -1807,7 +1717,7 @@ impl ResolvedLayoutStyle {
     }
 
     pub(crate) fn applies_any_viewport_containment(&self) -> bool {
-        let Some(computed) = self.computed.as_ref() else {
+        let Some(computed) = self.stylo_computed_values() else {
             return false;
         };
         !computed.clone_contain().is_empty()
@@ -1831,9 +1741,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_root_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.taffy.scrollbar_width = 0.0;
-        self.taffy.overflow.x = taffy::Overflow::Hidden;
-        self.taffy.overflow.y = taffy::Overflow::Hidden;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Hidden,
+            y: taffy::Overflow::Hidden,
+        });
     }
 
     /// Removes the numeric effect of overflow transferred from the defining
@@ -1841,9 +1752,10 @@ impl ResolvedLayoutStyle {
     pub(crate) fn prepare_viewport_defining_body_layout(&mut self) {
         self.revealed_scrollbar_x = false;
         self.revealed_scrollbar_y = false;
-        self.taffy.scrollbar_width = 0.0;
-        self.taffy.overflow.x = taffy::Overflow::Visible;
-        self.taffy.overflow.y = taffy::Overflow::Visible;
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: taffy::Overflow::Visible,
+            y: taffy::Overflow::Visible,
+        });
     }
 
     pub(crate) fn prepare_scrollbar_layout(&mut self, is_root: bool, scrollbars_hidden: bool) {
@@ -1851,6 +1763,9 @@ impl ResolvedLayoutStyle {
             !scrollbars_hidden && self.overflow_x == LayoutOverflowMode::Scroll;
         self.revealed_scrollbar_y =
             !scrollbars_hidden && self.overflow_y == LayoutOverflowMode::Scroll;
+        // Moli resolves CSS scrollbar policy to physical edge insets through
+        // `LayoutPartialTree::get_scrollbar_insets`. Keep Taffy's legacy
+        // scalar disabled so no algorithm reserves the same gutter twice.
         let mut overflow = taffy::Point {
             x: self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root),
             y: self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root),
@@ -1867,11 +1782,7 @@ impl ResolvedLayoutStyle {
                 overflow.x = taffy::Overflow::Scroll;
             }
         }
-        if self.taffy.scrollbar_width.to_bits() != 0 || self.taffy.overflow != overflow {
-            // The layout tree provides physical edge insets separately.
-            self.taffy.scrollbar_width = 0.0;
-            self.taffy.overflow = overflow;
-        }
+        self.numeric.set_numeric_overflow(overflow);
     }
 
     fn initial_taffy_overflow(&self, axis: LayoutScrollbarAxis, is_root: bool) -> taffy::Overflow {
@@ -1921,12 +1832,13 @@ impl ResolvedLayoutStyle {
         }
         *revealed = true;
         if !is_root {
+            let overflow = &mut self.numeric.adjustments_mut().overflow;
             match axis {
                 LayoutScrollbarAxis::Horizontal => {
-                    self.taffy.overflow.x = taffy::Overflow::Scroll;
+                    overflow.x = taffy::Overflow::Scroll;
                 }
                 LayoutScrollbarAxis::Vertical => {
-                    self.taffy.overflow.y = taffy::Overflow::Scroll;
+                    overflow.y = taffy::Overflow::Scroll;
                 }
             }
         }
@@ -2066,16 +1978,16 @@ impl ResolvedLayoutStyle {
             LayoutDisplay::Flex | LayoutDisplay::InlineFlex
         ) {
             let row = matches!(
-                self.taffy.flex_direction,
+                self.numeric().flex_direction(),
                 taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
             );
             let main_x = row == self.uses_horizontal_writing_mode();
             let main_reverse = matches!(
-                self.taffy.flex_direction,
+                self.numeric().flex_direction(),
                 taffy::FlexDirection::RowReverse | taffy::FlexDirection::ColumnReverse
             );
             let cross_reverse = matches!(
-                self.taffy.flex_wrap,
+                self.numeric().flex_wrap(),
                 taffy::FlexWrap::WrapReverse | taffy::FlexWrap::BalanceReverse
             );
             reversed.x ^= if main_x { main_reverse } else { cross_reverse };
@@ -2095,8 +2007,11 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn text_leaf_from(parent: &Self) -> Self {
         Self {
-            computed: parent.computed.clone(),
-            taffy: NumericLayoutStyle::text_leaf(),
+            numeric: NumericStyle::initial(
+                parent.stylo_computed_values().cloned(),
+                TaffyDisplay::Block,
+                false,
+            ),
             preferred_aspect_ratio: PreferredAspectRatio::Auto,
             display: LayoutDisplay::Inline,
             background_color: PaintColor::TRANSPARENT,
@@ -2159,17 +2074,10 @@ impl ResolvedLayoutStyle {
     /// Stylo allocation (primarily DOM-free tests and conservative fallback).
     pub fn anonymous_from(parent: &Self, display: LayoutDisplay) -> Self {
         Self {
-            computed: parent.computed.clone(),
-            taffy: NumericLayoutStyle::new(
-                Style {
-                    display: taffy_display(display),
-                    item_is_table: matches!(
-                        display,
-                        LayoutDisplay::Table | LayoutDisplay::InlineTable
-                    ),
-                    ..Style::default()
-                },
-                None,
+            numeric: NumericStyle::initial(
+                parent.stylo_computed_values().cloned(),
+                taffy_display(display),
+                matches!(display, LayoutDisplay::Table | LayoutDisplay::InlineTable),
             ),
             preferred_aspect_ratio: PreferredAspectRatio::Auto,
             display,
@@ -2231,15 +2139,12 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn blockify_for_item(&mut self) {
         if self.display.is_inline_level() {
-            let display = match self.display {
+            self.numeric.adjustments_mut().display = match self.display {
                 LayoutDisplay::InlineBlock => TaffyDisplay::FlowRoot,
                 LayoutDisplay::InlineFlex => TaffyDisplay::Flex,
                 LayoutDisplay::InlineGrid => TaffyDisplay::Grid,
                 _ => TaffyDisplay::Block,
             };
-            if self.taffy.display != display {
-                self.taffy.display = display;
-            }
         }
     }
 
@@ -2259,8 +2164,9 @@ impl ResolvedLayoutStyle {
     pub(crate) fn mark_replaced(&mut self, is_form_control: bool) {
         // Taffy distinguishes native controls from images for normal grid/OOF
         // stretch. Both remain compressible replaced leaves in block layout.
-        self.taffy.item_is_replaced = !is_form_control;
-        self.taffy.item_is_compressible_replaced = is_form_control;
+        self.numeric
+            .adjustments_mut()
+            .mark_replaced(is_form_control);
     }
 
     pub(crate) fn resolved_aspect_ratio(
@@ -2268,14 +2174,14 @@ impl ResolvedLayoutStyle {
         natural_ratio: Option<f32>,
     ) -> Option<ResolvedAspectRatio> {
         self.preferred_aspect_ratio
-            .resolve(natural_ratio, self.taffy.box_sizing)
+            .resolve(natural_ratio, self.numeric().box_sizing())
     }
 
     pub(crate) fn mark_intrinsic_form_control_container(&mut self) {
         // A button retains and lays out its real DOM children, but its
         // block-level outer display still uses the same non-stretch intrinsic
         // width exception as other native controls.
-        self.taffy.item_is_table = true;
+        self.numeric.adjustments_mut().set_table(true);
         // Blink's UA sheet gives <button> a private safe block-content center
         // alignment. Taffy's block algorithm already implements the standard
         // equivalent. Only flow buttons use that algorithm; author flex/grid
@@ -2287,7 +2193,8 @@ impl ResolvedLayoutStyle {
                 | LayoutDisplay::Inline
                 | LayoutDisplay::InlineBlock
         ) {
-            self.taffy.align_content = taffy::AlignContent::SAFE_CENTER;
+            self.numeric
+                .set_align_content(taffy::AlignContent::SAFE_CENTER);
         }
     }
 }
@@ -2296,32 +2203,38 @@ fn usable_aspect_ratio(ratio: Option<f32>) -> Option<f32> {
     ratio.filter(|ratio| ratio.is_finite() && *ratio > 0.0)
 }
 
-fn taffy_size_dimension(
-    size: &GenericSize<style::values::computed::NonNegativeLengthPercentage>,
-    fallback: taffy::Dimension,
-) -> taffy::Dimension {
-    match size {
+fn taffy_min_size_dimension(size: &style::values::computed::Size) -> taffy::LengthPercentageAuto {
+    let keyword = match size {
+        GenericSize::LengthPercentage(value) => {
+            return stylo_taffy::convert::length_percentage(&value.0).into();
+        }
+        GenericSize::Auto => return taffy::LengthPercentageAuto::auto(),
         GenericSize::MinContent => taffy::Dimension::min_content(),
         GenericSize::MaxContent => taffy::Dimension::max_content(),
         GenericSize::FitContent => taffy::Dimension::fit_content(),
         GenericSize::Stretch | GenericSize::WebkitFillAvailable => taffy::Dimension::stretch(),
-        _ => fallback,
-    }
+        _ => return stylo_taffy::convert::min_size(size),
+    };
+    keyword.into()
 }
 
 fn taffy_max_size_dimension(
-    size: &GenericMaxSize<style::values::computed::NonNegativeLengthPercentage>,
-    fallback: taffy::Dimension,
-) -> taffy::Dimension {
-    match size {
+    size: &style::values::computed::MaxSize,
+) -> taffy::LengthPercentageAuto {
+    let keyword = match size {
+        GenericMaxSize::LengthPercentage(value) => {
+            return stylo_taffy::convert::length_percentage(&value.0).into();
+        }
+        GenericMaxSize::None => return taffy::LengthPercentageAuto::auto(),
         GenericMaxSize::MinContent => taffy::Dimension::min_content(),
         GenericMaxSize::MaxContent => taffy::Dimension::max_content(),
         GenericMaxSize::FitContent => taffy::Dimension::fit_content(),
         GenericMaxSize::Stretch | GenericMaxSize::WebkitFillAvailable => {
             taffy::Dimension::stretch()
         }
-        _ => fallback,
-    }
+        _ => return stylo_taffy::convert::max_size(size),
+    };
+    keyword.into()
 }
 
 fn taffy_display(display: LayoutDisplay) -> TaffyDisplay {
@@ -2706,8 +2619,8 @@ pub(crate) fn resolve_stylo_calc_value(calc_ptr: *const (), parent_size: f32) ->
     use style::values::computed::{CSSPixelLength, length_percentage::CalcLengthPercentage};
 
     // SAFETY: `stylo_taffy` creates calc pointers from a live
-    // `CalcLengthPercentage`. Every converted style in this crate retains its
-    // originating `ComputedValues` until the containing `LayoutWorld` drops.
+    // `CalcLengthPercentage`. The layout style retains the originating
+    // `ComputedValues` while the numeric algorithms use these values.
     let calc = unsafe { &*(calc_ptr as *const CalcLengthPercentage) };
     calc.resolve(CSSPixelLength::new(parent_size)).px()
 }

@@ -881,6 +881,33 @@ mod tests {
     }
 
     #[test]
+    fn native_layout_change_takes_precedence_over_scroll_for_the_same_target() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(
+            url::Url::parse("https://example.test/").unwrap(),
+        ));
+        let document = host.document_handle();
+        let container = host.create_element("div");
+        let canvas = host.create_element("canvas");
+        assert!(host.append_child(document, container));
+        assert!(host.append_child(container, canvas));
+
+        host.track_layout_changes(Some(document));
+        host.note_tracked_scroll_target(container);
+        host.note_tracked_scroll_target(canvas);
+        assert_eq!(
+            host.tracked_layout_targets(document),
+            Some(vec![(container, true), (canvas, true)])
+        );
+
+        assert!(host.set_attribute(canvas, "width", "42"));
+        host.note_tracked_scroll_target(canvas);
+        assert_eq!(
+            host.tracked_layout_targets(document),
+            Some(vec![(container, true), (canvas, false)])
+        );
+    }
+
+    #[test]
     fn removing_an_svg_reference_by_qualified_name_invalidates_layout() {
         let mut host = DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/").unwrap(),

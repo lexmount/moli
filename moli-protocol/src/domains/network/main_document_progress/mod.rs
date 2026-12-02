@@ -158,6 +158,9 @@ impl CompletedDocumentProgressTransfer {
         final_url: &Url,
     ) -> MainDocumentProgressGate {
         if let MainDocumentBodyNetworkProgress::Prepared(gate) = self.network_progress {
+            if matches!(self.body, CompletedDocumentProgressBody::Captured { .. }) {
+                gate.expose_body_captured_by_navigation(conn);
+            }
             return gate;
         }
         let queue = completed_document_body_progress_queue(self, conn, state, final_url);
@@ -890,6 +893,67 @@ impl MainDocumentBodyProgressSource {
             ))
         }
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_streaming_progress(
+        &self,
+        conn: &CdpConnection,
+        state: &NavigationDispatchState,
+        final_url: Url,
+        response_headers: Vec<(String, Vec<u8>)>,
+        response_from_cache: bool,
+        synthetic: bool,
+        capture: StreamingMainDocumentCapture,
+        progress: MainDocumentBodyNetworkProgress,
+    ) -> MainDocumentProgressGate {
+        let (queue, target) = match progress {
+            MainDocumentBodyNetworkProgress::StreamingBody => {
+                let source = self.live_source.as_ref().expect("live body has a source");
+                (
+                    source.progress_queue.clone(),
+                    Some(source.progress_target()),
+                )
+            }
+            MainDocumentBodyNetworkProgress::CompletedBody(events) => {
+                let context = CompletedMainDocumentProgressContext::for_navigation(
+                    conn,
+                    state,
+                    completed_body_main_document_network_request_id(
+                        main_document_network_observed(conn, state.session_id.as_deref()),
+                        state.request_id.clone(),
+                    ),
+                );
+                let batches = MainDocumentNavigationProgressEventBatches::new(
+                    context.request_and_redirect_progress_events(&events),
+                    context.response_received_progress_events(&events, &final_url, 0),
+                    Vec::new(),
+                );
+                (
+                    MainDocumentProgressQueueHandle::from_source(
+                        MainDocumentProgressSource::completed_body(batches),
+                    ),
+                    context.progress_target(),
+                )
+            }
+            MainDocumentBodyNetworkProgress::Prepared(gate) => return gate,
+        };
+        MainDocumentProgressGate::from_queue(queue).with_streaming_body(
+            StreamingMainDocumentProgress {
+                capture,
+                owner: state.owner.clone(),
+                frame_id: state.frame_id.clone(),
+                loader_id: state.loader_id.clone(),
+                session_id: state.session_id.clone(),
+                request_id: state.request_id.clone(),
+                final_url,
+                response_headers,
+                response_from_cache,
+                synthetic,
+                target,
+            },
+        )
+    }
+
     pub(crate) fn completed_body_network_events(
         &self,
         mut events: CompletedMainDocumentNetworkEvents,
@@ -962,12 +1026,57 @@ pub(crate) enum MainDocumentBodyNetworkProgress {
     Prepared(MainDocumentProgressGate),
 }
 
-/// The exact navigation owns an already captured prefix or still owes it
-/// when its native Document starts publishing lifecycle facts.
-#[derive(Debug)]
-pub(crate) enum PreparedMainDocumentNetworkProgress {
-    Captured(MainDocumentProgressGate),
-    AwaitingBody,
+/// The capture task leaves the bytes here before closing the parser's
+/// input. The Browser consumes them in the first eligible body or Load turn.
+pub(crate) type StreamingMainDocumentCapture =
+    std::sync::Arc<parking_lot::Mutex<Option<CapturedBody>>>;
+
+pub(super) struct StreamingMainDocumentProgress {
+    capture: StreamingMainDocumentCapture,
+    owner: CommandOwnerScope,
+    frame_id: String,
+    loader_id: String,
+    session_id: Option<String>,
+    request_id: Option<String>,
+    final_url: Url,
+    response_headers: Vec<(String, Vec<u8>)>,
+    response_from_cache: bool,
+    synthetic: bool,
+    target: Option<MainDocumentProgressEventTarget>,
+}
+
+impl StreamingMainDocumentProgress {
+    fn take_captured_body(&self) -> Option<CapturedBody> {
+        self.capture.lock().take()
+    }
+
+    fn record_captured_body(
+        self,
+        conn: &mut CdpConnection,
+        body: CapturedBody,
+    ) -> Option<MainDocumentNavigationProgressEvent> {
+        let encoded_data_length = body.len();
+        record_completed_main_document_response_body(
+            conn,
+            self.session_id.as_deref(),
+            self.request_id.as_deref(),
+            self.synthetic,
+            &body,
+        );
+        conn.record_main_document_resource_body_for_owner(
+            &self.owner,
+            self.frame_id,
+            self.loader_id,
+            self.final_url,
+            self.response_headers,
+            self.response_from_cache,
+            body,
+        );
+        Some(MainDocumentNavigationProgressEvent::LoadingFinished {
+            target: self.target?,
+            encoded_data_length,
+        })
+    }
 }
 
 impl MainDocumentBodyNetworkProgress {
@@ -2427,14 +2536,15 @@ pub(crate) fn record_failed_main_document_response_body(
 
 pub(crate) fn record_completed_main_document_response_body(
     conn: &mut CdpConnection,
-    state: &NavigationDispatchState,
+    session_id: Option<&str>,
+    request_id: Option<&str>,
     synthetic: bool,
     response_body: &CapturedBody,
 ) {
-    let network_enabled = main_document_network_observed(conn, state.session_id.as_deref());
-    let session_ids = main_document_network_event_session_ids(conn, state.session_id.as_deref());
+    let network_enabled = main_document_network_observed(conn, session_id);
+    let session_ids = main_document_network_event_session_ids(conn, session_id);
     let collector_ids = conn.network_data_collector_ids_for_session_owner_body(
-        state.session_id.as_deref(),
+        session_id,
         crate::automation::DevToolsNetworkDataType::Response,
         response_body.len(),
     );
@@ -2443,21 +2553,21 @@ pub(crate) fn record_completed_main_document_response_body(
     );
     if network_enabled
         && !synthetic
-        && let Some(request_id) = state.request_id.clone()
+        && let Some(request_id) = request_id
     {
         conn.record_collected_network_data_body(
-            request_id,
+            request_id.to_owned(),
             crate::automation::DevToolsNetworkDataType::Response,
             response_body.clone(),
             collector_ids.iter().cloned(),
             collection_was_gated,
         );
     }
-    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(state.session_id.as_deref()) {
+    if let Some(runtime_slot) = conn.runtime_session_owner_slot_mut(session_id) {
         let _ = record_main_document_response_body_for_network(
             runtime_slot,
             network_enabled,
-            state.request_id.clone(),
+            request_id.map(str::to_owned),
             &session_ids,
             collector_ids,
             collection_was_gated,

@@ -460,6 +460,52 @@ async fn realtime_repaints_native_color_damage_without_rebuilding_geometry() {
 }
 
 #[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_repaints_a_block_with_unused_grid_tracks_without_layout() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut vm = realtime_vm(concat!(
+                "<!doctype html><style>body{margin:0}",
+                "#target{display:block;width:80px;height:40px;background-color:red;",
+                "grid-template-columns:[first] 20px [second] repeat(2,30px) [last]}",
+                "</style><div id=target></div>",
+            ));
+            let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            let document = host.borrow().document_handle();
+            let viewport = host.borrow().layout_viewport_for_document(document);
+            let session = crate::runtime::RendererScreencastPaintSession::default();
+            let paint = |vm: &mut StandaloneScriptVmHarness| {
+                vm.paint_current_screen_layout(
+                    Some(&session),
+                    viewport,
+                    moli_layout::PaintCaptureRequest::viewport(),
+                    moli_layout::LayoutFlushReason::Screenshot,
+                )
+                .unwrap()
+                .unwrap()
+            };
+            let observe = r#"(() => {
+                const rect = target.getBoundingClientRect();
+                return JSON.stringify([
+                    rect.x, rect.y, rect.width, rect.height,
+                    getComputedStyle(target).gridTemplateColumns
+                ]);
+            })()"#;
+            let before = paint(&mut vm);
+            let expected = r#"[0,0,80,40,"[first] 20px [second] repeat(2, 30px) [last]"]"#;
+            assert_eq!(vm.eval(observe).unwrap(), expected);
+            let passes = vm.layout_pass_observability_for_test().1;
+
+            vm.eval("target.style.backgroundColor='blue'").unwrap();
+            let after = paint(&mut vm);
+            assert_ne!(after, before);
+            assert_eq!(vm.eval(observe).unwrap(), expected);
+            assert_eq!(vm.layout_pass_observability_for_test().1, passes);
+        })
+        .await;
+}
+
+#[cfg(feature = "devtools")]
 #[tokio::test]
 async fn realtime_projects_transform_damage_until_auto_gutter_changes() {
     tokio::task::LocalSet::new()
@@ -758,6 +804,61 @@ fn realtime_retains_stable_grid_and_table_box_branches() {
                 .unwrap(),
             "30px 50px"
         );
+        let fresh = host
+            .borrow()
+            .build_layout_pass_for_document(
+                document,
+                moli_layout::LayoutPassRequest::with_paint(
+                    viewport,
+                    moli_layout::LayoutFlushReason::Screenshot,
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(Some(&retained), fresh.paint_snapshot(), "{edit}");
+    }
+}
+
+#[test]
+fn realtime_retains_blocks_promoted_out_of_an_inline() {
+    let rows = "<tr><td>Diff line</td><td>More text</td></tr>".repeat(32);
+    let mut vm = realtime_vm(&format!(
+        "<!doctype html><style>body{{margin:0;overflow:hidden}}\
+         #sidebar{{position:sticky;top:0;width:80px;height:20px}}\
+         #cell{{background:lime}}</style>\
+         <div id=sidebar></div><diff-entry id=entry>Before<em>More before\
+         <table id=diff><tbody><tr><td id=cell>First line</td></tr>{rows}</tbody></table>\
+         More after</em>After</diff-entry>"
+    ));
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+
+    for (edit, expected_height, reuses_rows) in [
+        ("sidebar.style.height='52px'", 52, true),
+        (
+            "cell.textContent='Edited line'; sidebar.style.height='24px'",
+            24,
+            true,
+        ),
+        (
+            "entry.style.display='block'; sidebar.style.height='32px'",
+            32,
+            false,
+        ),
+    ] {
+        vm.eval(edit).unwrap();
+        assert_eq!(
+            vm.eval("String(sidebar.offsetHeight)").unwrap(),
+            expected_height.to_string(),
+            "{edit}"
+        );
+        let retained = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        if reuses_rows {
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert!(metrics.retained_box_count >= 160, "{edit}: {metrics:?}");
+        }
         let fresh = host
             .borrow()
             .build_layout_pass_for_document(

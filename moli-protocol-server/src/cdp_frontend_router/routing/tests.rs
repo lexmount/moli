@@ -3,6 +3,7 @@ use crate::{
     cdp_scheduler::ProtocolOutputSequence,
 };
 use moli_protocol::ParsedCdpCommand;
+use moli_protocol_cdp::CdpFrontendRequest;
 
 use super::*;
 
@@ -39,8 +40,8 @@ fn test_sink() -> CdpSocketSink {
     CdpSocketSink::for_test()
 }
 
-fn parsed_command(raw: impl Into<String>) -> ParsedCdpCommand {
-    ParsedCdpCommand::parse_str(raw).expect("test command must be valid CDP JSON")
+fn parsed_command(raw: impl Into<String>) -> CdpFrontendRequest {
+    CdpFrontendRequest::parse_str(&raw.into()).expect("test command must be valid CDP JSON")
 }
 
 fn expect_prepared_command(
@@ -79,19 +80,19 @@ fn instance_command_responses_use_normal_command_and_session_routes_once() {
     );
     assert_eq!(writer.take_message()["method"], "Target.attachedToTarget");
 
-    for session_id in [None, Some("SID-child")] {
-        let mut request = json!({"id": 42, "method": "Browser.close"});
+    for (id, session_id) in [(42, None), (-9999, Some("SID-child"))] {
+        let mut request = json!({"id": id, "method": "Browser.close"});
         if let Some(session_id) = session_id {
             request["sessionId"] = json!(session_id);
         }
         let command = expect_prepared_command(
-            router.prepare_command(5, ParsedCdpCommand::parse_value(request)),
+            router.prepare_command(5, CdpFrontendRequest::parse_str(&request.to_string())),
             "instance close",
         );
         assert_ne!(command.request().id(), 42);
         let response = json!({"id": command.request().id(), "result": {}});
         assert!(router.enqueue_response(response.clone()).is_some());
-        let mut expected = json!({"id": 42, "result": {}});
+        let mut expected = json!({"id": id, "result": {}});
         if let Some(session_id) = session_id {
             expected["sessionId"] = json!(session_id);
         }
@@ -932,25 +933,26 @@ fn structurally_invalid_command_preserves_frontend_id_in_invalid_request() {
         .register_browser_frontend(5, "SID-browser".to_owned(), test_sink())
         .expect("register browser frontend");
 
-    let Some(CdpPreparedFrontendCommand::ImmediateResponse {
-        frontend_id,
-        message,
-    }) = routing.prepare_command_str(
-        5,
-        r#"{"id":42,"method":"Runtime.evaluate","params":[]}"#.to_owned(),
-    )
-    else {
-        panic!("invalid command must produce an immediate response")
-    };
-
-    assert_eq!(frontend_id, 5);
-    assert_eq!(
-        message,
-        json!({
-            "id": 42,
-            "error": {"code": -32600, "message": "Invalid Request"}
-        })
-    );
+    for id in [42, -9999] {
+        let Some(CdpPreparedFrontendCommand::ImmediateResponse {
+            frontend_id,
+            message,
+        }) = routing.prepare_command_str(
+            5,
+            json!({"id": id, "method": "Runtime.evaluate", "params": []}).to_string(),
+        )
+        else {
+            panic!("invalid command must produce an immediate response")
+        };
+        assert_eq!(frontend_id, 5);
+        assert_eq!(
+            message,
+            json!({
+                "id": id,
+                "error": {"code": -32600, "message": "Invalid Request"}
+            })
+        );
+    }
 }
 
 #[test]

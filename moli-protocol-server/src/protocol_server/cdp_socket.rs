@@ -1,6 +1,6 @@
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::StreamExt;
-use moli_protocol::ParsedCdpCommand;
+use moli_protocol_cdp::CdpFrontendRequest;
 use std::time::Duration;
 
 use super::BrowserInstanceControl;
@@ -56,7 +56,7 @@ pub(super) async fn run_cdp_frontend_socket(
                 };
                 match message {
                     Message::Text(text) => {
-                        let command = ParsedCdpCommand::parse_str(text.to_string());
+                        let command = CdpFrontendRequest::parse_str(text.as_str());
                         if !endpoint.command(frontend_id, command).await {
                             break CdpSocketExit::TransportClose;
                         }

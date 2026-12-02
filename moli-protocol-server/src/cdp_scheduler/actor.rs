@@ -2468,6 +2468,7 @@ fn trace_command(
 mod tests {
     use moli_core::RendererRuntimeInspectorAsyncCompletion;
     use moli_protocol::CdpConnection;
+    use moli_protocol_cdp::CdpFrontendRequest;
     use serde_json::json;
 
     use super::*;
@@ -2517,11 +2518,11 @@ mod tests {
                 let router = CdpFrontendRouter::new();
                 let (sink, mut writer) = crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(8);
                 router.register_browser_frontend(1, "browser-session".into(), sink).unwrap();
-                let command = ParsedCdpCommand::parse_str(r#"{"id":42,"method":"Target.detachFromTarget"}"#).unwrap();
+                let raw = r#"{"id":42,"method":"Target.detachFromTarget"}"#;
                 let command = if internal {
-                    command
+                    ParsedCdpCommand::parse_str(raw).unwrap()
                 } else {
-                    let Some(CdpPreparedFrontendCommand::Command(command)) = router.prepare_command(1, Ok(command)) else {
+                    let Some(CdpPreparedFrontendCommand::Command(command)) = router.prepare_command(1, CdpFrontendRequest::parse_str(raw)) else {
                         panic!("frontend command must be admitted");
                     };
                     command
@@ -2681,11 +2682,10 @@ mod tests {
                     router
                         .register_browser_frontend(1, "browser-session".to_owned(), sink)
                         .unwrap();
-                    let command =
-                        ParsedCdpCommand::parse_str(r#"{"id":42,"method":"Browser.getVersion"}"#)
-                            .unwrap();
+                    let request =
+                        CdpFrontendRequest::parse_str(r#"{"id":42,"method":"Browser.getVersion"}"#);
                     let Some(CdpPreparedFrontendCommand::Command(command)) =
-                        router.prepare_command(1, Ok(command))
+                        router.prepare_command(1, request)
                     else {
                         panic!("frontend command must be admitted");
                     };

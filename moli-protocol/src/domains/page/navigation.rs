@@ -488,6 +488,7 @@ pub struct BackgroundMainDocumentBodyCompletion {
     body: Result<CapturedBody>,
     synthetic: bool,
     body_progress_source: network::MainDocumentBodyProgressSource,
+    prepared_progress: Option<network::MainDocumentProgressGate>,
     final_url: Url,
     response_headers: Vec<(String, Vec<u8>)>,
     response_from_cache: bool,
@@ -500,6 +501,7 @@ impl BackgroundMainDocumentBodyCompletion {
         body: Result<CapturedBody>,
         synthetic: bool,
         body_progress_source: network::MainDocumentBodyProgressSource,
+        prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
         response_headers: Vec<(String, Vec<u8>)>,
         response_from_cache: bool,
@@ -510,6 +512,7 @@ impl BackgroundMainDocumentBodyCompletion {
             body,
             synthetic,
             body_progress_source,
+            prepared_progress,
             final_url,
             response_headers,
             response_from_cache,
@@ -520,12 +523,19 @@ impl BackgroundMainDocumentBodyCompletion {
         conn.accepts_document_body_completion_for_owner(&self.state.owner, &self.token)
     }
 
-    pub(crate) fn record_if_current(self, conn: &mut CdpConnection) {
+    pub(crate) fn record_if_current(
+        self,
+        conn: &mut CdpConnection,
+    ) -> Vec<BackgroundProtocolEvent> {
         if !self.is_current_for_connection(conn) {
-            return;
+            return Vec::new();
         }
-        match self.body {
-            Ok(body) => {
+        let mut events = Vec::new();
+        match (self.body, self.prepared_progress) {
+            (Ok(_), Some(mut progress)) => {
+                progress.publish_captured_body(conn, &mut events);
+            }
+            (Ok(body), None) => {
                 let _ = conn.record_main_document_resource_body_for_owner(
                     &self.state.owner,
                     self.state.frame_id.clone(),
@@ -538,14 +548,15 @@ impl BackgroundMainDocumentBodyCompletion {
                 let encoded_data_length = body.len();
                 network::record_completed_main_document_response_body(
                     conn,
-                    &self.state,
+                    self.state.session_id.as_deref(),
+                    self.state.request_id.as_deref(),
                     self.synthetic,
                     &body,
                 );
                 self.body_progress_source
                     .emit_body_finished(encoded_data_length);
             }
-            Err(error) => {
+            (Err(error), _) => {
                 tracing::debug!(
                     ?error,
                     "background main document body capture failed after lifecycle commit"
@@ -557,6 +568,7 @@ impl BackgroundMainDocumentBodyCompletion {
                 );
             }
         }
+        events
     }
 }
 
@@ -634,6 +646,7 @@ impl BackgroundNavigationCompletion {
         body: Result<CapturedBody>,
         synthetic: bool,
         body_progress_source: network::MainDocumentBodyProgressSource,
+        prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
         response_headers: Vec<(String, Vec<u8>)>,
         response_from_cache: bool,
@@ -644,6 +657,7 @@ impl BackgroundNavigationCompletion {
             body,
             synthetic,
             body_progress_source,
+            prepared_progress,
             final_url,
             response_headers,
             response_from_cache,

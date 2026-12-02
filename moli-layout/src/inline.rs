@@ -36,31 +36,33 @@ use crate::{
 mod line_clamp;
 mod numeric_reuse;
 use line_clamp::InlineLineClamp;
-pub(crate) use numeric_reuse::{InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse};
+pub(crate) use numeric_reuse::{
+    ComparisonLengths, InlineMeasurementInputs, InlineNumericInputs, InlineNumericReuse,
+};
 
 /// Resolve the relative inset applied after Parley has positioned an atomic
 /// inline box. Taffy cannot do this itself because atomic IFC children are
 /// represented as Parley inline objects and their final locations are written
 /// back after line layout.
 pub(crate) fn relative_atomic_inset_offset(
-    style: &taffy::Style<style::Atom>,
+    inset: taffy::Rect<taffy::LengthPercentageAuto>,
     containing_block_size: Size<f32>,
     container_direction: InlineDirection,
 ) -> Point<f32> {
     let inset = taffy::Rect {
-        left: style.inset.left.maybe_resolve(
+        left: inset.left.maybe_resolve(
             containing_block_size.width,
             crate::style::resolve_stylo_calc_value,
         ),
-        right: style.inset.right.maybe_resolve(
+        right: inset.right.maybe_resolve(
             containing_block_size.width,
             crate::style::resolve_stylo_calc_value,
         ),
-        top: style.inset.top.maybe_resolve(
+        top: inset.top.maybe_resolve(
             containing_block_size.height,
             crate::style::resolve_stylo_calc_value,
         ),
-        bottom: style.inset.bottom.maybe_resolve(
+        bottom: inset.bottom.maybe_resolve(
             containing_block_size.height,
             crate::style::resolve_stylo_calc_value,
         ),
@@ -2421,6 +2423,18 @@ pub(crate) fn prepare_inline_contexts_with_retained_inputs<N>(
 where
     N: Copy + Debug + Eq + Hash,
 {
+    prepare_inline_contexts_for_boxes(world, services, retain_prepared, |_| true)
+}
+
+pub(crate) fn prepare_inline_contexts_for_boxes<N>(
+    world: &mut LayoutWorld<N>,
+    services: &mut DocumentLayoutServices,
+    retain_prepared: bool,
+    includes_box: impl Fn(LayoutBoxId) -> bool,
+) -> usize
+where
+    N: Copy + Debug + Eq + Hash,
+{
     let profile_started = moli_trace::cpu_profile_enabled().then(std::time::Instant::now);
     let mut collection_elapsed = std::time::Duration::ZERO;
     let mut role_update_elapsed = std::time::Duration::ZERO;
@@ -2434,6 +2448,9 @@ where
         .as_ref()
         .is_some_and(|tree| tree.covers(world.boxes.len()));
     for (id, layout_box) in world.boxes.keyed_mut() {
+        if !includes_box(id) {
+            continue;
+        }
         if layout_box
             .inline_layout
             .as_ref()
@@ -2464,7 +2481,9 @@ where
 
     let owners = world
         .boxes_in_tree_order()
-        .filter_map(|(id, layout_box, _)| layout_box.inline_formatting_context.then_some(id))
+        .filter_map(|(id, layout_box, _)| {
+            (includes_box(id) && layout_box.inline_formatting_context).then_some(id)
+        })
         .collect::<Vec<_>>();
     let mut initialized = false;
     for owner in owners {

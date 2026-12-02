@@ -699,6 +699,7 @@ async fn page_navigate_network_failure_commits_error_document() {
         )),
         false,
         crate::domains::network::MainDocumentBodyProgressSource::default(),
+        None,
         url::Url::parse("https://stale.example.test/old-body").unwrap(),
         vec![("content-type".to_owned(), b"text/plain".to_vec())],
         false,
