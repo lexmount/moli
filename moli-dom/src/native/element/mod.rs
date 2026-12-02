@@ -1287,7 +1287,11 @@ impl Element {
         &mut self,
         attribute_name: &str,
         attribute_value: Option<&str>,
+        presence_changed: bool,
     ) {
+        if attribute_name == "selected" && self.is_html_option() && !presence_changed {
+            return;
+        }
         let input_type = if self.namespace() == "http://www.w3.org/1999/xhtml"
             && self.local_name() == "input"
             && attribute_name == "type"
@@ -1348,6 +1352,7 @@ impl Element {
             self.sync_control_state_from_attribute(
                 attribute_local_name.as_ref(),
                 Some(&next_value),
+                false,
             );
             return true;
         }
@@ -1355,7 +1360,11 @@ impl Element {
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
         self.attributes.push(attribute);
-        self.sync_control_state_from_attribute(attribute_local_name.as_ref(), Some(&next_value));
+        self.sync_control_state_from_attribute(
+            attribute_local_name.as_ref(),
+            Some(&next_value),
+            true,
+        );
         true
     }
 
@@ -1375,14 +1384,18 @@ impl Element {
                 return false;
             }
             self.attributes[index].set_value(value);
-            self.sync_control_state_from_attribute(&local_name, Some(&next_value));
+            self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
             return true;
         }
 
         let attribute = Attribute::new(local_name, namespace, prefix, value);
         let attribute_local_name = attribute.local_name.clone();
         self.attributes.push(attribute);
-        self.sync_control_state_from_attribute(attribute_local_name.as_ref(), Some(&next_value));
+        self.sync_control_state_from_attribute(
+            attribute_local_name.as_ref(),
+            Some(&next_value),
+            true,
+        );
         true
     }
 
@@ -1409,7 +1422,7 @@ impl Element {
         };
         let attribute = self.attributes.remove(index);
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None);
+        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
     }
 
@@ -1422,7 +1435,7 @@ impl Element {
         };
         let attribute = self.attributes.remove(index);
         self.invalidate_dialog_modal_opening_for_removed_attribute(&attribute);
-        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None);
+        self.sync_control_state_from_attribute(attribute.local_name.as_ref(), None, true);
         true
     }
 

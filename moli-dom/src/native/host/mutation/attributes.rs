@@ -371,7 +371,9 @@ impl DomHost {
         let changed = self.dom.set_attribute(handle, name, value);
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
-            self.sync_select_state_after_option_selected_attribute(handle, name);
+            if namespace.is_none() && prior_value.is_none() {
+                self.sync_select_state_after_option_selected_attribute(handle, &local_name);
+            }
             // Only id/name mutations can change document-level named access.
             // The named candidate indexes are monotonic; live lookup validates
             // the current value, so only the new candidate needs recording.
