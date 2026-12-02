@@ -226,6 +226,7 @@ enum DeferredScriptContinue {
     Plain,
     Override,
     OverrideThenDisable,
+    OverrideThenFulfill,
 }
 
 async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
@@ -235,6 +236,18 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
     const UPLOAD: &[u8] = &[0, 0x80, 0xff];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let fulfill_rewritten = continuation == DeferredScriptContinue::OverrideThenFulfill;
+    let chained = fulfill_rewritten || continuation == DeferredScriptContinue::OverrideThenDisable;
+    let continue_url = if fulfill_rewritten {
+        format!("http://localhost:{}/scripts/continue.js", addr.port())
+    } else {
+        format!("http://{addr}/scripts/continue.js")
+    };
+    let first_script = if fulfill_rewritten {
+        format!("<script defer crossorigin='anonymous' src='{continue_url}'></script>")
+    } else {
+        "<script defer src='/scripts/continue.js'></script>".to_owned()
+    };
     let script_hits = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let record_script_hits = script_hits.clone();
     let server = tokio::spawn(async move {
@@ -243,21 +256,23 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
             Router::new()
                 .route(
                     "/page",
-                    get(|| async {
+                    get(move || async move {
                         (
                             [
                                 ("content-type", "text/html"),
                                 ("set-cookie", "source=parser; Path=/scripts/fulfill.js; HttpOnly"),
                             ],
-                            r#"<!doctype html>
+                            format!(
+                                r#"<!doctype html>
                             <script>
                                 globalThis.order = [];
                                 document.addEventListener('DOMContentLoaded', () => order.push('dom'));
                             </script>
-                            <script defer src='/scripts/continue.js'></script>
+                            {first_script}
                             <script defer src='/scripts/fulfill.js'></script>
                             <script defer src='/scripts/reject.js'></script>
                             <script>order.push('parser')</script>"#,
+                            ),
                         )
                     }),
                 )
@@ -305,7 +320,7 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
     ctx.enable_background_navigation_scheduler_for_test();
     ctx.with_fixture(|conn| {
         let mut browser_context = attached_browser_context();
-        if continuation == DeferredScriptContinue::OverrideThenDisable {
+        if chained {
             assert!(browser_context.assign_attached_session_to_target("TID-1", "SID-2".into()));
         }
         conn.install_browser_context_fixture_for_test(browser_context);
@@ -319,7 +334,7 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
     }))
     .await;
     ctx.expect_result(2, json!({}), Some("SID-1"));
-    if continuation == DeferredScriptContinue::OverrideThenDisable {
+    if chained {
         ctx.process_async(json!({
             "id": 9, "sessionId": "SID-2", "method": "Fetch.enable",
             "params": {"patterns": [{"resourceType": "Script", "urlPattern": "*/scripts/continue.js"}]},
@@ -349,7 +364,11 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
         (6, "fulfill.js", "Fetch.fulfillRequest"),
         (7, "continue.js", "Fetch.continueRequest"),
     ] {
-        let url = format!("http://{addr}/scripts/{path}");
+        let url = if path == "continue.js" {
+            continue_url.clone()
+        } else {
+            format!("http://{addr}/scripts/{path}")
+        };
         let paused = wait_for_request_pause(&mut ctx, &url).await;
         assert_eq!(paused["params"]["resourceType"], "Script");
         let request = network_request_announced_before_fetch_pause(&ctx, &paused, Some("Script"));
@@ -386,16 +405,26 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
         .await;
         ctx.expect_result(id, json!({}), Some("SID-1"));
         let network_id = paused["params"]["networkId"].clone();
-        if action == "Fetch.continueRequest"
-            && continuation == DeferredScriptContinue::OverrideThenDisable
-        {
+        if action == "Fetch.continueRequest" && chained {
             let rewritten_url = params["url"].as_str().unwrap();
             let second_pause = wait_for_request_pause(&mut ctx, rewritten_url).await;
             assert_eq!(second_pause["sessionId"], "SID-2");
             assert_eq!(second_pause["params"]["networkId"], network_id);
             assert!(script_hits.lock().is_empty());
-            ctx.process_async(json!({"id": 10, "sessionId": "SID-2", "method": "Fetch.disable"}))
-                .await;
+            let command = if fulfill_rewritten {
+                json!({
+                    "id": 10, "sessionId": "SID-2", "method": "Fetch.fulfillRequest",
+                    "params": {
+                        "requestId": second_pause["params"]["requestId"],
+                        "responseCode": 200,
+                        "responseHeaders": [{"name": "Content-Type", "value": "text/javascript"}],
+                        "body": STANDARD.encode("order.push('rewritten');"),
+                    },
+                })
+            } else {
+                json!({"id": 10, "sessionId": "SID-2", "method": "Fetch.disable"})
+            };
+            ctx.process_async(command).await;
             ctx.expect_result(10, json!({}), Some("SID-2"));
         }
         let terminal = if action == "Fetch.failRequest" {
@@ -407,11 +436,27 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
             message["method"] == terminal && message["params"]["requestId"] == network_id
         })
         .await;
+        if action == "Fetch.continueRequest" && fulfill_rewritten {
+            let response = ctx
+                .sent
+                .iter()
+                .find(|message| {
+                    message["method"] == "Network.responseReceived"
+                        && message["params"]["requestId"] == network_id
+                })
+                .expect("one response for the rewritten request");
+            assert_eq!(response["params"]["response"]["url"], params["url"]);
+        }
         requests.push((url, network_id, terminal));
     }
     wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
 
-    if continuation != DeferredScriptContinue::Plain {
+    if fulfill_rewritten {
+        assert!(
+            script_hits.lock().is_empty(),
+            "fulfill must not contact the server"
+        );
+    } else if continuation != DeferredScriptContinue::Plain {
         assert_eq!(
             *script_hits.lock(),
             [
@@ -471,9 +516,14 @@ async fn intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
         "params": {"expression": "order", "returnByValue": true},
     }))
     .await;
+    let continued_script = if fulfill_rewritten {
+        "rewritten"
+    } else {
+        "origin"
+    };
     assert_eq!(
         take_response_by_id(&mut ctx, 8)["result"]["result"]["value"],
-        json!(["parser", "origin", "fulfilled", "dom"])
+        json!(["parser", continued_script, "fulfilled", "dom"])
     );
     server.abort();
 }
@@ -536,6 +586,18 @@ async fn disabling_last_fetch_session_keeps_deferred_script_request_overrides() 
             intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
                 json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
                 DeferredScriptContinue::OverrideThenDisable,
+            ),
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilling_deferred_script_uses_rewritten_url() {
+    tokio::task::LocalSet::new()
+        .run_until(
+            intercepted_deferred_scripts_wait_for_approval_and_preserve_order(
+                json!({"urlPattern": "*", "resourceType": "Script", "requestStage": "Request"}),
+                DeferredScriptContinue::OverrideThenFulfill,
             ),
         )
         .await;

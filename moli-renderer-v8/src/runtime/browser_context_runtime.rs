@@ -282,6 +282,16 @@ impl DetachedParserScriptFetchContinuation {
         self.inner.lock().take()
     }
 
+    fn take_with_overrides(
+        &self,
+        overrides: RequestOverrides,
+    ) -> Option<DetachedParserScriptFetchContinuationInner> {
+        let mut inner = self.take()?;
+        overrides.apply(&mut inner.request);
+        inner.script.url.clone_from(&inner.request.url);
+        Some(inner)
+    }
+
     pub fn fail(&self, error_text: String) -> bool {
         let Some(inner) = self.take() else {
             return false;
@@ -300,18 +310,19 @@ impl DetachedParserScriptFetchContinuation {
 
     pub fn fulfill(
         &self,
+        overrides: RequestOverrides,
         response_code: u16,
         response_headers: Vec<(String, Vec<u8>)>,
         response_body: Vec<u8>,
     ) -> bool {
-        let Some(inner) = self.take() else {
+        let Some(inner) = self.take_with_overrides(overrides) else {
             return false;
         };
         let text = String::from_utf8_lossy(&response_body).into_owned();
         let response = crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
             ResponseHead {
                 status_text: None,
-                final_url: inner.script.url.clone(),
+                final_url: inner.request.url,
                 status: response_code,
                 headers: response_headers,
                 request_cookie_report: None,
@@ -337,11 +348,9 @@ impl DetachedParserScriptFetchContinuation {
     }
 
     pub fn continue_request(&self, overrides: RequestOverrides) -> bool {
-        let Some(mut inner) = self.take() else {
+        let Some(inner) = self.take_with_overrides(overrides) else {
             return false;
         };
-        overrides.apply(&mut inner.request);
-        inner.script.url.clone_from(&inner.request.url);
         let task_runner = inner.task_runner.clone();
         task_runner.spawn(async move {
             let outcome = load_external_script_source_outcome(
