@@ -30,13 +30,16 @@ pub(in crate::context_bootstrap) fn schedule_message_port_delivery(
     }
 }
 
-pub(crate) fn dispatch_message_port_events_for_port_collecting_errors(
+pub(crate) fn dispatch_one_message_port_event_for_port(
     scope: &mut v8::PinScope<'_, '_>,
     port_id: MessagePortId,
-    mut callback_errors: Option<&mut Vec<V8ExceptionReport>>,
-) -> bool {
+    callback_errors: Option<&mut Vec<V8ExceptionReport>>,
+) -> MessagePortDeliveryRunResult {
+    if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
+        return MessagePortDeliveryRunResult::Idle;
+    }
     let Some(target) = message_port_dispatch_target(scope, port_id) else {
-        return false;
+        return MessagePortDeliveryRunResult::Idle;
     };
     match target {
         MessagePortDispatchTarget::Window {
@@ -57,32 +60,35 @@ pub(crate) fn dispatch_message_port_events_for_port_collecting_errors(
                     ?realm_token,
                     "closed MessagePort for mismatched execution context"
                 );
-                return false;
+                return MessagePortDeliveryRunResult::Idle;
             }
             let previous_owner_context = dispatch_scope.enter(scope);
-            let dispatched = dispatch_message_port_events_in_current_context(
+            let result = dispatch_one_message_port_event_in_current_context(
                 scope,
                 port_id,
                 wrapper,
-                callback_errors.as_deref_mut(),
+                callback_errors,
             );
             // A materialized window keeps its realm through V8's Context. The
             // lightweight popup facade still needs its host-side scope through
             // the microtask checkpoint.
-            if dispatched
-                && matches!(
-                    dispatch_scope,
-                    crate::native_bridge::OwnerDispatchScope::LightweightPopup(_)
-                )
-            {
+            if matches!(
+                result,
+                MessagePortDeliveryRunResult::Consumed {
+                    callback_dispatched: true
+                }
+            ) && matches!(
+                dispatch_scope,
+                crate::native_bridge::OwnerDispatchScope::LightweightPopup(_)
+            ) {
                 dispatch_scope.defer_restore(scope, previous_owner_context);
             } else {
                 dispatch_scope.restore(scope, previous_owner_context);
             }
-            dispatched
+            result
         }
         MessagePortDispatchTarget::Worker(wrapper) => {
-            dispatch_message_port_events_in_current_context(
+            dispatch_one_message_port_event_in_current_context(
                 scope,
                 port_id,
                 wrapper,
@@ -146,34 +152,6 @@ fn message_port_dispatch_target<'s>(
             });
     }
     worker_message_port_wrapper(scope, port_id).map(MessagePortDispatchTarget::Worker)
-}
-
-fn dispatch_message_port_events_in_current_context<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    port_id: MessagePortId,
-    target: v8::Local<'s, v8::Object>,
-    mut callback_errors: Option<&mut Vec<V8ExceptionReport>>,
-) -> bool {
-    let mut dispatched = false;
-    loop {
-        // Worker termination can interrupt a callback while this wake is
-        // draining a backlog. No later message from the same task may enter
-        // the terminating isolate.
-        if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-            return dispatched;
-        }
-        match dispatch_one_message_port_event_in_current_context(
-            scope,
-            port_id,
-            target,
-            callback_errors.as_deref_mut(),
-        ) {
-            MessagePortDeliveryRunResult::Idle => return dispatched,
-            MessagePortDeliveryRunResult::Consumed {
-                callback_dispatched,
-            } => dispatched |= callback_dispatched,
-        }
-    }
 }
 
 fn dispatch_one_message_port_event_in_current_context<'s>(

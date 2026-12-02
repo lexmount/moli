@@ -16,10 +16,9 @@ fn message_port_removed_endpoint_retires_an_unstarted_wrapper() {
         let target = v8::Local::<v8::Object>::try_from(target).unwrap();
         let id = crate::context_bootstrap::message_port_id_from_object(scope, target).unwrap();
         registry.discard_message_port_channel(id);
-        assert!(
-            !crate::context_bootstrap::dispatch_message_port_events_for_port_collecting_errors(
-                scope, id, None
-            )
+        assert_eq!(
+            crate::context_bootstrap::dispatch_one_message_port_event_for_port(scope, id, None),
+            crate::context_bootstrap::MessagePortDeliveryRunResult::Idle
         );
         assert!(crate::context_bootstrap::message_port_id_from_object(scope, target).is_none());
         Ok(())
