@@ -369,6 +369,7 @@ pub struct NavigationDispatchState {
     pub request_id: Option<String>,
     pub loader_id: String,
     pub request_announced: bool,
+    /// Completed hops with ExtraInfo and the next request already published.
     pub(crate) announced_redirects: usize,
     pub requested_url: Url,
     pub request_method: String,

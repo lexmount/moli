@@ -292,10 +292,11 @@ fn prepare_response_stage_navigation_progress(
 ) -> network::MainDocumentBodyProgressSource {
     // Capture the starting request before advancing navigation to the final
     // response. Both streaming and captured bodies publish each redirect here.
-    let progress = network::response_stage_main_document_navigation_network_progress(
+    let progress = network::fetch_navigation_network_progress(
         conn,
         &pending.navigation,
         pending.request_cookie_report.as_ref(),
+        true,
     );
     update_navigation_request_for_response(
         &mut pending.navigation,
@@ -311,21 +312,10 @@ fn prepare_response_stage_navigation_progress(
         &head.headers,
         &head.cookie_set_reports,
         journal,
-        journal
-            .response_observation_for_redirect_hop(head.redirect_chain.len())
-            .is_some(),
+        journal.has_response_observation_for_redirect_hop(head.redirect_chain.len()),
     );
     out.extend_background_events_after_messages(events);
     progress
-}
-
-pub(super) fn merge_network_observations(
-    prior: Option<NetworkObservationJournal>,
-    current: NetworkObservationJournal,
-) -> NetworkObservationJournal {
-    let mut journal = prior.unwrap_or_default();
-    journal.append(current);
-    journal
 }
 
 pub(super) fn append_prior_network_observations<R>(

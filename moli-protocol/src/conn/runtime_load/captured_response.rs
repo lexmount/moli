@@ -224,7 +224,6 @@ impl CdpConnection {
         response_headers: Vec<(String, Vec<u8>)>,
         response_body: CapturedBody,
         initial_request_cookie_report: Option<StoredCookieQueryReport>,
-        network_observation_journal: NetworkObservationJournal,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<PreparedCapturedNavigationResponse> {
         let (load_inputs, head) = self.prepare_synthetic_navigation_head(
@@ -243,7 +242,7 @@ impl CdpConnection {
             navigation.request_headers.clone(),
             head,
             response_body,
-            network_observation_journal,
+            NetworkObservationJournal::default(),
             body_progress_source,
         ))
     }

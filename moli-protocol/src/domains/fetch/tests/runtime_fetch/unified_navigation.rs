@@ -93,7 +93,7 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn main_navigation_mixed_redirects_emit_extra_info_only_for_the_network_hop() {
+async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborted() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = Router::new()
@@ -125,7 +125,7 @@ async fn main_navigation_mixed_redirects_emit_extra_info_only_for_the_network_ho
     let start = format!("http://{addr}/redirect");
     let destination = format!("http://{addr}/destination");
 
-    for synthetic_first in [true, false] {
+    for (synthetic_first, abort_destination) in [(true, false), (false, false), (false, true)] {
         let (mut ctx, first) = pause_main_fetch_navigation(&start).await;
         let expected_wire_hop = if synthetic_first {
             "destination"
@@ -167,14 +167,23 @@ async fn main_navigation_mixed_redirects_emit_extra_info_only_for_the_network_ho
                 "body": STANDARD.encode("<!doctype html><title>fulfilled destination</title>"),
             },
         });
-        ctx.process_async(if synthetic_first {
+        ctx.process_async(if abort_destination {
+            json!({
+                "id": 5, "method": "Fetch.failRequest", "sessionId": "SID-1",
+                "params": {"requestId": paused["params"]["requestId"], "errorReason": "Aborted"},
+            })
+        } else if synthetic_first {
             network_hop(5, &paused)
         } else {
             fulfilled_destination
         })
         .await;
         ctx.expect_result(5, json!({}), Some("SID-1"));
-        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        if abort_destination {
+            ctx.expect_error(3, -32000, "Aborted");
+        } else {
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        }
 
         let navigation_events = |method: &str| {
             ctx.sent
@@ -203,9 +212,15 @@ async fn main_navigation_mixed_redirects_emit_extra_info_only_for_the_network_ho
             expected_wire_hop
         );
         let responses = navigation_events("Network.responseReceived");
-        assert_eq!(responses.len(), 1, "{responses:?}");
-        assert_eq!(responses[0]["params"]["response"]["url"], destination);
-        assert_eq!(responses[0]["params"]["hasExtraInfo"], synthetic_first);
+        assert_eq!(
+            responses.len(),
+            usize::from(!abort_destination),
+            "{responses:?}"
+        );
+        if let Some(response) = responses.first() {
+            assert_eq!(response["params"]["response"]["url"], destination);
+            assert_eq!(response["params"]["hasExtraInfo"], synthetic_first);
+        }
     }
     server.abort();
 }

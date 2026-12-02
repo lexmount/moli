@@ -139,7 +139,6 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
             vec![("content-type".to_owned(), b"text/html".to_vec())],
             crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
             None,
-            moli_fetch::NetworkObservationJournal::default(),
             crate::domains::network::MainDocumentBodyProgressSource::default(),
         )
         .expect("buffered target navigation should prepare")
