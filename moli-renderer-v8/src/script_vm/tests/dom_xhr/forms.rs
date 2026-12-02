@@ -74,6 +74,27 @@ fn range_decimal_steps_round_from_the_minimum_without_binary_drift() {
 }
 
 #[test]
+fn selectedcontent_captures_option_children_at_parser_stack_removal() {
+    let mut vm = new_parsed_test_vm("https://selectedcontent-parser.test/", "<!doctype html>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  document.open();
+  document.write('<select><button><selectedcontent></selectedcontent></button>' +
+    '<em><option>entry<div>content</em>next</option></select>');
+  document.close();
+  const select = document.querySelector('select');
+  return [select.value, select.options[0].innerHTML,
+          select.querySelector('selectedcontent').innerHTML].join('|');
+})()
+"#,
+        )
+        .expect("the parser should finish an option removed during formatting repair");
+    assert_eq!(result, "entry|entry|entry<div>content</div>");
+}
+
+#[test]
 fn form_data_recomputes_the_first_legend_exception_after_reordering() {
     let mut vm = new_parsed_test_vm(
         "https://formdata-first-legend-reorder.test/base.html",
