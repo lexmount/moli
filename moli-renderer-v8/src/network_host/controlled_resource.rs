@@ -370,25 +370,36 @@ impl ControlledResourceLoad {
     }
 
     #[cfg(any(test, feature = "devtools"))]
-    fn synthetic_response(
+    fn fulfilled_response(
         &self,
         status: u16,
         headers: Vec<(String, Vec<u8>)>,
         body: crate::RendererSyntheticResponseBody,
-    ) -> Response {
-        body.into_fetch_response(ResponseHead {
+    ) -> Result<Response, String> {
+        let cookie_set_reports = self
+            .load
+            .request_client()
+            .apply_intercepted_response_effects(
+                || self.request.clone(),
+                &self.request.url,
+                status,
+                &headers,
+                moli_fetch::InterceptedResponseKind::Fulfill,
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(body.into_fetch_response(ResponseHead {
             final_url: self.request.url.clone(),
             status,
             status_text: None,
             headers,
             request_cookie_report: None,
-            cookie_set_reports: Vec::new(),
+            cookie_set_reports,
             redirected: self.request.redirect_count() != 0,
             redirect_chain: self.request.redirect_chain().to_vec(),
             from_cache: false,
             cache_state: Default::default(),
             negotiated_http_version: None,
-        })
+        }))
     }
 
     async fn run_inner(
@@ -477,14 +488,17 @@ impl ControlledResourceLoad {
                         if let Some(overrides) = request_overrides {
                             self.apply_request_overrides(*overrides);
                         }
-                        synthetic = Some(self.synthetic_response(status, headers, body));
+                        self.check_request()?;
+                        synthetic = Some(self.fulfilled_response(status, headers, body)?);
                         intercept_response = false;
                         handle_auth_requests = false;
                     }
                     _ => unreachable!("request pause accepts only request decisions"),
                 }
             }
-            self.check_request()?;
+            if synthetic.is_none() {
+                self.check_request()?;
+            }
             if synthetic.is_none() && matches!(self.request.url.scheme(), "blob" | "data") {
                 synthetic = Some(
                     crate::network_host::local_url_response_result(
@@ -642,6 +656,18 @@ impl ControlledResourceLoad {
                             response.head.status_text = None;
                         }
                         if let Some(headers) = headers {
+                            let reports = loader
+                                .apply_intercepted_response_effects(
+                                    || self.request.clone(),
+                                    &response.head.final_url,
+                                    response.head.status,
+                                    &headers,
+                                    moli_fetch::InterceptedResponseKind::Continue {
+                                        previous_headers: &response.head.headers,
+                                    },
+                                )
+                                .map_err(|error| error.to_string())?;
+                            response.head.cookie_set_reports.extend(reports);
                             response.head.headers = headers;
                         }
                     }
@@ -653,7 +679,7 @@ impl ControlledResourceLoad {
                         body,
                     } => {
                         response = LoadedResponse::from_response(
-                            self.synthetic_response(status, headers, body),
+                            self.fulfilled_response(status, headers, body)?,
                         );
                         self.response_filter = None;
                         is_synthetic = true;

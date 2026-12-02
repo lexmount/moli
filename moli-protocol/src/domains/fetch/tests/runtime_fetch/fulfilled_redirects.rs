@@ -153,6 +153,15 @@ async fn fixture_with_userinfo(
                 )
                 .route("/network-final", get(|| async { "network-body" }))
                 .route(
+                    "/cookie-echo",
+                    get(|headers: axum::http::HeaderMap| async move {
+                        headers
+                            .get("cookie")
+                            .map_or("", |value| value.to_str().unwrap())
+                            .to_owned()
+                    }),
+                )
+                .route(
                     "/header-start",
                     get(|| async { axum::response::Redirect::temporary("/header-end") }),
                 )
@@ -868,6 +877,202 @@ async fn fulfilled_window_fetch_redirect_preserves_prefix_when_continued_to_netw
             .count(),
         3
     );
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_window_fetch_redirect_applies_cookie_effects_before_network() {
+    let (mut ctx, origin, server) = fixture().await;
+    for (index, (header, value, expected_cookie)) in [
+        (
+            "Set-Cookie",
+            "session=fulfilled; Path=/; HttpOnly",
+            "session=fulfilled",
+        ),
+        ("Clear-Site-Data", r#""cookies""#, ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 46_000 + index as u64 * 10;
+        command(
+            &mut ctx,
+            id,
+            "Runtime.evaluate",
+            json!({"expression": "globalThis.cookieResult = fetch('/cookie-source').then(r => r.text()); 'started'"}),
+        )
+        .await;
+        let first = wait_for_request_paused(
+            &mut ctx,
+            &format!("{origin}/cookie-source"),
+            "fulfilled cookie redirect",
+        )
+        .await;
+        command(
+            &mut ctx,
+            id + 1,
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": first["params"]["requestId"],
+                "responseCode": 302,
+                "responseHeaders": [
+                    {"name":"Location","value":"/cookie-echo"},
+                    {"name":header,"value":value},
+                ],
+            }),
+        )
+        .await;
+        let next = wait_for_request_paused(
+            &mut ctx,
+            &format!("{origin}/cookie-echo"),
+            "network cookie echo",
+        )
+        .await;
+        command(
+            &mut ctx,
+            id + 2,
+            "Fetch.continueRequest",
+            json!({"requestId": next["params"]["requestId"]}),
+        )
+        .await;
+        let result = command(
+            &mut ctx,
+            id + 3,
+            "Runtime.evaluate",
+            json!({"expression":"cookieResult","awaitPromise":true,"returnByValue":true}),
+        )
+        .await;
+        assert_eq!(
+            result["result"]["result"]["value"], expected_cookie,
+            "{header}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_window_fetch_response_honors_omit_credentials() {
+    let (mut ctx, origin, server) = fixture().await;
+    let url = format!("{origin}/cookie-echo");
+    command(
+        &mut ctx,
+        46_030,
+        "Fetch.enable",
+        json!({"patterns": [{"urlPattern": url, "requestStage": "Response"}]}),
+    )
+    .await;
+    for (index, credentials) in ["omit", "same-origin"].into_iter().enumerate() {
+        let id = 46_031 + index as u64 * 10;
+        command(
+            &mut ctx,
+            id,
+            "Runtime.evaluate",
+            json!({"expression": format!(
+                "document.cookie = 'existing=1; Path=/'; globalThis.cookieResponse = fetch('/cookie-echo', {{credentials: {credentials:?}}}).then(r => r.text()); 'started'"
+            )}),
+        )
+        .await;
+        let pause = wait_for_request_paused(&mut ctx, &url, "response with cookies").await;
+        assert_eq!(pause["params"]["responseStatusCode"], 200);
+        command(
+            &mut ctx,
+            id + 1,
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": pause["params"]["requestId"],
+                "responseCode": 200,
+                "responseHeaders": [
+                    {"name":"Set-Cookie","value":"new=1; Path=/"},
+                    {"name":"Clear-Site-Data","value":"\"cookies\""},
+                ],
+                "body": "ZnVsZmlsbGVk",
+            }),
+        )
+        .await;
+        let result = command(
+            &mut ctx,
+            id + 2,
+            "Runtime.evaluate",
+            json!({"expression":"cookieResponse","awaitPromise":true,"returnByValue":true}),
+        )
+        .await;
+        assert_eq!(result["result"]["result"]["value"], "fulfilled");
+        let cookies = command(
+            &mut ctx,
+            id + 3,
+            "Network.getCookies",
+            json!({"urls": [url]}),
+        )
+        .await;
+        let cookies = cookies["result"]["cookies"].as_array().unwrap();
+        if credentials == "omit" {
+            assert_eq!(cookies.len(), 1);
+            assert_eq!(cookies[0]["name"], "existing");
+        } else {
+            assert!(cookies.is_empty(), "{cookies:?}");
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_xhr_respects_cross_origin_credentials() {
+    let (mut ctx, origin, server) = fixture().await;
+    // A different port changes the origin without changing the cookie site.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/xhr", listener.local_addr().unwrap());
+    for (index, credentials) in [false, true].into_iter().enumerate() {
+        let id = 46_060 + index as u64 * 10;
+        command(
+            &mut ctx,
+            id,
+            "Runtime.evaluate",
+            json!({"expression":format!(
+                "globalThis.xhrResult = new Promise((resolve, reject) => {{
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('GET', {url:?});
+                    xhr.withCredentials = {credentials};
+                    xhr.onload = () => resolve(xhr.status);
+                    xhr.onerror = reject;
+                    xhr.send();
+                }}); 'started'"
+            )}),
+        )
+        .await;
+        let pause = wait_for_request_paused(&mut ctx, &url, "cross-origin XHR").await;
+        command(
+            &mut ctx,
+            id + 1,
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": pause["params"]["requestId"],
+                "responseCode": 204,
+                "responseHeaders": [
+                    {"name":"Access-Control-Allow-Origin","value":origin},
+                    {"name":"Access-Control-Allow-Credentials","value":"true"},
+                    {"name":"Set-Cookie","value":"cross=1; Path=/; HttpOnly"},
+                ],
+            }),
+        )
+        .await;
+        let result = command(
+            &mut ctx,
+            id + 2,
+            "Runtime.evaluate",
+            json!({"expression":"xhrResult","awaitPromise":true,"returnByValue":true}),
+        )
+        .await;
+        assert_eq!(result["result"]["result"]["value"], 204);
+        let cookies = command(
+            &mut ctx,
+            id + 3,
+            "Network.getCookies",
+            json!({"urls":[url]}),
+        )
+        .await;
+        let cookies = cookies["result"]["cookies"].as_array().unwrap();
+        assert_eq!(cookies.len(), usize::from(credentials), "{cookies:?}");
+    }
     server.abort();
 }
 

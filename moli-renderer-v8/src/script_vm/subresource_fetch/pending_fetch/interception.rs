@@ -720,6 +720,21 @@ impl ScriptVm {
             .ok_or_else(|| anyhow!("unknown pending subresource fetch `{internal_id}`"))?;
         if let Some(overrides) = request_overrides {
             pending.apply_request_overrides(overrides);
+            if let PendingSubresourceContinuation::ChildDocument(fetch) = &mut pending.continuation
+            {
+                fetch.apply_request_override(
+                    pending.redirect_headers.clone(),
+                    pending.info.url.clone(),
+                    pending.info.method.clone(),
+                    pending.info.request_headers.clone(),
+                    pending.info.request_body_bytes.clone(),
+                    pending
+                        .info
+                        .request_body
+                        .as_deref()
+                        .map(std::sync::Arc::from),
+                );
+            }
             pending.info.request_cookie_report = None;
         }
         if pending.continuation.window_fetch().is_some() {
@@ -817,6 +832,20 @@ impl ScriptVm {
             },
         };
         let info = pending.info.clone();
+        let response = apply_pending_response_effects(
+            &pending,
+            &head.final_url,
+            head.status,
+            &head.headers,
+            &[],
+            moli_fetch::InterceptedResponseKind::Fulfill,
+        )
+        .map(|cookie_set_reports| {
+            response_body.into_navigation_response(moli_fetch::ResponseHead {
+                cookie_set_reports,
+                ..head
+            })
+        });
         let activity = self.resolve_pending_subresource_fetch_body(
             pending,
             info.url.clone(),
@@ -827,7 +856,7 @@ impl ScriptVm {
             false,
             None,
             None,
-            Ok(response_body.into_navigation_response(head)),
+            response,
         )?;
         Ok(AsyncSubresourceCommandExecution::after_body((), activity))
     }
@@ -872,11 +901,36 @@ impl ScriptVm {
             .take_pending_subresource_response(internal_id)
             .ok_or_else(|| anyhow!("unknown pending subresource response `{internal_id}`"))?;
 
-        let response = crate::protocol_types::NavigationResponse::with_status_headers_from(
-            &pending.response,
-            response_code.unwrap_or(pending.response.status),
-            response_headers.unwrap_or_else(|| pending.response.headers.clone()),
-        );
+        let status = response_code.unwrap_or(pending.response.status);
+        let response = match response_headers {
+            Some(headers) => apply_pending_response_effects(
+                &pending.pending,
+                &pending.response.final_url,
+                status,
+                &headers,
+                &pending.response.redirect_chain,
+                moli_fetch::InterceptedResponseKind::Continue {
+                    previous_headers: &pending.response.headers,
+                },
+            )
+            .map(|cookie_set_reports| {
+                let mut response =
+                    crate::protocol_types::NavigationResponse::with_status_headers_from(
+                        &pending.response,
+                        status,
+                        headers,
+                    );
+                response.cookie_set_reports.extend(cookie_set_reports);
+                response
+            }),
+            None => Ok(
+                crate::protocol_types::NavigationResponse::with_status_headers_from(
+                    &pending.response,
+                    status,
+                    pending.response.headers.clone(),
+                ),
+            ),
+        };
         let response_status_text = if response_code.is_none() {
             pending.details.response_status_text
         } else {
@@ -892,7 +946,7 @@ impl ScriptVm {
             pending.details.skip_fetch_security_validation,
             pending.details.response_filter,
             None,
-            AsyncSubresourceFetchResult::from_image_parts(Ok(response), pending.details.encoded),
+            AsyncSubresourceFetchResult::from_image_parts(response, pending.details.encoded),
         )?;
         Ok(AsyncSubresourceCommandExecution::after_body((), activity))
     }
@@ -987,7 +1041,33 @@ impl ScriptVm {
             fetch.discard_response_body();
         }
 
-        let network_response_extra_info = pending.response.network_response_extra_info().cloned();
+        let response = apply_pending_response_effects(
+            &pending.pending,
+            &pending.response.final_url,
+            response_code,
+            &response_headers,
+            &pending.response.redirect_chain,
+            moli_fetch::InterceptedResponseKind::Fulfill,
+        )
+        .map(|cookie_set_reports| {
+            let network_response_extra_info =
+                pending.response.network_response_extra_info().cloned();
+            response_body
+                .into_navigation_response(moli_fetch::ResponseHead {
+                    status_text: None,
+                    final_url: pending.response.final_url,
+                    status: response_code,
+                    headers: response_headers,
+                    request_cookie_report: pending.response.request_cookie_report,
+                    cookie_set_reports,
+                    redirected: false,
+                    redirect_chain: Vec::new(),
+                    from_cache: pending.response.from_cache,
+                    cache_state: pending.response.cache_state,
+                    negotiated_http_version: pending.response.negotiated_http_version,
+                })
+                .with_network_response_extra_info(network_response_extra_info)
+        });
         let activity = self.resolve_pending_subresource_fetch_body(
             pending.pending,
             pending.request_url,
@@ -998,21 +1078,7 @@ impl ScriptVm {
             false,
             None,
             None,
-            Ok(response_body
-                .into_navigation_response(moli_fetch::ResponseHead {
-                    status_text: None,
-                    final_url: pending.response.final_url,
-                    status: response_code,
-                    headers: response_headers,
-                    request_cookie_report: pending.response.request_cookie_report,
-                    cookie_set_reports: Vec::new(),
-                    redirected: false,
-                    redirect_chain: Vec::new(),
-                    from_cache: pending.response.from_cache,
-                    cache_state: pending.response.cache_state,
-                    negotiated_http_version: pending.response.negotiated_http_version,
-                })
-                .with_network_response_extra_info(network_response_extra_info)),
+            response,
         )?;
         Ok(AsyncSubresourceCommandExecution::after_body((), activity))
     }

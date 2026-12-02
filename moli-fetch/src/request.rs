@@ -1419,6 +1419,24 @@ impl Request {
             self.validate_request_mode_for_url(&redirect.to_url)?;
         }
         self.check_redirect_policy(&redirect.to_url)?;
+        self.commit_followed_redirect(redirect);
+        Ok(())
+    }
+
+    /// Restore the request for the final hop of an already delivered response.
+    /// The response chain includes the redirects already recorded by this
+    /// request. Only the additional, transport-followed hops need applying.
+    pub fn with_response_redirect_chain(
+        mut self,
+        redirects: impl IntoIterator<Item = RedirectInfo>,
+    ) -> Self {
+        for redirect in redirects.into_iter().skip(self.redirect_chain.len()) {
+            self.commit_followed_redirect(redirect);
+        }
+        self
+    }
+
+    fn commit_followed_redirect(&mut self, redirect: RedirectInfo) {
         // Cookie origin adaptation must not become a new referrer source,
         // including when this hop selected no referrer at all.
         self.update_referrer_for_redirect(&redirect.from_url, &redirect.headers);
@@ -1431,7 +1449,6 @@ impl Request {
         );
         self.url = redirect.to_url.clone();
         self.record_redirect(redirect);
-        Ok(())
     }
 
     pub fn with_redirect_policy(mut self, policy: RequestRedirectPolicy) -> Self {

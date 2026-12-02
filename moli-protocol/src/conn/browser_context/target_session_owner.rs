@@ -18,9 +18,7 @@ use crate::conn::{
     LoadedNavigationPageCommit, LoadedNavigationRendererAttachmentCommit,
     NetworkErrorPageNavigation, PendingFetchNavigation, RuntimeBindingDefinition,
 };
-use moli_cookie_jar::{
-    NetworkCookieRequestContext, StoredCookieQueryReport, StoredCookieSetReport,
-};
+use moli_cookie_jar::{NetworkCookieRequestContext, StoredCookieQueryReport};
 #[cfg(test)]
 use moli_core::page::RendererServiceWorkerVersionStatus;
 use moli_core::page::{
@@ -238,21 +236,6 @@ impl TargetNavigationLoadInputs {
 
     pub(crate) fn resource_storage_handles(&self) -> BrowserContextResourceStorageHandles {
         self.storage_handles.resource_storage_handles()
-    }
-
-    pub(crate) fn store_response_cookie_reports(
-        &self,
-        response_url: &Url,
-        response_headers: &[(String, Vec<u8>)],
-    ) -> anyhow::Result<Vec<StoredCookieSetReport>> {
-        if !response_headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
-        {
-            return Ok(Vec::new());
-        }
-        let mut cookie_store = self.storage_handles.page_handles.cookie_store.lock()?;
-        Ok(cookie_store.store_response_headers_with_reports(response_url, response_headers))
     }
 
     pub(crate) fn request_cookie_report_for_navigation(

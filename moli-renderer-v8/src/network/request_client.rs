@@ -1346,6 +1346,27 @@ impl ResourceRequestClient {
         request
     }
 
+    /// Apply response headers supplied by the interception owner, in the same
+    /// cookie scope as the transport would use for this request.
+    pub fn apply_intercepted_response_effects(
+        &self,
+        request: impl FnOnce() -> Request,
+        response_url: &url::Url,
+        status: u16,
+        headers: &[(String, Vec<u8>)],
+        kind: moli_fetch::InterceptedResponseKind<'_>,
+    ) -> Result<Vec<moli_cookie_jar::StoredCookieSetReport>> {
+        self.resource_runtime
+            .client()
+            .apply_intercepted_response_effects(
+                || self.bind_browser_site_context(request()),
+                response_url,
+                status,
+                headers,
+                kind,
+            )
+    }
+
     fn apply_network_policy(&self, request: Request) -> Result<Request> {
         request.browser_origin()?;
         let request = self.bind_browser_site_context(request);

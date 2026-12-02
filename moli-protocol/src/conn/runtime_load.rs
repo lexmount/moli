@@ -16,9 +16,9 @@ use moli_core::{
     },
 };
 use moli_fetch::{
-    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, NetworkFetchFailureContext,
-    NetworkFetchResult, NetworkObservationJournal, RawResponse, Request, ResponseHead,
-    StreamingRawResponse, url_pattern_matches,
+    BrowserNavigationRequestKind, FetchCancelHandle, FetchConfig, InterceptedResponseKind,
+    NetworkFetchFailureContext, NetworkFetchResult, NetworkObservationJournal, RawResponse,
+    Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -1605,11 +1605,29 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     } else {
         response.headers.clone()
     };
-    let response_cookie_reports = if has_header_override {
-        load_inputs.store_response_cookie_reports(&response.final_url, &response_headers)?
-    } else {
-        response.cookie_set_reports.clone()
-    };
+    let mut response_cookie_reports = response.cookie_set_reports.clone();
+    if has_header_override {
+        engine.ensure_resource_runtime_ready_for_navigation_storage(
+            load_inputs
+                .resource_storage_handles()
+                .into_navigation_storage(),
+        )?;
+        response_cookie_reports.extend(apply_intercepted_navigation_response_effects(
+            &engine
+                .resource_request_client()
+                .context("resource request client unavailable")?,
+            load_inputs,
+            &requested_url,
+            &request_method,
+            &response.final_url,
+            response_status,
+            &response_headers,
+            &response.redirect_chain,
+            InterceptedResponseKind::Continue {
+                previous_headers: &response.headers,
+            },
+        )?);
+    }
     let initial_request_cookie_report = response.request_cookie_report.clone();
     let response_from_cache = response.from_cache;
     let negotiated_http_version = response.negotiated_http_version;
@@ -3088,8 +3106,18 @@ impl CdpConnection {
         captured_response_body: Option<CapturedBody>,
         initial_request_cookie_report: Option<StoredCookieQueryReport>,
     ) -> Result<LoadedNavigation> {
-        let response_cookie_reports =
-            load_inputs.store_response_cookie_reports(&requested_url, &response_headers)?;
+        let client = self.ensure_resource_request_client_for_navigation_load_inputs(load_inputs)?;
+        let response_cookie_reports = apply_intercepted_navigation_response_effects(
+            &client,
+            load_inputs,
+            &requested_url,
+            &request_method,
+            &requested_url,
+            response_status,
+            &response_headers,
+            &[],
+            InterceptedResponseKind::Fulfill,
+        )?;
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
@@ -3712,9 +3740,23 @@ fn build_navigation_network_request(
     auth: Option<SubresourceAuthCredentials>,
 ) -> Result<Request> {
     validate_navigation_network_request(load_inputs, method, raw_url, &request_headers)?;
-    let mut request = Request::new_browser_bytes(
+    let url =
+        Url::parse(raw_url).with_context(|| format!("failed to build request for `{raw_url}`"))?;
+    let mut request = navigation_request(load_inputs, method, url, body, request_headers);
+    request.set_auth(auth.map(Into::into));
+    Ok(request)
+}
+
+fn navigation_request(
+    load_inputs: &TargetNavigationLoadInputs,
+    method: &str,
+    url: Url,
+    body: Option<bytes::Bytes>,
+    request_headers: moli_fetch::RequestHeaders,
+) -> Request {
+    let mut request = Request::new_browser(
         method,
-        raw_url,
+        url,
         body,
         request_headers,
         load_inputs
@@ -3727,7 +3769,6 @@ fn build_navigation_network_request(
                     .map_or(moli_url::WebOrigin::Opaque, moli_url::WebOrigin::from_url)
             }),
     )
-    .with_context(|| format!("failed to build request for `{raw_url}`"))?
     .with_redirect_headers(load_inputs.redirect_headers.clone())
     .with_redirect_chain(load_inputs.redirect_chain.clone())
     .with_top_level_navigation_cookie_context()
@@ -3745,8 +3786,36 @@ fn build_navigation_network_request(
     if let Some(initiator_url) = load_inputs.navigation_initiator_url.as_ref() {
         request = request.with_initiator_url(initiator_url);
     }
-    request.set_auth(auth.map(Into::into));
-    Ok(request)
+    request
+}
+
+pub(super) fn apply_intercepted_navigation_response_effects(
+    client: &moli_core::network::ResourceRequestClient,
+    load_inputs: &TargetNavigationLoadInputs,
+    requested_url: &Url,
+    request_method: &str,
+    response_url: &Url,
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    redirect_chain: &[moli_fetch::RedirectInfo],
+    kind: InterceptedResponseKind<'_>,
+) -> Result<Vec<moli_cookie_jar::StoredCookieSetReport>> {
+    client.apply_intercepted_response_effects(
+        || {
+            navigation_request(
+                load_inputs,
+                request_method,
+                requested_url.clone(),
+                None,
+                Default::default(),
+            )
+            .with_response_redirect_chain(redirect_chain.iter().cloned())
+        },
+        response_url,
+        status,
+        headers,
+        kind,
+    )
 }
 
 fn validate_navigation_network_request(
