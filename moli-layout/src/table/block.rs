@@ -8,6 +8,7 @@ pub(super) struct CellBlockLayout {
     pub natural_size: f32,
     pub definite: bool,
     pub baseline: Option<f32>,
+    baseline_is_stable: bool,
 }
 
 pub(super) fn set_block<T>(mode: WritingMode, size: &mut Size<T>, value: T) {
@@ -279,11 +280,30 @@ impl TableContext {
             );
             let baseline = (baseline_aligned && !world.boxes[cell.id].children.is_empty())
                 .then(|| baseline.unwrap_or((natural - end_inset).max(0.0)));
+            let cell_box = &world.boxes[cell.id];
             self.cell_layouts[index].block_layout = Some(CellBlockLayout {
                 size: 0.0,
                 natural_size: natural,
                 definite: fixed(dimension).is_some(),
                 baseline,
+                // Baseline-aligned text keeps its first line's offset from
+                // the top when the row grows. A second probe is only needed
+                // if the row can change the line inputs or synthesize the
+                // baseline from a different cell height.
+                baseline_is_stable: baseline_aligned
+                    && output.baselines.first.is_some()
+                    && cell_box.style.uses_horizontal_writing_mode()
+                    && cell_box
+                        .inline_layout
+                        .as_ref()
+                        .is_some_and(|inline| inline.objects.is_empty())
+                    && cell_box.style.taffy.aspect_ratio.is_none()
+                    && cell_padding == final_padding
+                    && cell_border
+                        == cell_box.style.taffy.border.resolve_or_zero(
+                            space.known_size.inline_size,
+                            resolve_stylo_calc_value,
+                        ),
             });
             let row = &mut rows[cell.row];
             if baseline_aligned && !world.boxes[cell.id].children.is_empty() {
@@ -356,7 +376,12 @@ impl TableContext {
         for index in 0..self.structure.cells.len() {
             let cell = self.structure.cells[index];
             let layout = self.cell_layouts[index].block_layout.unwrap();
-            if layout.baseline.is_none() {
+            let Some(baseline) = layout.baseline else {
+                continue;
+            };
+            if layout.baseline_is_stable {
+                let ascent = &mut rows[cell.row].ascent;
+                *ascent = Some(ascent.unwrap_or(0.0).max(baseline));
                 continue;
             }
             let inline = self.column_sizes[cell.column..cell.column + cell.column_span]

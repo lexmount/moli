@@ -774,6 +774,61 @@ fn realtime_retains_stable_grid_and_table_box_branches() {
 }
 
 #[test]
+fn realtime_retains_blocks_promoted_out_of_an_inline() {
+    let rows = "<tr><td>Diff line</td><td>More text</td></tr>".repeat(32);
+    let mut vm = realtime_vm(&format!(
+        "<!doctype html><style>body{{margin:0;overflow:hidden}}\
+         #sidebar{{position:sticky;top:0;width:80px;height:20px}}\
+         #cell{{background:lime}}</style>\
+         <div id=sidebar></div><diff-entry id=entry>Before<em>More before\
+         <table id=diff><tbody><tr><td id=cell>First line</td></tr>{rows}</tbody></table>\
+         More after</em>After</diff-entry>"
+    ));
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+
+    for (edit, expected_height, reuses_rows) in [
+        ("sidebar.style.height='52px'", 52, true),
+        (
+            "cell.textContent='Edited line'; sidebar.style.height='24px'",
+            24,
+            true,
+        ),
+        (
+            "entry.style.display='block'; sidebar.style.height='32px'",
+            32,
+            false,
+        ),
+    ] {
+        vm.eval(edit).unwrap();
+        assert_eq!(
+            vm.eval("String(sidebar.offsetHeight)").unwrap(),
+            expected_height.to_string(),
+            "{edit}"
+        );
+        let retained = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+        if reuses_rows {
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert!(metrics.retained_box_count >= 160, "{edit}: {metrics:?}");
+        }
+        let fresh = host
+            .borrow()
+            .build_layout_pass_for_document(
+                document,
+                moli_layout::LayoutPassRequest::with_paint(
+                    viewport,
+                    moli_layout::LayoutFlushReason::Screenshot,
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(Some(&retained), fresh.paint_snapshot(), "{edit}");
+    }
+}
+
+#[test]
 fn realtime_table_span_edits_match_fresh_geometry() {
     let mut vm = realtime_vm(concat!(
         "<!doctype html><style>body{margin:0;overflow:hidden}",
