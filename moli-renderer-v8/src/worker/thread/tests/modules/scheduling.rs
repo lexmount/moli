@@ -5,6 +5,45 @@ use super::*;
 mod inspector;
 
 #[tokio::test]
+async fn worker_ready_messages_run_during_a_cached_dynamic_import_batch() {
+    ensure_v8();
+    let mut server = ModuleSourceServer::start().await;
+    let mut handle = server.worker(
+        r#"
+        import('./cached.mjs').then(() => postMessage('warmed'));
+        const channel = new MessageChannel();
+        let completed = 0;
+        channel.port1.onmessage = () => postMessage(['message', completed]);
+        onmessage = () => {
+            channel.port2.postMessage(null);
+            const imports = Array.from({length: 256}, () =>
+                import('./cached.mjs').then(() => ++completed));
+            Promise.all(imports).then(() => postMessage(['imports', completed]));
+        };
+        "#
+        .into(),
+        WorkerScriptKind::Classic,
+    );
+    server
+        .respond(
+            "/worker/cached.mjs",
+            "200 OK",
+            "text/javascript",
+            "export {};",
+        )
+        .await;
+    assert_eq!(recv_post_json(&mut handle).await, r#""warmed""#);
+    handle.post_message(serialize_test_string("begin"));
+    let message: (String, usize) =
+        serde_json::from_str(&recv_post_json(&mut handle).await).unwrap();
+    assert_eq!(message.0, "message");
+    assert!(message.1 < 256);
+    assert_eq!(recv_post_json(&mut handle).await, r#"["imports",256]"#);
+    handle.terminate_and_join();
+    server.assert_no_more_requests();
+}
+
+#[tokio::test]
 async fn worker_module_owner_runs_imports_from_the_last_message_microtask() {
     ensure_v8();
     for timer in [false, true] {

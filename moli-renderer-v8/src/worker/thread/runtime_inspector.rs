@@ -42,12 +42,11 @@ use super::dispatch::perform_worker_microtask_checkpoint_and_report_pending_prom
 /// restored. Interrupt and paused-stack dispatches use the enclosing turn's
 /// checkpoint.
 #[cfg(feature = "devtools")]
-pub(super) fn finish_worker_inspector_dispatch(scope: &mut v8::PinScope<'_, '_>) -> bool {
+pub(super) fn finish_worker_inspector_dispatch(scope: &mut v8::PinScope<'_, '_>) {
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
-        return false;
+        return;
     }
     perform_worker_microtask_checkpoint_and_report_pending_promise_rejections(scope);
-    true
 }
 
 const WORKER_INSPECTOR_CONTEXT_GROUP_ID: i32 = 1;
