@@ -1194,6 +1194,8 @@ where
                     source_label: layout_box.source_label.clone(),
                 });
             }
+            self.validate_box_provenance(id, layout_box)?;
+            self.validate_table_parentage(id, layout_box)?;
             for child in layout_box.children.iter().rev().copied() {
                 let Some(child_box) = self.box_by_id(child) else {
                     return Err(LayoutError::InvalidBoxHandle { id: child });
@@ -1202,6 +1204,14 @@ where
                     return Err(LayoutError::InvalidBoxHandle { id: child });
                 }
                 stack.push((child, depth + 1));
+            }
+        }
+        // A retained numeric tree can own probes without construction parents.
+        if let Some(tree) = &self.numeric_tree {
+            for id in tree.positioned_static_placeholders() {
+                self.box_by_id(id)
+                    .ok_or(LayoutError::InvalidBoxHandle { id })?;
+                reachable[self.boxes.index_of(id)] = true;
             }
         }
         if let Some(index) = reachable.iter().position(|reachable| !reachable) {
@@ -1221,10 +1231,6 @@ where
                     "viewport-defining body identity must name a principal HTML body box",
                 ));
             }
-        }
-        for (id, layout_box) in self.boxes.keyed() {
-            self.validate_box_provenance(id, layout_box)?;
-            self.validate_table_parentage(id, layout_box)?;
         }
         Ok(())
     }

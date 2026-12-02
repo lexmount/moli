@@ -178,7 +178,14 @@ impl<N: Copy + std::fmt::Debug + Eq + std::hash::Hash> RetainedBoxes<N> {
         }
         let pruned_sources = sources.len() - rebuilt_sources;
         world.source_mapping = sources;
-        if live_count != world.boxes.len() {
+        // A scoped refresh can keep the probes of an unchanged numeric tree.
+        // They are numeric children and do not appear in the formatting walk.
+        let probes = world
+            .numeric_tree
+            .as_ref()
+            .filter(|tree| replaced_sources.is_some() && tree.covers(world.boxes.len()))
+            .map_or(0, |tree| tree.positioned_static_placeholders().count());
+        if live_count + probes != world.boxes.len() {
             let live = world
                 .boxes_in_tree_order()
                 .map(|(id, _, _)| (id, ()))
