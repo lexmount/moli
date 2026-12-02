@@ -35,6 +35,7 @@ pub(crate) fn paint_fragment(
     fragment: &PaintFragment,
     scale: f64,
     output: Rect,
+    input: Rect,
 ) {
     match fragment {
         PaintFragment::PushLayer {
@@ -107,7 +108,9 @@ pub(crate) fn paint_fragment(
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
         PaintFragment::SvgImage(image) => paint_svg_image(scene, snapshot, image, scale),
-        PaintFragment::Tiles(tiles) => tiles::paint_tiles(scene, snapshot, tiles, scale, output),
+        PaintFragment::Tiles(tiles) => {
+            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)
+        }
     }
 }
 

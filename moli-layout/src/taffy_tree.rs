@@ -189,23 +189,13 @@ where
             .as_ref()
             .is_some_and(|tree| tree.overflow.is_some());
 
-    world.resolved_grid_tracks.clear();
-    world.native_grid_details.clear();
-    if !reuse_numeric_layout {
-        world.clear_all_layout_caches();
-    }
+    reset_numeric_caches(world, reuse_numeric_layout);
     let mut outside_list_markers = Vec::new();
     for (id, layout_box) in world.boxes.keyed_mut() {
-        if !reuse_numeric_layout {
-            layout_box.unrounded_layout = Layout::with_order(0);
-        }
+        reset_box_geometry(layout_box, reuse_numeric_layout, preserve_final_layout);
         if layout_box.outside_list_marker {
             outside_list_markers.push(id);
         }
-        if !preserve_final_layout {
-            layout_box.final_layout = Layout::with_order(0);
-        }
-        layout_box.inline_static_position = None;
         if !reused_tree {
             layout_box.layout_parent = None;
             layout_box.layout_children.clear();
@@ -213,8 +203,6 @@ where
         }
     }
 
-    world.viewport_layout.cache.clear();
-    world.viewport_layout.unrounded_layout = Layout::with_order(0);
     let tree = if let Some(tree) = retained_tree {
         tree
     } else {
@@ -233,10 +221,6 @@ where
             overflow_dirty: std::collections::HashSet::new(),
         }
     };
-    if let Some(layout) = &mut world.fixed_viewport_layout {
-        layout.cache.clear();
-        layout.unrounded_layout = Layout::with_order(0);
-    }
     update_viewport_layout_styles(world, viewport);
     prepare_tables(world, &tree.table_roots);
     Ok(PreparedWorldLayout {
@@ -249,6 +233,50 @@ where
         feedback_invalidation_marks: Vec::new(),
         feedback_invalidation_worklist: Vec::new(),
     })
+}
+
+fn reset_numeric_caches<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    reuse_numeric_layout: bool,
+) {
+    world.resolved_grid_tracks.clear();
+    world.native_grid_details.clear();
+    if !reuse_numeric_layout {
+        world.clear_all_layout_caches();
+    }
+    for viewport in std::iter::once(&mut world.viewport_layout)
+        .chain(world.fixed_viewport_layout.as_deref_mut())
+    {
+        viewport.cache.clear();
+        viewport.unrounded_layout = Layout::with_order(0);
+    }
+}
+
+fn reset_box_geometry<N>(
+    layout_box: &mut crate::LayoutBox<N>,
+    preserve_unrounded: bool,
+    preserve_final: bool,
+) {
+    if !preserve_unrounded {
+        layout_box.unrounded_layout = Layout::with_order(0);
+    }
+    if !preserve_final {
+        layout_box.final_layout = Layout::with_order(0);
+    }
+    layout_box.inline_static_position = None;
+}
+
+/// Discard the first solve's numeric results while keeping its prepared inputs,
+/// including the half-width layout borders already resolved for tables.
+pub(crate) fn reset_full_numeric_layout<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>) {
+    reset_numeric_caches(world, false);
+    for layout_box in world.boxes.values_mut() {
+        reset_box_geometry(layout_box, false, false);
+        if let Some(inline) = &mut layout_box.inline_layout {
+            inline.prepare_for_retention(false);
+            inline.content_widths = InlineContentWidthsMemo::default();
+        }
+    }
 }
 
 fn validate_numeric_depth<N: Copy + Debug + Eq + Hash>(

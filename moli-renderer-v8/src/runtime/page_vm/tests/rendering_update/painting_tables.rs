@@ -306,10 +306,11 @@ html,body{margin:0;padding:0;background:white;height:220px}
 .case{position:absolute;width:20px;height:10px;background:transparent}
 #shadow{left:5px;top:60px;box-shadow:0 -15px 0 0 rgb(255,0,0)}
 #outline{left:40px;top:57px;outline:5px solid rgb(0,128,0);outline-offset:5px}
-#filtered{left:75px;top:55px;width:10px;background:rgb(0,0,255);filter:blur(8px)}
+#filtered{left:75px;top:55px;width:10px;background:linear-gradient(blue,blue);filter:blur(8px)}
+#shifted{left:52px;top:82px;width:10px;background:linear-gradient(blue,blue);filter:drop-shadow(0 -45px magenta)}
 #discarded{left:5px;top:170px;background:rgb(255,255,0)}
 </style>`;
-document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class=case></div><div id=filtered class=case></div><div id=discarded class=case></div>';
+document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class=case></div><div id=filtered class=case></div><div id=shifted class=case></div><div id=discarded class=case></div>';
 'installed'
 "#,
         )?;
@@ -352,6 +353,7 @@ document.body.innerHTML = '<div id=shadow class=case></div><div id=outline class
             filtered[2] > filtered[0] && filtered[2] > filtered[1],
             "blurred blue ink should reach the capture from below it: {filtered:?}"
         );
+        assert_eq!(pixel(55, 40), [255, 0, 255, 255]);
         Ok::<_, anyhow::Error>(())
     })
     .await

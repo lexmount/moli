@@ -268,13 +268,16 @@ impl<'a, 's> PdfPainter<'a, 's> {
                     // Share the existing lowering of border styles, decorations,
                     // gradients and SVG paths. Text bypasses AnyRender entirely.
                     let mut scene = Scene::new();
+                    let output = self
+                        .source
+                        .intersect(*self.clips.last().expect("document clip"));
                     crate::scene::paint_fragment(
                         &mut scene,
                         self.snapshot,
                         fragment,
                         1.0,
-                        self.source
-                            .intersect(*self.clips.last().expect("document clip")),
+                        output,
+                        output,
                     );
                     if supported(&scene) {
                         self.commands(scene)?;

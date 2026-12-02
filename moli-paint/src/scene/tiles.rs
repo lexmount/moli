@@ -28,6 +28,7 @@ pub(super) fn paint_tiles(
     tiles: &PaintTiles,
     scale: f64,
     output: Rect,
+    input: Rect,
 ) {
     let Some(grid) = ResolvedTileGrid::new(tiles.grid, snapshot.pixel_grid()) else {
         return;
@@ -41,7 +42,7 @@ pub(super) fn paint_tiles(
     if !inverse.is_finite() {
         return;
     }
-    let visible = transform.transform_rect_bbox(coverage).intersect(output);
+    let visible = transform.transform_rect_bbox(coverage).intersect(input);
     if visible.is_zero_area() {
         return;
     }
@@ -81,7 +82,7 @@ pub(super) fn paint_tiles(
             sampling,
             false,
         ) {
-            paint_sampled_tiles(scene, texture, grid, visible, transform, inverse);
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
         }
         return;
     }
@@ -120,7 +121,7 @@ pub(super) fn paint_tiles(
             PaintImageSampling::Linear,
             true,
         ) {
-            paint_sampled_tiles(scene, texture, grid, visible, transform, inverse);
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
         }
         return;
     }
@@ -382,10 +383,20 @@ fn paint_sampled_tiles(
     texture: Texture<'_>,
     grid: ResolvedTileGrid,
     visible: Rect,
+    output: Rect,
     transform: Affine,
     inverse: Affine,
 ) {
-    let bounds = visible.expand();
+    let mut bounds = visible.expand();
+    // A very large filter can expose a much larger input than the target.
+    // Keep the output samples when that extra coverage exceeds the raster budget.
+    if bounds.area() * 4.0 > crate::MAX_TRANSIENT_RASTER_BYTES as f64 {
+        let visible = visible.intersect(output);
+        if visible.is_zero_area() {
+            return;
+        }
+        bounds = visible.expand();
+    }
     let width = bounds.width() as u32;
     let height = bounds.height() as u32;
     if width == 0 || height == 0 {

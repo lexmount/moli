@@ -1142,7 +1142,11 @@ fn compute_print_layout<N>(
 where
     N: Copy + std::fmt::Debug + Eq + Hash,
 {
-    use crate::{PrintBreaks, print::PrintMarginTrims, taffy_tree::compute_full_numeric_layout};
+    use crate::{
+        PrintBreaks,
+        print::PrintMarginTrims,
+        taffy_tree::{compute_full_numeric_layout, reset_full_numeric_layout},
+    };
 
     let viewport = request.viewport;
     let started = Instant::now();
@@ -1160,17 +1164,7 @@ where
     let mut breaks = PrintBreaks::collect(world, Some(&mut trims));
     if trims.apply(world) {
         let started = Instant::now();
-        // Keep the topology, including positioned placeholders, and the shaped
-        // inputs. Prepare a full solve with empty caches and fresh geometry.
-        world.numeric_tree = Some(prepared.tree);
-        for layout_box in world.boxes.values_mut() {
-            if let Some(inline) = &mut layout_box.inline_layout {
-                inline.prepare_for_retention(false);
-                inline.content_widths = Default::default();
-            }
-        }
-        let prepared = prepare_world_layout(world, viewport, false)?;
-        debug_assert!(prepared.reused_tree);
+        reset_full_numeric_layout(world);
         compute_full_numeric_layout(world, viewport, &prepared);
         metrics.pass_count += 1;
         metrics.followup_passes_elapsed = started.elapsed();

@@ -308,6 +308,24 @@ html, body {{ margin: 0 }}
             assert image.pixel(240, marker_y) == (128, 0, 128)
             assert image.pixel(200, following_y) == (255, 255, 128)
 
+    html = "<!doctype html>" + style + """<style>
+@page { size: 400px 400px; margin: 0 }
+html, body { margin: 0 }
+table { border-collapse: collapse }
+td { width: 80px; height: 30px; border: 8px solid red }
+</style>
+<div style="height: 100px">First</div>
+<div style="height: 20px; margin-top: -50px; break-before: page">Second</div>
+<table><tr><td>Cell</td></tr></table>"""
+    name = "overlap-keeps-collapsed-table-border"
+    _, results[name] = capture(binary, output, name, html)
+    with pymupdf.open(output / f"{name}.pdf") as document:
+        assert [page.get_text().split() for page in document] == [["First"], ["Second", "Cell"]]
+        image = document[1].get_pixmap()
+        red_rows = [y for y in range(34) if image.pixel(30, y) == (255, 0, 0)]
+        # An 8 CSS-pixel border occupies 6 points at the default print scale.
+        assert red_rows == list(range(15, 21)), red_rows
+
     for height in (0, 40):
         html = "<!doctype html>" + style + f"""<style>
 @page {{ size: 400px 200px; margin: 0 }}

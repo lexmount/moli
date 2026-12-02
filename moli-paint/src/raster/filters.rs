@@ -6,11 +6,40 @@
 //! they share one complete matrix implementation instead of depending on the
 //! backend's currently partial single-node filter coverage.
 
-use crate::scene::backend_filter;
+use crate::{
+    geometry::{finite_nonnegative, finite_or_zero},
+    scene::backend_filter,
+};
 use moli_layout::PaintFilter;
+use peniko::kurbo::{Affine, Rect, Vec2};
 
 pub(super) fn is_software_color_filter(filter: &PaintFilter) -> bool {
     backend_filter(filter).is_none()
+}
+
+pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
+    let (blur, x, y) = match *filter {
+        PaintFilter::Blur(blur) => (blur, 0.0, 0.0),
+        PaintFilter::DropShadow {
+            offset,
+            blur_radius,
+            ..
+        } => (
+            blur_radius,
+            finite_or_zero(offset.x),
+            finite_or_zero(offset.y),
+        ),
+        _ => return output,
+    };
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    // Vello scales sigma by the mean of the two singular values. The mean
+    // column length bounds that scale, including for sheared layers.
+    let blur_scale = (a.hypot(b) + c.hypot(d)) * 0.5;
+    let radius = (3.0 * f64::from(finite_nonnegative(blur)) * blur_scale).ceil();
+    let (x, y) = (f64::from(x), f64::from(y));
+    let offset = Vec2::new(a * x + c * y, b * x + d * y);
+    let input = output.union((output - offset).inflate(radius, radius));
+    if input.is_finite() { input } else { output }
 }
 
 pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter) {
@@ -64,10 +93,6 @@ fn rgb_linear_matrix(
         slope, 0.0, 0.0, 0.0, intercept, 0.0, slope, 0.0, 0.0, intercept, 0.0, 0.0, slope, 0.0,
         intercept, 0.0, 0.0, 0.0, 1.0, 0.0,
     ])
-}
-
-fn finite_or_zero(value: f32) -> f32 {
-    if value.is_finite() { value } else { 0.0 }
 }
 
 #[cfg(test)]
