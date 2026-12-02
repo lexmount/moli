@@ -433,7 +433,13 @@ impl<'a> ComputedStyleRead<'a> {
         let Some(property) = canonical_computed_cssom_query_property_name(property) else {
             return String::new();
         };
-        self.pseudo_computed_values(pseudo_element)
+        // The pseudo can inherit a value that the primary effect computes
+        // from container units. Prepare that sample for this public read.
+        let (measured, _) = self.cssom_sample();
+        measured
+            .as_ref()
+            .unwrap_or(self)
+            .pseudo_computed_values(pseudo_element)
             .and_then(|style| {
                 StyloComputedStyleSnapshot::from_primary(style).resolved_property_value(&property)
             })
