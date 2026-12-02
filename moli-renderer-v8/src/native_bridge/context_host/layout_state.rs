@@ -285,6 +285,16 @@ impl DocumentLayoutState {
         Some((self.latest_layout(document)?, retained))
     }
 
+    pub(super) fn refresh_definite_image_intrinsic_size(
+        &mut self,
+        source: DomHandle,
+        intrinsic: Option<(f32, f32)>,
+    ) -> bool {
+        self.retained_layout.as_mut().is_some_and(|retained| {
+            retained.refresh_definite_image_intrinsic_size(source, intrinsic)
+        })
+    }
+
     pub(super) fn update_repaint_styles(
         &mut self,
         styles: Vec<(

@@ -131,6 +131,19 @@ impl ReplacedContext {
         }
     }
 
+    pub(crate) fn with_image_intrinsic_dimensions(self, intrinsic: Option<(f32, f32)>) -> Self {
+        Self::for_element(
+            LayoutReplacedKind::Image,
+            Some(ReplacedMetrics {
+                intrinsic_width: intrinsic.map(|size| size.0),
+                intrinsic_height: intrinsic.map(|size| size.1),
+                attribute_width: self.attribute_size.width,
+                attribute_height: self.attribute_size.height,
+                intrinsic_ratio: None,
+            }),
+        )
+    }
+
     pub(crate) const fn inherent_ratio(&self) -> Option<f32> {
         self.inherent_ratio
     }

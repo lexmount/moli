@@ -142,10 +142,26 @@ impl super::PageScriptHost {
             .is_realtime()
             .then(|| self.image_resources.intrinsic_dimensions(element));
         let result = update(self);
-        if let Some(before) = before
-            && before != self.image_resources.intrinsic_dimensions(element)
-        {
-            self.note_realtime_layout_input_change();
+        if let Some(before) = before {
+            let after = self.image_resources.intrinsic_dimensions(element);
+            if before != after {
+                if !self.layout_pass_active.get()
+                    && self.dom_host().owner_document_handle(element)
+                        == Some(self.document_handle())
+                    && self
+                        .document_layout_state
+                        .borrow_mut()
+                        .refresh_definite_image_intrinsic_size(element, after)
+                {
+                    if moli_trace::cpu_profile_enabled() {
+                        tracing::info!(target: "moli_cpu_profile",
+                            stage = "screen_preserved_image_sizing", ?element);
+                    }
+                    self.request_realtime_rendering_opportunity();
+                } else {
+                    self.note_realtime_layout_input_change();
+                }
+            }
         }
         result
     }
