@@ -19,13 +19,14 @@ use crate::{
     client_hints::{ClientHintResponseAction, ClientHintResponsePolicy},
     headers::{decode_http_header_bytes, parse_http_response_header_line},
     response::parse_http_response_status_line,
+    response_effects::apply_http_response_effects,
 };
 
 use crate::RedirectInfo;
 
 use super::{
     StreamingHtmlResponseStart, create_streaming_cache_body_writer_for_response_parts,
-    next_redirect_url_from_parts, store_response_cookies,
+    next_redirect_url_from_parts,
 };
 
 fn is_interim_response_status(status: u16) -> bool {
@@ -197,7 +198,7 @@ pub struct StreamingResponseCollector {
     headers: Vec<(String, Vec<u8>)>,
     status_text: Option<String>,
     current_url: Option<Url>,
-    current_cookie_context: Option<NetworkCookieRequestContext>,
+    response_cookie_context: Option<NetworkCookieRequestContext>,
     status: u16,
     max_response_size: Option<usize>,
     response_too_large: bool,
@@ -211,7 +212,6 @@ pub struct StreamingResponseCollector {
     start_tx: Option<oneshot::Sender<Result<StreamingHtmlResponseStart>>>,
     body_tx: Option<mpsc::UnboundedSender<String>>,
     request_cookie_report: Option<StoredCookieQueryReport>,
-    response_credentials_allowed: bool,
     redirect_chain: Vec<RedirectInfo>,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     callback_error: Option<String>,
@@ -270,7 +270,7 @@ pub struct RawStreamingResponseCollector {
     headers: Vec<(String, Vec<u8>)>,
     status_text: Option<String>,
     current_url: Option<Url>,
-    current_cookie_context: Option<NetworkCookieRequestContext>,
+    response_cookie_context: Option<NetworkCookieRequestContext>,
     status: u16,
     max_response_size: Option<usize>,
     response_too_large: bool,
@@ -284,7 +284,6 @@ pub struct RawStreamingResponseCollector {
     start_tx: Option<oneshot::Sender<Result<StreamingHtmlResponseStart>>>,
     body_tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     request_cookie_report: Option<StoredCookieQueryReport>,
-    response_credentials_allowed: bool,
     redirect_chain: Vec<RedirectInfo>,
     cookie_set_reports: Vec<StoredCookieSetReport>,
     defer_not_modified_start: bool,
@@ -318,7 +317,7 @@ impl StreamingResponseCollector {
             corp_origin: None,
             headers: Vec::new(),
             current_url: None,
-            current_cookie_context: None,
+            response_cookie_context: None,
             status: 0,
             status_text: None,
             max_response_size: None,
@@ -333,7 +332,6 @@ impl StreamingResponseCollector {
             start_tx: Some(start_tx),
             body_tx: Some(body_tx),
             request_cookie_report: None,
-            response_credentials_allowed: true,
             redirect_chain: Vec::new(),
             cookie_set_reports: Vec::new(),
             callback_error: None,
@@ -362,7 +360,8 @@ impl StreamingResponseCollector {
         self.status_text = None;
         self.current_url = Some(current_url);
         self.corp_origin = None;
-        self.current_cookie_context = Some(current_cookie_context);
+        self.response_cookie_context =
+            response_credentials_allowed.then_some(current_cookie_context);
         self.status = 0;
         self.max_response_size = max_response_size;
         self.response_too_large = false;
@@ -374,7 +373,6 @@ impl StreamingResponseCollector {
         self.headers_finalized = false;
         self.header_terminated = false;
         self.request_cookie_report = request_cookie_report;
-        self.response_credentials_allowed = response_credentials_allowed;
         self.redirect_chain = redirect_chain;
         self.network_request_extra_info = None;
         self.cookie_set_reports.clear();
@@ -495,37 +493,21 @@ impl StreamingResponseCollector {
         };
 
         self.headers_finalized = true;
-        if self.response_credentials_allowed {
-            let Some(request_context) = self.current_cookie_context.as_ref() else {
-                self.callback_error =
-                    Some("response cookie context was not initialized".to_owned());
+        let effects = match apply_http_response_effects(
+            &self.cookie_store,
+            &current_url,
+            &self.headers,
+            self.response_cookie_context.as_ref(),
+            self.client_hint_response_policy.as_ref(),
+        ) {
+            Ok(effects) => effects,
+            Err(error) => {
+                self.callback_error = Some(error.to_string());
                 return false;
-            };
-            match store_response_cookies(
-                &self.cookie_store,
-                &current_url,
-                &self.headers,
-                request_context,
-            ) {
-                Ok(reports) => {
-                    self.cookie_set_reports = reports;
-                }
-                Err(error) => {
-                    self.callback_error = Some(error.to_string());
-                    return false;
-                }
             }
-        } else {
-            self.cookie_set_reports.clear();
-        }
-        if self
-            .client_hint_response_policy
-            .as_ref()
-            .is_some_and(|policy| {
-                policy.observe_response(&current_url, &self.headers)
-                    == ClientHintResponseAction::RestartNavigation
-            })
-        {
+        };
+        self.cookie_set_reports = effects.cookie_set_reports;
+        if effects.client_hint_action == ClientHintResponseAction::RestartNavigation {
             self.client_hint_restart_requested = true;
             return false;
         }
@@ -731,7 +713,7 @@ impl RawStreamingResponseCollector {
             corp_origin: None,
             headers: Vec::new(),
             current_url: None,
-            current_cookie_context: None,
+            response_cookie_context: None,
             status: 0,
             status_text: None,
             max_response_size: None,
@@ -746,7 +728,6 @@ impl RawStreamingResponseCollector {
             start_tx: Some(start_tx),
             body_tx: Some(body_tx),
             request_cookie_report: None,
-            response_credentials_allowed: true,
             redirect_chain: Vec::new(),
             cookie_set_reports: Vec::new(),
             defer_not_modified_start: false,
@@ -775,7 +756,8 @@ impl RawStreamingResponseCollector {
         self.status_text = None;
         self.current_url = Some(current_url);
         self.corp_origin = None;
-        self.current_cookie_context = Some(current_cookie_context);
+        self.response_cookie_context =
+            response_credentials_allowed.then_some(current_cookie_context);
         self.status = 0;
         self.max_response_size = max_response_size;
         self.response_too_large = false;
@@ -789,7 +771,6 @@ impl RawStreamingResponseCollector {
         self.headers_finalized = false;
         self.header_terminated = false;
         self.request_cookie_report = request_cookie_report;
-        self.response_credentials_allowed = response_credentials_allowed;
         self.redirect_chain = redirect_chain;
         self.network_request_extra_info = None;
         self.cookie_set_reports.clear();
@@ -912,37 +893,21 @@ impl RawStreamingResponseCollector {
         };
 
         self.headers_finalized = true;
-        if self.response_credentials_allowed {
-            let Some(request_context) = self.current_cookie_context.as_ref() else {
-                self.callback_error =
-                    Some("response cookie context was not initialized".to_owned());
+        let effects = match apply_http_response_effects(
+            &self.cookie_store,
+            &current_url,
+            &self.headers,
+            self.response_cookie_context.as_ref(),
+            self.client_hint_response_policy.as_ref(),
+        ) {
+            Ok(effects) => effects,
+            Err(error) => {
+                self.callback_error = Some(error.to_string());
                 return false;
-            };
-            match store_response_cookies(
-                &self.cookie_store,
-                &current_url,
-                &self.headers,
-                request_context,
-            ) {
-                Ok(reports) => {
-                    self.cookie_set_reports = reports;
-                }
-                Err(error) => {
-                    self.callback_error = Some(error.to_string());
-                    return false;
-                }
             }
-        } else {
-            self.cookie_set_reports.clear();
-        }
-        if self
-            .client_hint_response_policy
-            .as_ref()
-            .is_some_and(|policy| {
-                policy.observe_response(&current_url, &self.headers)
-                    == ClientHintResponseAction::RestartNavigation
-            })
-        {
+        };
+        self.cookie_set_reports = effects.cookie_set_reports;
+        if effects.client_hint_action == ClientHintResponseAction::RestartNavigation {
             self.client_hint_restart_requested = true;
             return false;
         }

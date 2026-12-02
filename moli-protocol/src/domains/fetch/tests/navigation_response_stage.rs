@@ -1944,7 +1944,10 @@ async fn fail_request_at_response_stage_aborts_navigation() {
 async fn fulfill_request_at_response_stage_replaces_the_network_response_once() {
     async fn handler() -> impl IntoResponse {
         (
-            [(CONTENT_TYPE.as_str(), "text/html")],
+            [
+                (CONTENT_TYPE.as_str(), "text/html"),
+                ("set-cookie", "network=1; Path=/"),
+            ],
             "<!doctype html><html><body><main>network-body</main></body></html>",
         )
     }
@@ -2002,6 +2005,17 @@ async fn fulfill_request_at_response_stage_replaces_the_network_response_once() 
         })
     });
 
+    let urls = [format!("http://{addr}/page")];
+    ctx.process_async(json!({
+        "id": 372, "method": "Network.getCookies", "sessionId": "SID-1",
+        "params": {"urls": urls},
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 372)["result"]["cookies"][0]["name"],
+        "network",
+    );
+
     ctx.process_async(json!({
         "id": 371,
         "method": "Fetch.fulfillRequest",
@@ -2009,7 +2023,10 @@ async fn fulfill_request_at_response_stage_replaces_the_network_response_once() 
         "params": {
             "requestId": request_id,
             "responseCode": 200,
-            "responseHeaders": [{ "name": "content-type", "value": "text/html" }],
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "text/html"},
+                {"name": "Clear-Site-Data", "value": "\"cookies\""},
+            ],
             "body": "PCFkb2N0eXBlIGh0bWw+PGh0bWw+PGJvZHk+PG1haW4+c3ludGhldGljLWJvZHk8L21haW4+PC9ib2R5PjwvaHRtbD4="
         }
     }))
@@ -2035,6 +2052,13 @@ async fn fulfill_request_at_response_stage_replaces_the_network_response_once() 
         1,
         "fulfillRequest should publish exactly one document commit"
     );
+
+    ctx.process_async(json!({
+        "id": 373, "method": "Network.getCookies", "sessionId": "SID-1",
+        "params": {"urls": urls},
+    }))
+    .await;
+    ctx.expect_result(373, json!({"cookies": []}), Some("SID-1"));
 
     server.abort();
 }

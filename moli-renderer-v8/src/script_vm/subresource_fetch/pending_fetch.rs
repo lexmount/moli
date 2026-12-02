@@ -41,6 +41,13 @@ pub(super) fn request_for_pending_subresource(
         .as_ref()
         .map(|dispatch| &dispatch.request)
         .or_else(|| {
+            if let PendingSubresourceContinuation::ChildDocument(fetch) = &pending.continuation {
+                fetch.request()
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
             pending
                 .continuation
                 .window_fetch()?
@@ -129,6 +136,37 @@ pub(super) fn request_for_pending_subresource(
         SubresourceResourceType::WebSocket | SubresourceResourceType::Document => request,
     };
     with_subresource_request_metadata(request, pending.info.resource_type)
+}
+
+#[cfg(any(test, feature = "devtools"))]
+pub(super) fn apply_pending_response_effects(
+    pending: &PendingSubresourceFetchState,
+    response_url: &Url,
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    redirect_chain: &[crate::protocol_types::NavigationRedirect],
+    kind: moli_fetch::InterceptedResponseKind<'_>,
+) -> Result<Vec<moli_cookie_jar::StoredCookieSetReport>, String> {
+    pending
+        .load
+        .request_client()
+        .apply_intercepted_response_effects(
+            || {
+                request_for_pending_subresource(
+                    pending,
+                    &pending.info.url,
+                    &pending.info.method,
+                    pending.info.request_headers.clone(),
+                    pending.info.request_body_bytes.clone(),
+                )
+                .with_response_redirect_chain(redirect_chain.iter().cloned().map(Into::into))
+            },
+            response_url,
+            status,
+            headers,
+            kind,
+        )
+        .map_err(|error| error.to_string())
 }
 
 impl PendingSubresourceFetchState {

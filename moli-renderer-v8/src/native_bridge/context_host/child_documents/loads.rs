@@ -964,7 +964,7 @@ impl PageScriptHost {
         &mut self,
         internal_id: u64,
         mut fetch: ChildDocumentFetch,
-        head: moli_fetch::ResponseHead,
+        mut head: moli_fetch::ResponseHead,
         body: Vec<u8>,
     ) {
         fetch.discard_response_body();
@@ -974,6 +974,17 @@ impl PageScriptHost {
                 .note_external_response_ready()
                 .map_err(|error| error.to_string())
                 .and_then(|()| {
+                    head.cookie_set_reports = fetch
+                        .resource_loader
+                        .request_client()
+                        .apply_intercepted_response_effects(
+                            || request.request().clone(),
+                            &head.final_url,
+                            head.status,
+                            &head.headers,
+                            moli_fetch::InterceptedResponseKind::Fulfill,
+                        )
+                        .map_err(|error| error.to_string())?;
                     fetch.accept_response(
                         request,
                         head,
@@ -1079,6 +1090,10 @@ impl std::fmt::Debug for ChildDocumentFetch {
 }
 
 impl ChildDocumentFetch {
+    pub(crate) fn request(&self) -> Option<&moli_fetch::Request> {
+        self.request.as_ref().map(|request| request.request())
+    }
+
     pub(crate) fn set_network_info(&mut self, info: PendingSubresourceFetchInfo) {
         self.network_info = Some(info);
         if let Some(request) = self.request.as_mut() {

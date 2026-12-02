@@ -1312,7 +1312,10 @@ async fn child_frame_document_fulfill_request_commits_synthetic_document() {
         "params": {
             "requestId": request_id,
             "responseCode": 200,
-            "responseHeaders": [{ "name": "content-type", "value": "text/html" }],
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "text/html"},
+                {"name": "Set-Cookie", "value": "child=fulfilled; Path=/child; HttpOnly"},
+            ],
             "body": "PCFkb2N0eXBlIGh0bWw+PGJvZHk+ZnVsZmlsbGVkPC9ib2R5Pg=="
         }
     }))
@@ -1337,6 +1340,16 @@ async fn child_frame_document_fulfill_request_commits_synthetic_document() {
     )
     .await;
     assert_eq!(request_will_be_sent_count(&ctx, &network_id), 1);
+    ctx.process_async(json!({
+        "id": 37_220, "method": "Network.getCookies", "sessionId": "SID-1",
+        "params": {"urls": [child_url]},
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 37_220);
+    let cookies = response["result"]["cookies"].as_array().unwrap();
+    assert_eq!(cookies.len(), 1);
+    assert_eq!(cookies[0]["name"], "child");
+    assert_eq!(cookies[0]["value"], "fulfilled");
 
     server.abort();
 }

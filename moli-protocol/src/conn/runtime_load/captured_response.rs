@@ -193,12 +193,29 @@ impl CdpConnection {
         &mut self,
         token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,
-        head: ResponseHead,
+        mut head: ResponseHead,
         body: CapturedBody,
         network_observation_journal: NetworkObservationJournal,
         body_progress_source: MainDocumentBodyProgressSource,
+        interception: Option<InterceptedResponseKind<'_>>,
     ) -> Result<PreparedCapturedNavigationResponse> {
         let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
+        if let Some(kind) = interception {
+            let client =
+                self.ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)?;
+            let reports = apply_intercepted_navigation_response_effects(
+                &client,
+                &load_inputs,
+                &navigation.requested_url,
+                &navigation.request_method,
+                &head.final_url,
+                head.status,
+                &head.headers,
+                &head.redirect_chain,
+                kind,
+            )?;
+            head.cookie_set_reports.extend(reports);
+        }
         Ok(self.prepare_captured_navigation_response_with_load_inputs(
             &navigation.owner,
             load_inputs,
@@ -225,11 +242,9 @@ impl CdpConnection {
         network_observation_journal: NetworkObservationJournal,
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> Result<PreparedCapturedNavigationResponse> {
-        let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
         let head = ResponseHead {
             status_text: None,
-            cookie_set_reports: load_inputs
-                .store_response_cookie_reports(&final_url, &response_headers)?,
+            cookie_set_reports: Vec::new(),
             final_url,
             status: response_status,
             headers: response_headers,
@@ -240,17 +255,15 @@ impl CdpConnection {
             cache_state: Default::default(),
             negotiated_http_version: None,
         };
-        Ok(self.prepare_captured_navigation_response_with_load_inputs(
-            &navigation.owner,
-            load_inputs,
-            navigation.requested_url.clone(),
-            navigation.request_method.clone(),
-            navigation.request_headers.clone(),
+        self.prepare_captured_navigation_response(
+            token,
+            navigation,
             head,
             response_body,
             network_observation_journal,
             body_progress_source,
-        ))
+            Some(InterceptedResponseKind::Fulfill),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

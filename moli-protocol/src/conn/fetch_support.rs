@@ -18,8 +18,8 @@ use moli_core::page::{
 };
 use moli_core::runtime::DetachedParserScriptFetchContinuation;
 use moli_fetch::{
-    NetworkFetchResult, NetworkObservationJournal, RawResponse, ResponseHead, StreamingRawResponse,
-    url_pattern_matches,
+    InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
+    ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
@@ -781,7 +781,7 @@ impl PausedDocumentTransfer {
         else {
             return Err(self);
         };
-        let (head, body, journal, progress) = match *body {
+        let (mut head, body, journal, progress) = match *body {
             DocumentBodySource::BufferedRaw {
                 response,
                 network_observation_journal,
@@ -838,32 +838,23 @@ impl PausedDocumentTransfer {
                 );
             }
         };
-        let response = if response_code.is_some() || !response_headers.is_empty() {
-            conn.prepare_synthetic_navigation_response(
-                self.document_navigation_token.as_ref(),
-                &self.navigation,
-                head.final_url,
-                response_code.unwrap_or(head.status),
-                if response_headers.is_empty() {
-                    head.headers
-                } else {
-                    response_headers
-                },
-                body,
-                head.request_cookie_report,
-                journal,
-                progress,
-            )
-        } else {
-            conn.prepare_captured_navigation_response(
-                self.document_navigation_token.as_ref(),
-                &self.navigation,
-                head,
-                body,
-                journal,
-                progress,
-            )
-        };
+        if let Some(status) = response_code {
+            head.status = status;
+            head.status_text = None;
+        }
+        let previous_headers = (!response_headers.is_empty())
+            .then(|| std::mem::replace(&mut head.headers, response_headers));
+        let response = conn.prepare_captured_navigation_response(
+            self.document_navigation_token.as_ref(),
+            &self.navigation,
+            head,
+            body,
+            journal,
+            progress,
+            previous_headers
+                .as_deref()
+                .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers }),
+        );
         Ok(
             crate::domains::fetch::PreparedFetchNavigationResponse::Captured(Box::new(
                 response.map(|response| {
@@ -880,34 +871,33 @@ impl PausedDocumentTransfer {
         response_headers: Vec<(String, Vec<u8>)>,
         synthetic_body: CapturedBody,
     ) -> Result<super::PreparedCapturedNavigationResponse> {
-        let (url, request_cookie_report, body_progress_source) = match &self.state {
-            PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) => (
-                self.navigation.requested_url.clone(),
-                body.request_cookie_report().cloned(),
-                body.body_progress_source(),
-            ),
+        let (mut head, body_progress_source) = match &self.state {
+            PausedDocumentTransferState::Available(PausedDocumentBody::Pending(body)) => {
+                (body.response_head(), body.body_progress_source())
+            }
             PausedDocumentTransferState::Available(PausedDocumentBody::ActiveBodyStream {
                 stream,
                 ..
-            }) => (
-                stream.response.final_url.clone(),
-                stream.response.request_cookie_report.clone(),
-                stream.body_progress_source.clone(),
-            ),
+            }) => (stream.response.head(), stream.body_progress_source.clone()),
             PausedDocumentTransferState::Reading(_) => {
                 anyhow::bail!("ResponseBodyReadInProgress");
             }
         };
-        conn.prepare_synthetic_navigation_response(
+        head.status = response_code;
+        head.status_text = None;
+        head.headers = response_headers;
+        head.cookie_set_reports.clear();
+        head.from_cache = false;
+        head.cache_state = Default::default();
+        head.negotiated_http_version = None;
+        conn.prepare_captured_navigation_response(
             self.document_navigation_token.as_ref(),
             &self.navigation,
-            url,
-            response_code,
-            response_headers,
+            head,
             synthetic_body,
-            request_cookie_report,
             NetworkObservationJournal::default(),
             body_progress_source,
+            Some(InterceptedResponseKind::Fulfill),
         )
         .map(|response| {
             response.with_service_worker_client(self.reserved_service_worker_client.take())
@@ -1264,11 +1254,11 @@ impl DocumentBodySource {
         (source, body)
     }
 
-    pub(crate) fn request_cookie_report(&self) -> Option<&StoredCookieQueryReport> {
+    fn response_head(&self) -> ResponseHead {
         match self {
-            Self::BufferedRaw { response, .. } => response.request_cookie_report.as_ref(),
-            Self::StreamingRaw { response, .. } => response.request_cookie_report.as_ref(),
-            Self::CapturedRaw { head, .. } => head.request_cookie_report.as_ref(),
+            Self::BufferedRaw { response, .. } => response.head(),
+            Self::StreamingRaw { response, .. } => response.head(),
+            Self::CapturedRaw { head, .. } => head.clone(),
         }
     }
 

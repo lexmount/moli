@@ -350,6 +350,7 @@ pub(crate) fn accept_navigation_response(
                         ),
                         journal,
                         network::MainDocumentBodyProgressSource::default(),
+                        None,
                     )
                     .map(|response| {
                         response.with_service_worker_client(

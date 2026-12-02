@@ -674,6 +674,7 @@ pub(super) fn start_cancel_auth(
         crate::conn::CapturedBody::from_bytes(body),
         journal,
         network::MainDocumentBodyProgressSource::default(),
+        None,
     );
     start(
         command_id,

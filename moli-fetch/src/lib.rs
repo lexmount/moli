@@ -25,6 +25,7 @@ mod referrer_policy;
 mod request;
 mod request_policy;
 mod response;
+mod response_effects;
 mod runtime;
 mod streaming_response;
 #[cfg(test)]
@@ -95,6 +96,7 @@ pub use response::{
     RawResponse, RedirectInfo, RedirectSource, Response, ResponseBody, ResponseCacheState,
     ResponseHead,
 };
+pub use response_effects::InterceptedResponseKind;
 pub use runtime::PendingStreamingRawResponse;
 pub use runtime::{
     FetchRuntimeIdentity, FetchRuntimeJoinReport, FetchRuntimeJoinStatus, FetchRuntimePanicReport,

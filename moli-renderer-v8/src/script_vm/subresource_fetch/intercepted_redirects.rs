@@ -110,19 +110,32 @@ impl ScriptVm {
             pending.info.request_headers.clone(),
             pending.info.request_body_bytes.clone(),
         );
-        let head = ResponseHead {
-            final_url: request.url.clone(),
-            status,
-            status_text: None,
-            headers,
-            request_cookie_report: pending.info.request_cookie_report.clone(),
-            cookie_set_reports: Vec::new(),
-            redirected: !request.redirect_chain().is_empty(),
-            redirect_chain: request.redirect_chain().to_vec(),
-            from_cache: false,
-            cache_state: Default::default(),
-            negotiated_http_version: None,
-        };
+        let response = pending
+            .load
+            .request_client()
+            .apply_intercepted_response_effects(
+                || request.clone(),
+                &request.url,
+                status,
+                &headers,
+                moli_fetch::InterceptedResponseKind::Fulfill,
+            )
+            .map(|cookie_set_reports| {
+                body.into_navigation_response(ResponseHead {
+                    final_url: request.url.clone(),
+                    status,
+                    status_text: None,
+                    headers,
+                    request_cookie_report: pending.info.request_cookie_report.clone(),
+                    cookie_set_reports,
+                    redirected: !request.redirect_chain().is_empty(),
+                    redirect_chain: request.redirect_chain().to_vec(),
+                    from_cache: false,
+                    cache_state: Default::default(),
+                    negotiated_http_version: None,
+                })
+            })
+            .map_err(|error| error.to_string());
         let info = pending.info.clone();
         let activity = self.resolve_pending_subresource_fetch_body(
             pending,
@@ -134,7 +147,7 @@ impl ScriptVm {
             false,
             None,
             None,
-            Ok(body.into_navigation_response(head)),
+            response,
         )?;
         Ok(AsyncSubresourceCommandExecution::after_body((), activity))
     }

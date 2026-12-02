@@ -33,6 +33,39 @@ fn follow_cookie_redirect(request: &mut Request, target: &Url) {
 }
 
 #[test]
+fn restoring_a_response_redirect_chain_preserves_the_request_cookie_context() {
+    let origin = Url::parse("https://example.test/initial").unwrap();
+    let other = Url::parse("https://other.test/intermediate").unwrap();
+    let final_url = origin.join("/final").unwrap();
+    let request = Request::new_browser(
+        "POST",
+        origin.clone(),
+        None,
+        crate::RequestHeaders::default(),
+        moli_url::WebOrigin::from_url(&origin),
+    )
+    .with_initiator_url(&origin)
+    .with_credentials_mode(RequestCredentialsMode::SameOrigin);
+    let mut followed = request.clone();
+    follow_cookie_redirect(&mut followed, &other);
+    let intermediate = followed.clone();
+    follow_cookie_redirect(&mut followed, &final_url);
+
+    for request in [request, intermediate] {
+        let restored =
+            request.with_response_redirect_chain(followed.redirect_chain().iter().cloned());
+        assert_eq!(restored.url, final_url);
+        assert_eq!(restored.method, "GET");
+        assert_eq!(
+            restored.network_cookie_context(),
+            followed.network_cookie_context()
+        );
+        assert_eq!(restored.redirect_count(), 2);
+        assert!(!restored.allows_credentials_for_url(&final_url));
+    }
+}
+
+#[test]
 fn request_get_uses_top_level_navigation_cookie_context() {
     let request = Request::get("https://example.com/app").unwrap();
 
