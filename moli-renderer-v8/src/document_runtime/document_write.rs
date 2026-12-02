@@ -232,28 +232,6 @@ impl ParserDomMutationConsumer for DocumentWriteParserMutationOwner<'_, '_, '_> 
             return;
         }
         let live_fragment = matches!(self.target, DocumentWriteParserMutationTarget::LiveFragment);
-        if live_fragment {
-            let insertion = match mutation {
-                ParserDomMutation::AppendChild { parent, child } => Some((parent, child, None)),
-                ParserDomMutation::InsertBefore {
-                    parent,
-                    child,
-                    reference_child,
-                } => Some((parent, child, reference_child)),
-                ParserDomMutation::RemoveChild { .. } => None,
-            };
-            if let Some((parent, child, reference)) = insertion
-                && !crate::native_bridge::validate_document_sequence(
-                    self.runtime.dom_host(),
-                    parent,
-                    reference,
-                    &[child],
-                    &[child],
-                )
-            {
-                return;
-            }
-        }
         self.runtime.apply_parser_dom_mutation_to_live_dom_host(
             self.scope,
             self.host_ptr,
