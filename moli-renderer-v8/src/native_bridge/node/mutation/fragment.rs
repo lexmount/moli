@@ -79,64 +79,6 @@ fn handle_contains(runtime: &PageScriptHost, root: DomHandle, handle: DomHandle)
     false
 }
 
-pub(super) fn validate_document_sequence(
-    runtime: &PageScriptHost,
-    parent: DomHandle,
-    reference_child: Option<DomHandle>,
-    inserted: &[DomHandle],
-    skipped: &[DomHandle],
-) -> bool {
-    if !node_is_document(runtime, parent) {
-        return true;
-    }
-
-    let mut sequence = Vec::new();
-    let children = runtime
-        .dom_host()
-        .node(parent)
-        .map(|node| node.child_ids(runtime.dom_host().dom()).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let mut inserted_emitted = false;
-    for child in children {
-        if Some(child) == reference_child {
-            sequence.extend_from_slice(inserted);
-            inserted_emitted = true;
-        }
-        if skipped.contains(&child) {
-            continue;
-        }
-        sequence.push(child);
-    }
-    if !inserted_emitted {
-        sequence.extend_from_slice(inserted);
-    }
-
-    let mut saw_element = false;
-    let mut saw_doctype = false;
-    for handle in sequence {
-        let Some(node) = runtime.dom_host().node(handle) else {
-            return false;
-        };
-        match node.node_type() {
-            NodeType::Text => return false,
-            NodeType::Element => {
-                if saw_element {
-                    return false;
-                }
-                saw_element = true;
-            }
-            NodeType::DocumentType => {
-                if saw_doctype || saw_element {
-                    return false;
-                }
-                saw_doctype = true;
-            }
-            _ => {}
-        }
-    }
-    true
-}
-
 pub(super) fn insert_fragment_with_validation(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -147,7 +89,10 @@ pub(super) fn insert_fragment_with_validation(
     inserted: &[DomHandle],
 ) -> bool {
     let runtime = unsafe { &*runtime_ptr };
-    if !validate_document_sequence(runtime, parent, reference_child, inserted, skipped) {
+    if !runtime
+        .dom_host()
+        .validate_document_sequence(parent, reference_child, inserted, skipped)
+    {
         return false;
     }
     let runtime = unsafe { &mut *runtime_ptr };
