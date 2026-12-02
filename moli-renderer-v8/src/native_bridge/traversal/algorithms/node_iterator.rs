@@ -1,5 +1,5 @@
 use super::super::{
-    NodeIteratorSnapshot,
+    NodeIteratorPosition, NodeIteratorSnapshot,
     filters::{TraversalFilterResult, traversal_filter_result},
 };
 use super::shared::{next_preorder_node, node_is_inside_root, previous_preorder_node};
@@ -8,98 +8,56 @@ use crate::{document_runtime::DomHandle, native_bridge::PageScriptHost};
 #[cfg(test)]
 use std::collections::HashSet;
 
-pub(in crate::native_bridge::traversal) fn node_iterator_next_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    state: &NodeIteratorSnapshot,
-) -> Result<(Option<DomHandle>, DomHandle, bool), ()> {
-    iterator_traverse_step(scope, runtime_ptr, IteratorDirection::Forward, state)
-}
-
-pub(in crate::native_bridge::traversal) fn node_iterator_previous_node(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    state: &NodeIteratorSnapshot,
-) -> Result<(Option<DomHandle>, DomHandle, bool), ()> {
-    iterator_traverse_step(scope, runtime_ptr, IteratorDirection::Backward, state)
-}
-
 #[derive(Debug, Clone, Copy)]
-enum IteratorDirection {
+pub(in crate::native_bridge::traversal) enum IteratorDirection {
     Forward,
     Backward,
 }
 
-fn iterator_traverse_step(
+pub(in crate::native_bridge::traversal) fn traverse_node_iterator(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    direction: IteratorDirection,
+    id: u32,
     state: &NodeIteratorSnapshot,
-) -> Result<(Option<DomHandle>, DomHandle, bool), ()> {
-    let reference_is_inside_root =
-        node_is_inside_root(runtime_ptr, state.reference_node, state.root);
-
-    match direction {
-        IteratorDirection::Forward => {
-            if state.pointer_before_reference_node && reference_is_inside_root {
-                match traversal_filter_result(
-                    scope,
-                    runtime_ptr,
-                    state.filter.as_deref(),
-                    state.reference_node,
-                    state.what_to_show,
-                ) {
-                    TraversalFilterResult::Accept => {
-                        return Ok((Some(state.reference_node), state.reference_node, false));
-                    }
-                    TraversalFilterResult::Exception => return Err(()),
-                    TraversalFilterResult::Reject
-                    | TraversalFilterResult::Skip
-                    | TraversalFilterResult::Other => {}
-                }
-            }
-            let start = if reference_is_inside_root {
-                next_preorder_node(runtime_ptr, state.reference_node, state.root)
-            } else {
-                Some(state.root)
-            };
-            find_accepted_node_from(scope, runtime_ptr, state, direction, start, false)
+    direction: IteratorDirection,
+) -> Result<Option<DomHandle>, ()> {
+    let pointer_before = matches!(direction, IteratorDirection::Backward);
+    let mut position = state.reference;
+    if !node_is_inside_root(runtime_ptr, position.node, state.root) {
+        if pointer_before {
+            return Ok(None);
         }
-        IteratorDirection::Backward => {
-            if !state.pointer_before_reference_node && reference_is_inside_root {
-                match traversal_filter_result(
-                    scope,
-                    runtime_ptr,
-                    state.filter.as_deref(),
-                    state.reference_node,
-                    state.what_to_show,
-                ) {
-                    TraversalFilterResult::Accept => {
-                        return Ok((Some(state.reference_node), state.reference_node, true));
-                    }
-                    TraversalFilterResult::Exception => return Err(()),
-                    TraversalFilterResult::Reject
-                    | TraversalFilterResult::Skip
-                    | TraversalFilterResult::Other => {}
-                }
-            }
-            let start = reference_is_inside_root
-                .then(|| previous_preorder_node(runtime_ptr, state.reference_node, state.root))
-                .flatten();
-            find_accepted_node_from(scope, runtime_ptr, state, direction, start, true)
-        }
+        position = NodeIteratorPosition {
+            node: state.root,
+            pointer_before: true,
+        };
     }
-}
 
-fn find_accepted_node_from(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    state: &NodeIteratorSnapshot,
-    direction: IteratorDirection,
-    mut candidate: Option<DomHandle>,
-    pointer_before_on_match: bool,
-) -> Result<(Option<DomHandle>, DomHandle, bool), ()> {
-    while let Some(node) = candidate {
+    loop {
+        let next = if position.pointer_before != pointer_before {
+            Some(position.node)
+        } else {
+            match direction {
+                IteratorDirection::Forward => {
+                    next_preorder_node(runtime_ptr, position.node, state.root)
+                }
+                IteratorDirection::Backward => {
+                    previous_preorder_node(runtime_ptr, position.node, state.root)
+                }
+            }
+        };
+        let Some(node) = next else {
+            return Ok(None);
+        };
+        unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .set_node_iterator_candidate(
+                id,
+                NodeIteratorPosition {
+                    node,
+                    pointer_before,
+                },
+            );
         match traversal_filter_result(
             scope,
             runtime_ptr,
@@ -107,24 +65,22 @@ fn find_accepted_node_from(
             node,
             state.what_to_show,
         ) {
-            TraversalFilterResult::Accept => {
-                return Ok((Some(node), node, pointer_before_on_match));
-            }
+            TraversalFilterResult::Accept => return Ok(Some(node)),
             TraversalFilterResult::Exception => return Err(()),
             TraversalFilterResult::Reject
             | TraversalFilterResult::Skip
             | TraversalFilterResult::Other => {}
         }
-        candidate = match direction {
-            IteratorDirection::Forward => next_preorder_node(runtime_ptr, node, state.root),
-            IteratorDirection::Backward => previous_preorder_node(runtime_ptr, node, state.root),
+        // Filtering can remove the candidate or its ancestors. Resume at the
+        // position updated by the tree mutation rather than the detached node.
+        let Some(candidate) = unsafe { &*runtime_ptr }
+            .native_bridge()
+            .node_iterator_candidate(id)
+        else {
+            return Ok(None);
         };
+        position = candidate;
     }
-    Ok((
-        None,
-        state.reference_node,
-        state.pointer_before_reference_node,
-    ))
 }
 
 // Pure NodeIterator traverse step. Decoupled from v8/the runtime so the

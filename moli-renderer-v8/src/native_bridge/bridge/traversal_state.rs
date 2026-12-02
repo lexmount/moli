@@ -44,17 +44,19 @@ impl NativeDomBridge {
         self.traversal.tree_walker_snapshot(scope, id)
     }
 
-    pub(crate) fn set_node_iterator_position(
+    pub(in crate::native_bridge) fn node_iterator_candidate(
+        &self,
+        id: u32,
+    ) -> Option<traversal::NodeIteratorPosition> {
+        self.traversal.node_iterator_candidate(id)
+    }
+
+    pub(in crate::native_bridge) fn set_node_iterator_candidate(
         &mut self,
         id: u32,
-        reference_node: DomHandle,
-        pointer_before_reference_node: bool,
+        position: traversal::NodeIteratorPosition,
     ) {
-        self.traversal.set_node_iterator_position(
-            id,
-            reference_node,
-            pointer_before_reference_node,
-        );
+        self.traversal.set_node_iterator_candidate(id, position);
     }
 
     pub(crate) fn apply_node_iterator_pre_remove_steps<F>(
@@ -83,8 +85,8 @@ impl NativeDomBridge {
         self.traversal.node_iterator_try_begin(id)
     }
 
-    pub(crate) fn node_iterator_end(&mut self, id: u32) {
-        self.traversal.node_iterator_end(id);
+    pub(crate) fn node_iterator_end(&mut self, id: u32, accepted: bool) {
+        self.traversal.node_iterator_end(id, accepted);
     }
 
     pub(crate) fn tree_walker_try_begin(&mut self, id: u32) -> bool {
