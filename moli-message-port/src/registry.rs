@@ -5,7 +5,7 @@ use std::{
 
 use parking_lot::Mutex;
 
-use crate::{MessagePortId, MessagePortWake};
+use crate::{MessagePortId, MessagePortTask, MessagePortWake};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MessagePortCloseKind {
@@ -45,6 +45,49 @@ struct MessagePortState<P, O> {
     owner: Option<O>,
     pending_messages: VecDeque<P>,
     pending_close: Option<MessagePortCloseKind>,
+    attachment: u64,
+    messages_delivered: u64,
+}
+
+impl<P, O: Clone> MessagePortState<P, O> {
+    fn new(peer_id: Option<MessagePortId>, owner: O) -> Self {
+        Self {
+            peer_id,
+            owner: Some(owner),
+            pending_messages: VecDeque::new(),
+            pending_close: None,
+            attachment: 1,
+            messages_delivered: 0,
+        }
+    }
+
+    fn wake(&self, port_id: MessagePortId) -> Option<MessagePortWake<O>> {
+        let includes_close = self.pending_close.is_some();
+        if self.pending_messages.is_empty() && !includes_close {
+            return None;
+        }
+        Some(MessagePortWake {
+            port_id,
+            owner: self.owner.clone()?,
+            messages_delivered: self.messages_delivered,
+            task: MessagePortTask {
+                attachment: self.attachment,
+                through_message: self.messages_delivered + self.pending_messages.len() as u64,
+                includes_close,
+            },
+        })
+    }
+
+    fn can_deliver(&self, task: MessagePortTask) -> bool {
+        if self.attachment != task.attachment || self.owner.is_none() {
+            return false;
+        }
+        if self.pending_messages.is_empty() {
+            task.includes_close && self.pending_close.is_some()
+        } else {
+            self.messages_delivered < task.through_message
+        }
+    }
 }
 
 /// Registry for MessagePort endpoint state.
@@ -74,15 +117,9 @@ where
     /// Register a single unentangled MessagePort endpoint.
     pub fn create_message_port(&self, owner: O) -> MessagePortId {
         let port_id = self.next_message_port_id();
-        self.ports.lock().insert(
-            port_id,
-            MessagePortState {
-                peer_id: None,
-                owner: Some(owner),
-                pending_messages: VecDeque::new(),
-                pending_close: None,
-            },
-        );
+        self.ports
+            .lock()
+            .insert(port_id, MessagePortState::new(None, owner));
         port_id
     }
 
@@ -90,15 +127,9 @@ where
     /// Its connection error is consumed when the receiver starts its queue.
     pub fn create_disconnected_message_port(&self, owner: O) -> MessagePortId {
         let port_id = self.next_message_port_id();
-        self.ports.lock().insert(
-            port_id,
-            MessagePortState {
-                peer_id: None,
-                owner: Some(owner),
-                pending_messages: VecDeque::new(),
-                pending_close: Some(MessagePortCloseKind::ConnectionError),
-            },
-        );
+        let mut state = MessagePortState::new(None, owner);
+        state.pending_close = Some(MessagePortCloseKind::ConnectionError);
+        self.ports.lock().insert(port_id, state);
         port_id
     }
 
@@ -107,24 +138,8 @@ where
         let port1 = self.next_message_port_id();
         let port2 = self.next_message_port_id();
         let mut ports = self.ports.lock();
-        ports.insert(
-            port1,
-            MessagePortState {
-                peer_id: Some(port2),
-                owner: Some(owner.clone()),
-                pending_messages: VecDeque::new(),
-                pending_close: None,
-            },
-        );
-        ports.insert(
-            port2,
-            MessagePortState {
-                peer_id: Some(port1),
-                owner: Some(owner),
-                pending_messages: VecDeque::new(),
-                pending_close: None,
-            },
-        );
+        ports.insert(port1, MessagePortState::new(Some(port2), owner.clone()));
+        ports.insert(port2, MessagePortState::new(Some(port1), owner));
         (port1, port2)
     }
 
@@ -139,20 +154,13 @@ where
     ) -> Option<MessagePortWake<O>> {
         let mut ports = self.ports.lock();
         let state = ports.get_mut(&port_id)?;
-        state.owner = Some(owner.clone());
-        (state.pending_close.is_some() || !state.pending_messages.is_empty())
-            .then_some(MessagePortWake { port_id, owner })
+        state.owner = Some(owner);
+        state.attachment += 1;
+        state.wake(port_id)
     }
 
     /// Detach owner state before transferring a port to another context.
     pub fn detach_message_port_owner_for_transfer(&self, port_id: MessagePortId) {
-        if let Some(state) = self.ports.lock().get_mut(&port_id) {
-            state.owner = None;
-        }
-    }
-
-    /// Clear a stale owner after the embedding layer failed to schedule it.
-    pub fn clear_message_port_owner(&self, port_id: MessagePortId) {
         if let Some(state) = self.ports.lock().get_mut(&port_id) {
             state.owner = None;
         }
@@ -163,15 +171,30 @@ where
         &self,
         port_id: MessagePortId,
     ) -> Option<MessagePortWake<O>> {
+        self.ports.lock().get(&port_id)?.wake(port_id)
+    }
+
+    /// Return the current owner if the given task still covers queued work.
+    pub fn message_port_task_owner(
+        &self,
+        port_id: MessagePortId,
+        task: MessagePortTask,
+    ) -> Option<O> {
         let ports = self.ports.lock();
         let state = ports.get(&port_id)?;
-        if state.pending_close.is_none() && state.pending_messages.is_empty() {
+        if !state.can_deliver(task) {
             return None;
         }
-        Some(MessagePortWake {
-            port_id,
-            owner: state.owner.clone()?,
-        })
+        state.owner.clone()
+    }
+
+    /// Drop an owner whose delivery route failed if it still owns the port.
+    pub fn clear_message_port_task_owner(&self, port_id: MessagePortId, task: MessagePortTask) {
+        if let Some(state) = self.ports.lock().get_mut(&port_id)
+            && state.attachment == task.attachment
+        {
+            state.owner = None;
+        }
     }
 
     /// Capture the destination before an embedding runs author code.
@@ -210,14 +233,34 @@ where
     /// Observe removal even before start(), without consuming a disabled
     /// queue. Enabled queues deliver messages before their close notification.
     pub fn poll_message_port(&self, port_id: MessagePortId, started: bool) -> MessagePortPoll<P> {
+        self.poll_message_port_inner(port_id, started, None)
+    }
+
+    /// Poll a worker task without consuming messages queued after it was scheduled.
+    pub fn poll_message_port_task(
+        &self,
+        port_id: MessagePortId,
+        started: bool,
+        task: MessagePortTask,
+    ) -> MessagePortPoll<P> {
+        self.poll_message_port_inner(port_id, started, Some(task))
+    }
+
+    fn poll_message_port_inner(
+        &self,
+        port_id: MessagePortId,
+        started: bool,
+        task: Option<MessagePortTask>,
+    ) -> MessagePortPoll<P> {
         let mut ports = self.ports.lock();
         let Some(state) = ports.get_mut(&port_id) else {
             return MessagePortPoll::Removed;
         };
-        if !started {
+        if !started || task.is_some_and(|task| !state.can_deliver(task)) {
             return MessagePortPoll::Idle;
         }
         if let Some(message) = state.pending_messages.pop_front() {
+            state.messages_delivered += 1;
             MessagePortPoll::Message(message)
         } else if let Some(close) = state.pending_close.take() {
             MessagePortPoll::Close(close)
@@ -228,11 +271,11 @@ where
 
     /// Pop one pending message for a port.
     pub fn take_pending_message_port_message(&self, port_id: MessagePortId) -> Option<P> {
-        self.ports
-            .lock()
-            .get_mut(&port_id)?
-            .pending_messages
-            .pop_front()
+        let mut ports = self.ports.lock();
+        let state = ports.get_mut(&port_id)?;
+        let message = state.pending_messages.pop_front()?;
+        state.messages_delivered += 1;
+        Some(message)
     }
 
     /// Whether the endpoint still has registry state.
@@ -304,10 +347,7 @@ where
             let peer_state = ports.get_mut(&peer_id)?;
             peer_state.peer_id = None;
             peer_state.pending_close = Some(MessagePortCloseKind::PeerClosed);
-            Some(MessagePortWake {
-                port_id: peer_id,
-                owner: peer_state.owner.clone()?,
-            })
+            peer_state.wake(peer_id)
         });
         drop(ports);
         MessagePortCloseResult {
@@ -320,6 +360,44 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_tasks_only_deliver_work_for_their_captured_queue_and_attachment() {
+        let registry = MessagePortRegistry::<u8, u8>::default();
+        let (sender, receiver) = registry.create_entangled_message_port_pair(1);
+        registry.enqueue_message_to_message_port(sender, 1).unwrap();
+        let first = registry
+            .wake_message_port_if_pending(receiver)
+            .unwrap()
+            .task();
+        assert_eq!(
+            registry.poll_message_port_task(receiver, true, first),
+            MessagePortPoll::Message(1)
+        );
+        registry.enqueue_message_to_message_port(sender, 2).unwrap();
+        assert_eq!(
+            registry.poll_message_port_task(receiver, true, first),
+            MessagePortPoll::Idle
+        );
+
+        let before_transfer = registry
+            .wake_message_port_if_pending(receiver)
+            .unwrap()
+            .task();
+        registry.detach_message_port_owner_for_transfer(receiver);
+        let after_transfer = registry
+            .attach_message_port_owner(receiver, 2)
+            .unwrap()
+            .task();
+        assert_eq!(
+            registry.poll_message_port_task(receiver, true, before_transfer),
+            MessagePortPoll::Idle
+        );
+        assert_eq!(
+            registry.poll_message_port_task(receiver, true, after_transfer),
+            MessagePortPoll::Message(2)
+        );
+    }
 
     #[test]
     fn poll_preserves_unstarted_queues_and_delivers_messages_before_close() {

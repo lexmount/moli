@@ -1,7 +1,7 @@
 use super::*;
 use crate::context_bootstrap::dispatch_simple_event_target_event_collecting_errors;
 use crate::context_bootstrap::events::mark_event_trusted;
-use crate::message_port_runtime::{MessagePortCloseKind, MessagePortPoll};
+use crate::message_port_runtime::{MessagePortCloseKind, MessagePortPoll, MessagePortTask};
 use crate::types::MessagePortId;
 use crate::worker::worker_message_port_wrapper;
 
@@ -33,6 +33,7 @@ pub(in crate::context_bootstrap) fn schedule_message_port_delivery(
 pub(crate) fn dispatch_one_message_port_event_for_port(
     scope: &mut v8::PinScope<'_, '_>,
     port_id: MessagePortId,
+    task: Option<MessagePortTask>,
     callback_errors: Option<&mut Vec<V8ExceptionReport>>,
 ) -> MessagePortDeliveryRunResult {
     if scope.is_execution_terminating() || crate::worker::worker_termination_requested(scope) {
@@ -67,6 +68,7 @@ pub(crate) fn dispatch_one_message_port_event_for_port(
                 scope,
                 port_id,
                 wrapper,
+                task,
                 callback_errors,
             );
             // A materialized window keeps its realm through V8's Context. The
@@ -92,6 +94,7 @@ pub(crate) fn dispatch_one_message_port_event_for_port(
                 scope,
                 port_id,
                 wrapper,
+                task,
                 callback_errors,
             )
         }
@@ -121,7 +124,8 @@ pub(crate) fn dispatch_one_authorized_message_port_event(
         "authorized MessagePort binding diverged from its V8 context token"
     );
     let previous_owner_context = dispatch_scope.enter(scope);
-    let result = dispatch_one_message_port_event_in_current_context(scope, port_id, wrapper, None);
+    let result =
+        dispatch_one_message_port_event_in_current_context(scope, port_id, wrapper, None, None);
     dispatch_scope.restore(scope, previous_owner_context);
     if !same_attachment_task_is_ready
         && matches!(result, MessagePortDeliveryRunResult::Consumed { .. })
@@ -158,13 +162,14 @@ fn dispatch_one_message_port_event_in_current_context<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     port_id: MessagePortId,
     target: v8::Local<'s, v8::Object>,
+    task: Option<MessagePortTask>,
     callback_errors: Option<&mut Vec<V8ExceptionReport>>,
 ) -> MessagePortDeliveryRunResult {
     let Some(registry) = current_message_port_registry(scope) else {
         return MessagePortDeliveryRunResult::Idle;
     };
     let started = message_port_is_started(scope, target);
-    let payload = match registry.poll_message_port(port_id, started) {
+    let payload = match registry.poll_message_port(port_id, started, task) {
         MessagePortPoll::Removed => {
             // A discarded channel can belong to another isolate. Clean up
             // its wrapper even when the receiving queue was never started.
