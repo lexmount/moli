@@ -956,6 +956,127 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
     .expect("screencast must own SVG refreshes just as it owns HTML refreshes");
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_realtime_screencast_reuses_only_matching_svg_inputs() {
+    use crate::runtime::{
+        RendererCaptureScreencastFrameReply as Reply, RendererCaptureScreencastFrameRequest,
+        RendererScreencastPaintSession, RendererScreenshotFormat,
+    };
+    use moli_page_types::LayoutPolicy;
+
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/realtime-svg-screencast.html")?,
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut().eval(
+            r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `
+                <section id="group" style="width:40px;color:red">
+                    <svg id="art" style="display:block;width:100%;height:30px"
+                         viewBox="0 0 40 30" preserveAspectRatio="none">
+                        <rect id="painted" width="20" height="20" fill="currentColor" />
+                    </svg>
+                </section>
+                <div id="sibling" style="width:20px;height:10px;background:green"></div>
+            `;
+        "#,
+        )?;
+        let capture = |page: &mut PageVm, session: &RendererScreencastPaintSession| {
+            let Reply::Captured(frame) =
+                page.capture_screencast_frame(RendererCaptureScreencastFrameRequest {
+                    base_background_color: [255; 4],
+                    format: RendererScreenshotFormat::Png,
+                    quality: 100,
+                    optimize_for_speed: true,
+                    max_width: None,
+                    max_height: None,
+                    known_visual_state: None,
+                    paint_session: Some(session.clone()),
+                })?
+            else {
+                panic!("expected a Realtime screen frame");
+            };
+            moli_image::decode_png(&frame.image.bytes).map_err(anyhow::Error::from)
+        };
+        let pixel = |image: &moli_image::RgbaImage, x: usize, y: usize| {
+            let offset = (y * image.width as usize + x) * 4;
+            <[u8; 4]>::try_from(&image.rgba[offset..offset + 4]).unwrap()
+        };
+        let parses = crate::layout_renderer::svg_parse_count;
+        let session = RendererScreencastPaintSession::default();
+        let parsed = parses();
+        assert_eq!(
+            pixel(&capture(&mut page, &session)?, 5, 5),
+            [255, 0, 0, 255]
+        );
+        assert_eq!(parses(), parsed + 1);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+
+        assert_eq!(
+            page.vm_mut()
+                .eval("sibling.style.width='28px'; String(sibling.offsetWidth)")?,
+            "28"
+        );
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
+        assert_eq!(
+            pixel(&capture(&mut page, &session)?, 5, 5),
+            [255, 0, 0, 255]
+        );
+        assert_eq!(parses(), parsed + 1);
+
+        assert_eq!(
+            page.vm_mut().eval(
+                r#"
+                const old = document.getElementById('painted');
+                old.replaceWith(old.cloneNode(true));
+                const current = document.getElementById('painted');
+                [current.getBoundingClientRect().width, old.getBoundingClientRect().width].join(',')
+            "#
+            )?,
+            "20,0"
+        );
+        assert_eq!(
+            parses(),
+            parsed + 1,
+            "geometry must follow the new DOM handle"
+        );
+
+        page.vm_mut().eval("group.style.color='blue'")?;
+        assert_eq!(
+            pixel(&capture(&mut page, &session)?, 5, 5),
+            [0, 0, 255, 255]
+        );
+        assert_eq!(parses(), parsed + 2);
+        page.vm_mut().eval("group.style.width='80px'")?;
+        assert_eq!(
+            pixel(&capture(&mut page, &session)?, 30, 5),
+            [0, 0, 255, 255]
+        );
+        assert_eq!(parses(), parsed + 3);
+
+        drop(session);
+        tokio::task::yield_now().await;
+        page.vm_mut().eval("sibling.style.width='32px'")?;
+        let next = RendererScreencastPaintSession::default();
+        assert_eq!(pixel(&capture(&mut page, &next)?, 30, 5), [0, 0, 255, 255]);
+        assert_eq!(
+            parses(),
+            parsed + 4,
+            "closing the last consumer retires the scenes"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("Realtime SVG scenes must track their input and screen publication");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn inline_svg_geometry_keeps_clipped_and_flattened_source_elements() {
     run_page_vm_async_test(async move {

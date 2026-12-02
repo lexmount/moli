@@ -7,7 +7,7 @@ use std::{
 use tokio::{sync::watch, task::JoinHandle};
 
 use super::layout_state::DocumentLayoutState;
-use crate::raster_worker::RendererRasterStream;
+use crate::{layout_renderer::InlineSvgCache, raster_worker::RendererRasterStream};
 
 /// The active screen paint consumer owns the sender. Polls clone it while a
 /// request is in flight. Closing the channel only wakes cache cleanup.
@@ -61,7 +61,29 @@ impl Drop for ScreenPaintConsumer {
 }
 
 #[derive(Default)]
-pub(super) struct ScreenPaintConsumers(OnceCell<Rc<RefCell<Vec<ScreenPaintConsumer>>>>);
+struct ScreenPaintConsumerState {
+    consumers: Vec<ScreenPaintConsumer>,
+    inline_svg: InlineSvgCache,
+}
+
+impl ScreenPaintConsumerState {
+    fn release_closed_consumers(&mut self) {
+        self.consumers
+            .retain(|consumer| consumer.closed.has_changed().is_ok());
+        if self.consumers.is_empty() {
+            self.inline_svg = InlineSvgCache::default();
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.consumers
+            .iter()
+            .any(|consumer| consumer.closed.has_changed().is_ok())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ScreenPaintConsumers(OnceCell<Rc<RefCell<ScreenPaintConsumerState>>>);
 
 impl ScreenPaintConsumers {
     pub(super) fn attach(
@@ -70,10 +92,11 @@ impl ScreenPaintConsumers {
         document_layout: &Rc<RefCell<DocumentLayoutState>>,
     ) {
         let store = self.0.get_or_init(Default::default);
-        let mut consumers = store.borrow_mut();
-        consumers.retain(|consumer| consumer.closed.has_changed().is_ok());
+        let mut state = store.borrow_mut();
+        state.release_closed_consumers();
         let closed = session.0.active.subscribe();
-        if consumers
+        if state
+            .consumers
             .iter()
             .any(|consumer| consumer.closed.same_channel(&closed))
         {
@@ -89,24 +112,35 @@ impl ScreenPaintConsumers {
         let cleanup = tokio::task::spawn_local(async move {
             let _ = signal.changed().await;
             if let Some(consumers) = weak_consumers.upgrade() {
-                let mut consumers = consumers.borrow_mut();
-                consumers.retain(|consumer| consumer.closed.has_changed().is_ok());
-                if consumers.is_empty()
+                let mut state = consumers.borrow_mut();
+                state.release_closed_consumers();
+                if state.consumers.is_empty()
                     && let Some(layout) = weak_layout.upgrade()
                 {
                     layout.borrow_mut().discard_full_screen_paint();
                 }
             }
         });
-        consumers.push(ScreenPaintConsumer { closed, cleanup });
+        state
+            .consumers
+            .push(ScreenPaintConsumer { closed, cleanup });
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.0.get().is_some_and(|store| {
-            store
-                .borrow()
-                .iter()
-                .any(|consumer| consumer.closed.has_changed().is_ok())
-        })
+        self.0.get().is_some_and(|store| store.borrow().is_active())
+    }
+
+    pub(super) fn with_inline_svg_cache<T>(
+        &self,
+        operation: impl FnOnce(&mut InlineSvgCache) -> T,
+    ) -> Option<T> {
+        let mut state = self.0.get()?.borrow_mut();
+        state.is_active().then(|| operation(&mut state.inline_svg))
+    }
+
+    pub(super) fn clear_inline_svg_cache(&self) {
+        if let Some(store) = self.0.get() {
+            store.borrow_mut().inline_svg = InlineSvgCache::default();
+        }
     }
 }
