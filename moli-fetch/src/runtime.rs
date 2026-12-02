@@ -48,7 +48,7 @@ use crate::{
         merge_cached_not_modified_streaming_response_lookup,
         network_request_extra_info_from_headers, next_followed_redirect_url_from_parts,
         outgoing_request_headers_for_url, remove_cached_response,
-        response_headers_forbid_cache_storage, store_response_cookies, transfer_metrics_from_easy,
+        response_headers_forbid_cache_storage, transfer_metrics_from_easy,
         validation_headers_for_cached_streaming_response_lookup,
     },
     cancellation::ResponseProgress,
@@ -60,6 +60,7 @@ use crate::{
     network_fetch_result::NetworkObservationRecorder,
     proxy::resolve_http_proxy_route,
     proxy_connect::{ProxyConnectResponse, ProxyConnectResponseRecorder},
+    response_effects::apply_http_response_effects,
 };
 
 const DEFAULT_RUNTIME_TRANSFERS: usize = 256;
@@ -1648,22 +1649,20 @@ impl RuntimeOwner {
             response.status,
             &transfer_metrics,
         );
-        let cookie_set_reports = if job.request.allows_credentials_for_url(&response.final_url) {
-            match store_response_cookies(
-                &self.cookie_store,
-                &response.final_url,
-                &response.headers,
-                &job.current_cookie_context,
-            ) {
-                Ok(cookie_set_reports) => cookie_set_reports,
-                Err(error) => return Err((job.response_tx, error)),
-            }
-        } else {
-            Vec::new()
+        let effects = match apply_http_response_effects(
+            &self.cookie_store,
+            &response.final_url,
+            &response.headers,
+            job.request
+                .allows_credentials_for_url(&response.final_url)
+                .then_some(&job.current_cookie_context),
+            Some(&response_policy),
+        ) {
+            Ok(effects) => effects,
+            Err(error) => return Err((job.response_tx, error)),
         };
-        if response_policy.observe_response(&response.final_url, &response.headers)
-            == ClientHintResponseAction::RestartNavigation
-        {
+        let cookie_set_reports = effects.cookie_set_reports;
+        if effects.client_hint_action == ClientHintResponseAction::RestartNavigation {
             tracing::debug!(
                 url = %job.current_url,
                 "restarting navigation before response commit for missing Critical-CH headers"

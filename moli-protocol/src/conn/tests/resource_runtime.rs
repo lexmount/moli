@@ -480,19 +480,28 @@ fn browser_context_quota_usage_excludes_web_storage() {
 
 #[test]
 fn navigation_load_inputs_own_cookie_request_and_response_reports() {
-    let conn = CdpConnection::new();
+    let mut conn = CdpConnection::new();
     let response_url = Url::parse("https://example.com/app/index.html").unwrap();
     let load_inputs = conn.navigation_load_inputs_for_session_owner(None);
 
-    let set_reports = load_inputs
-        .store_response_cookie_reports(
-            &response_url,
-            &[(
-                "set-cookie".to_owned(),
-                b"sid=load-input; Path=/app".to_vec(),
-            )],
-        )
+    let client = conn
+        .ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)
         .unwrap();
+    let set_reports = crate::conn::runtime_load::apply_intercepted_navigation_response_effects(
+        &client,
+        &load_inputs,
+        &response_url,
+        "GET",
+        &response_url,
+        200,
+        &[(
+            "set-cookie".to_owned(),
+            b"sid=load-input; Path=/app".to_vec(),
+        )],
+        &[],
+        moli_fetch::InterceptedResponseKind::Fulfill,
+    )
+    .unwrap();
     assert_eq!(set_reports.len(), 1);
     assert!(set_reports[0].is_accepted());
 

@@ -1139,6 +1139,12 @@ async fn xhr_resource_type_filter_pauses_shared_xhr_interception_type() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
+    for stage in ["Request", "Response"] {
+        check_xhr_fulfillment(stage).await;
+    }
+}
+
+async fn check_xhr_fulfillment(stage: &str) {
     async fn page() -> impl IntoResponse {
         (
             [(CONTENT_TYPE.as_str(), "text/html")],
@@ -1149,9 +1155,14 @@ async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        axum::serve(listener, Router::new().route("/page", get(page)))
-            .await
-            .unwrap();
+        axum::serve(
+            listener,
+            Router::new()
+                .route("/page", get(page))
+                .route("/xhr-synthetic", get(|| async { "network-body" })),
+        )
+        .await
+        .unwrap();
     });
 
     let page_url = format!("http://{addr}/page");
@@ -1171,7 +1182,8 @@ async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
     ctx.process_async(json!({
         "id": 378,
         "method": "Fetch.enable",
-        "sessionId": "SID-1"
+        "sessionId": "SID-1",
+        "params": {"patterns": [{"urlPattern": xhr_url, "requestStage": stage}]},
     }))
     .await;
     ctx.expect_result(378, json!({}), Some("SID-1"));
@@ -1195,16 +1207,28 @@ async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
     .await;
     let _ = take_response_by_id(&mut ctx, 379);
 
-    let paused = ctx.take_first_matching("subresource xhr requestPaused event", |message| {
-        message["method"] == json!("Fetch.requestPaused")
-            && message["params"]["request"]["url"] == json!(xhr_url)
-    });
+    let is_xhr_pause = |message: &Value| {
+        message["method"] == "Fetch.requestPaused" && message["params"]["request"]["url"] == xhr_url
+    };
+    wait_until_messages(
+        &mut ctx,
+        Some("SID-1"),
+        "subresource XHR pause",
+        |messages| messages.iter().any(is_xhr_pause),
+    )
+    .await;
+    let paused = ctx.take_first_matching("subresource XHR pause", is_xhr_pause);
     let request_id = paused["params"]["requestId"]
         .as_str()
         .expect("subresource xhr request id")
         .to_owned();
     assert_eq!(paused["params"]["resourceType"], "XHR");
     assert_eq!(paused["params"]["request"]["url"], xhr_url);
+    assert_eq!(
+        paused["params"]["responseStatusCode"].as_u64(),
+        (stage == "Response").then_some(200),
+        "{stage} stage",
+    );
 
     ctx.process_async(json!({
         "id": 380,
@@ -1213,7 +1237,11 @@ async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
         "params": {
             "requestId": request_id,
             "responseCode": 207,
-            "responseHeaders": [{ "name": "content-type", "value": "text/plain" }],
+            "responseHeaders": [
+                {"name": "Content-Type", "value": "text/plain"},
+                {"name": "Set-Cookie", "value": "session=fulfilled; Path=/private; HttpOnly"},
+                {"name": "Set-Cookie", "value": "invalid=ignored; Domain=example.test; Path=/private"},
+            ],
             "body": "eGhyLXN5bnRoZXRpYw=="
         }
     }))
@@ -1269,6 +1297,19 @@ async fn runtime_xhr_subresource_fulfill_request_loads_synthetic_response() {
     .await;
     let resolved = take_response_by_id(&mut ctx, 381);
     assert_eq!(resolved["result"]["result"]["value"], "xhr-synthetic");
+
+    ctx.process_async(json!({
+        "id": 382, "sessionId": "SID-1", "method": "Network.getCookies",
+        "params": {"urls": [format!("http://{addr}/private/check"), "http://example.test/private/check"]},
+    }))
+    .await;
+    let cookies = take_response_by_id(&mut ctx, 382);
+    let cookies = cookies["result"]["cookies"].as_array().unwrap();
+    assert_eq!(cookies.len(), 1, "{stage} stage");
+    assert_eq!(cookies[0]["name"], "session");
+    assert_eq!(cookies[0]["value"], "fulfilled");
+    assert_eq!(cookies[0]["path"], "/private");
+    assert_eq!(cookies[0]["httpOnly"], true);
 
     server.abort();
 }

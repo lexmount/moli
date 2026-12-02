@@ -1,13 +1,15 @@
 use std::{fmt, marker::PhantomData, ops::Deref, rc::Rc, sync::Arc};
 
 use anyhow::{Context, Result};
-use moli_cookie_jar::SharedBrowserCookieStore;
+use moli_cookie_jar::{SharedBrowserCookieStore, StoredCookieSetReport};
+use url::Url;
 
 use crate::{
-    FetchCancelHandle, FetchConfig, NetworkFetchResult, RawResponse, Request, Response,
-    StreamingHtmlResponse, StreamingRawResponse,
-    client_hints::ClientHintPreferences,
+    FetchCancelHandle, FetchConfig, InterceptedResponseKind, NetworkFetchResult, RawResponse,
+    Request, Response, StreamingHtmlResponse, StreamingRawResponse,
+    client_hints::{ClientHintPreferences, ClientHintResponsePolicy, SharedClientHintPreferences},
     network_fetch_result::{NetworkFetchFailureContext, NetworkObservationRecorder},
+    response_effects::{apply_http_response_effects, can_apply_response_effect},
     runtime::{FetchRuntimeHandle, FetchRuntimeJoinReport, FetchRuntimeOwner},
 };
 
@@ -19,6 +21,7 @@ use crate::{
 pub struct FetchClientHandle {
     config: FetchConfig,
     cookie_store: SharedBrowserCookieStore,
+    client_hint_preferences: SharedClientHintPreferences,
     runtime: FetchRuntimeHandle,
 }
 
@@ -256,6 +259,46 @@ impl FetchClientHandle {
         Arc::clone(&self.cookie_store)
     }
 
+    /// Apply newly supplied HTTP headers from a browser interception. Call
+    /// before delivery or redirect handling, once for each supplied response.
+    pub fn apply_intercepted_response_effects(
+        &self,
+        request: impl FnOnce() -> Request,
+        response_url: &Url,
+        status: u16,
+        headers: &[(String, Vec<u8>)],
+        kind: InterceptedResponseKind<'_>,
+    ) -> Result<Vec<StoredCookieSetReport>> {
+        if !matches!(response_url.scheme(), "http" | "https")
+            || ((100..200).contains(&status) && status != 101)
+        {
+            return Ok(Vec::new());
+        }
+        let headers = kind.effect_headers(headers);
+        if !headers
+            .iter()
+            .any(|(name, _)| can_apply_response_effect(name))
+        {
+            return Ok(Vec::new());
+        }
+        let request = request();
+        let cookie_context = request
+            .allows_credentials_for_url(response_url)
+            .then(|| request.network_cookie_context());
+        let client_hint_policy = ClientHintResponsePolicy::for_intercepted_response(
+            &self.client_hint_preferences,
+            &request,
+        );
+        Ok(apply_http_response_effects(
+            &self.cookie_store,
+            response_url,
+            &headers,
+            cookie_context.as_ref(),
+            Some(&client_hint_policy),
+        )?
+        .cookie_set_reports)
+    }
+
     /// Idempotently asks the semantic owner to stop without joining it.
     /// Structured owner roots use this when the last external runtime lease is
     /// released; only [`FetchClient`] may subsequently join.
@@ -285,6 +328,7 @@ impl FetchClient {
             config: config.clone(),
             runtime: runtime_owner.handle(),
             cookie_store,
+            client_hint_preferences,
         };
         Self {
             handle,

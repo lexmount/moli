@@ -129,12 +129,24 @@ impl ClientHintPreferences {
 #[derive(Clone, Debug)]
 pub(crate) struct ClientHintResponsePolicy {
     preferences: SharedClientHintPreferences,
-    navigation_restarts: SharedNavigationClientHintRestarts,
+    navigation_restarts: Option<SharedNavigationClientHintRestarts>,
     sent_hints: BTreeSet<ClientHint>,
     is_top_level_navigation: bool,
 }
 
 impl ClientHintResponsePolicy {
+    pub(crate) fn for_intercepted_response(
+        preferences: &SharedClientHintPreferences,
+        request: &Request,
+    ) -> Self {
+        Self {
+            preferences: Arc::clone(preferences),
+            navigation_restarts: None,
+            sent_hints: BTreeSet::new(),
+            is_top_level_navigation: request.is_top_level_navigation_request(),
+        }
+    }
+
     pub(crate) fn observe_response(
         &self,
         response_url: &Url,
@@ -156,14 +168,15 @@ impl ClientHintResponsePolicy {
             }
             return ClientHintResponseAction::Continue;
         };
-        let critical_hints = parse_client_hint_header(response_headers, "critical-ch")
-            .unwrap_or_default()
-            .intersection(&accepted_hints)
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let critical_hint_missing = critical_hints
-            .iter()
-            .any(|hint| !self.sent_hints.contains(hint));
+        // An intercepted response is already supplied by the caller. Only an
+        // owning network request can be restarted with newly accepted hints.
+        let restart = self.navigation_restarts.as_ref().filter(|_| {
+            parse_client_hint_header(response_headers, "critical-ch").is_some_and(|critical| {
+                critical
+                    .intersection(&accepted_hints)
+                    .any(|hint| !self.sent_hints.contains(hint))
+            })
+        });
 
         let mut preferences = self.preferences.lock();
         if clears_client_hints {
@@ -172,12 +185,7 @@ impl ClientHintResponsePolicy {
         preferences.replace_for_origin(origin.clone(), accepted_hints);
         drop(preferences);
 
-        if !critical_hint_missing {
-            return ClientHintResponseAction::Continue;
-        }
-
-        let mut restarted = self.navigation_restarts.lock();
-        if restarted.insert(origin) {
+        if restart.is_some_and(|restarts| restarts.lock().insert(origin)) {
             ClientHintResponseAction::RestartNavigation
         } else {
             ClientHintResponseAction::Continue
@@ -231,7 +239,7 @@ pub(crate) fn prepare_client_hint_request(
         request: effective_request,
         response_policy: ClientHintResponsePolicy {
             preferences: Arc::clone(preferences),
-            navigation_restarts: Arc::clone(navigation_restarts),
+            navigation_restarts: Some(Arc::clone(navigation_restarts)),
             sent_hints,
             is_top_level_navigation: request.is_top_level_navigation_request(),
         },
