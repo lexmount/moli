@@ -16,13 +16,6 @@ pub(crate) type NetworkBodySourceId = u64;
 pub(crate) type SharedNavigationResponseResult =
     std::sync::Arc<std::result::Result<NavigationResponse, String>>;
 
-/// Whether the renderer has recorded this request's start. Fetch interception
-/// can assign a handle before that start enters the renderer's network output.
-pub(crate) enum SubresourceRequestStart {
-    Unrecorded(Option<SubresourceNetworkRequestHandle>),
-    Recorded(SubresourceNetworkRequestHandle),
-}
-
 #[derive(Clone)]
 pub(crate) enum SubresourceFetchRegistration {
     Intercepted,
@@ -1369,22 +1362,12 @@ impl DocumentWriteExternalScriptLoadCompletion {
 }
 
 #[derive(Debug)]
-pub(super) struct ChildClassicScriptNetworkAttribution {
-    pub(super) request_handle: Option<SubresourceNetworkRequestHandle>,
-    pub(super) frame_id: Option<String>,
-    pub(super) document_url: Url,
-    pub(super) request_url: Url,
-}
-
-#[derive(Debug)]
 pub(super) struct ChildClassicScriptLoadCompletion {
     pub(super) owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     pub(super) load_id: u64,
     pub(super) handle: NativeNodeId,
     pub(super) script_handle: NativeNodeId,
     pub(super) result: std::result::Result<String, String>,
-    pub(super) network_result: Option<SharedNavigationResponseResult>,
-    pub(super) network_attribution: ChildClassicScriptNetworkAttribution,
 }
 
 #[derive(Debug)]
@@ -1393,8 +1376,6 @@ pub(super) struct ChildBlockingStylesheetLoadCompletion {
     pub(super) owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     pub(super) signature: crate::DocumentBlockingStylesheetSignature,
     pub(super) load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId,
-    pub(super) frame_id: Option<String>,
-    pub(super) document_url: Url,
     pub(super) graph: std::sync::Arc<crate::stylesheet_blocking::StylesheetImportGraphFetchResult>,
     pub(super) csp_violations: Vec<crate::document_runtime::DocumentContentSecurityPolicyViolation>,
 }
@@ -1413,68 +1394,12 @@ impl ChildBlockingStylesheetLoadCompletion {
     }
 }
 
-/// Immutable protocol/network attribution captured before an async child
-/// module fetch starts.
-///
-/// This record deliberately contains no executable child/document/realm
-/// identity. Authorization belongs exclusively to
-/// `ChildDocumentModuleFetchTarget`.
-#[derive(Clone, Debug)]
-pub(super) struct ChildModuleFetchNetworkAttribution {
-    frame_id: Option<String>,
-    document_url: Url,
-    request_url: Url,
-    initiator_type: SubresourceRequestInitiatorType,
-}
-
-impl ChildModuleFetchNetworkAttribution {
-    pub(super) fn parser(frame_id: Option<String>, document_url: Url, request_url: Url) -> Self {
-        Self {
-            frame_id,
-            document_url,
-            request_url,
-            initiator_type: SubresourceRequestInitiatorType::Parser,
-        }
-    }
-
-    pub(super) fn dynamic_import(
-        frame_id: Option<String>,
-        document_url: Url,
-        request_url: Url,
-    ) -> Self {
-        Self {
-            frame_id,
-            document_url,
-            request_url,
-            initiator_type: SubresourceRequestInitiatorType::Script,
-        }
-    }
-
-    pub(super) fn frame_id(&self) -> Option<&str> {
-        self.frame_id.as_deref()
-    }
-
-    pub(super) fn document_url(&self) -> &Url {
-        &self.document_url
-    }
-
-    pub(super) fn request_url(&self) -> &Url {
-        &self.request_url
-    }
-
-    pub(super) fn initiator_type(&self) -> SubresourceRequestInitiatorType {
-        self.initiator_type
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct ChildParserModuleRootFetchCompletion {
     target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
     request_id: crate::frame_owner_model::FrameRequestId,
     request_key: crate::module_runtime::ModuleMapKey,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-    network_result: Option<SharedNavigationResponseResult>,
-    network_attribution: ChildModuleFetchNetworkAttribution,
     csp_context: Option<crate::content_security_policy::ModuleFetchCspContext>,
 }
 
@@ -1484,16 +1409,12 @@ impl ChildParserModuleRootFetchCompletion {
         request_id: crate::frame_owner_model::FrameRequestId,
         request_key: crate::module_runtime::ModuleMapKey,
         result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-        network_result: Option<SharedNavigationResponseResult>,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) -> Self {
         Self {
             target,
             request_id,
             request_key,
             result,
-            network_result,
-            network_attribution,
             csp_context: None,
         }
     }
@@ -1520,14 +1441,6 @@ impl ChildParserModuleRootFetchCompletion {
         self.request_id
     }
 
-    pub(super) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {
-        self.network_result.as_ref()
-    }
-
-    pub(super) fn network_attribution(&self) -> &ChildModuleFetchNetworkAttribution {
-        &self.network_attribution
-    }
-
     pub(super) fn into_module_terminal_parts(
         self,
     ) -> (
@@ -1545,8 +1458,6 @@ pub(super) struct ChildModuleDependencyFetchCompletion {
     request_id: crate::frame_owner_model::FrameRequestId,
     task: crate::frame_owner_model::FrameDocumentModuleDependencyFetchTask,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-    network_result: Option<SharedNavigationResponseResult>,
-    network_attribution: ChildModuleFetchNetworkAttribution,
 }
 
 impl ChildModuleDependencyFetchCompletion {
@@ -1555,8 +1466,6 @@ impl ChildModuleDependencyFetchCompletion {
         request_id: crate::frame_owner_model::FrameRequestId,
         task: crate::frame_owner_model::FrameDocumentModuleDependencyFetchTask,
         result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-        network_result: Option<SharedNavigationResponseResult>,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) -> Self {
         let target = crate::frame_owner_model::ChildDocumentModuleFetchTarget::new(
             child_handle,
@@ -1568,8 +1477,6 @@ impl ChildModuleDependencyFetchCompletion {
             request_id,
             task,
             result,
-            network_result,
-            network_attribution,
         }
     }
 
@@ -1579,14 +1486,6 @@ impl ChildModuleDependencyFetchCompletion {
 
     pub(super) fn request_id(&self) -> crate::frame_owner_model::FrameRequestId {
         self.request_id
-    }
-
-    pub(super) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {
-        self.network_result.as_ref()
-    }
-
-    pub(super) fn network_attribution(&self) -> &ChildModuleFetchNetworkAttribution {
-        &self.network_attribution
     }
 
     pub(super) fn into_module_terminal_parts(
@@ -1610,8 +1509,6 @@ pub(super) struct ChildDynamicImportFetchCompletion {
     target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
     load_id: u64,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-    network_result: Option<SharedNavigationResponseResult>,
-    network_attribution: ChildModuleFetchNetworkAttribution,
 }
 
 impl ChildDynamicImportFetchCompletion {
@@ -1619,28 +1516,16 @@ impl ChildDynamicImportFetchCompletion {
         target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
         load_id: u64,
         result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-        network_result: Option<SharedNavigationResponseResult>,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) -> Self {
         Self {
             target,
             load_id,
             result,
-            network_result,
-            network_attribution,
         }
     }
 
     pub(super) fn target(&self) -> crate::frame_owner_model::ChildDocumentModuleFetchTarget {
         self.target
-    }
-
-    pub(super) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {
-        self.network_result.as_ref()
-    }
-
-    pub(super) fn network_attribution(&self) -> &ChildModuleFetchNetworkAttribution {
-        &self.network_attribution
     }
 
     pub(super) fn into_terminal_parts(
@@ -1665,8 +1550,6 @@ pub(super) struct ChildModulepreloadFetchCompletion {
     target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
     load_id: u64,
     result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-    network_result: Option<SharedNavigationResponseResult>,
-    network_attribution: ChildModuleFetchNetworkAttribution,
 }
 
 impl ChildModulepreloadFetchCompletion {
@@ -1674,28 +1557,16 @@ impl ChildModulepreloadFetchCompletion {
         target: crate::frame_owner_model::ChildDocumentModuleFetchTarget,
         load_id: u64,
         result: std::result::Result<crate::module_runtime::ModuleGraphFetchedSource, String>,
-        network_result: Option<SharedNavigationResponseResult>,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) -> Self {
         Self {
             target,
             load_id,
             result,
-            network_result,
-            network_attribution,
         }
     }
 
     pub(super) fn target(&self) -> crate::frame_owner_model::ChildDocumentModuleFetchTarget {
         self.target
-    }
-
-    pub(super) fn network_result(&self) -> Option<&SharedNavigationResponseResult> {
-        self.network_result.as_ref()
-    }
-
-    pub(super) fn network_attribution(&self) -> &ChildModuleFetchNetworkAttribution {
-        &self.network_attribution
     }
 
     pub(super) fn into_module_terminal_parts(

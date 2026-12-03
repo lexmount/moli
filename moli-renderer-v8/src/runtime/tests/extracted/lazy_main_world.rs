@@ -77,8 +77,10 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
     .unwrap();
     let resource_url = url.join("/preload.css").unwrap();
     let (release_gate, gate) = oneshot::channel();
+    let (release_stylesheet, stylesheet_gate) = oneshot::channel();
     let server = tokio::spawn(async move {
         let mut blocked_script = None;
+        let mut stylesheet = None;
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -92,9 +94,11 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
                 assert!(blocked_script.replace(socket).is_none());
             } else {
                 assert!(request.starts_with(b"GET /preload.css "));
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 7\r\nConnection: close\r\n\r\nbody {}").await.unwrap();
+                assert!(stylesheet.replace(socket).is_none());
             }
         }
+        stylesheet_gate.await.unwrap();
+        stylesheet.unwrap().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 7\r\nConnection: close\r\n\r\nbody {}").await.unwrap();
         gate.await.unwrap();
         let script = r#"
             const preloadUrl = new URL('/preload.css', location.href).href;
@@ -149,31 +153,68 @@ async fn stylesheet_preload_timing_survives_a_blocked_first_external_script() {
     page.take_committed_document_post_response_continuation()
         .expect("DocumentCommit must retain its parser continuation")
         .release();
+    let (timing_recorded, timing_ready) = oneshot::channel();
+    page.run_async_command(RendererPageCommand::ObserveStylesheetTimingForTesting {
+        url: resource_url.to_string(),
+        completed: timing_recorded,
+    })
+    .await
+    .expect("register a native timing observer without entering JavaScript");
+    release_stylesheet.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
+        let mut report = crate::types::ScriptExecutionReport::default();
         while let Some(publication) = output_rx.recv().await {
-            if !publication_is_for_page(&publication, &page) { continue; }
+            if !publication_is_for_page(&publication, &page) {
+                continue;
+            }
             let mut completed = false;
             for record in publication.records() {
                 match record.item() {
                     RendererOutputItem::Observation(RendererProtocolObservation::Network {
-                        item: moli_page_types::ScriptNetworkOutputItem::SubresourceNetworkRecord(network), ..
-                    }) if network.url() == &resource_url => {
-                        assert!(matches!(network.outcome(), moli_page_types::SubresourceNetworkOutcome::Success { status: 200, .. }));
-                        completed = true;
+                        item,
+                        ..
+                    }) => {
+                        report.extend_network_output(
+                            moli_page_types::ScriptNetworkOutput::from_items(vec![item.clone()]),
+                        );
+                        for network in report.take_subresource_network_records() {
+                            if network.url() == &resource_url {
+                                assert!(matches!(
+                                    network.outcome(),
+                                    moli_page_types::SubresourceNetworkOutcome::Success {
+                                        status: 200,
+                                        ..
+                                    }
+                                ));
+                                completed = true;
+                            }
+                        }
                     }
-                    RendererOutputItem::Observation(RendererProtocolObservation::RuntimeLifecycleError { text, .. }) => panic!("cold preload lifecycle error: {text}"),
+                    RendererOutputItem::Observation(
+                        RendererProtocolObservation::RuntimeLifecycleError { text, .. },
+                    ) => panic!("cold preload lifecycle error: {text}"),
                     _ => {}
                 }
             }
-            if completed { return; }
+            if completed {
+                return;
+            }
         }
         panic!("renderer output closed before the real preload completed");
-    }).await.expect("the scanner's preload must finish while the parser waits for its first external script");
+    })
+    .await
+    .expect(
+        "the scanner's preload must finish while the parser waits for its first external script",
+    );
     let before = runtime_heap_usage_for_test(&page).await;
     assert_eq!(
         before["moli"]["scriptExecution"]["externalExecutionCount"], 0,
         "{before}"
     );
+    tokio::time::timeout(Duration::from_secs(5), timing_ready)
+        .await
+        .expect("the stylesheet Networking task must record timing before the script is released")
+        .expect("native timing observer must survive until its matching entry");
     release_gate.send(()).unwrap();
     drop(body_tx);
     completion_tx.send(Ok(())).unwrap();
@@ -631,8 +672,10 @@ async fn stylesheet_preload_timing_is_available_to_the_first_parser_script() {
     .unwrap();
     let resource_url = url.join("/preload.css").unwrap();
     let (release_gate, gate) = oneshot::channel();
+    let (release_stylesheet, stylesheet_gate) = oneshot::channel();
     let server = tokio::spawn(async move {
         let mut blocked_script = None;
+        let mut stylesheet = None;
         for _ in 0..2 {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -646,9 +689,11 @@ async fn stylesheet_preload_timing_is_available_to_the_first_parser_script() {
                 assert!(blocked_script.replace(socket).is_none());
             } else {
                 assert!(request.starts_with(b"GET /preload.css "));
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 7\r\nConnection: close\r\n\r\nbody {}").await.unwrap();
+                assert!(stylesheet.replace(socket).is_none());
             }
         }
+        stylesheet_gate.await.unwrap();
+        stylesheet.unwrap().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 7\r\nConnection: close\r\n\r\nbody {}").await.unwrap();
         gate.await.unwrap();
         let script = "globalThis.preloadCountInFirstScript = performance.getEntriesByName(new URL('/preload.css',location.href).href).length;";
         blocked_script.unwrap().write_all(format!(
@@ -698,26 +743,63 @@ async fn stylesheet_preload_timing_is_available_to_the_first_parser_script() {
     page.take_committed_document_post_response_continuation()
         .expect("DocumentCommit must retain its parser continuation")
         .release();
+    let (timing_recorded, timing_ready) = oneshot::channel();
+    page.run_async_command(RendererPageCommand::ObserveStylesheetTimingForTesting {
+        url: resource_url.to_string(),
+        completed: timing_recorded,
+    })
+    .await
+    .expect("register a native timing observer without entering JavaScript");
+    release_stylesheet.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
+        let mut report = crate::types::ScriptExecutionReport::default();
         while let Some(publication) = output_rx.recv().await {
-            if !publication_is_for_page(&publication, &page) { continue; }
+            if !publication_is_for_page(&publication, &page) {
+                continue;
+            }
             let mut completed = false;
             for record in publication.records() {
                 match record.item() {
                     RendererOutputItem::Observation(RendererProtocolObservation::Network {
-                        item: moli_page_types::ScriptNetworkOutputItem::SubresourceNetworkRecord(network), ..
-                    }) if network.url() == &resource_url => {
-                        assert!(matches!(network.outcome(), moli_page_types::SubresourceNetworkOutcome::Success { status: 200, .. }));
-                        completed = true;
+                        item,
+                        ..
+                    }) => {
+                        report.extend_network_output(
+                            moli_page_types::ScriptNetworkOutput::from_items(vec![item.clone()]),
+                        );
+                        for network in report.take_subresource_network_records() {
+                            if network.url() == &resource_url {
+                                assert!(matches!(
+                                    network.outcome(),
+                                    moli_page_types::SubresourceNetworkOutcome::Success {
+                                        status: 200,
+                                        ..
+                                    }
+                                ));
+                                completed = true;
+                            }
+                        }
                     }
-                    RendererOutputItem::Observation(RendererProtocolObservation::RuntimeLifecycleError { text, .. }) => panic!("cold preload lifecycle error: {text}"),
+                    RendererOutputItem::Observation(
+                        RendererProtocolObservation::RuntimeLifecycleError { text, .. },
+                    ) => panic!("cold preload lifecycle error: {text}"),
                     _ => {}
                 }
             }
-            if completed { return; }
+            if completed {
+                return;
+            }
         }
         panic!("renderer output closed before the real preload completed");
-    }).await.expect("the scanner's preload must finish while the parser waits for its first external script");
+    })
+    .await
+    .expect(
+        "the scanner's preload must finish while the parser waits for its first external script",
+    );
+    tokio::time::timeout(Duration::from_secs(5), timing_ready)
+        .await
+        .expect("the stylesheet Networking task must record timing before the script is released")
+        .expect("native timing observer must survive until its matching entry");
     release_gate.send(()).unwrap();
     drop(body_tx);
     completion_tx.send(Ok(())).unwrap();

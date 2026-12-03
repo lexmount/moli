@@ -44,9 +44,7 @@ use crate::script_vm::{
 };
 #[cfg(test)]
 use crate::script_vm::{MainDocumentLifecycleBody, NonScriptPageTaskExecutionOutcome};
-use crate::types::{
-    ScriptExecutionReport, SubresourceNetworkRequestHandle, SubresourceResourceType,
-};
+use crate::types::ScriptExecutionReport;
 use crate::types::{ScriptKind, ScriptMode, ScriptSourceKind, SubresourceRequestInitiatorType};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -274,7 +272,7 @@ impl ScriptVm {
                 match self.start_runtime_module_script_graph_for_owner(&script, id) {
                     RuntimeModuleScriptGraphStart::Started(actions) => {
                         if let Some(network_result) = source_network_result.as_deref() {
-                            self.record_script_subresource_network_result(
+                            self.record_script_resource_timing(
                                 script.initiator_url.clone(),
                                 script.url.clone(),
                                 network_result,
@@ -1527,7 +1525,7 @@ impl ScriptVm {
             terminal.script.url, terminal.message
         ));
         if let Some(network_result) = terminal.source_network_result.as_deref() {
-            self.record_script_subresource_network_result(
+            self.record_script_resource_timing(
                 terminal.script.initiator_url.clone(),
                 terminal.script.url.clone(),
                 network_result,
@@ -2346,13 +2344,13 @@ impl ScriptVm {
         }
     }
 
-    pub(crate) fn record_script_subresource_network_result(
+    pub(crate) fn record_script_resource_timing(
         &mut self,
         document_url: Url,
         request_url: Url,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
-        self.record_script_subresource_network_result_with_initiator(
+        self.record_script_resource_timing_with_initiator(
             document_url,
             request_url,
             SubresourceRequestInitiatorType::Parser,
@@ -2360,45 +2358,12 @@ impl ScriptVm {
         );
     }
 
-    pub(crate) fn record_script_subresource_network_result_with_initiator(
+    pub(crate) fn record_script_resource_timing_with_initiator(
         &mut self,
         document_url: Url,
         request_url: Url,
         request_initiator_type: SubresourceRequestInitiatorType,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-    ) {
-        self.record_script_subresource_network_result_with_handle(
-            document_url,
-            request_url,
-            request_initiator_type,
-            result,
-            None,
-        );
-    }
-
-    pub(crate) fn record_parser_script_subresource_network_result(
-        &mut self,
-        document_url: Url,
-        request_url: Url,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-        request_handle: Option<SubresourceNetworkRequestHandle>,
-    ) {
-        self.record_script_subresource_network_result_with_handle(
-            document_url,
-            request_url,
-            SubresourceRequestInitiatorType::Parser,
-            result,
-            request_handle,
-        );
-    }
-
-    fn record_script_subresource_network_result_with_handle(
-        &mut self,
-        document_url: Url,
-        request_url: Url,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-        request_handle: Option<SubresourceNetworkRequestHandle>,
     ) {
         let mut performance_entry =
             crate::context_bootstrap::ResourcePerformanceEntry::from_network_result(
@@ -2422,38 +2387,7 @@ impl ScriptVm {
                     ));
             }
         }
-        self._context_host
-            .borrow_mut()
-            .record_get_subresource_network_result(
-                None,
-                document_url,
-                request_url,
-                SubresourceResourceType::Script,
-                request_initiator_type,
-                result,
-                crate::types::SubresourceRequestStart::Unrecorded(request_handle),
-            );
         self.record_resource_performance_entries(vec![performance_entry]);
-    }
-
-    pub(crate) fn record_historical_script_subresource_network_result(
-        &mut self,
-        document_url: Url,
-        request_url: Url,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-        request_handle: Option<SubresourceNetworkRequestHandle>,
-    ) {
-        self._context_host
-            .borrow_mut()
-            .record_historical_get_subresource_network_result_with_handle(
-                None,
-                document_url,
-                request_url,
-                SubresourceResourceType::Script,
-                SubresourceRequestInitiatorType::Parser,
-                result,
-                request_handle,
-            );
     }
 }
 

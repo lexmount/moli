@@ -676,7 +676,7 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                 .and_then(|applied| applied.network_result.as_deref())
                 && let Some(script) = prepared_script.as_ref()
             {
-                page_vm.vm_mut().record_script_subresource_network_result(
+                page_vm.vm_mut().record_script_resource_timing(
                     script.initiator_url.clone(),
                     script.url.clone(),
                     network_result,
@@ -1115,7 +1115,7 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                     .await
                     && let Some(network_result) = applied.network_result.as_deref()
                 {
-                    page_vm.vm_mut().record_script_subresource_network_result(
+                    page_vm.vm_mut().record_script_resource_timing(
                         script.initiator_url.clone(),
                         script.url.clone(),
                         network_result,
@@ -1199,7 +1199,7 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
                         .await
                     && let Some(network_result) = applied.network_result.as_deref()
                 {
-                    page_vm.vm_mut().record_script_subresource_network_result(
+                    page_vm.vm_mut().record_script_resource_timing(
                         script.initiator_url.clone(),
                         script.url.clone(),
                         network_result,

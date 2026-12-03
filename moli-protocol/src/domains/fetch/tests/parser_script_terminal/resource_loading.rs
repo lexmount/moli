@@ -11,6 +11,7 @@ enum ScriptProducer {
     ModuleDependencies,
     DocumentWrite,
     ChildDocument,
+    Preload,
 }
 
 impl ScriptProducer {
@@ -29,11 +30,39 @@ impl ScriptProducer {
                 r#"<script>document.write('<script src="/root.js"><\/script>')</script>"#
             }
             Self::ChildDocument => r#"<iframe srcdoc="<script src='/root.js'></script>"></iframe>"#,
+            Self::Preload => {
+                r#"<link rel="preload" as="script" href="/root.js" onload="globalThis.scriptRan='preloaded';console.log('preload-ready')">"#
+            }
         }
     }
 }
 
+async fn wait_for_resource_pause(ctx: &mut TestContext, url: &str) -> Value {
+    let matches = |message: &Value| {
+        message["method"] == "Fetch.requestPaused" && message["params"]["request"]["url"] == url
+    };
+    wait_until_scheduler_message(ctx, "resource Fetch pause", matches).await;
+    ctx.sent
+        .iter()
+        .find(|message| matches(message))
+        .unwrap()
+        .clone()
+}
+
+async fn wait_for_preload_load(ctx: &mut TestContext) {
+    wait_until_scheduler_message(ctx, "link preload load event", |message| {
+        message["method"] == "Runtime.consoleAPICalled"
+            && message["params"]["args"][0]["value"] == "preload-ready"
+    })
+    .await;
+}
+
 async fn script_uses_resource_interception(producer: ScriptProducer, response_stage: bool) {
+    let network_source = if matches!(producer, ScriptProducer::Preload) {
+        "globalThis.preloadSourceExecuted=true;"
+    } else {
+        "globalThis.scriptRan='network';"
+    };
     let hits = Arc::new(AtomicUsize::new(0));
     let script_hits = hits.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -55,12 +84,7 @@ async fn script_uses_resource_interception(producer: ScriptProducer, response_st
                     "/root.js",
                     get(move || {
                         script_hits.fetch_add(1, Ordering::SeqCst);
-                        async {
-                            (
-                                [("content-type", "text/javascript")],
-                                "globalThis.scriptRan='network';",
-                            )
-                        }
+                        async move { ([("content-type", "text/javascript")], network_source) }
                     }),
                 ),
         )
@@ -80,7 +104,12 @@ async fn script_uses_resource_interception(producer: ScriptProducer, response_st
     ctx.expect_result(2, json!({}), Some("SID-1"));
     ctx.process_async(json!({"id":3,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/page")}})).await;
     let script_url = format!("http://{addr}/root.js");
-    let paused = wait_for_request_pause(&mut ctx, &script_url).await;
+    let paused = wait_for_resource_pause(&mut ctx, &script_url).await;
+    if matches!(producer, ScriptProducer::Preload) {
+        ctx.process_async(json!({"id":10,"sessionId":"SID-1","method":"Runtime.enable"}))
+            .await;
+        ctx.expect_result(10, json!({}), Some("SID-1"));
+    }
     let request_id = paused["params"]["requestId"].clone();
     let network_id = paused["params"]["networkId"].clone();
     if matches!(producer, ScriptProducer::ChildDocument) {
@@ -100,10 +129,12 @@ async fn script_uses_resource_interception(producer: ScriptProducer, response_st
         } else {
             text.as_bytes().to_vec()
         };
-        assert_eq!(bytes, b"globalThis.scriptRan='network';");
+        assert_eq!(bytes, network_source.as_bytes());
     }
     let fulfilled_source: &[u8] = if matches!(producer, ScriptProducer::ModuleDependencies) {
         b"import './dependency.js';globalThis.scriptRan='fulfilled';"
+    } else if matches!(producer, ScriptProducer::Preload) {
+        b"globalThis.preloadSourceExecuted=true;"
     } else {
         b"globalThis.scriptRan='fulfilled';if(parent!==window)parent.scriptRan='fulfilled';"
     };
@@ -151,9 +182,14 @@ async fn script_uses_resource_interception(producer: ScriptProducer, response_st
         .await;
         ctx.expect_result(7, json!({}), Some("SID-1"));
     }
+    if matches!(producer, ScriptProducer::Preload) {
+        wait_for_preload_load(&mut ctx).await;
+    }
     wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
     let expression = if matches!(producer, ScriptProducer::ModuleDependencies) {
         "scriptRan+':'+dependencyReady"
+    } else if matches!(producer, ScriptProducer::Preload) {
+        "typeof preloadSourceExecuted+':'+scriptRan"
     } else {
         "scriptRan"
     };
@@ -162,6 +198,8 @@ async fn script_uses_resource_interception(producer: ScriptProducer, response_st
         take_response_by_id(&mut ctx, 6)["result"]["result"]["value"],
         if matches!(producer, ScriptProducer::ModuleDependencies) {
             "fulfilled:ready"
+        } else if matches!(producer, ScriptProducer::Preload) {
+            "undefined:preloaded"
         } else {
             "fulfilled"
         }
@@ -235,10 +273,110 @@ resource_interception_test!(
     false
 );
 
-async fn service_worker_resource_keeps_request_and_response_interception(stylesheet: bool) {
+resource_interception_test!(link_preload_uses_native_resource_pause, Preload, false);
+resource_interception_test!(link_preload_supports_response_interception, Preload, true);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_open_keeps_inflight_modulepreload_network_output_after_new_child() {
+    document_open_modulepreload_network_output(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn navigation_cancels_modulepreload_transferred_by_document_open_once() {
+    document_open_modulepreload_network_output(true).await;
+}
+
+async fn document_open_modulepreload_network_output(navigate_after_replacement: bool) {
     tokio::task::LocalSet::new().run_until(async {
+        let requested = Arc::new(tokio::sync::Notify::new());
+        let server_requested = requested.clone();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate = release.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new()
+                .route("/page", get(|| async { axum::response::Html("<!doctype html><head><link rel=modulepreload href=/old.mjs></head><body>original</body>") }))
+                .route("/replacement", get(|| async { axum::response::Html("<!doctype html><body>new navigation</body>") }))
+                .route("/old.mjs", get(move || {
+                    let gate = gate.clone();
+                    let requested = server_requested.clone();
+                    async move {
+                        requested.notify_one();
+                        gate.notified().await;
+                        ([("content-type", "text/javascript")], "globalThis.preloadExecuted = true;")
+                    }
+                }))
+            ).await.unwrap();
+        });
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(attached_browser_context()));
+        ctx.process_async(json!({"id":1,"sessionId":"SID-1","method":"Network.enable"})).await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":2,"sessionId":"SID-1","method":"Page.navigate","params":{
+            "url":format!("http://{addr}/page")
+        }})).await;
+        let url = format!("http://{addr}/old.mjs");
+        wait_until_scheduler_message(&mut ctx, "in-flight modulepreload start", |message| {
+            message["method"] == "Network.requestWillBeSent" && message["params"]["request"]["url"] == url
+        }).await;
+        let started = ctx.sent.iter().find(|message| message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == url).unwrap();
+        assert_eq!(started["params"]["initiator"]["type"], "parser");
+        let request_id = started["params"]["requestId"].clone();
+        tokio::time::timeout(std::time::Duration::from_secs(2), requested.notified()).await
+            .expect("modulepreload must reach transport before Document replacement");
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_and_wait_for_response_async(json!({"id":3,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":"document.open();document.write('<!doctype html><body>replacement</body>');document.close();"
+        }})).await;
+        ctx.process_and_wait_for_response_async(json!({"id":4,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":"const child=document.createElement('iframe');document.body.appendChild(child);String(!!child.contentWindow.document);", "returnByValue":true
+        }})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 4)["result"]["result"]["value"], "true");
+        if navigate_after_replacement {
+            ctx.process_async(json!({"id":6,"sessionId":"SID-1","method":"Page.navigate","params":{
+                "url":format!("http://{addr}/replacement")
+            }})).await;
+            wait_until_scheduler_message(&mut ctx, "replacement navigation commit", |message| {
+                message["method"] == "Page.frameNavigated"
+                    && message["params"]["frame"]["url"] == format!("http://{addr}/replacement")
+            }).await;
+        }
+        release.notify_one();
+        let terminal = if navigate_after_replacement { "Network.loadingFailed" } else { "Network.loadingFinished" };
+        wait_until_scheduler_message(&mut ctx, "original modulepreload terminal", |message| {
+            message["method"] == terminal && message["params"]["requestId"] == request_id
+        }).await;
+        assert_eq!(ctx.sent.iter().filter(|message| message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == url).count(), 1);
+        assert_eq!(ctx.sent.iter().filter(|message| matches!(message["method"].as_str(), Some("Network.loadingFinished"|"Network.loadingFailed"))
+            && message["params"]["requestId"] == request_id).count(), 1);
+        ctx.process_async(json!({"id":5,"sessionId":"SID-1","method":"Runtime.evaluate","params":{
+            "expression":"typeof preloadExecuted", "returnByValue":true
+        }})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 5)["result"]["result"]["value"], "undefined");
+        server.abort();
+    }).await;
+}
+
+#[derive(Clone, Copy)]
+enum ServiceWorkerResource {
+    Script,
+    Stylesheet,
+    Preload,
+}
+
+async fn service_worker_resource_keeps_request_and_response_interception(
+    resource: ServiceWorkerResource,
+) {
+    tokio::task::LocalSet::new().run_until(async {
+        let stylesheet = matches!(resource, ServiceWorkerResource::Stylesheet);
+        let preload = matches!(resource, ServiceWorkerResource::Preload);
         let (resource_path, resource_type, controlled_html, network_source) = if stylesheet {
             ("/app.css", "Stylesheet", "<!doctype html><body><link rel='stylesheet' href='/app.css'>probe</body>", "body { color: red }")
+        } else if preload {
+            ("/app.js", "Script", "<!doctype html><link rel='preload' as='script' href='/app.js' onload=\"globalThis.preloadReady=true;console.log('preload-ready')\">", "globalThis.scriptRan='network';")
         } else {
             ("/app.js", "Script", "<!doctype html><script src='/app.js'></script>", "globalThis.scriptRan='network';")
         };
@@ -285,7 +423,7 @@ self.addEventListener('fetch', event => {
         ctx.expect_result(91003, json!({}), Some("SID-1"));
         ctx.process_async(json!({"id":91004,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/controlled")}})).await;
         let resource_url = format!("http://{addr}{resource_path}");
-        let request = wait_for_request_pause(&mut ctx, &resource_url).await;
+        let request = wait_for_resource_pause(&mut ctx, &resource_url).await;
         assert!(request["params"]["responseStatusCode"].is_null());
         ctx.process_async(json!({"id":91005,"sessionId":"SID-1","method":"Fetch.continueRequest","params":{
             "requestId":request["params"]["requestId"],"interceptResponse":true,
@@ -303,9 +441,12 @@ self.addEventListener('fetch', event => {
         assert!(String::from_utf8(bytes).unwrap().contains("worker:yes"));
         ctx.process_async(json!({"id":91007,"sessionId":"SID-1","method":"Fetch.continueResponse","params":{"requestId":response["params"]["requestId"]}})).await;
         ctx.expect_result(91007, json!({}), Some("SID-1"));
+        if preload {
+            wait_for_preload_load(&mut ctx).await;
+        }
         wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
-        ctx.process_async(json!({"id":91008,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":if stylesheet { "getComputedStyle(document.body).color" } else { "scriptRan" },"returnByValue":true}})).await;
-        assert_eq!(take_response_by_id(&mut ctx, 91008)["result"]["result"]["value"], if stylesheet { "rgb(1, 2, 3)" } else { "worker:yes" });
+        ctx.process_async(json!({"id":91008,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":if stylesheet { "getComputedStyle(document.body).color" } else if preload { "typeof scriptRan+':'+preloadReady" } else { "scriptRan" },"returnByValue":true}})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 91008)["result"]["result"]["value"], if stylesheet { "rgb(1, 2, 3)" } else if preload { "undefined:true" } else { "worker:yes" });
         assert_eq!(hits.load(Ordering::SeqCst), 0);
         assert_eq!(ctx.sent.iter().filter(|message| matches!(message["method"].as_str(),Some("Network.loadingFinished"|"Network.loadingFailed")) && message["params"]["requestId"] == request["params"]["networkId"]).count(), 1);
         server.abort();
@@ -314,12 +455,22 @@ self.addEventListener('fetch', event => {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn service_worker_script_keeps_request_and_response_interception() {
-    service_worker_resource_keeps_request_and_response_interception(false).await;
+    service_worker_resource_keeps_request_and_response_interception(ServiceWorkerResource::Script)
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn service_worker_stylesheet_keeps_request_and_response_interception() {
-    service_worker_resource_keeps_request_and_response_interception(true).await;
+    service_worker_resource_keeps_request_and_response_interception(
+        ServiceWorkerResource::Stylesheet,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn service_worker_link_preload_keeps_request_and_response_interception() {
+    service_worker_resource_keeps_request_and_response_interception(ServiceWorkerResource::Preload)
+        .await;
 }
 
 async fn replaced_child_document_intercepts_script_and_stylesheet(via_cdp: bool) {

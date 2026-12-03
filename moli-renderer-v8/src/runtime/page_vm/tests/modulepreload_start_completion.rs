@@ -120,10 +120,11 @@ async fn child_modulepreload_start_body_does_not_checkpoint_or_consume_terminal(
             "0",
             "modulepreload-start body must leave task-end checkpoint authority to the selected dispatcher",
         );
-        assert!(
-            page_vm.vm_mut().take_network_output().is_empty(),
-            "starting the request must not synchronously consume its later Networking terminal",
-        );
+        let starts = page_vm.vm_mut().take_network_output().into_items()
+            .filter(|item| matches!(item, ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+                if request.url().as_str() == format!("{base_url}/preload.js")))
+            .count();
+        assert_eq!(starts, 1, "admission publishes one start without consuming the source terminal");
         server
             .await
             .expect("modulepreload response server should observe the started request");
@@ -182,9 +183,18 @@ async fn selected_child_modulepreload_start_submits_checkpoint_without_runtime_d
             1,
             "state-only start completion must not drain unrelated runtime residence",
         );
-        assert!(
-            page_vm.vm_mut().take_network_output().is_empty(),
-            "task completion must not consume the later modulepreload terminal",
+        let starts = page_vm
+            .vm_mut()
+            .take_network_output()
+            .into_items()
+            .filter(|item| {
+                matches!(item, ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+                if request.url().as_str() == format!("{base_url}/preload.js"))
+            })
+            .count();
+        assert_eq!(
+            starts, 1,
+            "the selected start admits one request without applying its source terminal"
         );
         server
             .await

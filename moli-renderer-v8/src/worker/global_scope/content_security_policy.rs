@@ -171,7 +171,7 @@ fn send_worker_content_security_policy_report_for_state(
             cancel,
             crate::types::SubresourceRequestInitiatorType::Script,
         )
-        .with_fetch_policy(policy_context)
+        .with_policy_context(policy_context)
         .with_service_worker(runtime, client_id, metadata)
         .run()
         .await;

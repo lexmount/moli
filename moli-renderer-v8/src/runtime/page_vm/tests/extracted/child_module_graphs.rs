@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
-async fn stale_child_module_completions_preserve_network_and_run_one_terminal_per_turn() {
+async fn stale_child_module_completions_run_one_turn_without_replaying_network() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
         let root_document = page_vm.document_lifecycle.identity().document;
@@ -40,7 +40,6 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
                     stale_owner,
                     47,
                     "stale-child-module-root",
-                    Some("stale child module root failed"),
                 ),
             ),
         );
@@ -52,7 +51,6 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
                     stale_owner,
                     53,
                     "stale-child-module-dependency",
-                    Some("stale child module dependency failed"),
                 ),
             ),
         );
@@ -62,7 +60,6 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
                 ChildDocumentModuleFetchTarget::new(child_handle, stale_owner, FrameRealmId(109)),
                 57,
                 "stale-child-modulepreload",
-                Some("stale child modulepreload failed"),
             ),
         ));
         queue.enqueue_local_for_test(RendererPageResourceCompletion::child_modulepreload_fetch(
@@ -71,7 +68,6 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
                 ChildDocumentModuleFetchTarget::new(child_handle, stale_owner, FrameRealmId(109)),
                 59,
                 "stale-child-module-no-network",
-                None,
             ),
         ));
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -96,7 +92,7 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
         );
         assert_eq!(
             root.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         assert!(queue.has_ready_completion());
@@ -113,7 +109,7 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
         );
         assert_eq!(
             dependency.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         assert!(queue.has_ready_completion());
@@ -130,7 +126,7 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
         );
         assert_eq!(
             modulepreload.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         assert!(queue.has_ready_completion());
@@ -158,43 +154,9 @@ async fn stale_child_module_completions_preserve_network_and_run_one_terminal_pe
             "retired child module Network facts must not become current Document activity"
         );
 
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(network_records.len(), 3);
-        assert_eq!(
-            network_records
-                .iter()
-                .map(|record| record.frame_id())
-                .collect::<Vec<_>>(),
-            vec![
-                Some("stale-child-module-root-frame"),
-                Some("stale-child-module-dependency-frame"),
-                Some("stale-child-modulepreload-frame"),
-            ]
-        );
-        assert!(network_records.iter().all(|record| {
-            record.resource_type() == SubresourceResourceType::Script
-                && record.request_initiator_type() == SubresourceRequestInitiatorType::Parser
-        }));
-        assert_eq!(
-            network_records[0].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "stale child module root failed".to_owned(),
-            }
-        );
-        assert_eq!(
-            network_records[1].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "stale child module dependency failed".to_owned(),
-            }
-        );
-        assert_eq!(
-            network_records[2].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "stale child modulepreload failed".to_owned(),
-            }
+        assert!(
+            page_vm.vm_mut().take_network_output().is_empty(),
+            "source completion must not manufacture or replay Network facts"
         );
         Ok::<_, anyhow::Error>(())
     })
@@ -226,19 +188,16 @@ async fn child_module_completion_rejects_replaced_realm_with_same_document_owner
             retired_target,
             61,
             "stale-child-module-root-realm",
-            Some("retired child realm root fetch failed"),
         );
         let dependency_completion = test_child_module_dependency_completion_for_target(
             retired_target,
             67,
             "stale-child-module-dependency-realm",
-            Some("retired child realm dependency fetch failed"),
         );
         let modulepreload_completion = test_child_modulepreload_completion_for_target(
             retired_target,
             71,
             "stale-child-modulepreload-realm",
-            Some("retired child realm modulepreload failed"),
         );
 
         page_vm
@@ -302,7 +261,7 @@ async fn child_module_completion_rejects_replaced_realm_with_same_document_owner
         );
         assert_eq!(
             root_outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         let dependency_outcome = page_vm
@@ -317,7 +276,7 @@ async fn child_module_completion_rejects_replaced_realm_with_same_document_owner
         );
         assert_eq!(
             dependency_outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         let modulepreload_outcome = page_vm
@@ -332,7 +291,7 @@ async fn child_module_completion_rejects_replaced_realm_with_same_document_owner
         );
         assert_eq!(
             modulepreload_outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
 
         assert_eq!(
@@ -341,41 +300,8 @@ async fn child_module_completion_rejects_replaced_realm_with_same_document_owner
             "historical Network output from a retired realm must not become current Document activity"
         );
 
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(network_records.len(), 3);
-        assert_eq!(
-            network_records[0].frame_id(),
-            Some("stale-child-module-root-realm-frame")
-        );
-        assert_eq!(
-            network_records[0].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "retired child realm root fetch failed".to_owned(),
-            }
-        );
-        assert_eq!(
-            network_records[1].frame_id(),
-            Some("stale-child-module-dependency-realm-frame")
-        );
-        assert_eq!(
-            network_records[1].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "retired child realm dependency fetch failed".to_owned(),
-            }
-        );
-        assert_eq!(
-            network_records[2].frame_id(),
-            Some("stale-child-modulepreload-realm-frame")
-        );
-        assert_eq!(
-            network_records[2].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "retired child realm modulepreload failed".to_owned(),
-            }
-        );
+        assert!(page_vm.vm_mut().take_network_output().is_empty(),
+            "source completion must not manufacture or replay Network facts");
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -423,7 +349,6 @@ async fn production_child_module_route_reaches_exact_realm_page_turn() {
                     target,
                     67,
                     "production-child-module-route",
-                    Some("production routed module fetch failed"),
                 ),
             )
             .expect("production sender should enqueue the typed child module terminal");
@@ -457,20 +382,13 @@ async fn production_child_module_route_reaches_exact_realm_page_turn() {
         );
 
         assert!(!page_queue.has_ready_completion());
-        assert!(
-            page_vm.vm().subresource_activity_epoch() > activity_epoch_before,
-            "current-target Network output must be attributed to current Document activity"
+        assert_eq!(
+            page_vm.vm().subresource_activity_epoch(),
+            activity_epoch_before,
+            "a source-only completion must not invent network activity"
         );
 
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(network_records.len(), 1);
-        assert_eq!(
-            network_records[0].frame_id(),
-            Some("production-child-module-route-frame")
-        );
+        assert!(page_vm.vm_mut().take_network_output().is_empty());
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -1190,7 +1108,7 @@ globalThis.__childParserModuleWaitValue = 188;
                     .expect("child parser module completion should arrive before timeout");
                 }
 
-                let _ = page_vm.vm_mut().take_network_output();
+                let network_before_completion = page_vm.vm_mut().take_network_output();
                 let activity_epoch_before_completion =
                     page_vm.vm().subresource_activity_epoch();
                 let first = page_vm
@@ -1209,13 +1127,10 @@ globalThis.__childParserModuleWaitValue = 188;
                     PageResourceCompletionOutputEffect::CaptureRequired
                 );
 
-                assert!(
-                    page_vm.vm().subresource_activity_epoch()
-                        > activity_epoch_before_completion,
-                    "a current child module Network terminal must advance current Document activity"
-                );
+                assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before_completion,
+                    "source application must not report network activity a second time");
                 let (network_records, websocket_events, websocket_lifecycle_events) =
-                    split_network_output_items(page_vm.vm_mut().take_network_output());
+                    split_network_output_items(network_before_completion);
                 assert!(websocket_events.is_empty());
                 assert!(websocket_lifecycle_events.is_empty());
                 assert_eq!(network_records.len(), 1);
@@ -2097,11 +2012,8 @@ globalThis.__childDynamicImportLeafValue = 701;
                     dynamic_fetch_completion.action.output_effect,
                     PageResourceCompletionOutputEffect::CaptureRequired
                 );
-                assert!(
-                    page_vm.vm().subresource_activity_epoch()
-                        > activity_epoch_before_dynamic_completion,
-                    "a current dynamic-import Network fact must advance current Document activity"
-                );
+                assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before_dynamic_completion,
+                    "source application must not report network activity a second time");
                 assert!(
                     !page_resource_queue.has_ready_completion(),
                     "one producer terminal must be consumed exactly once"
@@ -2612,11 +2524,8 @@ export const depValue = "dep-value";
                     PageResourceCompletionOutputEffect::CaptureRequired
                 );
 
-                assert!(
-                    page_vm.vm().subresource_activity_epoch()
-                        > activity_epoch_before_dependency,
-                    "a current child dependency Network terminal must advance current Document activity"
-                );
+                assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before_dependency,
+                    "source application must not report network activity a second time");
                 let (dependency_network_records, _, _) =
                     split_network_output_items(page_vm.vm_mut().take_network_output());
                 assert_eq!(dependency_network_records.len(), 1);
@@ -2625,7 +2534,7 @@ export const depValue = "dep-value";
                 assert!(dependency_network_record.frame_id().is_some());
                 assert_eq!(
                     dependency_network_record.request_initiator_type(),
-                    SubresourceRequestInitiatorType::Parser
+                    SubresourceRequestInitiatorType::Script
                 );
                 let events_after_dependency_completion = page_vm
                     .vm_mut()

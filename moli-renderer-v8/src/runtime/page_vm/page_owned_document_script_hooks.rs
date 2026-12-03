@@ -57,7 +57,7 @@ impl PageOwnedDocumentScriptHooks for MainPageOwnedDocumentScriptHooks<'_, '_> {
     ) {
         self.page_vm
             .vm_mut()
-            .record_script_subresource_network_result_with_initiator(
+            .record_script_resource_timing_with_initiator(
                 initiator_url,
                 script_url,
                 request_initiator_type,

@@ -7,6 +7,7 @@ use crate::module_runtime::{
     ModuleMapKey, NativeModuleSingleFetchRequest, NativeModulepreloadLinkClient,
 };
 use crate::planning::{ScriptFetchMetadata, module_script_credentials_mode};
+#[cfg(test)]
 use crate::service_worker_runtime::ServiceWorkerRequestDestination;
 use crate::stylesheet_blocking::{
     StylesheetFetchOptions, connected_preload_like_link_url,
@@ -1198,33 +1199,46 @@ impl DocumentRuntime {
                 let scope = host
                     .owner_dispatch_scope_for_node(handle)
                     .expect("link owner scope");
-                Some(ServiceWorkerConnectedLinkContext {
-                    browser_context_runtime: host.browser_context_runtime(),
-                    client_id: host.service_worker_client_id_for_subresource_owner(scope),
-                })
+                Some(resource_loader.service_worker_context(
+                    host.browser_context_runtime(),
+                    host.service_worker_client_id_for_subresource_owner(scope),
+                ))
             };
             let document_url = resource_loader.fetch_context().document_url().clone();
             let start_unix_millis = moli_time::unix_epoch_millis();
-            let resource_task_runner = resource_loader.task_runner();
             let request_origin = resource_loader.fetch_context().request_origin();
+            let request = connected_link_readiness_request(
+                &document_url,
+                &request_origin,
+                &url,
+                &fetch_options,
+            );
+            let load = resource_loader.begin_resource_load(
+                &request,
+                resource_type,
+                crate::types::SubresourceRequestInitiatorType::Parser,
+                None,
+            );
             resource_loader.spawn_resource_task(async move {
-                let result = fetch_connected_link_readiness_with_service_worker(
-                    loader,
-                    resource_task_runner,
-                    request_origin,
-                    document_url.clone(),
-                    url.clone(),
-                    fetch_options,
-                    service_worker_context,
-                )
-                .await;
+                let result = match load {
+                    Ok(load) => {
+                        fetch_connected_link_readiness_resource(
+                            loader,
+                            request,
+                            &fetch_options,
+                            Some(load),
+                            service_worker_context,
+                        )
+                        .await
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
                 let completion = ConnectedLoadCompletion {
                     operation,
                     successful: result
                         .as_ref()
                         .is_ok_and(|response| response.load_event_successful),
                     network_results: vec![ConnectedLoadNetworkResult {
-                        network_observed: false,
                         resource_timing_initiator_type: preload_like_resource_initiator_type(
                             resource_type,
                         ),
@@ -1233,7 +1247,6 @@ impl DocumentRuntime {
                         source_operation: None,
                         import_roots: Vec::new(),
                         parsed_stylesheet: None,
-                        document_url,
                         request_url: url,
                         source_owners: vec![handle],
                         resource_type,
@@ -2301,87 +2314,61 @@ async fn fetch_connected_link_readiness(
 ) -> Result<crate::protocol_types::NavigationResponse, String> {
     let request_origin = moli_url::WebOrigin::from_url(&document_url);
     let request = connected_link_readiness_request(&document_url, &request_origin, &url, &options);
-    fetch_connected_link_readiness_with_request(loader, url, &options, request).await
+    fetch_connected_link_readiness_resource(loader, request, &options, None, None)
+        .await
+        .map(|response| response.response)
 }
 
-async fn fetch_connected_link_readiness_with_service_worker(
+async fn fetch_connected_link_readiness_resource(
     loader: ResourceRequestClient,
-    resource_task_runner: crate::network::RendererResourceTaskRunner,
-    request_origin: moli_url::WebOrigin,
-    document_url: Url,
-    url: Url,
-    options: ConnectedLinkReadinessFetchOptions,
-    service_worker_context: Option<ServiceWorkerConnectedLinkContext>,
+    request: moli_fetch::Request,
+    options: &ConnectedLinkReadinessFetchOptions,
+    load: Option<crate::network::loads::ResourceLoadLease>,
+    service_worker_context: Option<crate::network::ResourceServiceWorkerContext>,
 ) -> Result<ConnectedLinkReadinessFetchResponse, String> {
-    let request = connected_link_readiness_request(&document_url, &request_origin, &url, &options);
-    let integrity = options
-        .link_preload
-        .then(|| options.link_fetch_options.integrity())
-        .flatten();
-    if let (Some(context), Some(destination)) = (
-        service_worker_context,
-        ServiceWorkerRequestDestination::for_subresource_resource_type(options.resource_type),
-    ) {
-        match context
-            .browser_context_runtime
-            .fetch_service_worker_subresource_for_client_with_metadata(
-                context.client_id,
-                document_url.clone(),
-                &request,
-                &loader,
-                resource_task_runner,
-                destination,
-                options.resource_type,
-            )
-            .await
-        {
-            Ok(Some(response)) => {
-                let origin_clean = response
-                    .response_filter
-                    .as_ref()
-                    .is_none_or(|filter| filter.is_readable());
-                let load_event_successful = connected_link_load_event_successful(
-                    options.link_preload,
-                    &response.response,
-                    response.response_filter,
-                );
-                return Ok(ConnectedLinkReadinessFetchResponse::from_response(
-                    *response.response,
-                    origin_clean,
-                    load_event_successful,
-                    integrity,
-                ));
-            }
-            Ok(None) => {}
-            Err(error) => {
-                return Err(format!(
-                    "failed to fetch preload-like link `{url}` through service worker: {error}"
-                ));
-            }
-        }
-    }
-    let request_mode = options.request_mode;
-    let link_preload = options.link_preload;
-    let web_security_disabled = loader.web_security_disabled();
-    fetch_connected_link_readiness_with_request(loader, url, &options, request)
-        .await
-        .map(|response| {
-            let load_event_successful =
-                connected_link_load_event_successful(link_preload, &response, None);
-            let origin_clean = crate::network_host::network_response_filter(
+    let request_origin = request
+        .browser_origin()
+        .map_err(|error| error.to_string())?
+        .clone();
+    let url = request.url.clone();
+    let outcome = loader
+        .fetch_resource_text_with_service_worker(
+            request,
+            options.resource_type,
+            crate::types::SubresourceRequestInitiatorType::Parser,
+            load,
+            service_worker_context,
+        )
+        .await;
+    let response: crate::protocol_types::NavigationResponse = outcome
+        .response
+        .map_err(|error| format!("failed to fetch preload-like link `{url}`: {error}"))?
+        .into();
+    let response_filter = match outcome.source {
+        crate::network::ResourceResponseSource::Network => {
+            crate::network_host::network_response_filter(
                 &request_origin,
                 &response.head(),
-                request_mode,
-                web_security_disabled,
+                options.request_mode,
+                loader.web_security_disabled(),
             )
-            .is_none_or(|filter| filter.is_readable());
-            ConnectedLinkReadinessFetchResponse::from_response(
-                response,
-                origin_clean,
-                load_event_successful,
-                integrity,
-            )
-        })
+        }
+        crate::network::ResourceResponseSource::ServiceWorker(filter) => filter,
+    };
+    let origin_clean = response_filter
+        .as_ref()
+        .is_none_or(|filter| filter.is_readable());
+    let successful =
+        connected_link_load_event_successful(options.link_preload, &response, response_filter);
+    Ok(ConnectedLinkReadinessFetchResponse::from_response(
+        response,
+        origin_clean,
+        successful,
+        options
+            .link_preload
+            .then(|| options.link_fetch_options.integrity())
+            .flatten(),
+    ))
 }
 
 fn connected_link_readiness_request(
@@ -2474,24 +2461,6 @@ fn connected_link_load_event_successful(
             .as_ref()
             .is_some_and(|filter| !filter.is_readable())
         || (200..=299).contains(&response.status)
-}
-
-async fn fetch_connected_link_readiness_with_request(
-    loader: ResourceRequestClient,
-    url: Url,
-    options: &ConnectedLinkReadinessFetchOptions,
-    request: moli_fetch::Request,
-) -> Result<crate::protocol_types::NavigationResponse, String> {
-    let response = if options.link_preload {
-        loader.fetch_browser_resource_text(request).await
-    } else if options.resource_type == SubresourceResourceType::Script {
-        loader.fetch_cacheable_script_text_stream(request).await
-    } else {
-        loader.fetch_text_stream(request).await
-    };
-    response
-        .map(crate::protocol_types::NavigationResponse::from)
-        .map_err(|error| format!("failed to fetch preload-like link `{url}`: {error}"))
 }
 
 #[cfg(test)]

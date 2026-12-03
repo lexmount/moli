@@ -37,8 +37,8 @@ use crate::{
             BroadcastChannelId, DedicatedWorkerId, ImageRequestKey, MessagePortId,
             NetworkBodySourceId, PendingSubresourceAuthState, PendingSubresourceFetchState,
             PendingSubresourceResponseState, PendingWebSocketResponseState,
-            RunningSubresourceFetchState, ScriptErrorConstructorKind, ScriptNetworkOutputItem,
-            StreamingSubresourceFetchState, SubresourceNetworkRequestHandle,
+            RunningSubresourceFetchState, ScriptErrorConstructorKind,
+            StreamingSubresourceFetchState,
         },
         util::{
             string_from_utf16_units_lossy, utf16_units, utf16_units_contain_unpaired_surrogate,
@@ -1084,8 +1084,6 @@ pub(crate) struct PageScriptHost {
         document_script_ready_inputs::ChildDocumentScriptReadyTaskLedger,
     pending_child_external_classic_document_scripts:
         HashMap<u64, child_frames::PendingChildExternalClassicDocumentScriptLoad>,
-    pending_child_classic_script_network_loads:
-        HashMap<SubresourceNetworkRequestHandle, crate::network::loads::ResourceLoadLease>,
     pending_child_modulepreload_work_awaiting_realm:
         VecDeque<crate::frame_owner_model::FrameDocumentModulepreloadWorkAwaitingRealm>,
     character_data_utf16_overrides: HashMap<DomHandle, U16String>,
@@ -1181,12 +1179,10 @@ pub(crate) struct PageScriptHost {
     pending_javascript_dialogs: Vec<dialogs::PendingJavaScriptDialogRecord>,
     javascript_dialog_runtime: crate::runtime::RendererJavaScriptDialogRuntime,
     next_javascript_dialog_id: u64,
-    pending_network_output: Vec<ScriptNetworkOutputItem>,
+    resource_network_output: crate::network::ResourceNetworkOutput,
     focused_window: PendingWindowMessageEndpoint,
     focused_window_notified: bool,
     focus_change_epoch: u64,
-    subresource_activity_epoch: u64,
-    subresource_last_activity_at: std::time::Instant,
     /// The target policy remains available even when the current Document
     /// loader has been retired. Documents and dedicated Workers share its
     /// live interception eligibility, without local fallback values.

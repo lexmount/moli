@@ -93,10 +93,6 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadRequest<Owner> {
         }
     }
 
-    pub(crate) fn network_attribution_urls(&self) -> (url::Url, url::Url) {
-        (self.script.initiator_url.clone(), self.script.url.clone())
-    }
-
     #[cfg(test)]
     pub(crate) fn start_with_injected_source_load_for_test(
         self,
@@ -185,10 +181,6 @@ impl<Owner: Copy> ParserDeferredClassicSourceLoadCompletion<Owner> {
 
     pub(crate) fn pending_script_id(&self) -> ParserPendingScriptId<Owner> {
         self.pending_script_id
-    }
-
-    pub(crate) fn network_result(&self) -> Option<&crate::types::SharedNavigationResponseResult> {
-        self.outcome.network_result.as_ref()
     }
 }
 

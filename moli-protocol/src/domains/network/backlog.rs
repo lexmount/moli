@@ -20,8 +20,8 @@ use super::events::{
 };
 use super::output_queue::{
     PendingNetworkBacklogDeliveryItem, PendingNetworkBacklogDeliverySnapshot,
-    TargetNetworkBacklogPreparedDelivery, TargetSubresourceBodyNetworkDeliveryOutput,
-    TargetSubresourceCompleteNetworkDeliveryOutput, TargetSubresourceDataNetworkDeliveryOutput,
+    TargetSubresourceBodyNetworkDeliveryOutput, TargetSubresourceCompleteNetworkDeliveryOutput,
+    TargetSubresourceDataNetworkDeliveryOutput,
     TargetSubresourceEventSourceMessageNetworkDeliveryOutput, TargetSubresourceMetadataOutcome,
     TargetSubresourceNetworkDeliveryOutput, TargetSubresourceRequestExtraInfoNetworkDeliveryOutput,
     TargetSubresourceRequestNetworkDeliveryOutput, TargetSubresourceRequestOutput,
@@ -863,40 +863,33 @@ pub(crate) fn emit_pending_network_backlog_activity_background_events(
     );
 }
 
-/// Projects the exact delivery token frozen synchronously after one renderer
-/// Network fact was ingested.
-///
-/// This path intentionally cannot discover records from the target backlog:
-/// the token already owns its concrete entries and cursor advances. That keeps
-/// live CDP delivery separate from `Network.enable` (which starts at the
-/// current tail) and from durable `Log.enable` replay.
+/// Projects the concrete snapshots prepared by the source Document's queue.
+/// The exact source is authorized at ingress. A retired queue's facts must not
+/// be validated against a successor Document's unrelated backlog generation.
 pub(crate) fn emit_prepared_renderer_network_live_background_events(
     conn: &mut CdpConnection,
     out: &mut Vec<BackgroundProtocolEvent>,
     owner: &CommandOwnerScope,
-    prepared: &mut TargetNetworkBacklogPreparedDelivery,
+    prepared: &mut Vec<PendingNetworkBacklogDeliverySnapshot>,
 ) {
-    let Some((frame_id, snapshot)) = (|| {
-        let frame_id = if conn.owner_has_worker_resource_target(owner) {
-            String::new()
-        } else {
-            conn.target_owner_identity_for_owner(owner)?.1?
-        };
-        let snapshot = conn
-            .runtime_session_owner_slot_mut_for_owner(owner)?
-            .pending_network_backlog_delivery_snapshot_from_backlog(prepared)?;
-        Some((frame_id, snapshot))
-    })() else {
+    let Some(frame_id) = (if conn.owner_has_worker_resource_target(owner) {
+        Some(String::new())
+    } else {
+        conn.target_owner_identity_for_owner(owner)
+            .and_then(|identity| identity.1)
+    }) else {
         return;
     };
-    emit_network_delivery_snapshot(
-        conn,
-        out,
-        owner,
-        &frame_id,
-        monotonic_timestamp_seconds(),
-        snapshot,
-    );
+    for snapshot in std::mem::take(prepared) {
+        emit_network_delivery_snapshot(
+            conn,
+            out,
+            owner,
+            &frame_id,
+            monotonic_timestamp_seconds(),
+            snapshot,
+        );
+    }
 }
 
 fn emit_network_delivery_snapshot(

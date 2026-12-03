@@ -458,6 +458,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_dynamic_import_target() 
                     };
                     let old_root = page_vm.document_lifecycle.identity().document;
 
+                    let old_network = page_vm.vm_mut().take_network_output();
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm.vm_mut().eval(&format!(
                         "location.href = {replacement_url:?}; 'queued'"
@@ -508,7 +509,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_dynamic_import_target() 
                     );
                     assert_ne!(old_owner.root_document(), replacement_owner.root_document());
 
-                    let _ = page_vm.vm_mut().take_network_output();
+                    let _replacement_network = page_vm.vm_mut().take_network_output();
                     queue.enqueue_local_for_test(old_envelope);
                     queue.enqueue_local_for_test(replacement_envelope);
                     let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -528,7 +529,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_dynamic_import_target() 
                     );
                     assert_eq!(
                         stale.action.output_effect,
-                        PageResourceCompletionOutputEffect::CaptureRequired
+                        PageResourceCompletionOutputEffect::None
                     );
                     assert_eq!(
                         page_vm.vm().subresource_activity_epoch(),
@@ -536,7 +537,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_dynamic_import_target() 
                         "historical old-PageVm Network output must not become replacement activity"
                     );
                     let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
+                        split_network_output_items(old_network);
                     assert_eq!(network_records.len(), 1);
                     assert_eq!(network_records[0].document_url(), &initial_url);
                     assert_eq!(network_records[0].url(), &old_request_url);

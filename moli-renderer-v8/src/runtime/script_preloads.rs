@@ -55,6 +55,8 @@ pub(super) struct BufferedDocumentPreloadState {
     response_csp_requires_parser_admission: bool,
     owner_wake: Option<RendererOwnerWakeSender>,
     resource_task_runner: Option<crate::network::RendererResourceTaskRunner>,
+    navigation_loads: Option<crate::network::loads::ResourceLoadRegistry>,
+    navigation_network: crate::network::ResourceNetworkOutput,
     main_document_scanner: Option<Box<IncrementalHtmlPreloadScanner>>,
     pub(super) insertion_scanner: Option<Box<IncrementalHtmlPreloadScanner>>,
     meta_csp_preload_gate: MetaCspPreloadGate,
@@ -208,6 +210,8 @@ impl Default for BufferedDocumentPreloadState {
             response_csp_requires_parser_admission: false,
             owner_wake: None,
             resource_task_runner: None,
+            navigation_loads: None,
+            navigation_network: Default::default(),
             main_document_scanner: None,
             insertion_scanner: None,
             meta_csp_preload_gate: MetaCspPreloadGate::default(),
@@ -259,28 +263,73 @@ impl BufferedDocumentPreloadState {
 
             let script = request.to_preload_script();
             let document_character_set = self.document_character_set.to_owned();
-            let load = if let Some(context) = service_worker_context {
-                crate::planning::spawn_service_worker_aware_external_script_source_load(
-                    script,
-                    request_origin.clone(),
-                    loader.clone(),
-                    resource_task_runner.clone(),
-                    Some(document_character_set),
-                    Some(request.resource_type_hint),
-                    context.resource.clone(),
-                    context.owner_wake.clone(),
+            let resource_type_hint = request.resource_type_hint;
+            let fetch_request = crate::planning::external_script_request(
+                &script,
+                request_origin,
+                Some(resource_type_hint),
+            );
+            let resource_load = if !loader.is_document_bound()
+                && matches!(script.url.scheme(), "http" | "https" | "blob")
+            {
+                let loads = self.navigation_loads.get_or_insert_with(|| {
+                    crate::network::loads::ResourceLoadRegistry::new(resource_task_runner.clone())
+                });
+                let load = loads
+                    .register(
+                        crate::network::loads::ResourceLoadKind::Script,
+                        crate::network::loads::ResourceLoadDisposition::Ordinary,
+                        loader.frozen_request_client(),
+                        None,
+                    )
+                    .expect("uncommitted navigation owns its speculative resources");
+                load.begin_network_request(
+                    self.navigation_network.clone(),
+                    None,
+                    script.initiator_url.clone(),
+                    &fetch_request,
+                    crate::types::SubresourceResourceType::Script,
+                    crate::types::SubresourceRequestInitiatorType::Parser,
                 )
+                .expect("speculative request admission remains active");
+                Some(load)
             } else {
-                SharedScriptSourceLoad::spawn_with_request_resource_type_and_owner_wake(
-                    script,
-                    request_origin.clone(),
-                    loader.clone(),
-                    resource_task_runner.clone(),
-                    Some(document_character_set),
-                    Some(request.resource_type_hint),
-                    self.owner_wake.clone(),
-                )
+                None
             };
+            let context = service_worker_context.map(|context| context.resource.clone());
+            let owner_wake = service_worker_context
+                .and_then(|context| context.owner_wake.clone())
+                .or_else(|| self.owner_wake.clone());
+            let request_origin = request_origin.clone();
+            let loader = loader.clone();
+            let load = SharedScriptSourceLoad::spawn_outcome_with_owner_wake(
+                async move {
+                    if let Some(context) = context {
+                        crate::planning::load_service_worker_aware_external_script_source_outcome(
+                            &script,
+                            &request_origin,
+                            &loader,
+                            Some(&document_character_set),
+                            Some(resource_type_hint),
+                            context,
+                            resource_load,
+                        )
+                        .await
+                    } else {
+                        crate::planning::load_external_script_source_outcome(
+                            &script,
+                            &request_origin,
+                            &loader,
+                            Some(&document_character_set),
+                            fetch_request,
+                            resource_load,
+                        )
+                        .await
+                    }
+                },
+                resource_task_runner.clone(),
+                owner_wake,
+            );
             self.entries
                 .insert(key, BufferedScriptPreloadEntry { request, load });
         }
@@ -1067,12 +1116,30 @@ pub(super) fn admit_pending_preloads(
     state: &mut BufferedDocumentPreloadState,
     service_worker_context: Option<&ServiceWorkerScriptPreloadContext>,
 ) {
+    if let Some(loads) = state.navigation_loads.take() {
+        let document = page_vm.main_document_resource_loader();
+        document.adopt_resource_loads(&loads);
+        state
+            .navigation_network
+            .adopt_into(document.network_output());
+    }
+    // Subsequent scanner batches still start before parser discovery, using
+    // the committed Document's exact authority and request policy.
+    state.set_script_fetch_requires_owner_admission(true);
     let script_preloads = state.take_pending_script_preloads();
     let stylesheet_preloads = state.take_pending_stylesheet_preloads();
     let image_preloads = state.take_pending_image_preloads();
     admit_script_preloads(page_vm, state, script_preloads, service_worker_context);
     admit_stylesheet_preloads(page_vm, stylesheet_preloads);
     admit_image_preloads(page_vm, image_preloads);
+}
+
+impl Drop for BufferedDocumentPreloadState {
+    fn drop(&mut self) {
+        if let Some(loads) = &self.navigation_loads {
+            loads.begin_detach();
+        }
+    }
 }
 
 impl BufferedScriptPreloadRequest {
@@ -1082,13 +1149,15 @@ impl BufferedScriptPreloadRequest {
     }
 
     pub(crate) fn to_preload_script(&self) -> PreparedScript {
+        let mut fetch_metadata = self.fetch_metadata.clone();
+        fetch_metadata.parser_inserted = true;
         PreparedScript {
             position: 0,
             node_id: crate::dom::NodeId::new(0),
             kind: self.kind_hint,
             mode: self.mode_hint,
             source_kind: crate::types::ScriptSourceKind::External,
-            fetch_metadata: self.fetch_metadata.clone(),
+            fetch_metadata,
             source: ScriptSource::External,
             url: self.url.clone(),
             base_url: self.url.clone(),

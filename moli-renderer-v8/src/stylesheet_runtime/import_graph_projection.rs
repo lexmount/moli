@@ -34,14 +34,12 @@ pub(in crate::document_runtime) async fn fetch_observed_stylesheet_import_graph(
             let parsed_stylesheet = result.parsed_stylesheet().cloned();
             let result = terminal.physical().as_result();
             ConnectedLoadNetworkResult {
-                network_observed: terminal.network_was_observed(),
                 resource_timing_initiator_type: "css",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet,
-                document_url: document_url.clone(),
                 request_url,
                 source_owners: source_owners.clone(),
                 resource_type: SubresourceResourceType::Stylesheet,

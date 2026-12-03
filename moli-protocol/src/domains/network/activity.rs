@@ -7,7 +7,9 @@ use crate::domains::activity::{
 use crate::domains::fetch;
 
 use super::TargetSubresourceFetchPauseOutput;
-use super::output_queue::TargetNetworkBacklogPreparedDelivery;
+use super::output_queue::{
+    PendingNetworkBacklogDeliverySnapshot, TargetNetworkBacklogPreparedDelivery,
+};
 use super::{
     NetworkBacklogProjectionContext, emit_pending_network_backlog_activity_background_events,
 };
@@ -24,7 +26,7 @@ pub(crate) enum NetworkActivityOutput {
 pub(crate) struct NetworkPreparedOutputs {
     pending_subresource_continue_actions: Vec<PreparedSubresourceContinueAction>,
     automatic_subresource_continuations: Vec<fetch::PreparedSubresourceAutoContinue>,
-    renderer_live: TargetNetworkBacklogPreparedDelivery,
+    renderer_live: Vec<PendingNetworkBacklogDeliverySnapshot>,
     backlog: TargetNetworkBacklogPreparedDelivery,
     subresource_fetch_pauses: Vec<TargetSubresourceFetchPauseOutput>,
 }
@@ -106,12 +108,16 @@ impl NetworkPreparedOutputs {
     }
 
     pub(crate) fn from_renderer_live_delivery(
-        renderer_live: TargetNetworkBacklogPreparedDelivery,
+        renderer_live: PendingNetworkBacklogDeliverySnapshot,
     ) -> Self {
         Self {
             automatic_subresource_continuations: Vec::new(),
             pending_subresource_continue_actions: Vec::new(),
-            renderer_live,
+            renderer_live: if renderer_live.delivery_entries().next().is_some() {
+                vec![renderer_live]
+            } else {
+                Vec::new()
+            },
             backlog: TargetNetworkBacklogPreparedDelivery::default(),
             subresource_fetch_pauses: Vec::new(),
         }
@@ -137,7 +143,7 @@ impl NetworkPreparedOutputs {
         Self {
             automatic_subresource_continuations: Vec::new(),
             pending_subresource_continue_actions: Vec::new(),
-            renderer_live: TargetNetworkBacklogPreparedDelivery::default(),
+            renderer_live: Vec::new(),
             backlog: TargetNetworkBacklogPreparedDelivery::default(),
             subresource_fetch_pauses,
         }
@@ -174,7 +180,7 @@ impl NetworkPreparedOutputs {
                 )
                 .into_iter()
                 .collect(),
-            renderer_live: TargetNetworkBacklogPreparedDelivery::default(),
+            renderer_live: Vec::new(),
             backlog: TargetNetworkBacklogPreparedDelivery::default(),
             subresource_fetch_pauses: Vec::new(),
         }
@@ -194,7 +200,7 @@ impl NetworkPreparedOutputs {
     pub(crate) fn is_empty(&self) -> bool {
         self.automatic_subresource_continuations.is_empty()
             && self.pending_subresource_continue_actions.is_empty()
-            && !self.renderer_live.has_delivery_output()
+            && self.renderer_live.is_empty()
             && !self.backlog.has_delivery_output()
             && self.subresource_fetch_pauses.is_empty()
     }
@@ -206,7 +212,7 @@ impl NetworkPreparedOutputs {
         {
             outputs.push(NetworkActivityOutput::PendingSubresourceContinueEvents);
         }
-        if self.renderer_live.has_delivery_output() {
+        if !self.renderer_live.is_empty() {
             outputs.push(NetworkActivityOutput::RendererNetworkLive);
         }
         if self.backlog.has_delivery_output() {
@@ -257,7 +263,7 @@ impl NetworkPreparedOutputs {
         Self {
             automatic_subresource_continuations: Vec::new(),
             pending_subresource_continue_actions: actions,
-            renderer_live: TargetNetworkBacklogPreparedDelivery::default(),
+            renderer_live: Vec::new(),
             backlog: TargetNetworkBacklogPreparedDelivery::default(),
             subresource_fetch_pauses: Vec::new(),
         }
@@ -338,7 +344,7 @@ impl NetworkPreparedOutputs {
 
     pub(in crate::domains::network) fn renderer_live_mut(
         &mut self,
-    ) -> &mut TargetNetworkBacklogPreparedDelivery {
+    ) -> &mut Vec<PendingNetworkBacklogDeliverySnapshot> {
         &mut self.renderer_live
     }
 }
@@ -492,7 +498,7 @@ pub(in crate::domains) fn network_backlog_prepared_outputs_for_owner(
         outputs.extend(NetworkPreparedOutputs {
             automatic_subresource_continuations: Vec::new(),
             pending_subresource_continue_actions: Vec::new(),
-            renderer_live: TargetNetworkBacklogPreparedDelivery::default(),
+            renderer_live: Vec::new(),
             backlog,
             subresource_fetch_pauses: Vec::new(),
         });

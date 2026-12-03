@@ -1671,10 +1671,7 @@ globalThis.__lm_after_blocked_parser_script = true;
                 && &message["params"]["requestId"] == request_id
         })
         .expect("the exact parser script must fail through the blocked URL policy");
-    assert_eq!(
-        failure["params"]["errorText"],
-        "failed to fetch script `http://example.test/blocked/parser-script.js`: net::ERR_BLOCKED_BY_CLIENT"
-    );
+    assert_eq!(failure["params"]["errorText"], "net::ERR_BLOCKED_BY_CLIENT");
 
     ctx.process_async(json!({
         "id": 70_012,

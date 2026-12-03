@@ -240,13 +240,17 @@ impl NativeModuleGraphFetchRequest {
         &self.source_url
     }
 
-    pub(crate) fn initiator_url(&self) -> &Url {
-        &self.initiator_url
+    pub(crate) fn with_request_initiator_type(
+        mut self,
+        initiator: crate::types::SubresourceRequestInitiatorType,
+    ) -> Self {
+        self.request_initiator_type = initiator;
+        self
     }
 
     #[cfg(test)]
     pub(crate) fn initiator_url_for_test(&self) -> &Url {
-        self.initiator_url()
+        &self.initiator_url
     }
 
     pub(crate) fn fetch_metadata(&self) -> &ModuleFetchMetadata {
@@ -467,8 +471,7 @@ impl NativeModuleGraphFetchRequest {
         let credentials_mode = request.credentials_mode;
         let csp_context = self.csp_context.clone();
         let web_security_disabled = loader.web_security_disabled();
-        let completion = move |response: anyhow::Result<moli_fetch::Response>,
-                               network_observed: bool| {
+        let completion = move |response: anyhow::Result<moli_fetch::Response>| {
             let mut network_result: Option<SharedNavigationResponseResult> = None;
             let result = response
                 .map_err(|error| {
@@ -488,7 +491,6 @@ impl NativeModuleGraphFetchRequest {
                         context.check_response(&response).map_err(|error| error.to_string())?;
                     }
                     let response = NavigationResponse::from(response);
-                    let response = if network_observed { response.with_observed_network() } else { response };
                     network_result = Some(std::sync::Arc::new(Ok(response.clone())));
                     if !(200..=299).contains(&response.status) {
                         return Err(ModuleLoadError::new(
@@ -568,8 +570,7 @@ impl NativeModuleGraphFetchRequest {
                         .with_response_referrer_policy(response_referrer_policy),
                     })
                 });
-            if !network_observed
-                && network_result.is_none()
+            if network_result.is_none()
                 && let Err(error) = &result
             {
                 network_result = Some(std::sync::Arc::new(Err(error.clone())));
@@ -4327,7 +4328,7 @@ import "./c.mjs";
         request.fetch_source_callback_with_load(
             loader,
             load,
-            moli_url::WebOrigin::from_url(request.initiator_url()),
+            moli_url::WebOrigin::from_url(request.initiator_url_for_test()),
             move |result, network_result| {
                 let _ = tx.send((result, network_result));
             },

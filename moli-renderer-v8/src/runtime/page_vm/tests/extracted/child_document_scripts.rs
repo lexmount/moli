@@ -104,15 +104,6 @@ globalThis.__childClassicWaitValue = 91;
                     other => panic!("expected child classic completion, got {other:?}"),
                 };
                 let root_document = page_vm.document_lifecycle.identity().document;
-                assert!(
-                    completion.network_result.is_some(),
-                    "loader-backed child classic completion must retain its Network fact"
-                );
-                let expected_network_frame_id = completion.network_attribution.frame_id.clone();
-                let expected_network_document_url =
-                    completion.network_attribution.document_url.clone();
-                let expected_network_request_url =
-                    completion.network_attribution.request_url.clone();
                 let _ = page_vm.vm_mut().take_network_output();
                 let activity_epoch_before_completion =
                     page_vm.vm().subresource_activity_epoch();
@@ -133,36 +124,10 @@ globalThis.__childClassicWaitValue = 91;
                     PageResourceCompletionOutputEffect::CaptureRequired
                 );
 
-                assert!(
-                    page_vm.vm().subresource_activity_epoch()
-                        > activity_epoch_before_completion,
-                    "a current child classic Network terminal must advance current Document activity"
-                );
-                let (network_records, websocket_events, websocket_lifecycle_events) =
-                    split_network_output_items(page_vm.vm_mut().take_network_output());
-                assert!(websocket_events.is_empty());
-                assert!(websocket_lifecycle_events.is_empty());
-                assert_eq!(network_records.len(), 1);
-                let network_record = &network_records[0];
-                assert_eq!(
-                    network_record.frame_id(),
-                    expected_network_frame_id.as_deref(),
-                    "consumer must use producer-captured child frame attribution"
-                );
-                assert_eq!(
-                    network_record.document_url(),
-                    &expected_network_document_url
-                );
-                assert_eq!(network_record.url(), &expected_network_request_url);
-                assert_eq!(network_record.resource_type(), SubresourceResourceType::Script);
-                assert_eq!(
-                    network_record.request_initiator_type(),
-                    SubresourceRequestInitiatorType::Script
-                );
-                assert!(matches!(
-                    network_record.outcome(),
-                    SubresourceNetworkOutcome::Success { .. }
-                ));
+                assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before_completion,
+                    "source delivery must not manufacture Network activity");
+                assert!(page_vm.vm_mut().take_network_output().into_items().next().is_none(),
+                    "the resource load already published Network; the source consumer must not backfill it");
                 let first_events = page_vm
                     .vm_mut()
                     .eval("__childClassicWaitEvents.join('|')")?;

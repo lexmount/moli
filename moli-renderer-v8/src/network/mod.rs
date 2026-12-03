@@ -15,9 +15,11 @@ pub mod navigation;
 mod policy;
 mod request_client;
 mod resource_loader;
+mod resource_output;
 pub(crate) use resource_loader::{
     ResourceLoadOutcome, ResourceResponseSource, ResourceServiceWorkerContext,
 };
+pub(crate) use resource_output::ResourceNetworkOutput;
 mod task_runner;
 
 pub use backend::{

@@ -334,7 +334,6 @@ pub struct NavigationResponse {
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
-    network_observed: bool,
 }
 
 impl Clone for NavigationResponse {
@@ -357,23 +356,11 @@ impl Clone for NavigationResponse {
             negotiated_http_version: self.negotiated_http_version,
             network_request_extra_info: self.network_request_extra_info.clone(),
             network_response_extra_info: self.network_response_extra_info.clone(),
-            network_observed: self.network_observed,
         }
     }
 }
 
 impl NavigationResponse {
-    /// The resource loader has already published this request's terminal.
-    /// Keep its response available to source consumers for security checks.
-    pub fn with_observed_network(mut self) -> Self {
-        self.network_observed = true;
-        self
-    }
-
-    pub fn has_observed_network(&self) -> bool {
-        self.network_observed
-    }
-
     pub fn body_text(&self) -> &str {
         self.body
             .as_materialized_text()
@@ -505,7 +492,6 @@ impl NavigationResponse {
             negotiated_http_version: head.negotiated_http_version,
             network_request_extra_info: None,
             network_response_extra_info: None,
-            network_observed: false,
         }
     }
 

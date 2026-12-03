@@ -68,10 +68,7 @@ use crate::page_task_queue::{
     PageModuleReactionApplication, PageModuleReactionFollowup, RendererPageModuleReactionEvent,
 };
 use crate::planning::PreparedScript;
-use crate::types::{
-    ChildDynamicImportFetchCompletion, ScriptErrorConstructorKind, SubresourceRequestInitiatorType,
-    SubresourceResourceType,
-};
+use crate::types::{ChildDynamicImportFetchCompletion, ScriptErrorConstructorKind};
 #[cfg(test)]
 use crate::types::{
     ModuleGraphFetchCompletion, ModuleGraphFetchOrdering, ModuleGraphFetchRequester,
@@ -1257,3 +1254,6 @@ fn module_import_phase(phase: v8::ModuleImportPhase) -> ModuleImportPhase {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+use crate::types::{SubresourceRequestInitiatorType, SubresourceResourceType};

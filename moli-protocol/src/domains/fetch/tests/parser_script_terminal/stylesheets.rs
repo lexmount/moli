@@ -1,5 +1,64 @@
 use super::*;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_script_terminal_does_not_wait_for_stylesheet_or_execution() {
+    tokio::task::LocalSet::new().run_until(async {
+        let css_requested = Arc::new(tokio::sync::Notify::new());
+        let release_css = Arc::new(tokio::sync::Notify::new());
+        let requested = css_requested.clone();
+        let release = release_css.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, Router::new()
+                .route("/page", get(|| async { ([("content-type", "text/html")], concat!(
+                    "<!doctype html><script>globalThis.scriptRan=false;</script>",
+                    "<link rel=stylesheet href='/slow.css'>",
+                    "<script defer src='/app.js'></script>")) }))
+                .route("/slow.css", get(move || {
+                    let requested = requested.clone();
+                    let release = release.clone();
+                    async move {
+                        requested.notify_one();
+                        release.notified().await;
+                        ([("content-type", "text/css")], "body { color: green }")
+                    }
+                }))
+                .route("/app.js", get(|| async {
+                    ([("content-type", "text/javascript")], "globalThis.scriptRan=true;")
+                })),
+            ).await.unwrap();
+        });
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(attached_browser_context()));
+        ctx.process_async(json!({"id":1,"sessionId":"SID-1","method":"Network.enable"})).await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":2,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{addr}/page")}})).await;
+        let script_url = format!("http://{addr}/app.js");
+        wait_until_scheduler_message(&mut ctx, "ordinary defer request admission", |message| {
+            message["method"] == "Network.requestWillBeSent" && message["params"]["request"]["url"] == script_url
+        }).await;
+        let request_id = ctx.sent.iter().find(|message| message["method"] == "Network.requestWillBeSent" && message["params"]["request"]["url"] == script_url).unwrap()["params"]["requestId"].clone();
+        tokio::time::timeout(std::time::Duration::from_secs(4), css_requested.notified()).await.expect("the stylesheet must hold script execution");
+        wait_until_scheduler_message(&mut ctx, "ordinary defer Network completion before stylesheet release", |message| {
+            message["method"] == "Network.loadingFinished" && message["params"]["requestId"] == request_id
+        }).await;
+        assert!(!ctx.sent.iter().any(|message| message["method"] == "Fetch.requestPaused"));
+        ctx.process_async(json!({"id":3,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":"scriptRan","returnByValue":true}})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 3)["result"]["result"]["value"], false);
+        release_css.notify_one();
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_async(json!({"id":4,"sessionId":"SID-1","method":"Runtime.evaluate","params":{"expression":"scriptRan","returnByValue":true}})).await;
+        assert_eq!(take_response_by_id(&mut ctx, 4)["result"]["result"]["value"], true);
+        for method in ["Network.responseReceived", "Network.loadingFinished"] {
+            assert_eq!(ctx.sent.iter().filter(|message| message["method"] == method && message["params"]["requestId"] == request_id).count(), 1);
+        }
+        assert_eq!(ctx.sent.iter().filter(|message| message["method"] == "Network.requestWillBeSent" && message["params"]["request"]["url"] == script_url).count(), 1);
+        assert!(!ctx.sent.iter().any(|message| message["method"] == "Network.loadingFailed" && message["params"]["requestId"] == request_id));
+        server.abort();
+    }).await;
+}
+
 async fn script_terminal_precedes_stylesheet_release(action: &str, status: u16, terminal: &str) {
     let css_requested = Arc::new(tokio::sync::Notify::new());
     let release_css = Arc::new(tokio::sync::Notify::new());

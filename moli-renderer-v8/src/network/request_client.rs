@@ -426,7 +426,11 @@ impl ResourceRequestClient {
     /// Fetches a browser resource for a consumer that requires a CORS-accepted
     /// response. Checks streaming responses before collecting the body and
     /// checks shared script responses for every consumer, including cache hits.
-    pub(crate) async fn fetch_browser_resource_text(&self, request: Request) -> Result<Response> {
+    pub(crate) async fn fetch_browser_resource_text(
+        &self,
+        request: Request,
+        cancel: Option<FetchCancelHandle>,
+    ) -> Result<Response> {
         let origin = request.browser_origin()?;
         let cors_origin = (request.request_mode == RequestMode::Cors
             && !self.web_security_disabled())
@@ -441,7 +445,7 @@ impl ResourceRequestClient {
             && !request.auth_requires_buffered_transport()
         {
             let response = self
-                .fetch_raw_stream_with_cancel(request, FetchCancelHandle::new())
+                .fetch_raw_stream_with_cancel(request, cancel.unwrap_or_default())
                 .await?;
             validate_cors_response_chain(origin, &response.head(), credentials_mode, false)
                 .map_err(anyhow::Error::msg)?;
@@ -451,7 +455,8 @@ impl ResourceRequestClient {
         let response = if use_script_cache {
             self.fetch_cacheable_script_text_stream(request).await?
         } else {
-            self.fetch_text_stream(request).await?
+            self.fetch_text_stream_with_cancel(request, cancel.unwrap_or_default())
+                .await?
         };
         if let Some(origin) = &cors_origin {
             validate_cors_response_chain(origin, &response.head(), credentials_mode, false)
@@ -666,7 +671,6 @@ impl ResourceRequestClient {
         if let Some(result) = self.local_text_response(&request) {
             let task_runner = resource_load.task_runner();
             task_runner.spawn(async move {
-                resource_load.finish();
                 callback(result);
             });
             return Ok(());
@@ -686,12 +690,10 @@ impl ResourceRequestClient {
             }
             let cancel_handle = FetchCancelHandle::new();
             resource_load.attach_cancel_handle(cancel_handle.clone());
-            let callback_resource_load = resource_load.clone();
             let started_fetch = self.fetch_text_callback_with_cancel_after_policy(
                 request,
                 cancel_handle,
                 move |result| {
-                    callback_resource_load.finish();
                     if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
                         let status = result.as_ref().ok().map(|response| response.status);
                         tracing::info!(
@@ -708,9 +710,6 @@ impl ResourceRequestClient {
                     callback(result);
                 },
             );
-            if started_fetch.is_err() {
-                resource_load.finish();
-            }
             return started_fetch;
         }
 
@@ -724,7 +723,6 @@ impl ResourceRequestClient {
                 let result = result
                     .map(response_with_memory_cache_hit)
                     .map_err(anyhow::Error::msg);
-                resource_load.finish();
                 if let Some(url) = timing_url.as_deref() {
                     let status = result.as_ref().ok().map(|response| response.status);
                     tracing::info!(
@@ -757,11 +755,9 @@ impl ResourceRequestClient {
                 stage = "script_text_cache_wait_start",
             );
         }
-        let callback_resource_load = resource_load.clone();
         let callback_timing_url = timing_url.clone();
         let load = Arc::clone(subscription.load());
         let consumer = subscription.wait_callback(Box::new(move |result| {
-            callback_resource_load.finish();
             if let (Some(started), Some(url)) = (started, callback_timing_url.as_deref()) {
                 let status = result.as_ref().ok().map(|response| response.status);
                 tracing::info!(

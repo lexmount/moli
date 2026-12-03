@@ -1,4 +1,5 @@
 mod keepalive;
+mod network;
 mod registry;
 
 pub(crate) use keepalive::{DetachedKeepaliveLoadDiagnostics, DetachedKeepaliveLoadRegistry};

@@ -51,7 +51,6 @@ use super::{
     native_bridge::{self, PageScriptHost},
     page_task_queue::{PageTask, PageTaskQueue, PostParseLifecycleWork, PostParsePageOwnedWork},
     planning::PreparedScript,
-    runtime::RendererBrowserContextRuntime,
     stylesheet_blocking::{
         DocumentBlockingStylesheetSignature, StylesheetBlockingState, StylesheetBlockingStatus,
     },
@@ -78,7 +77,6 @@ use crate::{
     network::ResourceRequestClient,
     parser::{DocumentStream, HtmlParser, ParserInputContext, ParserInputSession},
     selector::{QueryEngine, SelectorError},
-    service_worker_runtime::ServiceWorkerClientId,
     types::SubresourceResourceType,
 };
 pub(crate) use devtools_mutations::DevToolsDomPrepublishedRemoval;
@@ -356,9 +354,11 @@ struct StylesheetLifecycleState {
     fetches: StylesheetBlockingState,
     task_sender: crate::page_task_queue::RendererPageStylesheetTaskSender,
     task_producer: Option<crate::page_task_queue::RendererPageStylesheetTaskProducer>,
-    service_worker_connected_link_context: Option<ServiceWorkerConnectedLinkContext>,
+    service_worker_connected_link_context: Option<crate::network::ResourceServiceWorkerContext>,
     #[cfg(test)]
     task_test_residence: Option<crate::page_task_queue::RendererPageStylesheetTaskTestResidence>,
+    #[cfg(test)]
+    timing_observers: Vec<(String, tokio::sync::oneshot::Sender<()>)>,
 }
 
 impl StylesheetLifecycleState {
@@ -380,25 +380,10 @@ impl StylesheetLifecycleState {
             service_worker_connected_link_context: None,
             #[cfg(test)]
             task_test_residence: None,
+            #[cfg(test)]
+            timing_observers: Vec::new(),
         }
     }
-
-    fn set_service_worker_connected_link_context(
-        &mut self,
-        browser_context_runtime: RendererBrowserContextRuntime,
-        client_id: ServiceWorkerClientId,
-    ) {
-        self.service_worker_connected_link_context = Some(ServiceWorkerConnectedLinkContext {
-            browser_context_runtime,
-            client_id,
-        });
-    }
-}
-
-#[derive(Clone)]
-struct ServiceWorkerConnectedLinkContext {
-    browser_context_runtime: RendererBrowserContextRuntime,
-    client_id: ServiceWorkerClientId,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -446,13 +431,11 @@ pub(crate) struct ConnectedLoadNetworkResult {
     pub(crate) source_operation: Option<Arc<ConnectedLoadOperation>>,
     pub(crate) import_roots: Vec<ConnectedStyleImportRoot>,
     pub(crate) parsed_stylesheet: Option<moli_stylesheet_blocking::StylesheetImportParsedResponse>,
-    pub(crate) document_url: Url,
     pub(crate) request_url: Url,
     pub(crate) source_owners: Vec<DomHandle>,
     pub(crate) resource_type: SubresourceResourceType,
     pub(crate) start_unix_millis: Option<f64>,
     pub(crate) origin_clean: bool,
-    pub(crate) network_observed: bool,
     pub(crate) result: std::result::Result<crate::protocol_types::NavigationResponse, String>,
 }
 
@@ -2745,14 +2728,12 @@ mod tests {
             .stylesheet_lifecycle
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document.final_url().unwrap().clone(),
                 request_url: stale_url.clone(),
                 source_owners: vec![link],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -2795,14 +2776,12 @@ mod tests {
             .stylesheet_lifecycle
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: Some(active_load.fetch().clone()),
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document.final_url().unwrap().clone(),
                 request_url: current_url.clone(),
                 source_owners: vec![link],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -2850,14 +2829,12 @@ mod tests {
             .stylesheet_lifecycle
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: Some(detached_load.fetch().clone()),
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: detached_load.fetch().document_url().clone(),
                 request_url: detached_load.request_url().clone(),
                 source_owners: vec![link],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -2905,14 +2882,12 @@ mod tests {
             .stylesheet_lifecycle
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: Some(detached_load.fetch().clone()),
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: detached_load.fetch().document_url().clone(),
                 request_url: detached_load.request_url().clone(),
                 source_owners: vec![link],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -3254,11 +3229,9 @@ mod tests {
 
         assert_eq!(results.len(), 1);
         let result = results.into_iter().next().unwrap();
-        let result_document_url = result.document_url;
         let request_url = result.request_url;
         let source_owners = result.source_owners;
         let result = result.result;
-        assert_eq!(result_document_url, document_url);
         assert_eq!(
             request_url,
             Url::parse(&format!("http://{addr}/imported.css")).unwrap()
@@ -3516,14 +3489,12 @@ mod tests {
             operation,
             successful: false,
             network_results: vec![ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document_url.clone(),
                 request_url: request_url.clone(),
                 source_owners: vec![link],
                 resource_type: SubresourceResourceType::Script,
@@ -3613,14 +3584,12 @@ mod tests {
                 operation: first_a,
                 successful: true,
                 network_results: vec![ConnectedLoadNetworkResult {
-                    network_observed: false,
                     resource_timing_initiator_type: "css",
                     stylesheet_fetch: None,
                     blocking_operation: None,
                     source_operation: None,
                     import_roots: Vec::new(),
                     parsed_stylesheet: None,
-                    document_url: document_url.clone(),
                     request_url: request_url.clone(),
                     source_owners: vec![owner],
                     resource_type: SubresourceResourceType::Stylesheet,
@@ -3688,14 +3657,12 @@ mod tests {
             operation,
             successful: true,
             network_results: vec![ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "css",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document_url.clone(),
                 request_url: request_url.clone(),
                 source_owners: vec![owner],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -3751,14 +3718,12 @@ mod tests {
             operation: first_a,
             successful: true,
             network_results: vec![ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "css",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document_url.clone(),
                 request_url: request_url.clone(),
                 source_owners: vec![owner],
                 resource_type: SubresourceResourceType::Stylesheet,
@@ -3890,14 +3855,12 @@ mod tests {
             .stylesheet_lifecycle
             .ready_connected_load_network_results
             .push_back(ConnectedLoadNetworkResult {
-                network_observed: false,
                 resource_timing_initiator_type: "link",
                 stylesheet_fetch: None,
                 blocking_operation: None,
                 source_operation: None,
                 import_roots: Vec::new(),
                 parsed_stylesheet: None,
-                document_url: document.final_url().unwrap().clone(),
                 request_url: stylesheet_url.clone(),
                 source_owners: vec![handle],
                 resource_type: SubresourceResourceType::Stylesheet,

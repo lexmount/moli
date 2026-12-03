@@ -18,8 +18,7 @@ use crate::page_resource_completion::{
 use crate::page_task_queue::RendererPageNetworkingSource;
 use crate::types::{
     DocumentWriteExternalScriptFetchTarget, DocumentWriteExternalScriptLoadCompletion,
-    DocumentWriteExternalScriptNetworkAttribution, ScriptNetworkOutputItem,
-    SubresourceNetworkOutcome,
+    DocumentWriteExternalScriptNetworkAttribution, SubresourceNetworkOutcome,
 };
 
 async fn spawn_document_write_script_server(script: &'static str) -> (Url, JoinHandle<()>) {
@@ -1579,8 +1578,8 @@ document.close();
             );
             assert_eq!(
                 outcome.action.output_effect,
-                PageResourceCompletionOutputEffect::CaptureRequired,
-                "the completed retired request remains historical Network output"
+                PageResourceCompletionOutputEffect::None,
+                "the source terminal must not replay the loader's historical Network output"
             );
 
             assert_eq!(
@@ -1593,13 +1592,11 @@ document.close();
                 "historical Network output must not become replacement Document activity"
             );
             let network_output = pending.runtime.page_vm.vm_mut().take_network_output();
-            assert!(network_output.into_items().into_iter().any(|item| {
-                matches!(
-                    item,
-                    ScriptNetworkOutputItem::SubresourceNetworkRecord(record)
-                        if record.url() == &script_url
-                )
-            }));
+            let mut report = crate::types::ScriptExecutionReport::default();
+            report.extend_network_output(network_output);
+            let records = report.take_subresource_network_records();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].url(), &script_url);
 
             let ConcurrentParseTimeRuntime { page_vm, .. } = *pending.runtime;
             let result = evaluate_on_owner_local_task(
@@ -1796,6 +1793,7 @@ fn root_document_namespace_rejects_cross_page_target_collision() {
                 );
                 let mut retired_queue = wait_for_standalone_page_resource(&mut retired).await;
                 let _current_queue = wait_for_standalone_page_resource(&mut current).await;
+                let retired_network = retired.runtime.page_vm.vm_mut().take_network_output();
                 let activity_epoch_before = current
                     .runtime
                     .page_vm
@@ -1803,7 +1801,7 @@ fn root_document_namespace_rejects_cross_page_target_collision() {
                     .subresource_activity_epoch();
 
                 let executor = current.runtime.page_vm.local_executor.clone();
-                let (mut current, outcome) = super::access::run_named_owner_local_task(
+                let (current, outcome) = super::access::run_named_owner_local_task(
                     executor,
                     "document.write root namespace arbitration channel closed",
                     async move {
@@ -1837,7 +1835,7 @@ fn root_document_namespace_rejects_cross_page_target_collision() {
                 );
                 assert_eq!(
                     outcome.action.output_effect,
-                    PageResourceCompletionOutputEffect::CaptureRequired
+                    PageResourceCompletionOutputEffect::None
                 );
 
                 assert_eq!(
@@ -1858,14 +1856,11 @@ fn root_document_namespace_rejects_cross_page_target_collision() {
                     Some(current_target),
                     "a colliding retired terminal must leave the current pending load untouched"
                 );
-                let network_output = current.runtime.page_vm.vm_mut().take_network_output();
-                assert!(network_output.into_items().into_iter().any(|item| {
-                    matches!(
-                        item,
-                        ScriptNetworkOutputItem::SubresourceNetworkRecord(record)
-                            if record.url() == &retired_script_url
-                    )
-                }));
+                let mut report = crate::types::ScriptExecutionReport::default();
+                report.extend_network_output(retired_network);
+                let records = report.take_subresource_network_records();
+                assert_eq!(records.len(), 1);
+                assert_eq!(records[0].url(), &retired_script_url);
 
                 let ConcurrentParseTimeRuntime { page_vm, .. } = *current.runtime;
                 let result = evaluate_on_owner_local_task(
@@ -1979,13 +1974,9 @@ globalThis.__documentWriteEvents.push('inline-after');
                 "the second blocking script must perform or join a real fetch"
             );
             let network_output = page_vm.vm_mut().take_network_output();
-            let network_records = network_output
-                .into_items()
-                .filter_map(|item| match item {
-                    ScriptNetworkOutputItem::SubresourceNetworkRecord(record) => Some(record),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+            let mut report = crate::types::ScriptExecutionReport::default();
+            report.extend_network_output(network_output);
+            let network_records = report.take_subresource_network_records();
             assert_eq!(network_records.len(), 2);
             assert_eq!(network_records[0].url(), &first_url);
             assert_eq!(network_records[1].url(), &second_url);

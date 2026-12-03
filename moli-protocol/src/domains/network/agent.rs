@@ -1034,7 +1034,7 @@ impl RetiringTargetNetworkAgentState {
         event_session_ids: Vec<Option<String>>,
         preferred_request_id: Option<NetworkBacklogPreferredRequestId<'_>>,
         request_id_allocator: &mut ConnectionNetworkRequestIdAllocator,
-    ) -> TargetNetworkBacklogPreparedDelivery {
+    ) -> PendingNetworkBacklogDeliverySnapshot {
         update_active_renderer_subresource_requests(
             &mut self.active_renderer_subresource_requests,
             item,
@@ -1071,11 +1071,19 @@ impl RetiringTargetNetworkAgentState {
             preferred_request_id,
             request_id_allocator,
         );
-        self.output_queue.backlog_prepared_delivery_for_activity(
+        let mut delivery = self.output_queue.backlog_prepared_delivery_for_activity(
             subresource_activity,
             websocket_activity,
             &mut request_ids,
-        )
+        );
+        let mut snapshot = self
+            .output_queue
+            .pending_network_backlog_delivery_snapshot_from_backlog(&mut delivery)
+            .unwrap_or_default();
+        // These facts belong to the predecessor. They must not advance the
+        // successor Document's independent observation cursors.
+        snapshot.clear_cursor_advances();
+        snapshot
     }
 
     pub(crate) fn unterminated_document_bound_request_diagnostics(

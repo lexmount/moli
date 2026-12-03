@@ -27,16 +27,13 @@ use crate::{
         FrameRequestKind, FrameScriptJob, LocalWindowId, PendingChildExternalClassicDocumentScript,
         frame_script_job_kind_from_parser_classic_ready_kind,
     },
-    network::loads::{ResourceLoadDisposition, ResourceLoadKind},
     page_task_queue::RendererPageChildClassicScriptSourceLoadTarget,
     parser_script::action::{
         ParserPendingClassicScriptExecution, ParserPendingClassicScriptNotification,
     },
     planning::{PreparedScript, ScriptSource},
     types::{
-        ChildClassicScriptLoadCompletion, ChildClassicScriptNetworkAttribution,
-        SubresourceRequestInitiatorType, SubresourceRequestSnapshot, SubresourceRequestStart,
-        SubresourceResourceType,
+        ChildClassicScriptLoadCompletion, SubresourceRequestInitiatorType, SubresourceResourceType,
     },
 };
 
@@ -117,29 +114,6 @@ impl ChildBrowsingContextEntry {
 }
 
 impl PageScriptHost {
-    fn child_classic_script_network_attribution(
-        &self,
-        child_handle: DomHandle,
-        owner: FrameDocumentTaskOwner,
-        request_url: url::Url,
-    ) -> Option<ChildClassicScriptNetworkAttribution> {
-        let snapshot = self.frame_owner_current_child_snapshot(child_handle)?;
-        let current_owner = FrameDocumentTaskOwner::new(
-            snapshot.scheduler_lane_id,
-            snapshot.local_window_id,
-            snapshot.document_id,
-        );
-        if current_owner != owner {
-            return None;
-        }
-        Some(ChildClassicScriptNetworkAttribution {
-            request_handle: None,
-            frame_id: Some(snapshot.frame_id.0),
-            document_url: snapshot.document_url,
-            request_url,
-        })
-    }
-
     pub(crate) fn enter_child_parser_script_nesting(
         &mut self,
         child_handle: DomHandle,
@@ -240,11 +214,9 @@ impl PageScriptHost {
         let Some(loader) = self.document_resource_loader_for_owner(owner) else {
             return false;
         };
-        let Some(network_attribution) =
-            self.child_classic_script_network_attribution(handle, owner, script.url.clone())
-        else {
+        if self.current_child_document_task_owner(handle) != Some(owner) {
             return false;
-        };
+        }
         let Some((owner_document_id, owner_request_id)) = self
             .frame_owner_store
             .begin_child_frame_request(handle, FrameRequestKind::ClassicScript)
@@ -321,8 +293,6 @@ impl PageScriptHost {
                 handle,
                 script_handle,
                 result: outcome.source_result,
-                network_result: outcome.network_result,
-                network_attribution,
             });
         });
         true
@@ -547,17 +517,13 @@ impl PageScriptHost {
             );
             return FrameDocumentClassicScriptSourceLoadStartOutcome::RejectedBeforeNetworkStart;
         };
-        let Some(network_attribution) = self.child_classic_script_network_attribution(
-            child_handle,
-            task_owner,
-            client.script_url().clone(),
-        ) else {
+        if self.current_child_document_task_owner(child_handle) != Some(task_owner) {
             let _ = self.fail_child_classic_source_load_before_start(
                 &task,
-                "child classic source fetch lost its exact network attribution",
+                "child classic source fetch lost its Document owner",
             );
             return FrameDocumentClassicScriptSourceLoadStartOutcome::RejectedBeforeNetworkStart;
-        };
+        }
         let Some((owner_document_id, owner_request_id)) = self
             .frame_owner_store
             .begin_child_frame_request(child_handle, FrameRequestKind::ClassicScript)
@@ -597,7 +563,7 @@ impl PageScriptHost {
             );
             return FrameDocumentClassicScriptSourceLoadStartOutcome::RejectedBeforeNetworkStart;
         };
-        self.spawn_child_classic_source_load_request(request, loader, network_attribution);
+        self.spawn_child_classic_source_load_request(request, loader);
         FrameDocumentClassicScriptSourceLoadStartOutcome::NetworkRequestStarted
     }
 
@@ -661,7 +627,6 @@ impl PageScriptHost {
         &mut self,
         request: crate::frame_owner_model::FrameDocumentClassicScriptSourceLoadRequest,
         loader: crate::network::context::DocumentResourceLoader,
-        mut network_attribution: ChildClassicScriptNetworkAttribution,
     ) {
         let request_target = *request.target();
         let document_character_set = self
@@ -682,11 +647,9 @@ impl PageScriptHost {
         let load_id = source_identity
             .load_id()
             .expect("child classic external source load request must carry a load id");
-        if let Some(outcome) = crate::planning::immediate_external_script_source_load_outcome(
-            &script_for_load,
-            &loader.fetch_context().request_origin(),
-            Some(&document_character_set),
-        ) {
+        if let Some(outcome) =
+            crate::planning::immediate_external_script_source_load_outcome(&script_for_load)
+        {
             let application =
                 self.apply_child_classic_script_load_completion(ChildClassicScriptLoadCompletion {
                     owner: request_target.task_owner(),
@@ -694,8 +657,6 @@ impl PageScriptHost {
                     handle: child_handle,
                     script_handle,
                     result: outcome.source_result,
-                    network_result: outcome.network_result,
-                    network_attribution,
                 });
             if let Some(work) = application.and_then(|application| application.scheduler_work) {
                 self.child_document_script_schedulers
@@ -704,11 +665,7 @@ impl PageScriptHost {
             }
             return;
         }
-        let resource_load = self.begin_child_classic_script_network_load(
-            &script_for_load,
-            &loader,
-            &mut network_attribution,
-        );
+        let resource_load = self.begin_child_classic_script_network_load(&script_for_load, &loader);
         let task_loader = loader.clone();
         let browser_context_runtime = self.browser_context_runtime();
         let client_id = self.service_worker_client_id_for_subresource_owner(
@@ -733,78 +690,46 @@ impl PageScriptHost {
                 handle: child_handle,
                 script_handle,
                 result: outcome.source_result,
-                network_result: outcome.network_result,
-                network_attribution,
             });
         });
-    }
-
-    #[cfg(all(test, feature = "devtools"))]
-    pub(crate) fn begin_child_classic_script_network_load_for_test(
-        &mut self,
-        child: DomHandle,
-        script: &PreparedScript,
-        loader: &crate::network::context::DocumentResourceLoader,
-    ) -> (
-        crate::network::loads::ResourceLoadLease,
-        ChildClassicScriptNetworkAttribution,
-    ) {
-        let owner = self.current_child_document_task_owner(child).unwrap();
-        let mut attribution = self
-            .child_classic_script_network_attribution(child, owner, script.url.clone())
-            .unwrap();
-        let load = self
-            .begin_child_classic_script_network_load(script, loader, &mut attribution)
-            .unwrap();
-        (load, attribution)
     }
 
     fn begin_child_classic_script_network_load(
         &mut self,
         script: &PreparedScript,
         loader: &crate::network::context::DocumentResourceLoader,
-        attribution: &mut ChildClassicScriptNetworkAttribution,
     ) -> Option<crate::network::loads::ResourceLoadLease> {
         if !matches!(script.source, ScriptSource::External) {
             return None;
         }
-        let load = loader
-            .register_load(
-                ResourceLoadKind::Script,
-                ResourceLoadDisposition::Ordinary,
-                None,
-            )
-            .expect("child classic source start requires an active Document resource authority");
-        let handle = self.next_subresource_network_request_handle();
         let request = crate::planning::external_script_request(
             script,
             &loader.fetch_context().request_origin(),
             None,
         );
-        let (headers, cookie_report) = loader
-            .request_client()
-            .prepare_subresource_request_observation(request);
-        self.record_subresource_request_started(SubresourceRequestSnapshot::new(
-            handle,
-            attribution.frame_id.clone(),
-            attribution.document_url.clone(),
-            attribution.request_url.clone(),
-            "GET".to_owned(),
-            headers,
-            None,
-            SubresourceResourceType::Script,
-            if script.fetch_metadata.parser_inserted {
-                SubresourceRequestInitiatorType::Parser
-            } else {
-                SubresourceRequestInitiatorType::Script
-            },
-            cookie_report,
-        ));
-        let load = load.with_recorded_network_request(handle);
-        attribution.request_handle = Some(handle);
-        self.pending_child_classic_script_network_loads
-            .insert(handle, load.clone());
-        Some(load)
+        let load = loader
+            .register_load(
+                crate::network::loads::ResourceLoadKind::Script,
+                crate::network::loads::ResourceLoadDisposition::Document,
+                None,
+            )
+            .expect("child parser source requires its Document authority");
+        Some(
+            loader
+                .begin_resource_load(
+                    &request,
+                    SubresourceResourceType::Script,
+                    if script.fetch_metadata.parser_inserted {
+                        SubresourceRequestInitiatorType::Parser
+                    } else {
+                        SubresourceRequestInitiatorType::Script
+                    },
+                    Some(load),
+                )
+                .expect(
+                    "child classic source start requires an active Document resource authority",
+                ),
+        )
     }
 
     fn child_classic_script_source_load_client_for_owner(
@@ -828,13 +753,6 @@ impl PageScriptHost {
         &mut self,
         completion: ChildClassicScriptLoadCompletion,
     ) -> Option<ChildClassicScriptLoadCompletionApplication> {
-        // Network completion belongs to the request's Document authority,
-        // independently of whether its parser runner still accepts source.
-        if self.current_child_document_task_owner(completion.handle) == Some(completion.owner) {
-            self.record_child_classic_script_network_result(&completion);
-        } else {
-            self.record_historical_child_classic_script_network_result(&completion);
-        }
         if let Some(application) =
             self.apply_child_external_classic_document_script_load_completion(&completion)
         {
@@ -884,94 +802,6 @@ impl PageScriptHost {
                 })
             }
         }
-    }
-
-    fn finish_child_classic_script_network_load(
-        &mut self,
-        completion: &ChildClassicScriptLoadCompletion,
-    ) -> bool {
-        let Some(handle) = completion.network_attribution.request_handle else {
-            return true;
-        };
-        let Some(load) = self
-            .pending_child_classic_script_network_loads
-            .remove(&handle)
-        else {
-            // Retirement already emitted the terminal event. A late source
-            // callback must not reannounce the request in another loader.
-            return false;
-        };
-        load.finish();
-        true
-    }
-
-    pub(in crate::native_bridge::context_host) fn retire_child_classic_script_network_loads(
-        &mut self,
-        registry_id: u64,
-    ) -> usize {
-        let handles = self
-            .pending_child_classic_script_network_loads
-            .iter()
-            .filter_map(|(handle, load)| (load.registry_id() == registry_id).then_some(*handle))
-            .collect::<Vec<_>>();
-        for handle in &handles {
-            let load = self
-                .pending_child_classic_script_network_loads
-                .remove(handle)
-                .expect("collected child classic request must remain pending until retirement");
-            load.cancel();
-            load.finish();
-            self.record_subresource_body_finished(crate::types::SubresourceBodyFinished::failed(
-                *handle,
-                moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
-            ));
-        }
-        handles.len()
-    }
-
-    fn record_child_classic_script_network_result(
-        &mut self,
-        completion: &ChildClassicScriptLoadCompletion,
-    ) {
-        if !self.finish_child_classic_script_network_load(completion) {
-            return;
-        }
-        if let Some(network_result) = completion.network_result.as_deref() {
-            self.record_get_subresource_network_result(
-                completion.network_attribution.frame_id.clone(),
-                completion.network_attribution.document_url.clone(),
-                completion.network_attribution.request_url.clone(),
-                SubresourceResourceType::Script,
-                SubresourceRequestInitiatorType::Script,
-                network_result,
-                match completion.network_attribution.request_handle {
-                    Some(handle) => SubresourceRequestStart::Recorded(handle),
-                    None => SubresourceRequestStart::Unrecorded(None),
-                },
-            );
-        }
-    }
-
-    pub(crate) fn record_historical_child_classic_script_network_result(
-        &mut self,
-        completion: &ChildClassicScriptLoadCompletion,
-    ) -> bool {
-        if !self.finish_child_classic_script_network_load(completion) {
-            return false;
-        }
-        let Some(network_result) = completion.network_result.as_deref() else {
-            return false;
-        };
-        self.record_historical_get_subresource_network_result_with_handle(
-            completion.network_attribution.frame_id.clone(),
-            completion.network_attribution.document_url.clone(),
-            completion.network_attribution.request_url.clone(),
-            SubresourceResourceType::Script,
-            crate::types::SubresourceRequestInitiatorType::Script,
-            network_result,
-            completion.network_attribution.request_handle,
-        );
-        true
     }
 }
 
@@ -1055,13 +885,11 @@ impl PageScriptHost {
         };
         if scheduling == FrameDocumentClassicScriptScheduling::Deferred {
             let loader = deferred_loader?;
-            let network_attribution = pending_script
+            if pending_script
                 .runner_external_pending_script_url()
-                .cloned()
-                .and_then(|request_url| {
-                    self.child_classic_script_network_attribution(handle, task_owner, request_url)
-                });
-            let Some(network_attribution) = network_attribution else {
+                .is_none()
+                || self.current_child_document_task_owner(handle) != Some(task_owner)
+            {
                 let _ = self
                     .frame_owner_store
                     .release_parser_deferred_script_load_delay(
@@ -1156,7 +984,7 @@ impl PageScriptHost {
                 order_registered,
                 "child parser classic PendingScript registered in cross-kind defer order"
             );
-            self.spawn_child_classic_source_load_request(request, loader, network_attribution);
+            self.spawn_child_classic_source_load_request(request, loader);
             return Some(QueuedChildParserClassicScript { ready_work: None });
         }
         let pushed = self

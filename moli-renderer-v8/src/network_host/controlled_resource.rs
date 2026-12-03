@@ -31,14 +31,7 @@ use crate::{
     },
 };
 
-#[derive(Clone, Copy)]
-enum ResourceResponsePolicy {
-    Xhr,
-    Fetch,
-}
-
 pub(crate) struct ControlledResourceLoad {
-    response_policy: ResourceResponsePolicy,
     policy_context: crate::types::SubresourcePolicyContext,
     observe_request: bool,
     service_worker: Option<service_worker::ServiceWorkerResourceFetch>,
@@ -95,16 +88,18 @@ impl LoadedResponse {
 }
 
 impl ControlledResourceLoad {
-    pub(crate) fn with_request_observation(mut self) -> Self {
-        self.observe_request = true;
-        self
+    fn publish_network(&self, item: crate::types::ScriptNetworkOutputItem) -> bool {
+        if self.observe_request && self.load.request_client().is_document_bound() {
+            self.load.publish_network(item)
+        } else {
+            self.interception.publish_network(item)
+        }
     }
 
-    pub(crate) fn with_fetch_policy(
+    pub(crate) fn with_policy_context(
         mut self,
         policy: crate::types::SubresourcePolicyContext,
     ) -> Self {
-        self.response_policy = ResourceResponsePolicy::Fetch;
         self.policy_context = policy;
         self
     }
@@ -118,7 +113,6 @@ impl ControlledResourceLoad {
         request_initiator_type: SubresourceRequestInitiatorType,
     ) -> Self {
         Self {
-            response_policy: ResourceResponsePolicy::Xhr,
             policy_context: Default::default(),
             observe_request: interception.is_worker(),
             service_worker: None,
@@ -143,6 +137,41 @@ impl ControlledResourceLoad {
         let (pause, decision) = self.pause(InterceptionPhase::Request);
         self.initial_decision = Some(decision);
         self.interception.request_action(self.info.clone(), pause)
+    }
+
+    /// Return the response and its existing raw capture directly to the lease's
+    /// Network producer, without building an intermediate aggregate record.
+    pub(crate) async fn run_document_resource(
+        mut self,
+    ) -> (
+        crate::network::ResourceLoadOutcome,
+        Option<crate::types::SubresourceResponseBody>,
+    ) {
+        self.observe_request = true;
+        let result = self.run_inner(None).await;
+        let (response, body) = match self.normalize_cancellation(result) {
+            Ok((Some(delivered), headers)) => {
+                let BufferedResourceResponse { response, body } = delivered;
+                let extra_info = headers.map(|headers| moli_fetch::NetworkRequestExtraInfo {
+                    headers,
+                    cookie_report: response.request_cookie_report.clone().unwrap_or_default(),
+                });
+                (
+                    Ok(response.with_network_request_extra_info(extra_info)),
+                    Some(body),
+                )
+            }
+            Ok((None, _)) => unreachable!("Document resource has no streaming sink"),
+            Err(error) => (Err(anyhow::Error::msg(error)), None),
+        };
+        self.publish_completed();
+        (
+            crate::network::ResourceLoadOutcome {
+                response,
+                source: self.response_source,
+            },
+            body,
+        )
     }
 
     pub(crate) async fn run(self) -> ResourceLoadResult {
@@ -177,7 +206,6 @@ impl ControlledResourceLoad {
             Err(error) => (Err(error), None),
         };
         let mut completed = ResourceLoadResult::new(self.info.clone(), result, network_headers);
-        completed.response_source = self.response_source.clone();
         completed.csp_violations = std::mem::take(&mut self.csp_violations);
         completed.network_record = completed
             .network_record
@@ -185,7 +213,8 @@ impl ControlledResourceLoad {
         if completed.info.network_request_handle.is_some() {
             // Keep each hop's transport metadata. Protocol delivery skips
             // redirect announcements already published at the native boundary.
-            completed.publish_network(&self.interception);
+            self.interception
+                .record_subresource_network(completed.network_record.clone());
         }
         self.publish_completed();
         ControlledResourceCompletion::Buffered(Box::new(completed))
@@ -277,7 +306,7 @@ impl ControlledResourceLoad {
         }
         self.sync_info();
         if request_changed && self.observe_request {
-            self.interception.publish_network(
+            self.publish_network(
                 crate::types::ScriptNetworkOutputItem::SubresourceRequestUpdated(Box::new(
                     self.request_snapshot(None),
                 )),
@@ -286,7 +315,7 @@ impl ControlledResourceLoad {
     }
 
     fn publish_request_observation(&self, redirect: Option<crate::types::NavigationRedirect>) {
-        self.interception.publish_network(
+        self.publish_network(
             crate::types::ScriptNetworkOutputItem::SubresourceRequestStarted(Box::new(
                 self.request_snapshot(redirect),
             )),
@@ -370,9 +399,7 @@ impl ControlledResourceLoad {
                 )
                 .map_err(|error| error.to_string())?;
         }
-        if matches!(self.response_policy, ResourceResponsePolicy::Fetch)
-            && matches!(self.request.url.scheme(), "blob" | "data")
-        {
+        if matches!(self.request.url.scheme(), "blob" | "data") {
             return Ok(());
         }
         moli_url_policy::ensure_http_network_transport_url(&self.request.url)
@@ -429,8 +456,10 @@ impl ControlledResourceLoad {
                 .request_client()
                 .page_network_policy()
                 .should_intercept_subresource(self.info.resource_type);
+        // Document resources publish admission through their lease before
+        // transport starts. Worker admission still happens on its native lane.
         let mut announce_request =
-            self.observe_request && self.load.recorded_network_request().is_none();
+            self.observe_request && !self.load.request_client().is_document_bound();
         let mut intercept_response = false;
         let mut handle_auth_requests = false;
         let mut synthetic = None;
@@ -550,6 +579,9 @@ impl ControlledResourceLoad {
                         && let Some(handle) = self.info.network_request_handle
                     {
                         let output = self.interception.clone();
+                        let document_load = (self.observe_request
+                            && self.load.request_client().is_document_bound())
+                        .then(|| self.load.clone());
                         let snapshot = (!output.is_worker())
                             .then(|| self.info.request_snapshot(
                                 self.request_initiator_type,
@@ -558,14 +590,14 @@ impl ControlledResourceLoad {
                             .flatten()
                             .map(Box::new);
                         request = request.with_network_request_observer(move |redirects, info| {
-                            output.publish_network(
-                                crate::types::ScriptNetworkOutputItem::SubresourceRequestExtraInfo {
+                            let item = crate::types::ScriptNetworkOutputItem::SubresourceRequestExtraInfo {
                                     handle,
                                     request: snapshot.clone(),
                                     redirects: redirects.into_iter().map(Into::into).collect(),
                                     info: Box::new(info),
-                                },
-                            );
+                                };
+                            if let Some(load) = &document_load { load.publish_network(item); }
+                            else { output.publish_network(item); }
                         });
                     }
                     let observed = super::async_fetch::fetch_subresource_hop(
@@ -709,8 +741,7 @@ impl ControlledResourceLoad {
             use super::response_hop::{
                 SubresourceResponseTransition, advance_subresource_response,
             };
-            let transition = if matches!(self.response_policy, ResourceResponsePolicy::Fetch)
-                && is_synthetic
+            let transition = if is_synthetic
                 && self.request.redirect_mode() == moli_fetch::RequestRedirectMode::Error
                 && !response
                     .head
@@ -746,9 +777,6 @@ impl ControlledResourceLoad {
                 transition,
                 SubresourceResponseTransition::ManualResponse { .. }
             );
-            if manual && matches!(self.response_policy, ResourceResponsePolicy::Xhr) {
-                return Err("XHR requests must follow redirects".into());
-            }
             if manual || transition == SubresourceResponseTransition::FinalResponse {
                 response.head.redirect_chain = self.request.redirect_chain().to_vec();
                 response.head.redirected = !response.head.redirect_chain.is_empty();
@@ -774,20 +802,17 @@ impl ControlledResourceLoad {
                 }
                 // Whole-body security checks are needed for opaque responses,
                 // not for every request authored with mode: "no-cors".
-                let opaque_response = matches!(self.response_policy, ResourceResponsePolicy::Fetch)
-                    && super::network_response_filter(
-                        self.request
-                            .browser_origin()
-                            .expect("native Fetch has a requesting origin"),
+                let buffer_for_delivery = stream.as_ref().is_some_and(|stream| {
+                    stream.requires_buffered_response(
+                        &self.request,
                         &response.head,
-                        self.request.request_mode,
                         self.load.request_client().web_security_disabled(),
                     )
-                    .is_some();
+                });
                 let delivered = response
                     .deliver(
                         &self.info,
-                        if is_synthetic || manual || opaque_response {
+                        if is_synthetic || manual || buffer_for_delivery {
                             None
                         } else {
                             stream.as_deref_mut()

@@ -317,7 +317,11 @@ impl DocumentRuntime {
         client_id: crate::service_worker_runtime::ServiceWorkerClientId,
     ) {
         self.stylesheet_lifecycle
-            .set_service_worker_connected_link_context(browser_context_runtime, client_id);
+            .service_worker_connected_link_context = Some(
+            self.current_document_resource_loader()
+                .expect("Service Worker context requires its Document loader")
+                .service_worker_context(browser_context_runtime, client_id),
+        );
     }
 
     pub(crate) fn document_character_set(&self) -> &str {

@@ -421,6 +421,11 @@ impl PageVm {
                 panic!("renderer page command panicked for testing")
             }
             #[cfg(test)]
+            RendererPageCommand::ObserveStylesheetTimingForTesting { url, completed } => {
+                self.vm_mut().document_runtime.observe_stylesheet_timing_for_test(url, completed);
+                Ok(RendererPageReply::Unit)
+            }
+            #[cfg(test)]
             RendererPageCommand::ObserveRealtimeOpportunityForTesting { expression, completed } => {
                 self.vm().context_host_weak_for_test().upgrade().expect("live Host").borrow().observe_next_realtime_opportunity_for_test(completed);
                 self.vm_mut().eval(&expression)?;

@@ -57,7 +57,7 @@ pub(crate) struct DocumentResourceLoaderAuthority {
 struct DocumentResourceLoaderLifecycle {
     state: DocumentResourceLoaderState,
     context: DocumentFetchContext,
-    interception: Option<crate::network::interception_output::ResourceInterceptionContext>,
+    network_output: crate::network::ResourceNetworkOutput,
     frame_id: Option<String>,
 }
 
@@ -160,14 +160,30 @@ impl DocumentResourceLoader {
         }
     }
 
+    pub(crate) fn bind_resource_output(
+        &self,
+        mut network_output: crate::network::ResourceNetworkOutput,
+        interception: Option<crate::network::interception_output::ResourceInterceptionContext>,
+        frame_id: Option<String>,
+    ) {
+        network_output.set_protocol(interception);
+        let mut lifecycle = self.authority.lifecycle.lock();
+        lifecycle.network_output = network_output;
+        lifecycle.frame_id = frame_id;
+    }
+
     pub(crate) fn bind_interception_context(
         &self,
         interception: Option<crate::network::interception_output::ResourceInterceptionContext>,
         frame_id: Option<String>,
     ) {
         let mut lifecycle = self.authority.lifecycle.lock();
-        lifecycle.interception = interception;
+        lifecycle.network_output.set_protocol(interception);
         lifecycle.frame_id = frame_id;
+    }
+
+    pub(crate) fn network_output(&self) -> crate::network::ResourceNetworkOutput {
+        self.authority.lifecycle.lock().network_output.clone()
     }
 
     pub(crate) fn interception_context(
@@ -177,7 +193,10 @@ impl DocumentResourceLoader {
         Option<String>,
     ) {
         let lifecycle = self.authority.lifecycle.lock();
-        (lifecycle.interception.clone(), lifecycle.frame_id.clone())
+        (
+            lifecycle.network_output.protocol(),
+            lifecycle.frame_id.clone(),
+        )
     }
 
     pub(crate) fn identity(&self) -> DocumentResourceLoaderIdentity {
@@ -216,7 +235,7 @@ impl DocumentResourceLoader {
             lifecycle: Mutex::new(DocumentResourceLoaderLifecycle {
                 state: DocumentResourceLoaderState::Active,
                 context,
-                interception: None,
+                network_output: Default::default(),
                 frame_id: None,
             }),
             loads,
@@ -376,6 +395,14 @@ impl DocumentResourceLoader {
             self.request_client.frozen_request_client(),
             cancel_handle,
         )
+    }
+
+    pub(crate) fn cancel_document_loads(&self) -> usize {
+        self.authority.loads.cancel_document_loads()
+    }
+
+    pub(crate) fn adopt_resource_loads(&self, loads: &ResourceLoadRegistry) {
+        loads.transfer_existing_loads_to(&self.authority.loads);
     }
 
     /// Registers a keepalive whose completion is network-only by

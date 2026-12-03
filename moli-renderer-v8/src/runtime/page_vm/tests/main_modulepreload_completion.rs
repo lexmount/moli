@@ -18,7 +18,10 @@ fn modulepreload_request(
         request_url.clone(),
         document_url.clone(),
         key.clone(),
-        ModuleFetchMetadata::default(),
+        ModuleFetchMetadata {
+            parser_inserted: true,
+            ..Default::default()
+        },
     );
     (key, request)
 }
@@ -218,7 +221,7 @@ async fn production_main_modulepreload_uses_stable_typed_route_and_applies_modul
         page_vm
             .vm_mut()
             .eval("performance.clearResourceTimings()")?;
-        let _ = page_vm.vm_mut().take_network_output();
+        let network_before_completion = page_vm.vm_mut().take_network_output();
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
         let outcome = page_vm
             .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
@@ -255,11 +258,12 @@ async fn production_main_modulepreload_uses_stable_typed_route_and_applies_modul
                 .native_module_entry_state(entry),
             ModuleMapEntryState::Fetched
         );
-        assert!(
-            page_vm.vm().subresource_activity_epoch() > activity_epoch_before,
-            "current modulepreload Network output should count as current Document activity"
+        assert_eq!(
+            page_vm.vm().subresource_activity_epoch(),
+            activity_epoch_before,
+            "source application must not report network activity a second time"
         );
-        let (records, _, _) = split_network_output_items(page_vm.vm_mut().take_network_output());
+        let (records, _, _) = split_network_output_items(network_before_completion);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].document_url(), &document_url);
         assert_eq!(records[0].url(), &request_url);
@@ -323,7 +327,7 @@ async fn failed_main_modulepreload_queues_joined_client_fanout_for_a_later_turn(
         page_vm
             .vm_mut()
             .eval("performance.clearResourceTimings()")?;
-        let _ = page_vm.vm_mut().take_network_output();
+        let network_before_completion = page_vm.vm_mut().take_network_output();
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
 
         let outcome = page_vm
@@ -350,8 +354,9 @@ async fn failed_main_modulepreload_queues_joined_client_fanout_for_a_later_turn(
                 .native_module_entry_state(entry),
             ModuleMapEntryState::Failed
         );
-        assert!(page_vm.vm().subresource_activity_epoch() > activity_epoch_before);
-        let network = page_vm.vm_mut().take_network_output().into_items().collect::<Vec<_>>();
+        assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before,
+                    "source application must not report network activity a second time");
+        let network = network_before_completion.into_items().collect::<Vec<_>>();
         let [ScriptNetworkOutputItem::SubresourceRequestStarted(request),
              ScriptNetworkOutputItem::SubresourceResponseStarted(response),
              ScriptNetworkOutputItem::SubresourceBodyFinished(body)] = network.as_slice() else {
@@ -455,7 +460,7 @@ async fn document_open_preserves_queued_main_modulepreload_realm_cache_without_d
         page_vm
             .vm_mut()
             .eval("performance.clearResourceTimings()")?;
-        let _ = page_vm.vm_mut().take_network_output();
+        let network_before_completion = page_vm.vm_mut().take_network_output();
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
 
         let outcome = page_vm
@@ -467,7 +472,7 @@ async fn document_open_preserves_queued_main_modulepreload_realm_cache_without_d
         ));
         assert_eq!(
             outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
         assert_eq!(
             page_vm.vm().subresource_activity_epoch(),
@@ -496,7 +501,7 @@ async fn document_open_preserves_queued_main_modulepreload_realm_cache_without_d
             "historical Network output must not leak into replacement Resource Timing"
         );
         assert!(!page_vm.vm_mut().has_ready_native_module_owner_actions());
-        let (records, _, _) = split_network_output_items(page_vm.vm_mut().take_network_output());
+        let (records, _, _) = split_network_output_items(network_before_completion);
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].document_url(), &document_url);
         assert_eq!(records[0].url(), &request_url);
@@ -578,6 +583,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_main_modulepreload_targe
                     };
                     let old_root = page_vm.document_lifecycle.identity().document;
 
+                    let old_network = page_vm.vm_mut().take_network_output();
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm.vm_mut().eval(&format!(
                         "location.href = {replacement_url:?}; 'queued'"
@@ -635,7 +641,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_main_modulepreload_targe
                     assert_ne!(old_owner.root_document(), replacement_owner.root_document());
 
                     page_vm.vm_mut().eval("performance.clearResourceTimings()")?;
-                    let _ = page_vm.vm_mut().take_network_output();
+                    let replacement_network = page_vm.vm_mut().take_network_output();
                     queue.enqueue_local_for_test(old_envelope);
                     queue.enqueue_local_for_test(replacement_envelope);
                     let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -676,7 +682,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_main_modulepreload_targe
                         ""
                     );
                     let (historical_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
+                        split_network_output_items(old_network);
                     assert_eq!(historical_records.len(), 1);
                     assert_eq!(historical_records[0].document_url(), &initial_url);
                     assert_eq!(historical_records[0].url(), &old_request_url);
@@ -688,10 +694,8 @@ fn real_page_vm_replacement_rejects_naturally_colliding_main_modulepreload_targe
                         current.action.document_effect,
                         PageResourceCompletionDocumentEffect::AppliedToCurrentOwner
                     );
-                    assert!(
-                        page_vm.vm().subresource_activity_epoch() > activity_epoch_before,
-                        "only the replacement terminal should count as current activity"
-                    );
+                    assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before,
+                    "source application must not report network activity a second time");
                     assert_eq!(
                         page_vm
                             .vm()
@@ -711,7 +715,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_main_modulepreload_targe
                         ""
                     );
                     let (current_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
+                        split_network_output_items(replacement_network);
                     assert_eq!(current_records.len(), 1);
                     assert_eq!(current_records[0].document_url(), &replacement_document_url);
                     assert_eq!(current_records[0].url(), &replacement_request_url);

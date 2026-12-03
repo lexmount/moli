@@ -3193,10 +3193,7 @@ document.body.appendChild(replacementFrame);
                                     network_result: None,
 },
                             ),
-                            MainParserDeferredClassicSourceNetworkAttribution::new(
-                                Url::parse("https://old-document.test/").unwrap(),
-                                Url::parse("https://old-document.test/defer.js").unwrap(),
-                            ),
+
                         ),
                     );
                     let main_outcome = page_vm
@@ -3246,21 +3243,6 @@ document.body.appendChild(replacementFrame);
                                 result: Ok(
                                     "parent.__oldNamespaceChildClassicRan = true".to_owned(),
                                 ),
-                                network_result: Some(Arc::new(Err(
-                                    "retired child classic failed".to_owned(),
-                                ))),
-                                network_attribution: ChildClassicScriptNetworkAttribution {
-                                    request_handle: None,
-                                    frame_id: Some("retired-child-classic-frame".to_owned()),
-                                    document_url: Url::parse(
-                                        "https://old-document.test/classic-child",
-                                    )
-                                    .unwrap(),
-                                    request_url: Url::parse(
-                                        "https://old-document.test/classic-child.js",
-                                    )
-                                    .unwrap(),
-                                },
                             },
                         ),
                     );
@@ -3290,7 +3272,7 @@ document.body.appendChild(replacementFrame);
                                 PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
                             post_checkpoint_effect:
                                 PageResourceCompletionPostCheckpointEffect::None,
-                            output_effect: PageResourceCompletionOutputEffect::CaptureRequired,
+                            output_effect: PageResourceCompletionOutputEffect::None,
                         }
                     );
                     assert_eq!(
@@ -3298,13 +3280,7 @@ document.body.appendChild(replacementFrame);
                         activity_epoch_before,
                         "retired classic Network output must not advance replacement Document activity"
                     );
-                    let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
-                    assert_eq!(network_records.len(), 1);
-                    assert_eq!(
-                        network_records[0].frame_id(),
-                        Some("retired-child-classic-frame")
-                    );
+                    assert!(page_vm.vm_mut().take_network_output().is_empty());
 
                     queue.enqueue_local_for_test(
                         RendererPageResourceCompletion::child_parser_module_root_fetch(
@@ -3313,7 +3289,6 @@ document.body.appendChild(replacementFrame);
                                 old_module_target,
                                 37,
                                 "retired-child-module-root",
-                                Some("retired child module root failed"),
                             ),
                         ),
                     );
@@ -3324,7 +3299,6 @@ document.body.appendChild(replacementFrame);
                                 old_module_target,
                                 41,
                                 "retired-child-module-dependency",
-                                Some("retired child module dependency failed"),
                             ),
                         ),
                     );
@@ -3335,7 +3309,6 @@ document.body.appendChild(replacementFrame);
                                 old_module_target,
                                 43,
                                 "retired-child-modulepreload",
-                                Some("retired child modulepreload failed"),
                             ),
                         ),
                     );
@@ -3346,7 +3319,6 @@ document.body.appendChild(replacementFrame);
                                 old_module_target,
                                 47,
                                 "retired-child-dynamic-import",
-                                Some("retired child dynamic import failed"),
                             ),
                         ),
                     );
@@ -3404,7 +3376,7 @@ document.body.appendChild(replacementFrame);
                     );
                     assert_eq!(
                         dynamic_import_outcome.action.output_effect,
-                        PageResourceCompletionOutputEffect::CaptureRequired
+                        PageResourceCompletionOutputEffect::None
                     );
 
                     assert_eq!(
@@ -3412,26 +3384,7 @@ document.body.appendChild(replacementFrame);
                         activity_epoch_before,
                         "retired module Network output must not advance replacement Document activity"
                     );
-                    let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
-                    assert_eq!(network_records.len(), 4);
-                    assert_eq!(
-                        network_records
-                            .iter()
-                            .map(|record| record.frame_id())
-                            .collect::<Vec<_>>(),
-                        vec![
-                            Some("retired-child-module-root-frame"),
-                            Some("retired-child-module-dependency-frame"),
-                            Some("retired-child-modulepreload-frame"),
-                            Some("retired-child-dynamic-import-frame"),
-                        ]
-                    );
-                    assert_eq!(
-                        network_records[3].request_initiator_type(),
-                        SubresourceRequestInitiatorType::Script,
-                        "dynamic import must retain script initiator attribution after replacement"
-                    );
+                    assert!(page_vm.vm_mut().take_network_output().is_empty());
 
                     let request_url = Url::parse("https://old-document.test/child.css").unwrap();
                     let graph = Arc::new(
@@ -3458,11 +3411,6 @@ document.body.appendChild(replacementFrame);
                                     url: request_url,
                                     options: Default::default(),
                                 },
-                                frame_id: Some("retired-child-frame".to_owned()),
-                                document_url: Url::parse(
-                                    "https://old-document.test/child",
-                                )
-                                .unwrap(),
                                 graph,
                             },
                         ),
@@ -3493,7 +3441,7 @@ document.body.appendChild(replacementFrame);
                                 PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
                             post_checkpoint_effect:
                                 PageResourceCompletionPostCheckpointEffect::None,
-                            output_effect: PageResourceCompletionOutputEffect::CaptureRequired,
+                            output_effect: PageResourceCompletionOutputEffect::None,
                         }
                     );
                     assert_eq!(
@@ -3501,10 +3449,7 @@ document.body.appendChild(replacementFrame);
                         activity_epoch_before,
                         "old PageVm Network output must not advance replacement Document activity"
                     );
-                    let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
-                    assert_eq!(network_records.len(), 1);
-                    assert_eq!(network_records[0].frame_id(), Some("retired-child-frame"));
+                    assert!(page_vm.vm_mut().take_network_output().is_empty());
 
                     page_vm.vm_mut().eval(&format!(
                         "document.getElementById('namespace-collision-child').src = {replacement_child_url:?};"

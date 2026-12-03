@@ -930,6 +930,10 @@ impl TargetWebSocketHandshakePlanPayload {
 }
 
 impl PendingNetworkBacklogDeliverySnapshot {
+    pub(crate) fn clear_cursor_advances(&mut self) {
+        self.cursor_advances = PendingNetworkBacklogCursorAdvances::default();
+    }
+
     fn from_delivery_entries(
         mut entries: Vec<PendingNetworkBacklogDeliveryEntry>,
         cursor_advances: PendingNetworkBacklogCursorAdvances,

@@ -79,6 +79,9 @@ impl NativeModuleSingleFetchRequest {
             self.fetch_metadata.clone(),
             self.module_key.kind(),
         )
+        // Link preloads keep their Network initiator independently of script
+        // parser-insertion metadata used by CSP and module fetching.
+        .with_request_initiator_type(crate::types::SubresourceRequestInitiatorType::Parser)
         .with_csp_context(self.csp_context.clone())
     }
 }

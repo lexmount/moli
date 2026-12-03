@@ -907,7 +907,7 @@ async fn document_open_discards_queued_runtime_module_terminal_without_current_a
             None,
             "document.open must retire the old dynamic-script fetch target"
         );
-        let _ = page_vm.vm_mut().take_network_output();
+        let network_before_completion = page_vm.vm_mut().take_network_output();
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
         let outcome = page_vm
             .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
@@ -918,15 +918,14 @@ async fn document_open_discards_queued_runtime_module_terminal_without_current_a
         ));
         assert_eq!(
             outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
         assert_eq!(
             page_vm.vm().subresource_activity_epoch(),
             activity_epoch_before,
             "historical runtime module Network output must not become replacement activity"
         );
-        let (network_records, _, _) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
+        let (network_records, _, _) = split_network_output_items(network_before_completion);
         assert_eq!(network_records.len(), 1);
         assert_eq!(network_records[0].document_url(), &document_url);
         assert_eq!(network_records[0].url(), &request_url);
@@ -1018,6 +1017,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_runtime_module_target() 
                     };
                     let old_root = page_vm.document_lifecycle.identity().document;
 
+                    let old_network = page_vm.vm_mut().take_network_output();
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm.vm_mut().eval(&format!(
                         "location.href = {replacement_url:?}; 'queued'"
@@ -1077,7 +1077,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_runtime_module_target() 
                         "fresh PageVm counters should naturally reuse Document, dynamic-owner, and load ids"
                     );
 
-                    let _ = page_vm.vm_mut().take_network_output();
+                    let _replacement_network = page_vm.vm_mut().take_network_output();
                     queue.enqueue_local_for_test(old_envelope);
                     queue.enqueue_local_for_test(replacement_envelope);
                     let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -1097,7 +1097,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_runtime_module_target() 
                     );
                     assert_eq!(
                         stale.action.output_effect,
-                        PageResourceCompletionOutputEffect::CaptureRequired
+                        PageResourceCompletionOutputEffect::None
                     );
                     assert_eq!(
                         page_vm.vm().subresource_activity_epoch(),
@@ -1105,7 +1105,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_runtime_module_target() 
                         "historical old-PageVm Network output must not become replacement activity"
                     );
                     let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
+                        split_network_output_items(old_network);
                     assert_eq!(network_records.len(), 1);
                     assert_eq!(network_records[0].document_url(), &initial_url);
                     assert_eq!(network_records[0].url(), &old_dependency_url);

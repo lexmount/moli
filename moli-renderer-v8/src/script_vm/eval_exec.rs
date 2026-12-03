@@ -1030,7 +1030,7 @@ impl ScriptVm {
                         }
                         if script.kind == crate::types::ScriptKind::Module {
                             if let Some(network_result) = source_network_result.as_deref() {
-                                self.record_script_subresource_network_result(
+                                self.record_script_resource_timing(
                                     script.initiator_url.clone(),
                                     script.url.clone(),
                                     network_result,
@@ -1052,7 +1052,7 @@ impl ScriptVm {
                             "flush_pending_work executing ready dynamic script"
                         );
                         if let Some(network_result) = source_network_result.as_deref() {
-                            self.record_script_subresource_network_result(
+                            self.record_script_resource_timing(
                                 script.initiator_url.clone(),
                                 script.url.clone(),
                                 network_result,
@@ -1211,7 +1211,7 @@ impl ScriptVm {
                             return Ok(RuntimePendingWorkFlushOutcome::Complete);
                         }
                         if let Some(network_result) = source_network_result.as_deref() {
-                            self.record_script_subresource_network_result(
+                            self.record_script_resource_timing(
                                 script.initiator_url.clone(),
                                 script.url.clone(),
                                 network_result,
