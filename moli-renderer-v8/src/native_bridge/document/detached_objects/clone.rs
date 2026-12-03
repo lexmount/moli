@@ -449,6 +449,7 @@ fn set_cloned_native_element_attribute<'s>(
                     &attribute.name,
                     &attribute.value,
                     units.clone(),
+                    false,
                 );
         });
         return;

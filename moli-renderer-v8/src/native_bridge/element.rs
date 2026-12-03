@@ -896,6 +896,7 @@ pub(in crate::native_bridge) fn set_live_element_attribute_ns_appending_to_curre
         qualified_name,
         value,
         None,
+        false,
     )
 }
 
@@ -920,6 +921,31 @@ pub(in crate::native_bridge) fn set_live_element_attribute_ns_utf16_units_append
         qualified_name,
         value,
         Some(units),
+        false,
+    )
+}
+
+pub(in crate::native_bridge) fn set_live_element_attribute_node_appending_to_current_reaction_queue(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    namespace: Option<&str>,
+    prefix: Option<&str>,
+    local_name: &str,
+    qualified_name: &str,
+    value: &crate::dom::native::DomStringValue,
+) -> bool {
+    set_live_element_attribute_ns_with_utf16_units(
+        scope,
+        runtime_ptr,
+        handle,
+        namespace,
+        prefix,
+        local_name,
+        qualified_name,
+        value.as_str_lossy(),
+        Some(value.utf16_units().into_owned()),
+        true,
     )
 }
 
@@ -933,6 +959,7 @@ fn set_live_element_attribute_ns_with_utf16_units(
     qualified_name: &str,
     value: &str,
     units: Option<Vec<u16>>,
+    replace_existing_prefix: bool,
 ) -> bool {
     if namespace.is_none() {
         clear_detached_iframe_context_before_navigation_attribute_change(
@@ -962,6 +989,7 @@ fn set_live_element_attribute_ns_with_utf16_units(
             qualified_name,
             value,
             units,
+            replace_existing_prefix,
         )
     } else {
         runtime.set_attribute_ns_appending_to_current_reaction_queue(
