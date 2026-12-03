@@ -116,6 +116,67 @@ async fn overlay_scrollbars_paint_and_drag_outside_contents_clips() {
     .expect("overlay scrollbar clipping fixture");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn higher_stacking_context_covers_in_flow_scrollbar_paint_and_input() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/overlay-scrollbar-stacking.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_scrollbars_hidden(false);
+        vm.eval(r#"
+document.head.innerHTML = `<style>
+    html, body { margin: 0; background: white }
+    #scroller { width: 200px; height: 100px; overflow: auto; scrollbar-color: red transparent }
+    #content { height: 500px; background: lime }
+    #overlay { position: absolute; left: 190px; top: 0; width: 10px; height: 12px;
+               z-index: 10; background: blue }
+</style>`;
+document.body.innerHTML = `<div id="scroller"><div id="content"></div></div><div id="overlay"></div>`;
+window.mouseDownTargets = [];
+document.addEventListener("mousedown", event => mouseDownTargets.push(event.target.id));
+"#)?;
+
+        for outline in ["none", "1px solid magenta"] {
+            vm.eval(&format!(
+                "document.getElementById('content').style.outline = '{outline}'"
+            ))?;
+            let snapshot = vm
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 120, 1.0))?
+                .expect("overlay scrollbar stacking layout");
+            let image = moli_paint::raster_snapshot(&snapshot)?;
+            let pixel = |y: u32| {
+                let offset = ((y * image.width + 196) * 4) as usize;
+                &image.rgba[offset..offset + 4]
+            };
+            assert_eq!(pixel(8), &[0, 0, 255, 255], "covered thumb with outline {outline}");
+            assert_eq!(pixel(16), &[255, 0, 0, 255], "exposed thumb with outline {outline}");
+        }
+
+        for (start_y, thumb_drag) in [(8.0, false), (16.0, true)] {
+            for (event, y, button, buttons) in [
+                ("mousedown", start_y, 0, 1),
+                ("mousemove", start_y + 40.0, -1, 1),
+                ("mouseup", start_y + 40.0, 0, 0),
+            ] {
+                vm.dispatch_mouse_event_at_point(
+                    196.0, y, event, button, Some(buttons), 0.0, 0.0,
+                )?;
+            }
+            let scroll_top = vm.eval("document.getElementById('scroller').scrollTop")?
+                .parse::<f64>()?;
+            assert_eq!(scroll_top > 0.0, thumb_drag, "drag from y={start_y}, scrollTop={scroll_top}");
+            assert_eq!(vm.eval("mouseDownTargets.join(',')")?, "overlay");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("in-flow scrollbar stacking fixture");
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn scrollbar_emulation_republishes_frames_hit_targets_and_screencast_pixels() {
