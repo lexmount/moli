@@ -139,6 +139,10 @@ pub struct LayoutRect {
 }
 
 impl LayoutRect {
+    pub(crate) fn transpose(self) -> Self {
+        Self::new(self.y, self.x, self.height, self.width)
+    }
+
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 
     pub const fn new(x: f32, y: f32, width: f32, height: f32) -> Self {
@@ -518,6 +522,7 @@ pub enum LayoutFragmentKind {
         line_index: usize,
         source_utf16_range: Range<usize>,
         rtl: bool,
+        vertical: bool,
     },
 }
 

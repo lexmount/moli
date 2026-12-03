@@ -130,6 +130,674 @@ async fn legacy_line_clamp_keeps_hidden_range_geometry_out_of_hit_testing() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn vertical_cjk_uses_column_geometry_for_layout_and_paint() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-cjk.html")?,
+        );
+        let fixture = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        ));
+        let font = base64::engine::general_purpose::STANDARD.encode(fixture);
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}) format('truetype'); }}
+html, body {{ margin: 0; background: white; }}
+.case, .slot {{ position: absolute; top: 8px; }}
+.case, .column {{ writing-mode: vertical-rl; font: 16px/16px MoliCJK; }}
+.column {{ display: inline-block; height: 64px; overflow: hidden; }}
+.slot {{ width: 180px; line-height: 0; }}
+#tall {{ line-height: 32px; }}
+#zero {{ left: 108px; width: 40px; height: 64px; line-height: 0; }}
+.clamp {{ left: 156px; width: 88px; height: 96px; overflow: hidden;
+          display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; }}
+#short-clamp {{ top: 112px; height: 32px; }}
+#mixed {{ left: 252px; width: 48px; height: 104px; overflow: hidden; line-height: 1; }}
+#rl, #lr, #nowrap {{ width: 48px; height: 32px; }}
+#rl {{ left: 308px; }}
+#lr {{ left: 364px; writing-mode: vertical-lr; }}
+#nowrap {{ left: 364px; top: 72px; white-space: nowrap; }}
+#floated {{ height: auto; border: 1px solid red; }}
+#float {{ float: left; width: 100px; height: 20px; background: lime; }}
+.spaced {{ width: 16px; height: 128px; overflow: hidden; }}
+#letters {{ left: 600px; letter-spacing: 32px; }}
+#words {{ left: 624px; word-spacing: 32px; }}
+#unspaced-words {{ left: 648px; }}
+</style>`;
+document.body.innerHTML = `
+<div class=slot style="left:8px"><div class=column id=normal>中文中文</div></div>
+<div class=slot style="left:56px"><div class=column id=tall>中文中文</div></div>
+<div class=case id=zero>中文中文</div>
+<div class="case clamp" id=clamp>中文中文</div>
+<div class="case clamp" id=short-clamp>中文中文</div>
+<div class=case id=mixed><span style="font-size:8px">中文</span><span style="font-size:32px">中文</span></div>
+<div class=case id=rl>中文中文</div>
+<div class=case id=lr>中文中文</div>
+<div class=case id=nowrap>中文中文</div>
+<div class=slot style="left:420px"><div class=column id=floated><i id=float></i>中文中文</div></div>
+<div class="case spaced" id=letters>中文</div>
+<div class="case spaced" id=words>中 文</div>
+<div class="case spaced" id=unspaced-words>中 文</div>
+`;
+"#,
+        ))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(672, 152, 1.0))?
+            .expect("vertical text paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(Object.fromEntries(
+    Array.from(document.querySelectorAll('[id]'), box => {
+        const rect = box.getBoundingClientRect();
+        const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        const glyphs = [];
+        for (let text; text = walker.nextNode();) {
+            for (let i = 0; i < text.length; ++i) {
+                const range = document.createRange();
+                range.setStart(text, i);
+                range.setEnd(text, i + 1);
+                const glyph = range.getBoundingClientRect();
+                glyphs.push([glyph.x - rect.x, glyph.y - rect.y, glyph.width, glyph.height]);
+            }
+        }
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const columns = Array.from(range.getClientRects(),
+            r => [r.x - rect.x, r.y - rect.y, r.width, r.height]);
+        return [box.id, {rect: [rect.x, rect.y, rect.width, rect.height], glyphs, columns}];
+    })
+))"#,
+        )?;
+        let geometry: serde_json::Value = serde_json::from_str(&geometry)?;
+        let rect = |id: &str| -> [f64; 4] {
+            std::array::from_fn(|axis| geometry[id]["rect"][axis].as_f64().unwrap())
+        };
+        let rects = |id: &str, field: &str| -> Vec<[f64; 4]> {
+            geometry[id][field]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|glyph| std::array::from_fn(|axis| glyph[axis].as_f64().unwrap()))
+                .collect()
+        };
+        let glyphs = |id: &str| rects(id, "glyphs");
+        let pixel = |x: usize, y: usize| {
+            let offset = (y * image.width as usize + x) * 4;
+            &image.rgba[offset..offset + 4]
+        };
+        let has_ink = |x, y, width, height| {
+            (y..y + height).any(|row| {
+                (x..x + width).any(|col| pixel(col, row)[..3].iter().all(|&channel| channel < 128))
+            })
+        };
+        for (id, advances) in [
+            ("normal", [16, 16, 16, 16]),
+            ("tall", [16, 16, 16, 16]),
+            ("zero", [16, 16, 16, 16]),
+            ("clamp", [16, 16, 16, 16]),
+            ("mixed", [8, 8, 32, 32]),
+            ("nowrap", [16, 16, 16, 16]),
+        ] {
+            let [x, y, width, _] = rect(id);
+            let glyphs = glyphs(id);
+            assert_eq!(glyphs.len(), 4, "{id}");
+            let mut top = 0;
+            for (glyph, advance) in glyphs.iter().zip(advances) {
+                assert!((glyph[1] - top as f64).abs() < 0.01, "{id} {glyphs:?}");
+                assert!((glyph[3] - advance as f64).abs() < 0.01, "{id} {glyphs:?}");
+                assert!(
+                    has_ink(x as usize, y as usize + top, width as usize, advance),
+                    "{id} glyph at {top} must remain visible"
+                );
+                top += advance;
+            }
+        }
+        assert_eq!(rect("normal")[2], 16.0);
+        assert_eq!(rect("tall")[2], 32.0);
+
+        let mixed = glyphs("mixed");
+        let center = mixed[0][0] + mixed[0][2] * 0.5;
+        for [x, _, width, _] in mixed {
+            assert!((x + width * 0.5 - center).abs() < 0.01, "mixed-size Range centers");
+        }
+        let mixed_center_in_viewport = rect("mixed")[0] + center;
+        let mixed_runs = snapshot.fragments.iter().filter_map(|fragment| match fragment {
+            moli_layout::PaintFragment::GlyphRun(run) if matches!(run.font_size, 8.0 | 32.0) => {
+                Some(run)
+            }
+            _ => None,
+        });
+        let mut mixed_glyph_count = 0;
+        for run in mixed_runs {
+            assert_eq!(snapshot.font(run.font).unwrap().font.data.as_ref(), fixture);
+            for glyph in &run.glyphs {
+                let center = run.transform.map_point(moli_layout::PaintPoint::new(
+                    glyph.x + run.font_size * 0.5,
+                    glyph.y,
+                ));
+                assert!((f64::from(center.x) - mixed_center_in_viewport).abs() < 0.01);
+                mixed_glyph_count += 1;
+            }
+        }
+        assert_eq!(mixed_glyph_count, 4);
+
+        for id in ["rl", "lr"] {
+            let [first, second, third, fourth] = glyphs(id).try_into().unwrap();
+            assert_eq!([first[1], second[1], third[1], fourth[1]], [0.0, 16.0, 0.0, 16.0]);
+            let direction = if id == "rl" { -1.0 } else { 1.0 };
+            assert!(((third[0] - first[0]) * direction - 16.0).abs() < 0.01);
+            assert_eq!(
+                rects(id, "columns"),
+                [[first[0], 0.0, first[2], 32.0], [third[0], 0.0, third[2], 32.0]],
+                "{id} Range columns in content order"
+            );
+        }
+
+        assert_eq!(glyphs("letters")[1][1], 48.0);
+        assert_eq!(glyphs("words")[2][1], glyphs("unspaced-words")[2][1] + 32.0);
+        let [normal_x, normal_y, _, _] = rect("normal").map(|value| value as usize);
+        for id in ["letters", "words"] {
+            let [x, y, _, _] = rect(id).map(|value| value as usize);
+            let last_top = glyphs(id).last().unwrap()[1] as usize;
+            for (top, reference_top) in [(0, 0), (last_top, 16)] {
+                assert!(has_ink(x, y + top, 16, 16), "{id} glyph remains inside the clip");
+                for row in 0..16 {
+                    for col in 0..16 {
+                        assert_eq!(
+                            pixel(x + col, y + top + row),
+                            pixel(normal_x + col, normal_y + reference_top + row),
+                            "{id} glyph at {top} keeps its unspaced ink"
+                        );
+                    }
+                }
+            }
+        }
+
+        let [x, y, width, height] = rect("short-clamp").map(|value| value as usize);
+        let first_column = x + width - 16;
+        assert!(has_ink(first_column, y, 16, height));
+        assert!(!has_ink(x, y, first_column - x, height), "columns after the clamp must not paint");
+
+        let [x, y, width, _] = rect("float");
+        assert_eq!(width, 100.0);
+        assert!(rect("floated")[2] >= 102.0, "the float contributes its full width");
+        assert_eq!(pixel(x as usize + 95, y as usize + 5), &[0, 255, 0, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical CJK layout and paint");
+}
+
+type VerticalCaseGeometry = ([f64; 4], Vec<[f64; 3]>);
+
+const VERTICAL_CASE_GEOMETRY: &str = r#"JSON.stringify(Array.from(document.querySelectorAll('.case'), box => {
+    const rect = box.getBoundingClientRect();
+    const text = box.firstChild;
+    const range = document.createRange();
+    const chars = Array.from(text.data, (_, i) => {
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        const glyph = range.getBoundingClientRect();
+        return [glyph.x + glyph.width / 2, glyph.y, glyph.height];
+    });
+    return [[rect.x, rect.y, rect.width, rect.height], chars];
+}))"#;
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_auto_height_constraints_wrap_and_align_columns() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-height-constraints.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        page.vm_mut().eval(&format!(r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: Fixture; src: url(data:font/ttf;base64,{font}); }}
+html, body {{ margin: 0; background: white; }}
+.case {{ width: 48px; writing-mode: vertical-rl; font: 16px/16px Fixture; overflow: hidden; }}
+.lr {{ writing-mode: vertical-lr; }}
+.max {{ box-sizing: border-box; max-height: 44px; padding: 4px 0; border: 2px solid transparent; border-width: 2px 0; }}
+.max.lr {{ box-sizing: content-box; max-height: 32px; }}
+.min {{ min-height: 128px; text-align: center; }}
+</style>`;
+document.body.innerHTML = `
+<div class="case max">中文中文</div><div class="case max lr">中文中文</div>
+<div class="case min">中文中文</div><div class="case min lr">中文中文</div>`;
+"#))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(72, 352, 1.0))?
+            .expect("vertical height constraints paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let [max_rl, max_lr, min_rl, min_lr]: [VerticalCaseGeometry; 4] =
+            serde_json::from_str(&page.vm_mut().eval(VERTICAL_CASE_GEOMETRY)?)?;
+
+        for (([_, top, width, height], glyphs), step) in [(max_rl, -16.0), (max_lr, 16.0)] {
+            assert_eq!([width, height], [48.0, 44.0]);
+            let x = glyphs[0][0];
+            assert_eq!(
+                glyphs,
+                [
+                    [x, top + 6.0, 16.0],
+                    [x, top + 22.0, 16.0],
+                    [x + step, top + 6.0, 16.0],
+                    [x + step, top + 22.0, 16.0],
+                ]
+            );
+            for [center, y, _] in glyphs {
+                let left = (center - 8.0) as usize;
+                let top = y as usize;
+                assert!(
+                    (top..top + 16).any(|row| (left..left + 16)
+                        .any(|col| image.rgba[(row * image.width as usize + col) * 4] < 128)),
+                    "glyph must paint in its visible column at ({center}, {y})"
+                );
+            }
+        }
+        for ([_, top, width, height], glyphs) in [min_rl, min_lr] {
+            assert_eq!([width, height], [48.0, 128.0]);
+            let x = glyphs[0][0];
+            assert_eq!(glyphs, [32.0, 48.0, 64.0, 80.0].map(|y| [x, top + y, 16.0]));
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("automatic vertical height constraints determine wrapping and alignment");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_upright_text_shapes_with_vertical_advances_and_substitutions() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/upright-vertical-shaping.html")?,
+        );
+        let proportional =
+            base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../moli-layout/tests/fixtures/moli-upright-proportional.ttf"
+            )));
+        let native_bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-vertical.ttf"
+        ));
+        let native = base64::engine::general_purpose::STANDARD.encode(native_bytes);
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: Proportional; src: url(data:font/ttf;base64,{proportional}); }}
+@font-face {{ font-family: Native; src: url(data:font/ttf;base64,{native}); }}
+html, body {{ margin: 0; background: white; }}
+.case {{ position: absolute; top: 8px; width: 72px; height: 160px; overflow: hidden;
+         writing-mode: vertical-rl; text-orientation: upright; font: 32px/32px Proportional; }}
+#thin {{ left: 8px; white-space: nowrap; }}
+#mixed {{ left: 88px; height: 64px; writing-mode: vertical-lr; word-break: break-all; }}
+#native {{ left: 168px; font-family: Native; color: red; }}
+#horizontal {{ left: 248px; writing-mode: horizontal-tb; font-family: Native; color: blue; }}
+</style>`;
+document.body.innerHTML = `
+<div class=case id=thin>iiii</div><div class=case id=mixed>iWiW</div>
+<div class=case id=native>、</div><div class=case id=horizontal>、</div>`;
+"#
+        ))?;
+        page.vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(336, 176, 1.0))?
+            .expect("upright vertical glyphs");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let [(_, thin), (_, mixed), (_, vertical), _]: [VerticalCaseGeometry; 4] =
+            serde_json::from_str(&page.vm_mut().eval(VERTICAL_CASE_GEOMETRY)?)?;
+        let x = thin[0][0];
+        assert_eq!(thin, [8.0, 40.0, 72.0, 104.0].map(|y| [x, y, 32.0]));
+        let x = mixed[0][0];
+        assert_eq!(
+            mixed,
+            [
+                [x, 8.0, 32.0],
+                [x, 40.0, 32.0],
+                [x + 32.0, 8.0, 32.0],
+                [x + 32.0, 40.0, 32.0]
+            ]
+        );
+
+        let ink_width = |center: f64, row: usize| {
+            let left = (center - 16.0) as usize;
+            (left..left + 32)
+                .filter(|col| image.rgba[(row * image.width as usize + col) * 4] < 128)
+                .count()
+        };
+        for (index, [center, y, _]) in thin.into_iter().chain(mixed).enumerate() {
+            let top = y as usize;
+            assert_eq!(ink_width(center, top), 0);
+            assert_eq!(ink_width(center, top + 31), 0);
+            let wide = matches!(index, 5 | 7);
+            assert!(
+                (if wide { 24..=29 } else { 4..=8 }).contains(&ink_width(center, top + 16)),
+                "glyph {index} keeps its upright ink width"
+            );
+        }
+
+        assert_eq!(
+            [vertical[0][1], vertical[0][2]],
+            [8.0, 40.0],
+            "native vertical advance"
+        );
+        let glyph_run = |color| {
+            snapshot
+                .fragments
+                .iter()
+                .find_map(|fragment| match fragment {
+                    moli_layout::PaintFragment::GlyphRun(run) if run.color == color => Some(run),
+                    _ => None,
+                })
+                .expect("punctuation paint")
+        };
+        let upright = glyph_run(moli_layout::PaintColor::new(1.0, 0.0, 0.0, 1.0));
+        let horizontal = glyph_run(moli_layout::PaintColor::new(0.0, 0.0, 1.0, 1.0));
+        assert_eq!(upright.font, horizontal.font);
+        assert_eq!(
+            snapshot.font(upright.font).unwrap().font.data.as_ref(),
+            native_bytes
+        );
+        assert_eq!(horizontal.glyphs[0].id, 4);
+        assert_eq!(
+            upright.glyphs[0].id, 5,
+            "upright punctuation uses the vert alternate"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("upright shaping preserves proportional glyphs and uses vertical font metrics");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_justification_expands_inline_space_and_preserves_glyph_ink() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-justify.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        // Keep the last word together so the first column has one space to justify.
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}) format('truetype'); }}
+html, body {{ margin: 0; background: white; }}
+.case {{ position: absolute; top: 8px; width: 48px; height: 72px;
+        font: 16px/16px MoliCJK; word-break: keep-all; writing-mode: vertical-rl;
+        text-align: start; }}
+.lr {{ writing-mode: vertical-lr; }}
+.justify {{ text-align: justify; }}
+</style>`;
+document.body.innerHTML = `
+<div class="case" style="left:8px">中 中中 中中</div>
+<div class="case justify" style="left:64px">中 中中 中中</div>
+<div class="case lr" style="left:120px">中 中中 中中</div>
+<div class="case lr justify" style="left:176px">中 中中 中中</div>
+`;
+"#,
+        ))?;
+        page.vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(232, 88, 1.0))?
+            .expect("justified vertical text paint");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(Array.from(document.querySelectorAll('.case'), box => {
+    const text = box.firstChild;
+    const range = document.createRange();
+    return Array.from(text.data, (_, i) => {
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        const rect = range.getBoundingClientRect();
+        return [rect.x + rect.width / 2, rect.y, rect.height];
+    });
+}))"#,
+        )?;
+        let [rl_start, rl_justify, lr_start, lr_justify]: [[[f64; 3]; 7]; 4] =
+            serde_json::from_str(&geometry)?;
+
+        let glyph_pixels = |[center, top, height]: [f64; 3]| {
+            let left = (center - 8.0) as usize;
+            let top = top as usize;
+            (top..top + height as usize)
+                .map(|row| {
+                    let offset = (row * image.width as usize + left) * 4;
+                    &image.rgba[offset..offset + 16 * 4]
+                })
+                .collect::<Vec<_>>()
+        };
+        for (mode, start, justify, column_step) in [
+            ("vertical-rl", rl_start, rl_justify, -16.0),
+            ("vertical-lr", lr_start, lr_justify, 16.0),
+        ] {
+            let center = justify[0][0];
+            assert_eq!(center - start[0][0], 56.0, "{mode} column center");
+            assert!(justify[1][2] > start[1][2], "{mode} space expands");
+            assert_eq!(justify[1], [center, 24.0, 24.0], "{mode} justified space");
+
+            let reference = glyph_pixels(start[0]);
+            assert!(
+                reference
+                    .iter()
+                    .flat_map(|row| row.as_chunks::<4>().0)
+                    .any(|pixel| pixel[0] < 128),
+                "{mode} reference glyph must paint"
+            );
+            for (index, x, y) in [
+                (0, center, 8.0),
+                (2, center, 48.0),
+                (3, center, 64.0),
+                (5, center + column_step, 8.0),
+                (6, center + column_step, 24.0),
+            ] {
+                let glyph = justify[index];
+                assert_eq!(glyph, [x, y, 16.0], "{mode} Range for character {index}");
+                assert_eq!(
+                    glyph_pixels(glyph),
+                    reference,
+                    "{mode} character {index} paints the same ink inside its Range"
+                );
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("justified vertical columns retain their glyph geometry and ink");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_alignment_and_decorations_follow_line_relative_sides() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-line-sides.html")?,
+        );
+        let fixture = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        ));
+        let font = base64::engine::general_purpose::STANDARD.encode(fixture);
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}); }}
+html, body {{ margin: 0; background: white; }}
+div {{ position: absolute; top: 0; width: 80px; height: 160px; font: 16px/16px MoliCJK; }}
+.rl {{ left: 20px; writing-mode: vertical-rl; }}
+.lr {{ left: 140px; writing-mode: vertical-lr; }}
+.under, .over {{ text-decoration-color: red; text-decoration-thickness: 2px; }}
+.under {{ top: 76px; text-decoration-line: underline; }}
+.over {{ top: 124px; text-decoration-line: overline; }}
+</style>`;
+document.body.innerHTML = `
+<div class=rl id=rl><span>中</span><span style="vertical-align:8px">中</span><span style="vertical-align:-8px">中</span></div>
+<div class=lr id=lr><span>中</span><span style="vertical-align:8px">中</span><span style="vertical-align:-8px">中</span></div>
+<div class="rl under" id=under-rl>中文</div>
+<div class="lr under" id=under-lr>中文</div>
+<div class="rl over" id=over-rl>中文</div>
+<div class="lr over" id=over-lr>中文</div>
+`;
+"#,
+        ))?;
+        page.vm_mut().prime_document_lifecycle_and_publish_stylesheets();
+        let snapshot = page
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 180, 1.0))?
+            .expect("vertical line paint");
+        assert!(snapshot.fragments.iter().any(|fragment| {
+            matches!(fragment, moli_layout::PaintFragment::GlyphRun(run)
+                if snapshot.font(run.font).unwrap().font.data.as_ref() == fixture)
+        }));
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let geometry = page.vm_mut().eval(
+            r#"JSON.stringify(['rl', 'lr'].map(mode => {
+                const center = element => {
+                    const range = document.createRange();
+                    range.setStart(element.firstChild, 0);
+                    range.setEnd(element.firstChild, 1);
+                    const rect = range.getBoundingClientRect();
+                    return rect.x + rect.width / 2;
+                };
+                const [plain, raised, lowered] =
+                    Array.from(document.getElementById(mode).children, center);
+                return [[raised - plain, lowered - plain],
+                    ['under-', 'over-'].map(prefix => center(document.getElementById(prefix + mode)))];
+            }))"#,
+        )?;
+        let geometry: [([f64; 2], [f64; 2]); 2] = serde_json::from_str(&geometry)?;
+        for (index, mode) in ["rl", "lr"].into_iter().enumerate() {
+            let (shifts, [under_center, over_center]) = geometry[index];
+            assert_eq!(shifts, [8.0, -8.0], "{mode} Range baseline shifts");
+            let (left, right) = [(0, 110), (110, 240)][index];
+            let ink_columns = |top, height, color| {
+                (left..right)
+                    .filter(|&x| {
+                        (top..top + height).any(|y| {
+                            let offset = (y * image.width as usize + x) * 4;
+                            image.rgba[offset..offset + 4] == color
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let [plain, raised, lowered] =
+                [0, 16, 32].map(|top| ink_columns(top, 16, [0, 0, 0, 255])[0] as i32);
+            assert_eq!([raised - plain, lowered - plain], [8, -8], "{mode} painted shifts");
+            let underline = ink_columns(76, 32, [255, 0, 0, 255]);
+            let overline = ink_columns(124, 32, [255, 0, 0, 255]);
+            assert!((*underline.last().expect("underline ink") as f64) < under_center, "{mode}");
+            assert!((*overline.first().expect("overline ink") as f64) > over_center, "{mode}");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical line-relative alignment and decoration paint");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn vertical_text_effects_reaching_the_viewport_survive_culling() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::FONT,
+        );
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/vertical-text-effects-culling.html")?,
+        );
+        let font = base64::engine::general_purpose::STANDARD.encode(include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-cjk.ttf"
+        )));
+        page.vm_mut().eval(&format!(
+            r#"
+document.head.innerHTML = `<style>
+@font-face {{ font-family: MoliCJK; src: url(data:font/ttf;base64,{font}); }}
+html, body {{ margin: 0; background: white; scrollbar-width: none; }}
+div {{ position: absolute; width: 16px; height: 64px; font: 16px/16px MoliCJK; }}
+#underline {{ left: 200px; top: 20px; writing-mode: vertical-rl;
+    text-decoration: underline red; text-decoration-thickness: 2px; text-underline-offset: 150px; }}
+#shadow {{ left: 12px; top: 200px; writing-mode: vertical-lr; text-shadow: 0 -150px blue; }}
+</style>`;
+document.body.innerHTML = '<div id=underline>中文</div><div id=shadow>中文</div>';
+"#,
+        ))?;
+        page.vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let mut capture = |size| -> anyhow::Result<_> {
+            let snapshot = page
+                .vm_mut()
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(size, size, 1.0))?
+                .expect("vertical text effects");
+            Ok(moli_paint::raster_snapshot(&snapshot)?)
+        };
+        let large = capture(320)?;
+        let small = capture(100)?;
+        let reference = large
+            .rgba
+            .chunks_exact(large.width as usize * 4)
+            .take(small.height as usize)
+            .flat_map(|row| &row[..small.width as usize * 4])
+            .copied()
+            .collect::<Vec<_>>();
+        let pixels = reference.as_chunks::<4>().0;
+        assert!(pixels.contains(&[255, 0, 0, 255]));
+        assert!(pixels.contains(&[0, 0, 255, 255]));
+        assert!(
+            small.rgba == reference,
+            "underline and shadow must match the large capture"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("vertical text effects viewport culling");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn floated_min_width_text_aligns_in_the_constrained_content_box() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

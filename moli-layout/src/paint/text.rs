@@ -6,8 +6,12 @@ use parley::{
 use super::{PaintProjectionMetrics, cull::rects_intersect};
 use crate::{
     LayoutBox, LayoutBoxId, LayoutRect, LayoutTransform2D, PaintBrush, PaintColor, PaintFragment,
-    PaintGlyph, PaintGlyphRun, PaintShape, PaintSnapshot, PaintTextDecoration, PaintTextShadow,
-    inline::{InlineFormattingContext, InlinePaintBounds, InlineSelection, glyph_cluster_ranges},
+    PaintGlyph, PaintGlyphRun, PaintPoint, PaintShape, PaintSnapshot, PaintTextDecoration,
+    PaintTextShadow,
+    inline::{
+        InlineFormattingContext, InlinePaintBounds, InlineSelection, VerticalInlineCoordinates,
+        glyph_cluster_ranges,
+    },
     stylo_to_parley::TextBrush,
 };
 
@@ -118,31 +122,15 @@ fn project_text_phase<N>(
         transform,
         phase,
         text,
+        vertical: context.fragments.vertical,
+        logical_offset: PaintPoint::ZERO,
     };
     let visible_lines = context.visible_lines(text_layout.len());
     for (line_index, line) in text_layout.lines().take(visible_lines).enumerate() {
         let mut mapped_run = None;
         let mut cluster_ranges = Vec::new().into_iter();
         metrics.text_line_count = metrics.text_line_count.saturating_add(1);
-        let line_is_culled =
-            local_cull.is_some_and(|cull| {
-                context.fragments.lines.get(line_index).is_some_and(|line| {
-                    match line.paint_bounds {
-                        InlinePaintBounds::Empty => true,
-                        InlinePaintBounds::Unbounded => false,
-                        InlinePaintBounds::Bounded(bounds) => {
-                            let bounds = LayoutRect::new(
-                                origin_x + bounds.x,
-                                origin_y + bounds.y,
-                                bounds.width,
-                                bounds.height,
-                            );
-                            !rects_intersect(bounds, cull)
-                        }
-                    }
-                })
-            });
-        if line_is_culled {
+        if text_line_is_culled(context, line_index, origin_x, origin_y, local_cull) {
             metrics.culled_text_line_count = metrics.culled_text_line_count.saturating_add(1);
             continue;
         }
@@ -191,11 +179,13 @@ fn project_text_phase<N>(
             && let Some(line) = marker.get(0)
         {
             let marker_paint = TextRunPaint {
-                origin_x: origin_x + position.x,
-                origin_y: origin_y + position.y,
+                origin_x,
+                origin_y,
                 transform,
                 phase,
                 text: None,
+                vertical: paint.vertical,
+                logical_offset: position,
             };
             let brush = layout_box.style.parley_text_style().brush;
             for item in line.items() {
@@ -207,12 +197,39 @@ fn project_text_phase<N>(
     }
 }
 
+fn text_line_is_culled(
+    context: &InlineFormattingContext,
+    line_index: usize,
+    origin_x: f32,
+    origin_y: f32,
+    local_cull: Option<LayoutRect>,
+) -> bool {
+    let (Some(line), Some(cull)) = (context.fragments.lines.get(line_index), local_cull) else {
+        return false;
+    };
+    match line.paint_bounds {
+        InlinePaintBounds::Empty => true,
+        InlinePaintBounds::Unbounded => false,
+        InlinePaintBounds::Bounded(bounds) => !rects_intersect(
+            LayoutRect::new(
+                origin_x + bounds.x,
+                origin_y + bounds.y,
+                bounds.width,
+                bounds.height,
+            ),
+            cull,
+        ),
+    }
+}
+
 struct TextRunPaint {
     origin_x: f32,
     origin_y: f32,
     transform: LayoutTransform2D,
     phase: TextPaintPhase,
     text: Option<std::sync::Arc<str>>,
+    vertical: Option<VerticalInlineCoordinates>,
+    logical_offset: PaintPoint,
 }
 
 impl TextRunPaint {
@@ -224,18 +241,39 @@ impl TextRunPaint {
         clusters: Vec<std::ops::Range<usize>>,
         snapshot: &mut PaintSnapshot,
     ) {
-        let glyphs = glyph_run
-            .positioned_glyphs()
-            .map(|glyph| PaintGlyph {
-                id: glyph.id,
-                x: self.origin_x + glyph.x,
-                y: self.origin_y + glyph.y + vertical_offset,
-            })
-            .collect::<Vec<_>>();
+        let run = glyph_run.run();
+        let metrics = run.font_metrics();
+        let block_baseline = self.logical_offset.y + glyph_run.baseline() + vertical_offset;
+        let glyphs = if let Some(vertical) = self.vertical {
+            let center = self.origin_x + vertical.block_position(block_baseline);
+            glyph_run
+                .positioned_glyph_clusters()
+                .flat_map(|(cluster, inline_offset)| {
+                    let mut pen = self.origin_y + self.logical_offset.x + inline_offset;
+                    cluster.unspaced_glyphs().map(move |glyph| {
+                        let positioned = PaintGlyph {
+                            id: glyph.id,
+                            x: center - glyph.y,
+                            y: pen + glyph.x,
+                        };
+                        pen += glyph.advance;
+                        positioned
+                    })
+                })
+                .collect::<Vec<_>>()
+        } else {
+            glyph_run
+                .positioned_glyphs()
+                .map(|glyph| PaintGlyph {
+                    id: glyph.id,
+                    x: (self.origin_x + self.logical_offset.x) + glyph.x,
+                    y: (self.origin_y + self.logical_offset.y) + glyph.y + vertical_offset,
+                })
+                .collect::<Vec<_>>()
+        };
         if glyphs.is_empty() {
             return;
         }
-        let run = glyph_run.run();
         let font = snapshot.intern_font(&run.font().font);
         let synthesis = run.synthesis();
         let glyph_embolden = if brush.synthetic_bold && synthesis.embolden_with_threshold(0.0) {
@@ -288,9 +326,21 @@ impl TextRunPaint {
             }
         }
 
-        let metrics = run.font_metrics();
-        let baseline = self.origin_y + glyph_run.baseline() + vertical_offset;
-        let x = self.origin_x + glyph_run.offset();
+        let (x, baseline, decoration_transform) = if let Some(vertical) = self.vertical {
+            (
+                self.logical_offset.x + glyph_run.offset(),
+                (metrics.ascent - metrics.descent) * 0.5,
+                self.transform
+                    .concatenate(LayoutTransform2D::translation(self.origin_x, self.origin_y))
+                    .concatenate(vertical.line_transform(block_baseline)),
+            )
+        } else {
+            (
+                (self.origin_x + self.logical_offset.x) + glyph_run.offset(),
+                (self.origin_y + self.logical_offset.y) + glyph_run.baseline() + vertical_offset,
+                self.transform,
+            )
+        };
         let width = glyph_run.advance().max(0.0);
         let decoration = brush.decoration;
         let decoration_color = if self.phase == TextPaintPhase::ClipMask {
@@ -311,7 +361,7 @@ impl TextRunPaint {
                     thickness,
                     color: decoration_color,
                     style: decoration.style,
-                    transform: self.transform,
+                    transform: decoration_transform,
                 },
             ))
         };
@@ -378,34 +428,14 @@ impl<'a> InlineTextPaint<'a> {
         let text_layout = context.laid_out.as_ref().unwrap();
         let origin_x = layout_box.final_layout.border.left + layout_box.final_layout.padding.left;
         let origin_y = layout_box.final_layout.border.top + layout_box.final_layout.padding.top;
-        let culled =
-            local_cull.is_some_and(|cull| {
-                context.fragments.lines.get(line_index).is_some_and(|line| {
-                    match line.paint_bounds {
-                        InlinePaintBounds::Empty => true,
-                        InlinePaintBounds::Unbounded => false,
-                        InlinePaintBounds::Bounded(bounds) => !rects_intersect(
-                            LayoutRect::new(
-                                origin_x + bounds.x,
-                                origin_y + bounds.y,
-                                bounds.width,
-                                bounds.height,
-                            ),
-                            cull,
-                        ),
-                    }
-                })
-            });
+        let culled = text_line_is_culled(context, line_index, origin_x, origin_y, local_cull);
         let line = self.lines.entry(line_index).or_insert_with(|| {
             metrics.text_line_count = metrics.text_line_count.saturating_add(1);
             if culled {
                 metrics.culled_text_line_count = metrics.culled_text_line_count.saturating_add(1);
             }
-            let items = text_layout
-                .get(line_index)
-                .unwrap()
-                .items()
-                .collect::<Vec<_>>();
+            let line = text_layout.get(line_index).unwrap();
+            let items = line.items().collect::<Vec<_>>();
             let mut mapped_run = None;
             let mut ranges = Vec::new().into_iter();
             let clusters = items
@@ -452,6 +482,8 @@ impl<'a> InlineTextPaint<'a> {
             transform,
             phase: TextPaintPhase::Foreground,
             text: self.text.clone(),
+            vertical: context.fragments.vertical,
+            logical_offset: PaintPoint::ZERO,
         };
         let vertical_offset = context
             .line_placements
@@ -596,7 +628,7 @@ pub(super) fn caret_rect<N>(layout_box: &LayoutBox<N>) -> Option<LayoutRect> {
         (rect.x1 - rect.x0).max(1.5) as f32,
         (rect.y1 - rect.y0).max(0.0) as f32,
     );
-    (rect.height > 0.0).then_some(rect)
+    (rect.height > 0.0 && rect.width > 0.0).then_some(rect)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -615,5 +647,15 @@ fn selection_rect(
         .get(line_index)
         .map(|placement| (placement.rect.y, placement.rect.height))
         .unwrap_or((fallback_y, fallback_height));
-    LayoutRect::new(origin_x + x, origin_y + y, width, height)
+    let logical = LayoutRect::new(x, y, width, height);
+    let rect = context
+        .fragments
+        .vertical
+        .map_or(logical, |coordinates| coordinates.rect(logical));
+    LayoutRect::new(
+        origin_x + rect.x,
+        origin_y + rect.y,
+        rect.width,
+        rect.height,
+    )
 }

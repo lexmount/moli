@@ -359,6 +359,7 @@ where
             box_id,
             source_utf16_range,
             rtl,
+            vertical,
             ..
         } = &fragment.kind
         else {
@@ -369,23 +370,24 @@ where
         let source_len = source_utf16_range
             .end
             .saturating_sub(source_utf16_range.start);
-        let on_left_half = local_point.x <= fragment.rect.x + fragment.rect.width * 0.5;
-        let at_source_start = if *rtl { !on_left_half } else { on_left_half };
-        let fragment_offset = if at_source_start { 0 } else { source_len };
-        let caret_x = if at_source_start == *rtl {
-            fragment.rect.right()
+        let (inline_point, rect) = if *vertical {
+            (local_point.y, fragment.rect.transpose())
         } else {
-            fragment.rect.x
+            (local_point.x, fragment.rect)
         };
+        let on_first_half = inline_point <= rect.x + rect.width * 0.5;
+        let at_source_start = if *rtl { !on_first_half } else { on_first_half };
+        let fragment_offset = if at_source_start { 0 } else { source_len };
+        let caret_inline = if at_source_start == *rtl {
+            rect.right()
+        } else {
+            rect.x
+        };
+        let caret = LayoutRect::new(caret_inline, rect.y, 0.0, rect.height);
         Some(LayoutCaretPosition {
             source: entry.source,
             utf16_offset: Some(source_utf16_range.start + fragment_offset),
-            rect: local_to_viewport.map_rect(LayoutRect::new(
-                caret_x,
-                fragment.rect.y,
-                0.0,
-                fragment.rect.height,
-            )),
+            rect: local_to_viewport.map_rect(if *vertical { caret.transpose() } else { caret }),
             ancestor_boxes: self.ancestor_box_models(*box_id),
         })
     }
