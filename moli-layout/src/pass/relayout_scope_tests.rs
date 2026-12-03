@@ -967,7 +967,16 @@ fn rejected_trial_with_unchanged_topology_keeps_outside_caches() {
 }
 
 #[test]
-fn outside_static_positions_only_force_document_layout_after_topology_changes() {
+fn outside_block_static_positions_survive_subtree_relayout() {
+    check_outside_static_positions(LayoutDisplay::Block);
+}
+
+#[test]
+fn outside_flex_static_positions_survive_subtree_relayout() {
+    check_outside_static_positions(LayoutDisplay::Flex);
+}
+
+fn check_outside_static_positions(display: LayoutDisplay) {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(false);
@@ -977,7 +986,8 @@ fn outside_static_positions_only_force_document_layout_after_topology_changes() 
     before.set_size(14, 100.0, 60.0);
     before.styles.get_mut(&14).unwrap().1.position = Position::Relative;
     before.set_size(15, 100.0, 60.0);
-    before.set_size(17, 100.0, 15.0);
+    before.styles.get_mut(&15).unwrap().0 = display;
+    before.set_size(17, 100.0, 15.5);
     before.set_size(16, 20.0, 10.0);
     before.styles.get_mut(&16).unwrap().1.position = Position::Absolute;
 
@@ -1000,17 +1010,34 @@ fn outside_static_positions_only_force_document_layout_after_topology_changes() 
     let mut added = resized.clone();
     added.children.get_mut(&3).unwrap().push(5);
     added.set_size(5, 40.0, 20.0);
-    let updated = relayout(
-        &resized,
-        &added,
-        &mut updated,
-        &[LayoutSourceChange::Node(3)],
-        request,
-        &mut services,
-        ExpectedLayout::SubtreeFallback(3),
-    );
-    assert!(!updated.metrics.reused_overflow_projection);
-    assert_eq!(updated.box_model_for_source(16), Some(outside));
+    for (from, to) in [(&resized, &added), (&added, &resized)] {
+        updated = relayout(
+            from,
+            to,
+            &mut updated,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+        assert!(!updated.metrics.retained_numeric_tree);
+        assert!(!updated.metrics.reused_overflow_projection);
+        assert_eq!(updated.box_model_for_source(16), Some(outside));
+    }
+
+    let retained = updated.take_retained_layout().unwrap();
+    let world = &retained.world;
+    let mut placeholders = world
+        .numeric_tree
+        .as_ref()
+        .unwrap()
+        .positioned_static_placeholders();
+    if display == LayoutDisplay::Block {
+        let probe = &world.boxes[placeholders.next().unwrap()];
+        assert_eq!(probe.unrounded_layout.location.y, 15.5);
+        assert_eq!(probe.final_layout.location.y, 15.5);
+    }
+    assert!(placeholders.next().is_none());
 }
 
 #[test]
