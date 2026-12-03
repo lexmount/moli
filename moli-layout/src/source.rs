@@ -410,6 +410,15 @@ impl LayoutElementSemantics {
         self.replaced.is_some()
     }
 
+    pub(crate) const fn is_image_input(&self) -> bool {
+        matches!(
+            self.category,
+            LayoutElementCategory::FormControl(LayoutFormControlKind::Input(
+                LayoutInputControlKind::Image
+            ))
+        )
+    }
+
     pub(crate) fn is_select_listbox(&self) -> bool {
         matches!(
             self.category,

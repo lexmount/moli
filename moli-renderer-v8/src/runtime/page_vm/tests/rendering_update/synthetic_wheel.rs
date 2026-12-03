@@ -160,14 +160,23 @@ fn iframe_wheel_scroll_chains_without_redispatching_the_event() {
 fn wheel_respects_containment_only_on_scroll_containers() {
     run_page_vm_large_stack_async_test("wheel-scroll-container-containment", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        loader.set_image_fetch_enabled(true);
+        let pixel =
+            "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+        let image = format!(r#"<img src="{pixel}">"#);
+        let image_input = format!(r#"<input type="image" src="{pixel}">"#);
         for direct in [true, false] {
-            for (display, overflow, expected_scroll) in [
-                ("inline", "hidden", 120),
-                ("block", "hidden", 0),
-                ("block", "auto", 0),
-                ("inline-block", "auto", 0),
+            for (markup, display, overflow, expected_scroll) in [
+                ("<span>wheel target</span>", "inline", "hidden", 120),
+                ("<span>wheel target</span>", "block", "hidden", 0),
+                ("<span>wheel target</span>", "block", "auto", 0),
+                ("<span>wheel target</span>", "inline-block", "auto", 0),
+                ("<canvas></canvas>", "inline", "hidden", 120),
+                (image.as_str(), "inline", "auto", 120),
+                (image_input.as_str(), "inline-block", "hidden", 120),
+                ("<textarea></textarea>", "inline-block", "auto", 0),
             ] {
-                let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+                let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
                     &loader,
                     Url::parse("https://example.com/wheel-containment").unwrap(),
                 );
@@ -175,10 +184,34 @@ fn wheel_respects_containment_only_on_scroll_containers() {
                 page.set_viewport_surface(Some(surface(600))).unwrap();
                 page.vm_mut().eval(&format!(r#"
                     document.body.style.cssText = 'margin:24px;height:2400px;font:20px/32px sans-serif';
-                    document.body.innerHTML = '<span id="boundary" style="display:{display};width:160px;height:80px;padding:10px;background:coral;overflow:{overflow};overscroll-behavior:contain">wheel target</span>';
+                    document.body.innerHTML = '{markup}';
+                    const boundary = document.body.firstElementChild;
+                    boundary.style.cssText = 'display:{display};width:160px;height:80px;padding:10px;background:coral;overflow:{overflow};overscroll-behavior:contain';
                     window.targetWheels = 0;
                     boundary.addEventListener('wheel', () => targetWheels++);
                 "#)).unwrap();
+                if markup == image {
+                    let load_event = PageSelectedTaskTestSelector::DomManipulation(
+                        PageDomManipulationTestFamily::ImageLoadEvent,
+                    );
+                    tokio::time::timeout(Duration::from_secs(3), async {
+                        while !page
+                            .run_exact_selected_page_task_for_test(load_event, &loader)
+                            .await
+                            .unwrap()
+                        {
+                            wake.recv().await.expect("image decode wake route closed");
+                        }
+                    })
+                    .await
+                    .expect("image load must finish before wheel dispatch");
+                    assert_eq!(
+                        page.vm_mut()
+                            .eval("String(boundary.complete && boundary.naturalWidth === 1)")
+                            .unwrap(),
+                        "true",
+                    );
+                }
 
                 if direct {
                     page.vm_mut()
@@ -199,7 +232,7 @@ fn wheel_respects_containment_only_on_scroll_containers() {
                         .eval("JSON.stringify([scrollY,boundary.scrollTop,targetWheels])")
                         .unwrap(),
                     format!("[{expected_scroll},0,1]"),
-                    "direct={direct}, display={display}, overflow={overflow}"
+                    "direct={direct}, markup={markup}, display={display}, overflow={overflow}"
                 );
             }
         }

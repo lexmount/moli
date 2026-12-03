@@ -1359,12 +1359,7 @@ fn build_replaced_context(
     if !semantics.is_replaced() {
         return None;
     }
-    if matches!(
-        semantics.category,
-        crate::LayoutElementCategory::FormControl(crate::LayoutFormControlKind::Input(
-            crate::LayoutInputControlKind::Image
-        ))
-    ) {
+    if semantics.is_image_input() {
         return Some(ReplacedContext::for_element(
             crate::LayoutReplacedKind::Image,
             metrics,
