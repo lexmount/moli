@@ -1883,20 +1883,26 @@ fn app_config_from_cli_defaults_http_transfer_timeout_to_zero() {
 }
 
 #[test]
-fn app_config_from_cli_applies_explicit_http_transfer_timeout() {
-    for args in [
-        vec![
-            "moli",
-            "fetch",
-            "--http-timeout",
-            "1200",
-            "https://example.com",
-        ],
-        vec!["moli", "serve", "--http-timeout", "1200"],
+fn app_config_from_cli_applies_http_timeout_options_and_aliases() {
+    for (timeout_flag, connect_timeout_flag) in [
+        ("--http-timeout", "--http-connect-timeout"),
+        ("--http-timeout-ms", "--http-connect-timeout-ms"),
     ] {
-        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
-        let config = AppConfig::from_cli(&cli).unwrap();
-        assert_eq!(config.browser.fetch().request_timeout_ms(), 1200);
+        for (command, url) in [("fetch", Some("https://example.com")), ("serve", None)] {
+            let args = [
+                "moli",
+                command,
+                timeout_flag,
+                "1200",
+                connect_timeout_flag,
+                "800",
+            ];
+            let cli = Cli::try_parse_from(normalize_args_for_compat(args.into_iter().chain(url)))
+                .unwrap();
+            let config = AppConfig::from_cli(&cli).unwrap();
+            assert_eq!(config.browser.fetch().request_timeout_ms(), 1200);
+            assert_eq!(config.browser.fetch().http_connect_timeout_ms(), Some(800));
+        }
     }
 }
 
