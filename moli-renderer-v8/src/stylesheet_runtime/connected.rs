@@ -2264,9 +2264,10 @@ fn preload_like_link_readiness_fetch_options(
         )
     });
     let modulepreload = link_rel_includes_token(rel, "modulepreload");
-    // Ordinary preloads create a potential-CORS request for every destination.
-    // Its default must match a classic script/image consumer's no-CORS request.
-    let request_mode = if link_rel_includes_token(rel, "preload")
+    // Preload and prefetch default to no-CORS when crossorigin is absent.
+    // Module preloads and dictionaries retain their CORS-only rules.
+    let request_mode = if (link_rel_includes_token(rel, "preload")
+        || link_rel_includes_token(rel, "prefetch"))
         && !modulepreload
         && resource_type != SubresourceResourceType::Dictionary
         && cross_origin.is_none()
@@ -4792,55 +4793,62 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_preload_request_mode_and_credentials_follow_crossorigin() {
+    fn ordinary_preload_and_prefetch_request_mode_and_credentials_follow_crossorigin() {
         let document_url = Url::parse("https://example.test/page").unwrap();
         let request_origin = moli_url::WebOrigin::from_url(&document_url);
         let url = Url::parse("https://cdn.test/resource").unwrap();
-        for destination in ["script", "image", "font", "track", "fetch"] {
-            for (attribute, mode, credentials) in [
-                (
-                    "",
-                    moli_fetch::RequestMode::NoCors,
-                    RequestCredentialsMode::Include,
-                ),
-                (
-                    "crossorigin",
-                    moli_fetch::RequestMode::Cors,
-                    RequestCredentialsMode::SameOrigin,
-                ),
-                (
-                    "crossorigin=anonymous",
-                    moli_fetch::RequestMode::Cors,
-                    RequestCredentialsMode::SameOrigin,
-                ),
-                (
-                    "crossorigin=invalid",
-                    moli_fetch::RequestMode::Cors,
-                    RequestCredentialsMode::SameOrigin,
-                ),
-                (
-                    "crossorigin=use-credentials",
-                    moli_fetch::RequestMode::Cors,
-                    RequestCredentialsMode::Include,
-                ),
-            ] {
-                let document = HtmlParser::SCRIPTING_ENABLED.parse(
+        for rel in ["preload", "prefetch"] {
+            for destination in ["script", "image", "font", "track", "fetch"] {
+                for (attribute, mode, credentials) in [
+                    (
+                        "",
+                        moli_fetch::RequestMode::NoCors,
+                        RequestCredentialsMode::Include,
+                    ),
+                    (
+                        "crossorigin",
+                        moli_fetch::RequestMode::Cors,
+                        RequestCredentialsMode::SameOrigin,
+                    ),
+                    (
+                        "crossorigin=anonymous",
+                        moli_fetch::RequestMode::Cors,
+                        RequestCredentialsMode::SameOrigin,
+                    ),
+                    (
+                        "crossorigin=invalid",
+                        moli_fetch::RequestMode::Cors,
+                        RequestCredentialsMode::SameOrigin,
+                    ),
+                    (
+                        "crossorigin=use-credentials",
+                        moli_fetch::RequestMode::Cors,
+                        RequestCredentialsMode::Include,
+                    ),
+                ] {
+                    let document = HtmlParser::SCRIPTING_ENABLED.parse(
                     document_url.clone(),
-                    format!("<!doctype html><link rel=preload as={destination} {attribute} href='{url}'>"),
+                    format!("<!doctype html><link rel={rel} as={destination} {attribute} href='{url}'>"),
                 );
-                let options =
-                    preload_like_link_readiness_fetch_options(first_link_element(&document), false);
-                let request = connected_link_readiness_request(
-                    &document_url,
-                    &request_origin,
-                    &url,
-                    &options,
-                );
-                assert_eq!(request.request_mode, mode, "{destination}, {attribute}");
-                assert_eq!(
-                    request.credentials_mode, credentials,
-                    "{destination}, {attribute}"
-                );
+                    let options = preload_like_link_readiness_fetch_options(
+                        first_link_element(&document),
+                        false,
+                    );
+                    let request = connected_link_readiness_request(
+                        &document_url,
+                        &request_origin,
+                        &url,
+                        &options,
+                    );
+                    assert_eq!(
+                        request.request_mode, mode,
+                        "{rel}, {destination}, {attribute}"
+                    );
+                    assert_eq!(
+                        request.credentials_mode, credentials,
+                        "{rel}, {destination}, {attribute}"
+                    );
+                }
             }
         }
     }

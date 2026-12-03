@@ -360,6 +360,86 @@ async fn document_open_modulepreload_network_output(navigate_after_replacement: 
     }).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_origin_prefetch_without_crossorigin_loads_without_acao() {
+    cross_origin_prefetch(None, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cross_origin_prefetch_with_anonymous_crossorigin_fails_without_acao() {
+    cross_origin_prefetch(Some("anonymous"), false).await;
+}
+
+async fn cross_origin_prefetch(crossorigin: Option<&str>, succeeds: bool) {
+    tokio::task::LocalSet::new().run_until(async {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let resource_hits = hits.clone();
+        let resource_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let resource_addr = resource_listener.local_addr().unwrap();
+        let resource_url = format!("http://{resource_addr}/next.html");
+        let resource_server = tokio::spawn(async move {
+            axum::serve(resource_listener, Router::new().route("/next.html", get(move || {
+                resource_hits.fetch_add(1, Ordering::SeqCst);
+                async { ([("content-type", "text/html")], "prefetched response") }
+            }))).await.unwrap();
+        });
+        let page_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let page_addr = page_listener.local_addr().unwrap();
+        let attribute = crossorigin.map_or_else(String::new, |value| format!("crossorigin='{value}'"));
+        let html = format!("<!doctype html><link rel=prefetch href='{resource_url}' {attribute} onload=\"console.log('prefetch:load')\" onerror=\"console.log('prefetch:error')\"><body>page");
+        let page_server = tokio::spawn(async move {
+            axum::serve(page_listener, Router::new()
+                .route("/empty", get(|| async { axum::response::Html("<!doctype html><body>initial page</body>") }))
+                .route("/page", get(move || {
+                let html = html.clone();
+                async move { axum::response::Html(html) }
+            }))).await.unwrap();
+        });
+        let mut ctx = TestContext::new();
+        ctx.with_fixture(|conn| conn.install_browser_context_fixture_for_test(attached_browser_context()));
+        ctx.process_async(json!({"id":1,"sessionId":"SID-1","method":"Network.enable"})).await;
+        ctx.expect_result(1, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":2,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{page_addr}/empty")}})).await;
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_async(json!({"id":3,"sessionId":"SID-1","method":"Runtime.enable"})).await;
+        ctx.expect_result(3, json!({}), Some("SID-1"));
+        ctx.process_async(json!({"id":4,"sessionId":"SID-1","method":"Page.navigate","params":{"url":format!("http://{page_addr}/page")}})).await;
+        wait_until_scheduler_message(&mut ctx, "prefetch load or error event", |message| {
+            message["method"] == "Runtime.consoleAPICalled"
+                && matches!(message["params"]["args"][0]["value"].as_str(), Some("prefetch:load" | "prefetch:error"))
+        }).await;
+        let event = ctx.sent.iter().find(|message| message["method"] == "Runtime.consoleAPICalled"
+            && message["params"]["args"][0]["value"].as_str().is_some_and(|value| value.starts_with("prefetch:"))).unwrap();
+        assert_eq!(event["params"]["args"][0]["value"], if succeeds { "prefetch:load" } else { "prefetch:error" });
+        let starts: Vec<_> = ctx.sent.iter().filter(|message| message["method"] == "Network.requestWillBeSent"
+            && message["params"]["request"]["url"] == resource_url).collect();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0]["params"]["type"], "Fetch");
+        let network_id = starts[0]["params"]["requestId"].clone();
+        let terminal = if succeeds { "Network.loadingFinished" } else { "Network.loadingFailed" };
+        wait_until_scheduler_message(&mut ctx, "prefetch Network terminal", |message| {
+            message["method"] == terminal && message["params"]["requestId"] == network_id
+        }).await;
+        assert_eq!(ctx.sent.iter().filter(|message| matches!(message["method"].as_str(), Some("Network.loadingFinished" | "Network.loadingFailed"))
+            && message["params"]["requestId"] == network_id).count(), 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        if succeeds {
+            let response = ctx.sent.iter().find(|message| message["method"] == "Network.responseReceived"
+                && message["params"]["requestId"] == network_id).unwrap();
+            assert_eq!(response["params"]["response"]["status"], 200);
+            let headers = response["params"]["response"]["headers"].as_object().unwrap();
+            assert!(!headers.keys().any(|name| name.eq_ignore_ascii_case("access-control-allow-origin")));
+            ctx.process_async(json!({"id":5,"sessionId":"SID-1","method":"Network.getResponseBody","params":{"requestId":network_id}})).await;
+            let response = take_response_by_id(&mut ctx, 5);
+            let body = response["result"]["body"].as_str().unwrap();
+            let bytes = if response["result"]["base64Encoded"] == true { STANDARD.decode(body).unwrap() } else { body.as_bytes().to_vec() };
+            assert_eq!(bytes, b"prefetched response");
+        }
+        resource_server.abort();
+        page_server.abort();
+    }).await;
+}
+
 #[derive(Clone, Copy)]
 enum ServiceWorkerResource {
     Script,
