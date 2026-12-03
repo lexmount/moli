@@ -24,6 +24,31 @@ fn automatic_fonts_select_labels_match_the_rendered_control_rows() {
             "loaded",
         ),
         ("multiple", "<option label='AAAA'></option>", "", "loaded"),
+        ("multiple", "<option label=''> A  A </option>", "", "loaded"),
+        (
+            "multiple",
+            "<option label='AAAA' style='font-family:serif'></option>",
+            "",
+            "unloaded",
+        ),
+        (
+            "multiple",
+            "<option label='AAAA' style='font-family:SelectFace'></option>",
+            "control.style.fontFamily='serif'",
+            "loaded",
+        ),
+        (
+            "multiple",
+            "<optgroup label='  A   A  ' style='font-family:SelectFace'><option>BBBB</option></optgroup>",
+            "control.style.fontFamily='serif'",
+            "loaded",
+        ),
+        (
+            "multiple",
+            "<optgroup hidden label='AAAA'><option>AAAA</option></optgroup><option hidden>AAAA</option>",
+            "",
+            "unloaded",
+        ),
         (
             "",
             "<option selected label='BBBB'></option><option label='AAAA'></option>",

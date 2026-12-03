@@ -930,6 +930,7 @@ document.head.innerHTML = `<style>
 html,body{margin:0;padding:0;background:white}
 select{position:absolute;top:0;width:140px;height:90px;box-sizing:border-box;
        margin:0;padding:0;border:1px solid black;background:white;color:black;font:16px/20px sans-serif}
+option{box-sizing:border-box;height:25px}
 #multi{left:0}#selected{left:160px}#sized{left:320px}#single{left:480px;height:22px}
 #clipped{left:640px;height:36px}
 </style>`;

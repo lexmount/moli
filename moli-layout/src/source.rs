@@ -65,6 +65,24 @@ pub enum ChildBoxPolicy {
 }
 
 impl LayoutElementCategory {
+    /// The elements admitted to a native listbox's contents. Wrapper elements
+    /// retain their style and can contain options of the same select.
+    pub fn is_listbox_child(
+        self,
+        namespace: &LayoutNamespace,
+        local_name: &str,
+        in_optgroup: bool,
+    ) -> bool {
+        match self {
+            Self::FormControl(LayoutFormControlKind::Option) => true,
+            Self::FormControl(LayoutFormControlKind::OptionGroup) => !in_optgroup,
+            Self::Generic => {
+                *namespace == LayoutNamespace::Html && matches!(local_name, "div" | "span")
+            }
+            _ => false,
+        }
+    }
+
     /// DOM-specific `display: contents` suppression is applied by the adapter.
     pub const fn child_box_policy(self, replaced: bool, display: LayoutDisplay) -> ChildBoxPolicy {
         match display {
@@ -310,8 +328,6 @@ pub struct LayoutListData {
 pub struct LayoutFormControlData {
     pub value: Arc<str>,
     pub placeholder: Arc<str>,
-    /// Display labels in option order, independently of selectedness.
-    pub option_labels: Vec<Arc<str>>,
     pub size: Option<u16>,
     pub columns: u16,
     pub rows: u16,
@@ -326,7 +342,6 @@ impl Default for LayoutFormControlData {
         Self {
             value: Arc::from(""),
             placeholder: Arc::from(""),
-            option_labels: Vec::new(),
             size: None,
             columns: 20,
             rows: 2,
@@ -339,7 +354,7 @@ impl Default for LayoutFormControlData {
 }
 
 impl LayoutFormControlData {
-    pub(crate) fn select_rows(&self) -> u16 {
+    pub fn select_rows(&self) -> u16 {
         self.size
             .unwrap_or(if self.multiple { 4 } else { 1 })
             .max(1)
@@ -618,6 +633,11 @@ pub trait LayoutSource {
     fn element_semantics(&self, node: Self::NodeId) -> Option<LayoutElementSemantics>;
     fn text(&self, node: Self::NodeId) -> Option<&str>;
     fn label(&self, node: Self::NodeId) -> String;
+
+    /// Visible label for a native listbox option or group heading.
+    fn listbox_item_label(&self, _node: Self::NodeId) -> Arc<str> {
+        Arc::from("")
+    }
 
     /// Returns a link owned by this element, with its URL resolved against the
     /// document base. Ancestor links are handled by the export projection.

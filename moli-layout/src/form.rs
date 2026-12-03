@@ -37,13 +37,6 @@ where
         let Some(owner) = world.boxes[control].source else {
             continue;
         };
-        if world.boxes[control]
-            .element_semantics
-            .as_ref()
-            .is_some_and(LayoutElementSemantics::is_select_listbox)
-        {
-            world.boxes[control].style.clip_form_control_contents();
-        }
         let owner_label = world.boxes[control].source_label.clone();
         let placeholder_style = if placeholder {
             styles.placeholder_style(owner)?.map(|style| {
@@ -122,7 +115,7 @@ fn form_control_texts(
     let LayoutElementCategory::FormControl(kind) = semantics.category else {
         return None;
     };
-    if !semantics.is_replaced() {
+    if !semantics.is_replaced() || semantics.is_select_listbox() {
         return None;
     }
     let data = semantics
@@ -131,9 +124,6 @@ fn form_control_texts(
         .as_ref()
         .cloned()
         .unwrap_or_default();
-    if kind == LayoutFormControlKind::Select {
-        return Some((select_control_texts(&data), false, selection));
-    }
     let (text, placeholder, selection) = form_control_text_with_selection(
         kind,
         &data.value,
@@ -150,25 +140,6 @@ fn form_control_texts(
         placeholder,
         selection,
     ))
-}
-
-/// Text rows actually displayed by a select, independently of option DOM text.
-pub fn select_control_texts(data: &crate::LayoutFormControlData) -> Vec<Arc<str>> {
-    if data.select_rows() > 1 {
-        data.option_labels.clone()
-    } else {
-        let (text, _) = form_control_text(
-            LayoutFormControlKind::Select,
-            &data.value,
-            &data.placeholder,
-            TextTransform::None,
-        );
-        if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![text.into()]
-        }
-    }
 }
 
 /// Visible text and placeholder selection shared by resource discovery and
@@ -337,10 +308,6 @@ fn transform_password(
     )
 }
 
-pub(crate) fn select_row_height(font_size: f32, line_height: f32) -> f32 {
-    line_height.max(font_size) + 5.0
-}
-
 pub(crate) fn form_control_context(
     semantics: &LayoutElementSemantics,
     font_size: f32,
@@ -425,20 +392,13 @@ pub(crate) fn form_control_context(
             height: f32::from(data.rows) * line_height.max(font_size),
         },
         LayoutFormControlKind::Select => {
-            let rows = data.select_rows();
-            let listbox = rows > 1;
             let characters = data
                 .maximum_option_characters
                 .max(u16::try_from(data.value.chars().count()).unwrap_or(u16::MAX))
                 .max(1);
             Size {
-                width: text_width(usize::from(characters)) + if listbox { 4.0 } else { 18.0 },
-                height: f32::from(rows)
-                    * if listbox {
-                        select_row_height(font_size, line_height)
-                    } else {
-                        single_line_height
-                    },
+                width: text_width(usize::from(characters)) + 18.0,
+                height: single_line_height,
             }
         }
         LayoutFormControlKind::Progress | LayoutFormControlKind::Meter => Size {

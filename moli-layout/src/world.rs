@@ -166,6 +166,8 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    ListboxContent,
+    OptgroupLabel,
 }
 
 impl LayoutAnonymousReason {
@@ -180,6 +182,8 @@ impl LayoutAnonymousReason {
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
             Self::FormControlContent => "form-control-content",
+            Self::ListboxContent => "listbox-content",
+            Self::OptgroupLabel => "optgroup-label",
         }
     }
 }
@@ -666,6 +670,12 @@ impl<N> LayoutBox<N> {
         self.element_semantics
             .as_ref()
             .is_some_and(LayoutElementSemantics::is_replaced)
+    }
+
+    pub(crate) fn is_select_listbox(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_select_listbox)
     }
 
     /// Resolve the used ratio at the layout-node boundary, after both authored

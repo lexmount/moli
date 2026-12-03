@@ -854,12 +854,10 @@ where
                 ));
             }
             self.scrollable_overflow[index] = scrollable_overflow;
-            let source = layout_box.source.or_else(|| {
-                (layout_box.anonymous_reason
-                    == Some(LayoutAnonymousReason::InlineSplitContinuation))
-                .then_some(layout_box.owner)
-                .flatten()
-            });
+            let source = match layout_box.anonymous_reason {
+                Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
+                _ => layout_box.source,
+            };
             self.box_sources.push(source);
             self.hit_sources.push(layout_box.source.or_else(|| {
                 (layout_box.pseudo.is_some()

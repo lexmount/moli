@@ -29,12 +29,13 @@ use crate::{
         VerticalStaticEdge, flex_main_axis_static_edge, physical_static_position_from_logical,
         resolve_absolute_axis_margins,
     },
-    replaced::{AvailableSpaceMargins, measure_replaced},
+    replaced::{AvailableSpaceMargins, ReplacedContext, measure_replaced},
     style::{InlineDirection, LayoutStyleView, resolve_stylo_calc_value},
     table::{compute_table_layout, is_table_root, is_table_structural, prepare_tables},
     world::InlineStaticPosition,
 };
 
+mod listbox;
 mod measurement;
 pub(crate) mod positioned_scope;
 pub(crate) use measurement::CompleteMeasureCache;
@@ -851,15 +852,16 @@ where
     N: Copy + Debug + Eq + Hash,
 {
     let parent = &world.boxes[parent];
-    !parent.inline_formatting_context
-        && !parent.style.display().is_flex_container()
-        && !parent.style.display().is_grid_container()
-        && !matches!(
-            parent.kind,
-            LayoutBoxKind::TableWrapper
-                | LayoutBoxKind::InlineTableWrapper
-                | LayoutBoxKind::AnonymousTableWrapper
-        )
+    parent.is_select_listbox()
+        || (!parent.inline_formatting_context
+            && !parent.style.display().is_flex_container()
+            && !parent.style.display().is_grid_container()
+            && !matches!(
+                parent.kind,
+                LayoutBoxKind::TableWrapper
+                    | LayoutBoxKind::InlineTableWrapper
+                    | LayoutBoxKind::AnonymousTableWrapper
+            ))
 }
 
 fn box_is_effectively_floated<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool
@@ -985,31 +987,24 @@ where
 {
     let contents = world
         .boxes
-        .values()
-        .flat_map(|layout_box| layout_box.children.iter().copied().enumerate())
-        .filter(|(_, id)| {
-            world.boxes[*id].anonymous_reason
-                == Some(crate::LayoutAnonymousReason::FormControlContent)
-                && world.boxes[*id].kind == LayoutBoxKind::AnonymousBlock
+        .keyed()
+        .filter_map(|(id, layout_box)| {
+            (layout_box.anonymous_reason == Some(crate::LayoutAnonymousReason::FormControlContent)
+                && layout_box.kind == LayoutBoxKind::AnonymousBlock)
+                .then_some(id)
         })
         .collect::<Vec<_>>();
-    for (row, content) in contents {
+    for content in contents {
         let Some(control) = world.boxes[content].layout_parent else {
             continue;
         };
         let control_layout = world.boxes[control].unrounded_layout;
         let parent_writing_mode = world.boxes[control].style.writing_mode();
-        let listbox = world.boxes[control]
-            .element_semantics
-            .as_ref()
-            .is_some_and(crate::LayoutElementSemantics::is_select_listbox);
-        let inline_padding = if listbox { 2.0 } else { 0.0 };
-        let content_width = (control_layout.size.width
-            - control_layout.border.left
+        let x = control_layout.border.left + control_layout.padding.left;
+        let label_width = (control_layout.size.width
+            - x
             - control_layout.border.right
-            - control_layout.padding.left
-            - control_layout.padding.right
-            - 2.0 * inline_padding)
+            - control_layout.padding.right)
             .max(0.0);
         let inputs = LayoutInput {
             known_dimensions: Size::NONE,
@@ -1018,12 +1013,12 @@ where
                 height: true,
             },
             parent_size: Size {
-                width: Some(content_width),
+                width: Some(label_width),
                 height: None,
             },
             parent_writing_mode,
             available_space: Size {
-                width: AvailableSpace::Definite(content_width),
+                width: AvailableSpace::Definite(label_width),
                 height: AvailableSpace::MaxContent,
             },
             sizing_mode: SizingMode::InherentSize,
@@ -1034,23 +1029,14 @@ where
             vertical_margins_are_collapsible: Line::FALSE,
         };
         let output = world.compute_child_layout(content.to_taffy(), inputs);
-        let x = control_layout.border.left + control_layout.padding.left + inline_padding;
-        let y = if listbox {
-            let style = &world.boxes[control].style;
-            control_layout.border.top
-                + control_layout.padding.top
-                + row as f32
-                    * crate::form::select_row_height(style.font_size(), style.line_height())
-        } else {
-            ((control_layout.size.height - output.size.height) * 0.5)
-                .max(control_layout.border.top + control_layout.padding.top)
-        };
+        let y = ((control_layout.size.height - output.size.height) * 0.5)
+            .max(control_layout.border.top + control_layout.padding.top);
         world.set_inline_child_layout(
             content,
             Point { x, y },
             &output,
             world.boxes.index_of(content),
-            Some(content_width),
+            Some(label_width),
         );
     }
 }
@@ -2303,8 +2289,10 @@ where
         let kind = layout_box.kind;
         let display = layout_box.style.display();
         let inline_formatting_context = layout_box.inline_formatting_context;
-        let is_replaced = layout_box.is_replaced();
-        if is_replaced {
+        if layout_box.is_select_listbox() {
+            return self.compute_listbox_layout(id, inputs);
+        }
+        if layout_box.is_replaced() {
             return self.compute_leaf(id, inputs);
         }
         let inputs = if let Some(axes) = layout_box.size_query_axes() {
@@ -2411,34 +2399,30 @@ where
         }
     }
 
-    fn compute_leaf(&mut self, id: LayoutBoxId, inputs: LayoutInput) -> LayoutOutput {
+    fn compute_replaced_size(
+        &self,
+        id: LayoutBoxId,
+        inputs: LayoutInput,
+        context: ReplacedContext,
+    ) -> Size<f32> {
         let layout_box = &self.boxes[id];
         let style = layout_box.style.numeric();
-        let text = layout_box.text.clone();
-        let font_size = layout_box.style.font_size();
-        let line_height = layout_box.style.line_height();
-        let writing_mode = layout_box.style.writing_mode();
-        let replaced_context = layout_box.replaced_context;
-        let resolved_aspect_ratio = layout_box.resolved_aspect_ratio();
-
-        if let Some(context) = replaced_context {
-            // In-flow block children and floats receive space after their
-            // horizontal margins. Grid's final item layout (including its
-            // two-axis abspos measurement) removes margins in both axes;
-            // its single-axis track contributions still include them.
-            // Atomic inlines use margin-inclusive space. Flex now removes
-            // margins before both measuring and laying out its children.
-            // Select by the actual parent algorithm: flex/grid items are also
-            // blockified and ignore their authored float.
-            let parent_is_grid = layout_box
-                .layout_parent
-                .is_some_and(|parent| self.boxes[parent].style.display().is_grid_container());
-            let parent_is_flex = layout_box
-                .layout_parent
-                .is_some_and(|parent| self.boxes[parent].style.display().is_flex_container());
-            let available_space_margins = if parent_is_flex
-                || (parent_is_grid && inputs.axis == taffy::RequestedAxis::Both)
-            {
+        // In-flow block children and floats receive space after their
+        // horizontal margins. Grid's final item layout (including its
+        // two-axis abspos measurement) removes margins in both axes;
+        // its single-axis track contributions still include them.
+        // Atomic inlines use margin-inclusive space. Flex now removes
+        // margins before both measuring and laying out its children.
+        // Select by the actual parent algorithm: flex/grid items are also
+        // blockified and ignore their authored float.
+        let parent_is_grid = layout_box
+            .layout_parent
+            .is_some_and(|parent| self.boxes[parent].style.display().is_grid_container());
+        let parent_is_flex = layout_box
+            .layout_parent
+            .is_some_and(|parent| self.boxes[parent].style.display().is_flex_container());
+        let available_space_margins =
+            if parent_is_flex || (parent_is_grid && inputs.axis == taffy::RequestedAxis::Both) {
                 AvailableSpaceMargins::Excluded
             } else if !style.position().is_out_of_flow()
                 && (box_is_effectively_floated(self, id)
@@ -2450,41 +2434,51 @@ where
             } else {
                 AvailableSpaceMargins::Included
             };
-            // `measure_replaced` is the complete CSS replaced-element sizing
-            // algorithm ported from Blitz: it resolves preferred/min/max
-            // sizes and returns a border-box size. Taffy's generic leaf
-            // helper instead expects a content-box measurement callback and
-            // adds CSS padding and borders itself. Routing the complete
-            // replaced result through that helper would therefore apply the
-            // box model twice (most visibly on padded form controls).
-            let size = measure_replaced(
-                inputs.known_dimensions,
-                inputs.parent_size,
-                inputs.available_space,
-                available_space_margins,
-                &context,
-                resolved_aspect_ratio,
-                &style,
-                writing_mode,
-                inputs.sizing_mode,
-                inputs.axis,
-            );
+        // `measure_replaced` is the complete CSS replaced-element sizing
+        // algorithm ported from Blitz: it resolves preferred/min/max
+        // sizes and returns a border-box size. Taffy's generic leaf
+        // helper instead expects a content-box measurement callback and
+        // adds CSS padding and borders itself. Routing the complete
+        // replaced result through that helper would therefore apply the
+        // box model twice (most visibly on padded form controls).
+        measure_replaced(
+            inputs.known_dimensions,
+            inputs.parent_size,
+            inputs.available_space,
+            available_space_margins,
+            &context,
+            layout_box.resolved_aspect_ratio(),
+            &style,
+            layout_box.style.writing_mode(),
+            inputs.sizing_mode,
+            inputs.axis,
+        )
+    }
+
+    fn compute_leaf(&mut self, id: LayoutBoxId, inputs: LayoutInput) -> LayoutOutput {
+        let layout_box = &self.boxes[id];
+        if let Some(context) = layout_box.replaced_context {
+            let size = self.compute_replaced_size(id, inputs, context);
             return LayoutOutput::from_sizes(size, size);
         }
 
         let scrollbar_insets = self.get_scrollbar_insets(id.to_taffy());
-        let context = LeafLayoutContext::new(writing_mode, resolved_aspect_ratio, scrollbar_insets);
+        let context = LeafLayoutContext::new(
+            layout_box.style.writing_mode(),
+            layout_box.resolved_aspect_ratio(),
+            scrollbar_insets,
+        );
         compute_leaf_layout_with_context(
             inputs,
-            &style,
+            &layout_box.style.numeric(),
             context,
             resolve_stylo_calc_value,
             |known_dimensions, available_space| {
-                if let Some(text) = text.as_deref() {
+                if let Some(text) = layout_box.text.as_deref() {
                     measure_text(
                         text,
-                        font_size,
-                        line_height,
+                        layout_box.style.font_size(),
+                        layout_box.style.line_height(),
                         known_dimensions,
                         available_space,
                     )

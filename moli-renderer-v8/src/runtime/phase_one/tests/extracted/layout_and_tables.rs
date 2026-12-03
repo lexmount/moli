@@ -1484,6 +1484,8 @@ html, body { margin: 0; padding: 0 }
 input, textarea, select, button { display: block; box-sizing: content-box; margin: 0; border: 0; padding: 0; font-size: 20px; line-height: 20px }
 #input { background: rgb(1,2,3) } #textarea { background: rgb(11,12,13) }
 #select { background: rgb(21,22,23) } #checkbox { background: rgb(31,32,33) }
+#select option { box-sizing: border-box; width: 32px; height: 24px }
+#select option + option { width: 64px; height: 30px }
 #radio { background: rgb(41,42,43) } #button { width: 48px; background: rgb(51,52,53) }
 </style></head><body><input id="input" size="4" value="AAAA"><textarea id="textarea" cols="4" rows="2">AAAA</textarea>
 <select id="select" size="2"><option>A</option><option selected>AAAA</option></select>
@@ -1499,10 +1501,11 @@ input, textarea, select, button { display: block; box-sizing: content-box; margi
             for (color, expected) in [
                 (rgb(1, 2, 3), (0.0, 0.0, 48.0, 20.0)),
                 (rgb(11, 12, 13), (0.0, 20.0, 63.0, 40.0)),
-                (rgb(21, 22, 23), (0.0, 60.0, 52.0, 50.0)),
-                (rgb(31, 32, 33), (0.0, 110.0, 13.0, 13.0)),
-                (rgb(41, 42, 43), (0.0, 123.0, 13.0, 13.0)),
-                (rgb(51, 52, 53), (0.0, 136.0, 48.0, 20.0)),
+                // Two visible slots use the largest measured option's block size.
+                (rgb(21, 22, 23), (0.0, 60.0, 64.0, 60.0)),
+                (rgb(31, 32, 33), (0.0, 120.0, 13.0, 13.0)),
+                (rgb(41, 42, 43), (0.0, 133.0, 13.0, 13.0)),
+                (rgb(51, 52, 53), (0.0, 146.0, 48.0, 20.0)),
             ] {
                 assert_paint_rect(
                     solid_paint_rect(&controls, color),

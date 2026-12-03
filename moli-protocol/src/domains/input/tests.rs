@@ -105,6 +105,78 @@ async fn call_function_on_object(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn coordinate_mouse_clicks_select_enabled_listbox_options() {
+    let mut ctx = TestContext::new();
+    with_loaded_document(
+        &mut ctx,
+        r#"<!doctype html><style>
+        select { width:180px; height:150px; font:16px/20px sans-serif }
+        </style>
+        <select id="list" multiple>
+          <option id="enabled">Enabled</option>
+          <option id="disabled" disabled>Disabled</option>
+          <optgroup disabled label="Group"><option id="grouped">Disabled by group</option></optgroup>
+        </select>
+        <script>
+          globalThis.events = [];
+          for (const type of ['click', 'input', 'change']) {
+            document.body.addEventListener(type, event => events.push([type, event.target.id]));
+          }
+        </script>"#,
+    )
+    .await;
+    ctx.capture_fixture_layout(None).await;
+
+    for (index, option) in ["enabled", "disabled", "grouped"].into_iter().enumerate() {
+        let point = ctx
+            .evaluate_fixture_expression(
+                &format!(
+                    "(() => {{ const rect = document.getElementById('{option}').getBoundingClientRect(); \
+                     return [rect.left + 5, rect.top + rect.height / 2]; }})()"
+                ),
+                false,
+            )
+            .await
+            .unwrap();
+        for (number, event_type, buttons) in [(0, "mousePressed", 1), (1, "mouseReleased", 0)] {
+            let id = (2 * index + number + 10) as u64;
+            ctx.process_async(json!({
+                "id": id, "method": "Input.dispatchMouseEvent",
+                "params": { "type": event_type, "x": point["value"][0], "y": point["value"][1],
+                    "button": "left", "buttons": buttons, "clickCount": 1 }
+            }))
+            .await;
+            ctx.expect_result(id, json!({}), None);
+        }
+        if index == 0 {
+            assert!(evaluate_bool(&mut ctx, "document.activeElement === list").await);
+        }
+    }
+
+    let state = ctx
+        .evaluate_fixture_expression(
+            "[[...list.selectedOptions].map(option => option.id), events]",
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(state["value"][0], json!(["enabled"]), "{state}",);
+    let events = state["value"][1].as_array().expect("dispatched events");
+    assert_eq!(
+        events[..3],
+        [
+            json!(["click", "enabled"]),
+            json!(["input", "list"]),
+            json!(["change", "list"])
+        ]
+    );
+    assert!(
+        events[3..].iter().all(|event| event[0] == "click"),
+        "{state}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn selector_runtime_click_and_check_uncheck_do_not_require_geometry() {
     let mut ctx = TestContext::new();
     with_loaded_document(

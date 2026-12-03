@@ -1685,9 +1685,66 @@ impl ResolvedLayoutStyle {
         self.overflow_clips
     }
 
-    /// Native controls have an internal viewport even when their CSS overflow is visible.
-    pub(crate) fn clip_form_control_contents(&mut self) {
+    /// The native listbox scrolls along its block axis by default.
+    pub(crate) fn set_listbox_scrollport(&mut self) {
         self.overflow_clips = true;
+        if self.overflow_is_visible_along_both_axes() {
+            let (x, y) = if self.uses_horizontal_writing_mode() {
+                (LayoutOverflowMode::Hidden, LayoutOverflowMode::Auto)
+            } else {
+                (LayoutOverflowMode::Auto, LayoutOverflowMode::Hidden)
+            };
+            self.overflow_x = x;
+            self.overflow_y = y;
+        }
+    }
+
+    /// Taffy's block flow stacks in the physical y axis. Use its logical
+    /// column layout for the native list in vertical writing modes.
+    pub(crate) fn set_vertical_listbox_column(&mut self, fills_scrollport: bool) {
+        self.force_layout_display(LayoutDisplay::Flex);
+        self.numeric
+            .set_flex_direction(taffy::FlexDirection::Column);
+        if fills_scrollport {
+            self.numeric.set_size(taffy::Size {
+                width: taffy::Dimension::max_content(),
+                height: taffy::Dimension::percent(1.0),
+            });
+        }
+    }
+
+    /// The generated group heading has the native option label's insets.
+    pub(crate) fn set_optgroup_label_box_model(&mut self) {
+        let zoom = self.effective_zoom();
+        let padding = match self.vertical_block_start_is_right() {
+            None => taffy::Rect {
+                left: 2.0,
+                right: 2.0,
+                top: 0.0,
+                bottom: 1.0,
+            },
+            Some(true) => taffy::Rect {
+                left: 1.0,
+                right: 0.0,
+                top: 2.0,
+                bottom: 2.0,
+            },
+            Some(false) => taffy::Rect {
+                left: 0.0,
+                right: 1.0,
+                top: 2.0,
+                bottom: 2.0,
+            },
+        };
+        self.numeric
+            .set_padding(padding.map(|px| taffy::LengthPercentage::length(px * zoom)));
+        self.numeric.set_min_size(
+            self.writing_mode()
+                .to_physical(taffy::geometry::LogicalSize {
+                    inline_size: taffy::LengthPercentageAuto::auto(),
+                    block_size: taffy::LengthPercentageAuto::length(self.font_size() * 1.2),
+                }),
+        );
     }
 
     pub(crate) fn establishes_scroll_container(&self) -> bool {
