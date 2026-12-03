@@ -979,6 +979,26 @@ impl PageScriptHost {
             .collect()
     }
 
+    pub(crate) fn clear_service_worker_controllers_for_window(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        retired_owner: WindowDocumentOwner,
+    ) {
+        for (owner, _, container) in
+            self.service_worker_containers_for_window(scope, retired_owner, None)
+        {
+            if let Some(context) = container.get_creation_context(scope) {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                crate::context_bootstrap::set_service_worker_container_controller(
+                    scope,
+                    container,
+                    None,
+                    owner.dispatch_scope(),
+                );
+            }
+        }
+    }
+
     pub(crate) fn unregister_service_worker_control(
         &mut self,
         request_context: &ServiceWorkerWindowRequestContext,

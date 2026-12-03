@@ -809,7 +809,7 @@ pub(crate) fn dispatch_worker_service_worker_controller_change(scope: &mut v8::P
     }
 }
 
-fn set_service_worker_container_controller<'s>(
+pub(crate) fn set_service_worker_container_controller<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
     controller: Option<&crate::service_worker_runtime::ServiceWorkerVersionSnapshot>,

@@ -78,6 +78,13 @@ impl ScriptVm {
             env,
             &document_url,
             |vm, inherited| {
+                vm.with_default_context_scope(|scope, host_ptr| {
+                    unsafe { &*host_ptr }.clear_service_worker_controllers_for_window(
+                        scope,
+                        crate::native_bridge::WindowDocumentOwner::Frame(transition.retired_owner()),
+                    );
+                    Ok(())
+                })?;
                 let mut dom_host = vm.document_runtime.dom_host().clone();
                 let document_handle = dom_host.replace_main_document(document);
                 if let Some(base) = inherited
