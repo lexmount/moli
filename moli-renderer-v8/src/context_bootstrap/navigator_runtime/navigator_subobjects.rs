@@ -1,4 +1,4 @@
-use super::navigator::build_lazy_navigator_subobject_in_current_realm;
+use super::navigator::{build_lazy_navigator_subobject_in_current_realm, navigator_backing_owner};
 use crate::util::{get_private_value, set_private_value, v8str};
 use anyhow::{Result, anyhow};
 
@@ -104,10 +104,11 @@ pub(super) fn ensure_navigator_subobject<'s>(
 ) -> Result<v8::Local<'s, v8::Value>> {
     if let Some(value) = cached_value(scope, backing, subobject) {
         if subobject == NavigatorSubobject::ServiceWorker
+            && navigator_backing_owner(scope, backing).1.is_some()
             && let Ok(container) = v8::Local::<v8::Object>::try_from(value)
             && let Some(context) = container.get_creation_context(scope)
         {
-            // Initial navigation can reuse the Window's navigator object.
+            // A lightweight popup can retain its navigator across Window replacement.
             let scope = &mut v8::ContextScope::new(scope, context);
             super::super::window_runtime::initialize_service_worker_container(scope, container);
         }

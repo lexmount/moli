@@ -805,23 +805,13 @@ async fn service_worker_controller_change_targets_exact_child_document() {
     };
     assert_ne!(replacement_owner, child_owner);
     assert_eq!(
+        replacement_owner.local_window_id,
+        child_owner.local_window_id
+    );
+    assert_eq!(
         replacement_client_id, child_client_id,
         "srcdoc replacement currently reuses the browser client id, so document epoch must carry currentness"
     );
-    vm.eval(
-        r#"
-        (() => {
-          const child = globalThis.__serviceWorkerClientOwnerFrame.contentWindow;
-          child.__serviceWorkerReplacementControllerChangeCount = 0;
-          child.navigator.serviceWorker.oncontrollerchange = () => {
-            child.__serviceWorkerReplacementControllerChangeCount++;
-          };
-        })();
-        "replacement-listener-ready"
-        "#,
-    )
-    .expect("replacement child controllerchange listener should install");
-
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_controller_change(
             crate::types::ServiceWorkerControllerChangeCompletion {
@@ -838,10 +828,10 @@ async fn service_worker_controller_change_targets_exact_child_document() {
     .await;
     assert_eq!(
         vm.eval(
-            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerReplacementControllerChangeCount)",
+            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerChildControllerChangeCount)",
         )
         .expect("replacement controllerchange count should evaluate"),
-        "0",
+        "1",
         "retired child client target must not dispatch into the replacement document"
     );
 
@@ -865,10 +855,11 @@ async fn service_worker_controller_change_targets_exact_child_document() {
     .await;
     assert_eq!(
         vm.eval(
-            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerReplacementControllerChangeCount)",
+            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerChildControllerChangeCount)",
         )
         .expect("current replacement controllerchange count should evaluate"),
-        "1"
+        "2",
+        "the retained container must receive controllerchange without a navigator lookup"
     );
 
     let active_registration =
@@ -906,10 +897,10 @@ async fn service_worker_controller_change_targets_exact_child_document() {
     .await;
     assert_eq!(
         vm.eval(
-            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerReplacementControllerChangeCount)",
+            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerChildControllerChangeCount)",
         )
         .unwrap(),
-        "2",
+        "3",
         "document.open() must preserve deliveries queued for the same Window's controller"
     );
     assert_eq!(

@@ -1071,7 +1071,7 @@ pub(super) fn build_lazy_navigator_subobject_in_current_realm<'s>(
     Ok(value)
 }
 
-fn navigator_backing_owner<'s>(
+pub(super) fn navigator_backing_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     backing: v8::Local<'s, v8::Object>,
 ) -> (Option<DomHandle>, Option<u64>) {

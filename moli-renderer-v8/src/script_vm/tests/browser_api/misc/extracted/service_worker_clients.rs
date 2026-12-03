@@ -61,20 +61,26 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                 await navigator.serviceWorker.register("worker.js", { scope: "./" });
                 await navigator.serviceWorker.ready;
                 const frame = document.createElement("iframe");
+                (document.body || document.documentElement || document).appendChild(frame);
+                const container = frame.contentWindow.navigator.serviceWorker;
+                const frameURL = new URL("frame.html", location.href).href;
                 const loaded = new Promise((resolve, reject) => {
-                  frame.onload = resolve;
+                  frame.onload = () => {
+                    if (frame.contentDocument.URL === frameURL) resolve();
+                  };
                   frame.onerror = () => reject(new Error("frame load failed"));
                 });
-                frame.src = "frame.html";
-                (document.body || document.documentElement || document).appendChild(frame);
+                frame.src = frameURL;
                 await loaded;
-                const controller = frame.contentWindow.navigator.serviceWorker.controller;
+                const controller = container.controller;
+                const sameContainer = container === frame.contentWindow.navigator.serviceWorker;
                 const channel = new MessageChannel();
                 const reply = new Promise(resolve => {
                   channel.port1.onmessage = event => resolve(event.data);
                 });
                 globalThis.__serviceWorkerChildControllerProbe = [
                   "before-post",
+                  sameContainer,
                   controller === null,
                   controller instanceof ServiceWorker,
                   controller instanceof frame.contentWindow.ServiceWorker,
@@ -83,6 +89,7 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                 controller.postMessage({ port: channel.port2 }, [channel.port2]);
                 globalThis.__serviceWorkerChildControllerProbe = [
                   "after-reply",
+                  sameContainer,
                   controller === null,
                   controller instanceof ServiceWorker,
                   controller instanceof frame.contentWindow.ServiceWorker,
@@ -101,7 +108,7 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
     let expected_worker_url = format!("{base_url}/app/worker.js");
     let expected_frame_url = format!("{base_url}/app/frame.html");
     let expected = format!(
-        "after-reply|false|false|true|{expected_worker_url}|child-controller-reply|ExtendableMessageEvent|true|true|true|[object ExtendableMessageEvent]|{base_url}||1|true|WindowClient|true|true|window|nested|{expected_frame_url}|visible|false"
+        "after-reply|true|false|false|true|{expected_worker_url}|child-controller-reply|ExtendableMessageEvent|true|true|true|[object ExtendableMessageEvent]|{base_url}||1|true|WindowClient|true|true|window|nested|{expected_frame_url}|visible|false"
     );
     drain_service_worker_test_until_eval_equals(
         &mut vm,

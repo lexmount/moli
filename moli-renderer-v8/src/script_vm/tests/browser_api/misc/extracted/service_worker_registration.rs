@@ -92,7 +92,9 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
             const childBase = setBase(child, other.scope);
             checks.push((await childSw.getRegistration()).scope === other.scope);
             checks.push((await sw.getRegistration.call(childSw, 'page.html')).scope === other.scope);
-            checks.push((await childSw.getRegistration.call(sw, 'page.html')).scope === app.scope);
+            checks.push(await childSw.getRegistration.call(sw, 'page.html') === app);
+            const borrowedRegistrations = await childSw.getRegistrations.call(sw);
+            checks.push(borrowedRegistrations.includes(app) && borrowedRegistrations.includes(other));
             childBase.href = 'https://different-origin.test/';
             checks.push((await childSw.getRegistration(app.scope + 'page.html')).scope === app.scope);
             checks.push(await childSw.getRegistration('page.html').then(() => 'resolved', error => error.name));
@@ -129,7 +131,7 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
     .await;
     assert_eq!(
         vm.eval("String(__registrationInherited)").unwrap(),
-        "true|true|true|true|true|true|true|SecurityError|true|true|true|SecurityError|true|true|true"
+        "true|true|true|true|true|true|true|true|SecurityError|true|true|true|SecurityError|true|true|true"
     );
     server.await.unwrap();
 }
