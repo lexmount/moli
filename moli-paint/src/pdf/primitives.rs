@@ -11,7 +11,7 @@ use krilla::{
 };
 use moli_layout::{
     PaintBlendMode, PaintCaptureSurface, PaintColor, PaintCompositeMode, PaintFragment,
-    PaintGlyphRun, PaintImage, PaintSnapshot, PaintSvgImage, PaintTransform2D,
+    PaintGlyphRun, PaintImage, PaintShape, PaintSnapshot, PaintSvgImage, PaintTransform2D,
 };
 use peniko::kurbo::{Affine, PathEl, Rect, Shape};
 
@@ -196,6 +196,10 @@ impl<'a, 's> PdfPainter<'a, 's> {
                 i = end + 1;
                 continue;
             }
+            if self.outside_page(fragment) {
+                i += 1;
+                continue;
+            }
             match fragment {
                 PaintFragment::GlyphRun(run) => self.glyphs(run, false)?,
                 PaintFragment::TextShadow(_) | PaintFragment::BoxShadow(_) => {
@@ -289,6 +293,51 @@ impl<'a, 's> PdfPainter<'a, 's> {
             i += 1;
         }
         Ok(())
+    }
+    fn outside_page(&self, fragment: &PaintFragment) -> bool {
+        let (rect, matrix) = match fragment {
+            PaintFragment::Fill {
+                shape: PaintShape::Rect(rect) | PaintShape::RoundedRect { rect, .. },
+                transform,
+                ..
+            } => (*rect, *transform),
+            PaintFragment::Border {
+                rect, transform, ..
+            }
+            | PaintFragment::Image(PaintImage {
+                destination: rect,
+                transform,
+                ..
+            }) => {
+                let Some(rect) = self.snapshot.pixel_grid().snap_rect(*rect) else {
+                    return false;
+                };
+                (rect, *transform)
+            }
+            _ => return false,
+        };
+        let Some(rect) = crate::geometry::to_backend_rect(rect) else {
+            return false;
+        };
+        let matrix = crate::geometry::to_backend_transform(matrix);
+        let bounds = matrix.transform_rect_bbox(rect);
+        // Allow for antialiasing and the conversion to PDF's f32 coordinates.
+        // Include the operands so a large translation cannot hide rounding error.
+        let [a, b, c, d, x, y] = matrix.as_coeffs();
+        let max_x = rect.x0.abs().max(rect.x1.abs());
+        let max_y = rect.y0.abs().max(rect.y1.abs());
+        let rounding = (a.abs().max(b.abs()) * max_x
+            + c.abs().max(d.abs()) * max_y
+            + x.abs().max(y.abs())
+            + self.source.y1.abs().max(self.source.x1.abs()))
+            * f64::from(f32::EPSILON)
+            * 4.0;
+        let page = self.source.inflate(1.0 + rounding, 1.0 + rounding);
+        bounds.is_finite()
+            && (bounds.x1 < page.x0
+                || bounds.x0 > page.x1
+                || bounds.y1 < page.y0
+                || bounds.y0 > page.y1)
     }
     fn push_clip(&mut self, shape: &moli_layout::PaintShape, matrix: PaintTransform2D) {
         self.clip_shapes.push(PaintFragment::PushClip {
