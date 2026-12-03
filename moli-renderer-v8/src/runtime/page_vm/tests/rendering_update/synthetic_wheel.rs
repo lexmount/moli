@@ -48,6 +48,115 @@ fn install(page: &mut PageVm) {
 }
 
 #[test]
+fn iframe_wheel_scroll_chains_without_redispatching_the_event() {
+    run_page_vm_large_stack_async_test("iframe-wheel-chain", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for direct in [true, false] {
+            for (setup, dx, expected) in [
+                ("", 0.0, "[0,120,0,0,1,0]"),
+                (
+                    "f.scrolling='no'; frameContent.style.height='880px'",
+                    0.0,
+                    "[0,120,0,0,1,0]",
+                ),
+                ("frameContent.style.height='880px'", 0.0, "[0,0,0,120,1,0]"),
+                (
+                    "frameContent.style.height='880px'; child.scrollTo(0,700)",
+                    0.0,
+                    "[0,120,0,700,1,0]",
+                ),
+                (
+                    "frameContent.style.height='880px'; child.scrollTo(0,670)",
+                    0.0,
+                    "[0,0,0,700,1,0]",
+                ),
+                ("window.cancelChildWheel=true", 0.0, "[0,0,0,0,1,0]"),
+                (
+                    "child.document.documentElement.style.overscrollBehavior='contain'",
+                    0.0,
+                    "[0,0,0,0,1,0]",
+                ),
+                (
+                    "child.document.documentElement.style.overscrollBehaviorX='none'",
+                    0.0,
+                    "[0,120,0,0,1,0]",
+                ),
+                (
+                    "child.document.documentElement.style.overscrollBehaviorX='none'",
+                    30.0,
+                    "[0,0,0,0,1,0]",
+                ),
+                (
+                    r#"
+                    frameContent.style.overflow = 'auto';
+                    frameContent.innerHTML = '<div style="height:760px">nested scroller</div>';
+                    frameContent.scrollTop = 680;
+                    void frameContent.offsetHeight;
+                    frameContent.style.overscrollBehavior = 'contain';
+                "#,
+                    0.0,
+                    "[0,0,0,0,1,0]",
+                ),
+                (
+                    r#"
+                    outer.style.overflow = 'auto';
+                    outer.insertAdjacentHTML('beforeend', '<div style="height:600px"></div>');
+                "#,
+                    0.0,
+                    "[0,0,120,0,1,0]",
+                ),
+            ] {
+                let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+                    &loader,
+                    Url::parse("https://example.com/iframe-wheel").unwrap(),
+                );
+                install(&mut page);
+                page.vm_mut().eval(r#"
+                    document.body.style.width = '2000px';
+                    window.outer = document.createElement('div');
+                    outer.style.cssText = 'position:fixed;left:300px;top:0;width:235px;height:200px';
+                    document.body.append(outer);
+                    f.style.position = 'static';
+                    outer.append(f);
+                    window.child = f.contentWindow;
+                    child.document.open();
+                    child.document.write('<!doctype html><body style="margin:0"><div id="content" style="height:80px">frame content</div>');
+                    child.document.close();
+                    window.frameContent = child.document.getElementById('content');
+                    window.childWheels = 0;
+                    child.document.addEventListener('wheel', event => {
+                        childWheels++;
+                        if (window.cancelChildWheel) event.preventDefault();
+                    }, { passive: false });
+                "#).unwrap();
+                page.vm_mut().eval(setup).unwrap();
+
+                if direct {
+                    page.vm_mut()
+                        .dispatch_mouse_event_at_point(400.0, 40.0, "wheel", -1, Some(0), dx, 120.0)
+                        .unwrap();
+                } else {
+                    wheel(
+                        &mut page,
+                        &RendererSyntheticWheelGesture::default(),
+                        400.0,
+                        dx,
+                        120.0,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(
+                    page.vm_mut().eval("JSON.stringify([scrollX,scrollY,outer.scrollTop,child.scrollY,childWheels,events.length])")
+                        .unwrap(),
+                    expected,
+                    "direct={direct}, setup={setup}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn synthetic_wheel_removed_scroller_stays_invalid_after_reinsertion() {
     run_page_vm_large_stack_async_test("synthetic-wheel-reinsert", || async move {
         for (setup, detach, reinsert, gap) in [

@@ -95,6 +95,18 @@ pub struct LayoutScrollContainerMetrics<N> {
     pub metrics: LayoutElementMetrics<N>,
 }
 
+/// Scroll bounds and policy sampled together from the published layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutScrollInput<N> {
+    pub source: N,
+    pub minimum_offset: LayoutPoint,
+    pub maximum_offset: LayoutPoint,
+    /// Horizontal and vertical axes, in that order.
+    pub allows_user_scroll: [bool; 2],
+    pub allows_scroll_chaining: [bool; 2],
+    pub is_viewport: bool,
+}
+
 /// Geometry needed to run one `scrollIntoView` operation without retaining
 /// layout state or forcing source-dependent follow-up passes.
 #[derive(Clone, Debug, PartialEq)]

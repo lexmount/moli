@@ -465,6 +465,7 @@ pub struct LayoutScrollExtent {
     pub is_scroll_container: bool,
     pub allows_user_scroll_x: bool,
     pub allows_user_scroll_y: bool,
+    pub(crate) allows_scroll_chaining: [bool; 2],
     pub clips_overflow: bool,
     pub(crate) scrollbar_controls: Option<NonZeroU32>,
 }

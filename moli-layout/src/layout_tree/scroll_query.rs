@@ -9,7 +9,7 @@ use super::{
     },
     query::{
         LayoutIntersectionClip, LayoutIntersectionGeometry, LayoutScrollContainerMetrics,
-        LayoutScrollIntoViewGeometry,
+        LayoutScrollInput, LayoutScrollIntoViewGeometry,
     },
     tree::FrozenLayoutTree,
 };
@@ -18,6 +18,29 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    /// Ordered scroll inputs from the hit box through this document's viewport.
+    pub fn wheel_scroll_chain_for_source(&self, source: N) -> Vec<LayoutScrollInput<N>> {
+        let start = self.source_output(source).and_then(|output| {
+            output
+                .principal_box
+                .or_else(|| {
+                    output
+                        .fragments
+                        .iter()
+                        .find_map(|&id| self.fragment_box(id))
+                })
+                .or_else(|| output.scroll_proxy_boxes.first().copied())
+        });
+        let mut seen = HashSet::new();
+        std::iter::successors(Some(start.unwrap_or(self.root_box)), |&id| {
+            let geometry = self.box_geometry(id)?;
+            geometry.layout_parent.or(geometry.parent)
+        })
+        .filter_map(|id| self.scroll_input_for_box(id))
+        .filter(|input| seen.insert(input.source))
+        .collect()
+    }
+
     pub fn scroll_into_view_geometry_for_source(
         &self,
         source: N,

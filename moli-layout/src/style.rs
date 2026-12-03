@@ -38,7 +38,7 @@ use style::{
             transform::{Rotate, Scale, Translate},
             ui::GenericScrollbarColor,
         },
-        specified::box_::{DisplayInside, DisplayOutside},
+        specified::box_::{DisplayInside, DisplayOutside, OverscrollBehavior},
         specified::{TextAlignKeyword, WillChangeBits, text::TextTransform},
     },
 };
@@ -1593,6 +1593,7 @@ impl ResolvedLayoutStyle {
             && self.pointer_events == next.pointer_events
             && self.scrollbar_width == next.scrollbar_width
             && self.scrollbar_colors == next.scrollbar_colors
+            && self.scroll_chaining_axes() == next.scroll_chaining_axes()
             && self.generated_content == next.generated_content
             && old.background_image_equals(new)
             && old.get_border().border_image_source == new.get_border().border_image_source
@@ -1749,6 +1750,22 @@ impl ResolvedLayoutStyle {
 
     pub(crate) fn allows_user_scroll_y(&self) -> bool {
         self.overflow_y.allows_user_scroll()
+    }
+
+    pub(crate) fn scroll_chaining_axes(&self) -> [bool; 2] {
+        let Some(style) = self.stylo_computed_values() else {
+            return [true; 2];
+        };
+        [
+            style.clone_overscroll_behavior_x(),
+            style.clone_overscroll_behavior_y(),
+        ]
+        .map(|behavior| {
+            !matches!(
+                behavior,
+                OverscrollBehavior::Contain | OverscrollBehavior::None
+            )
+        })
     }
 
     pub(crate) const fn overflow_modes(&self) -> [LayoutOverflowMode; 2] {
