@@ -112,12 +112,11 @@ use super::start_completion::ServiceWorkerRuntimeCompletion;
 #[cfg(feature = "devtools")]
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
-    LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientEndpoint,
-    ServiceWorkerControllerChangeDelivery, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
-    ServiceWorkerMessageStart, ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
-    ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
-    ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
-    WeakServiceWorkerRuntimeService,
+    LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientEndpoint, ServiceWorkerFetchJob,
+    ServiceWorkerLifecycleStart, ServiceWorkerMessageStart, ServiceWorkerNotificationStart,
+    ServiceWorkerPeriodicSyncStart, ServiceWorkerPushStart, ServiceWorkerQueuedLaunch,
+    ServiceWorkerReadyJob, ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState,
+    ServiceWorkerSyncStart, WeakServiceWorkerRuntimeService,
 };
 use super::version::{
     ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout,
@@ -148,7 +147,7 @@ mod runtime_protocol;
 mod service_lane_completions;
 mod worker_completion;
 use client_registry::{
-    claim_live_scope_clients_locked, controller_change_deliveries_for_controlled_clients_locked,
+    claim_live_scope_clients_locked, publish_controller_change_for_controlled_clients_locked,
     service_worker_client_snapshot, service_worker_client_snapshot_with_controlled,
 };
 use registration_lookup::{

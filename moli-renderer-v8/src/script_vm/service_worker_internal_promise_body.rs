@@ -28,8 +28,7 @@ impl ScriptVm {
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let owner =
-            ServiceWorkerWindowOwner::new(pending.dispatch_scope, completion.document_owner);
+        let owner = pending.owner;
         let owner_is_current = self
             ._context_host
             .borrow()
@@ -40,7 +39,7 @@ impl ScriptVm {
                 document_owner = ?owner.document_owner(),
                 owner_is_current,
                 request_id = ?completion.request_id,
-                "dropped stale service worker register completion"
+                "dropped stale service worker registration completion"
             );
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         }

@@ -499,7 +499,12 @@ async fn activate_service_worker_with_window_tasks_paused(
 
 #[tokio::test]
 async fn service_worker_register_publishes_installing_before_queued_activation() {
-    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript",
+        "self.addEventListener('activate', event => event.waitUntil(clients.claim()));",
+    )])
+    .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let (mut vm, browser_context_runtime) =
         new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
@@ -509,7 +514,12 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
     vm.eval(
         r#"
         globalThis.registrationEvents = [];
-        navigator.serviceWorker.register('worker.js').then(registration => {
+        const sw = navigator.serviceWorker;
+        sw.addEventListener('controllerchange', () => {
+          const controller = sw.controller;
+          registrationEvents.push(`controller:${controller?.state}:${controller === publishedRegistration.active}`);
+        });
+        sw.register('worker.js').then(registration => {
           globalThis.publishedRegistration = registration;
           const worker = registration.installing;
           registrationEvents.push(`register:${worker?.state}:${registration.active === null}`);
@@ -531,7 +541,7 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
 
     activate_service_worker_with_window_tasks_paused(&browser_context_runtime).await;
     vm.eval(r#"
-        const sw = navigator.serviceWorker;
+        globalThis.earlyController = sw.controller;
         sw.getRegistration().then(r => {
           registrationEvents.push(`match:${r.active?.state}:${r === globalThis.publishedRegistration}`);
         });
@@ -542,6 +552,7 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
     // The lookup results were captured after activation, but must be delivered
     // after the existing registration and lifecycle tasks.
     assert_eq!(vm.eval("registrationEvents.join('|')").unwrap(), "");
+    assert_eq!(vm.eval("earlyController === null").unwrap(), "true");
 
     let mut published = Vec::new();
     for transition in [
@@ -567,7 +578,11 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
         .await
         .unwrap()
     {}
-    published.extend(["match:activated:true", "all:activated:true"]);
+    published.extend([
+        "controller:activated:true",
+        "match:activated:true",
+        "all:activated:true",
+    ]);
     assert_eq!(
         vm.eval("registrationEvents.join('|')").unwrap(),
         published.join("|")
@@ -577,7 +592,12 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
 
 #[tokio::test]
 async fn service_worker_document_open_restores_registration_phase_after_owner_replacement() {
-    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript",
+        "self.addEventListener('activate', event => event.waitUntil(clients.claim()));",
+    )])
+    .await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
         &format!("{base_url}/app/page.html"),
@@ -586,10 +606,14 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
     let old_owner = vm.current_main_document_task_owner();
     vm.eval(
         r#"
-        navigator.serviceWorker.register('worker.js').then(r => {
+        const sw = navigator.serviceWorker;
+        sw.register('worker.js').then(r => {
           globalThis.keptRegistration = r;
           globalThis.keptWorker = r.installing;
           document.open();
+          sw.addEventListener('controllerchange', () => {
+            globalThis.controllerAfterOpen = [sw.controller === keptWorker, keptRegistration.active === keptWorker, keptWorker.state].join('|');
+          });
         });
         "#,
     )
@@ -609,6 +633,166 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
         .unwrap()
     {}
     assert_eq!(vm.eval("[keptRegistration.installing === null, keptRegistration.active === keptWorker, keptWorker.state].join('|')").unwrap(), "true|true|activated");
+    assert_eq!(
+        vm.eval("controllerAfterOpen").unwrap(),
+        "true|true|activated"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_pending_lookups_survive_document_open_and_observe_clear() {
+    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let document_url = format!("{base_url}/app/page.html");
+    let (mut registrar, runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &document_url,
+            &loader,
+        );
+    registrar.eval("navigator.serviceWorker.register('worker.js').then(r => { globalThis.registrationToClear = r; }); 'queued'").unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    while registrar
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+
+    let mut reader =
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+            url::Url::parse(&format!("{base_url}/observer.html")).unwrap(),
+            &loader,
+            runtime.handle(),
+        );
+    let old_owner = reader.current_main_document_task_owner();
+    reader
+        .eval(
+            r#"
+        const sw = navigator.serviceWorker;
+        globalThis.lookupResults = [];
+        sw.getRegistration('/app/page.html').then(registration => {
+          globalThis.lookupRegistration = registration;
+          globalThis.lookupWorker = registration.active;
+          lookupResults.push(`match:${lookupWorker.state}`);
+        });
+        sw.getRegistrations().then(([registration]) => {
+          lookupResults.push(`all:${registration === lookupRegistration}`);
+        });
+        sw.getRegistration('/unmatched').then(registration => {
+          lookupResults.push(`missing:${registration === undefined}`);
+        });
+        document.open();
+        document.close();
+        document.open();
+        document.close();
+    "#,
+        )
+        .unwrap();
+    assert_ne!(reader.current_main_document_task_owner(), old_owner);
+    assert_eq!(reader.eval("lookupResults.join('|')").unwrap(), "");
+
+    // Clear the registration before the reader constructs any wrapper from
+    // its queued lookups. The replacement Document must still learn the clear.
+    registrar
+        .eval("registrationToClear.unregister(); 'queued'")
+        .unwrap();
+    while registrar
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        registrar
+            .eval("registrationToClear.active === null")
+            .unwrap(),
+        "true"
+    );
+    while reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        reader.eval("lookupResults.join('|')").unwrap(),
+        "match:activated|all:true|missing:true"
+    );
+    assert_eq!(
+        reader
+            .eval("[lookupRegistration.active === null, lookupWorker.state].join('|')")
+            .unwrap(),
+        "true|redundant"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_registration_lifecycle_reaches_each_world() {
+    let (base_url, server) =
+        spawn_service_worker_script_server(vec!["/app/one.js", "/app/two.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/app/page.html"),
+        &loader,
+    );
+    vm.eval("navigator.serviceWorker.register('one.js'); 'queued'")
+        .unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+
+    let observe = r#"
+        globalThis.updates = [];
+        navigator.serviceWorker.getRegistration().then(registration => {
+          globalThis.observedRegistration = registration;
+          registration.addEventListener('updatefound', event => {
+            const worker = registration.installing;
+            updates.push(`updatefound:${event.target === registration}:${worker.state}`);
+            worker.addEventListener('statechange', () => updates.push(worker.state));
+          });
+        });
+    "#;
+    vm.eval(observe).unwrap();
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    let isolated = vm
+        .create_isolated_world("service-worker-registration", false)
+        .unwrap();
+    vm.eval_in_isolated_context(isolated, observe).unwrap();
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+
+    vm.eval("observedRegistration.testMarker = 'main'").unwrap();
+    vm.eval_in_isolated_context(isolated, "observedRegistration.testMarker = 'isolated'")
+        .unwrap();
+    assert_eq!(vm.eval("observedRegistration.testMarker").unwrap(), "main");
+
+    vm.eval("navigator.serviceWorker.register('two.js'); 'queued'")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "updates.join('|')",
+        "updatefound:true:installing|installed|activating|activated",
+    )
+    .await;
+    let final_state =
+        "[updates.join('|'), observedRegistration.active.scriptURL.endsWith('/two.js')].join('|')";
+    let expected = "updatefound:true:installing|installed|activating|activated|true";
+    assert_eq!(vm.eval(final_state).unwrap(), expected);
+    assert_eq!(
+        vm.eval_in_isolated_context(isolated, final_state).unwrap(),
+        expected
+    );
     server.await.unwrap();
 }
 

@@ -1116,6 +1116,8 @@ pub(super) struct ServiceWorkerLifecycleNotification {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerControllerChangeCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
+    pub(super) controller:
+        Option<std::sync::Arc<crate::service_worker_runtime::ServiceWorkerVersionSnapshot>>,
 }
 
 /// Page-owned streams capture locally. Native XHR only tracks delivery and

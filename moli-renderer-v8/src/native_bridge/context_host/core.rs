@@ -790,8 +790,7 @@ impl PageScriptHost {
         );
         let image_decode_retirement =
             self.retire_image_decode_requests_for_document_owner(scope, transition.retired_owner());
-        self.apply_main_service_worker_document_owner_transition(transition);
-        self.update_main_service_worker_client_after_document_replacement(transition);
+        self.rebind_main_service_worker_document_after_open(transition);
         tracing::debug!(
             retired_owner = ?transition.retired_owner(),
             current_owner = ?transition.current_owner(),
