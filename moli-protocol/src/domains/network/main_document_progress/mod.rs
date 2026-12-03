@@ -1393,6 +1393,46 @@ pub(crate) fn emit_fetch_navigation_initial_request_for_pause_background_events(
     )
 }
 
+pub(crate) fn emit_fetch_navigation_redirect_request_background_events(
+    conn: &CdpConnection,
+    out: &mut Vec<BackgroundProtocolEvent>,
+    state: &NavigationDispatchState,
+    redirect: &RedirectInfo,
+    cookie_access_report: Option<&StoredCookieQueryReport>,
+) {
+    let Some(request_id) = state.request_id.as_deref() else {
+        return;
+    };
+    let headers = state.request_headers.to_byte_strings();
+    let timestamp = crate::conn::monotonic_timestamp_seconds();
+    for session_id in conn.network_event_session_ids_for_owner(&state.owner) {
+        emit::emit_main_document_request_will_be_sent(
+            out,
+            session_id.as_deref(),
+            request_id,
+            &state.frame_id,
+            &state.loader_id,
+            timestamp,
+            &state.requested_url,
+            &state.request_method,
+            state.request_body.as_deref(),
+            &headers,
+            SubresourceRequestInitiatorType::Script,
+            Some((
+                &redirect.from_url,
+                redirect.status,
+                None,
+                &redirect.headers,
+                redirect.from_cache,
+                redirect.negotiated_http_version,
+            )),
+            redirect.redirect_has_extra_info,
+            cookie_access_report,
+            false,
+        );
+    }
+}
+
 pub(crate) fn emit_child_document_navigation_network_background_events(
     conn: &mut CdpConnection,
     out: &mut Vec<BackgroundProtocolEvent>,
@@ -2004,6 +2044,7 @@ impl MainDocumentNavigationProgressEvent {
                         redirect_response,
                         redirect_has_extra_info,
                         cookie_access_report.as_ref(),
+                        true,
                     );
                 }
             }

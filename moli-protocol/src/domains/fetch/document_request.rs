@@ -494,9 +494,9 @@ pub(crate) fn prepare_navigation_redirect(
         pending.request_cookie_report.as_ref(),
         true,
     );
-    let mut extra_info = Vec::new();
+    let mut events = Vec::new();
     progress.emit_response_extra_info_before_pause(
-        &mut extra_info,
+        &mut events,
         redirect.request_cookie_report.as_ref(),
         previous_redirects,
         redirect.status,
@@ -505,8 +505,6 @@ pub(crate) fn prepare_navigation_redirect(
         &completed_observations,
         completed_observations.has_response_observation_for_redirect_hop(previous_redirects.len()),
     );
-    let mut plan = CommandOutputPlan::default();
-    plan.extend_background_events(extra_info);
     pending.navigation.requested_url = hop.url.clone();
     pending.navigation.request_method = hop.method.clone();
     pending.navigation.request_headers = hop.request_headers.clone();
@@ -528,8 +526,16 @@ pub(crate) fn prepare_navigation_redirect(
     let paused = super::prepare_navigation_request_pause(conn, &mut pending);
     // Freeze this hop's method, headers and body before another redirect can
     // change them, even when no Fetch handler pauses this request.
-    append_redirect_request_event(conn, &mut plan, &pending, redirect);
+    network::emit_fetch_navigation_redirect_request_background_events(
+        conn,
+        &mut events,
+        &pending.navigation,
+        redirect,
+        pending.request_cookie_report.as_ref(),
+    );
     pending.navigation.announced_redirects = pending.navigation.redirect_chain.len();
+    let mut plan = CommandOutputPlan::default();
+    plan.extend_background_events(events);
     if !paused {
         if let Some(sender) = conn.background_event_sender() {
             // Initial navigation output uses this same channel. Preserve its
@@ -566,45 +572,4 @@ pub(crate) fn prepare_navigation_redirect(
         plan = crate::domains::command_output::CommandOutputPlan::default();
     }
     RedirectNavigation::Paused(Box::new(plan))
-}
-
-fn append_redirect_request_event(
-    conn: &CdpConnection,
-    plan: &mut CommandOutputPlan,
-    pending: &PendingFetchNavigation,
-    redirect: &moli_fetch::RedirectInfo,
-) {
-    let nav = &pending.navigation;
-    let Some(network_id) = &nav.request_id else {
-        return;
-    };
-    let info = moli_core::page::PendingSubresourceFetchInfo {
-        internal_id: 0,
-        network_request_handle: None,
-        frame_id: Some(nav.frame_id.clone()),
-        document_url: nav.requested_url.clone(),
-        url: nav.requested_url.clone(),
-        websocket_socket_id: None,
-        method: nav.request_method.clone(),
-        request_headers: nav.request_headers.clone(),
-        request_body: nav.request_body.clone(),
-        request_body_bytes: nav.clone_request_body_bytes(),
-        resource_type: moli_core::page::SubresourceResourceType::Document,
-        request_cookie_report: pending.request_cookie_report.clone(),
-    };
-    let output = network::TargetSubresourceFetchPauseNetworkOutput::from_pending_fetch_info(
-        network_id.clone(),
-        nav.frame_id.clone(),
-        nav.loader_id.clone(),
-        crate::conn::monotonic_timestamp_seconds(),
-        nav.requested_url.clone(),
-        &info,
-    )
-    .with_redirect(Some(redirect.clone()));
-    for session in conn.network_event_session_ids_for_owner(&nav.owner) {
-        plan.extend_background_events(network::fetch_navigation_redirect_request_network_events(
-            session.as_deref(),
-            &output,
-        ));
-    }
 }

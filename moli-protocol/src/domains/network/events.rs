@@ -363,22 +363,6 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
     session_id: Option<&str>,
     output: &TargetSubresourceFetchPauseNetworkOutput,
 ) -> Vec<BackgroundProtocolEvent> {
-    fetch_initial_request_network_events(session_id, output, true)
-}
-
-pub(crate) fn fetch_navigation_redirect_request_network_events(
-    session_id: Option<&str>,
-    output: &TargetSubresourceFetchPauseNetworkOutput,
-) -> Vec<BackgroundProtocolEvent> {
-    // The main navigation has already published the completed hop's ExtraInfo.
-    fetch_initial_request_network_events(session_id, output, false)
-}
-
-fn fetch_initial_request_network_events(
-    session_id: Option<&str>,
-    output: &TargetSubresourceFetchPauseNetworkOutput,
-    emit_redirect_extra_info: bool,
-) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
     let redirect_with_extra_info = output.redirect().filter(|redirect| {
         redirect.redirect_has_extra_info
@@ -456,7 +440,7 @@ fn fetch_initial_request_network_events(
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.
     emit_network_before_request_sent(&mut events, event, session_id, false);
-    if emit_redirect_extra_info && let Some(redirect) = redirect_with_extra_info {
+    if let Some(redirect) = redirect_with_extra_info {
         emit_redirect_response_received_extra_info(
             &mut events,
             session_id,
@@ -1004,7 +988,7 @@ pub(crate) fn emit_cdp_network_automation_event(
     }
 }
 
-fn emit_network_before_request_sent(
+pub(super) fn emit_network_before_request_sent(
     out: &mut impl CdpNetworkAutomationEventSink,
     network_event: NetworkRequestEvent,
     session_id: Option<&str>,

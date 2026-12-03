@@ -12,7 +12,8 @@ use url::Url;
 
 use super::super::events::{
     CdpNetworkAutomationEventSink, emit_cdp_network_automation_event,
-    emit_request_served_from_cache, emit_response_received_extra_info, loading_failed_canceled,
+    emit_network_before_request_sent, emit_request_served_from_cache,
+    emit_response_received_extra_info, loading_failed_canceled,
 };
 use super::MainDocumentProgressOutputTarget;
 
@@ -141,7 +142,7 @@ impl CdpNetworkAutomationEventSink for MainDocumentProgressOutputTarget<'_> {
 }
 
 pub(super) fn emit_main_document_request_will_be_sent(
-    output: &mut MainDocumentProgressOutputTarget<'_>,
+    output: &mut impl CdpNetworkAutomationEventSink,
     session_id: Option<&str>,
     request_id: &str,
     frame_id: &str,
@@ -162,13 +163,16 @@ pub(super) fn emit_main_document_request_will_be_sent(
     )>,
     redirect_has_extra_info: bool,
     cookie_access_report: Option<&StoredCookieQueryReport>,
+    include_observed_metadata: bool,
 ) {
-    if redirect_response.is_some_and(|(_, _, _, _, from_cache, _)| from_cache) {
+    if include_observed_metadata
+        && redirect_response.is_some_and(|(_, _, _, _, from_cache, _)| from_cache)
+    {
         emit_request_served_from_cache(output, session_id, request_id);
     }
-    emit_cdp_network_automation_event(
+    emit_network_before_request_sent(
         output,
-        AutomationEvent::NetworkBeforeRequestSent(NetworkRequestEvent {
+        NetworkRequestEvent {
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: Some(DevToolsFrameId::from(frame_id)),
             request_id: DevToolsRequestId::from(request_id),
@@ -226,8 +230,9 @@ pub(super) fn emit_main_document_request_will_be_sent(
             network_id: None,
 
             auth_challenge: None,
-        }),
+        },
         session_id,
+        include_observed_metadata,
     );
 }
 

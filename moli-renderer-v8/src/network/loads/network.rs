@@ -88,12 +88,7 @@ impl ResourceLoadNetwork {
                         Box::new(
                             SubresourceResponseStarted::new(
                                 handle,
-                                response
-                                    .redirect_chain
-                                    .iter()
-                                    .cloned()
-                                    .map(Into::into)
-                                    .collect(),
+                                response.redirect_chain.clone(),
                                 response.final_url.clone(),
                                 response.status,
                                 response.headers.clone(),
