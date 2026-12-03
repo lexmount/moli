@@ -260,7 +260,7 @@ fn realtime_retained_numeric_layout_matches_fresh_geometry_and_paint() {
     let viewport = host.borrow().layout_viewport_for_document(document);
     vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
 
-    // Changing the content height removes and restores the automatic gutter.
+    // The content height makes the panel fit, then overflow again.
     let target = vm.document_runtime.get_element_by_id("target").unwrap();
     for (height, should_overflow) in [(2, "false"), (70, "true")] {
         vm.eval(&format!(
@@ -308,6 +308,46 @@ fn realtime_retained_numeric_layout_matches_fresh_geometry_and_paint() {
                 .unwrap();
             assert_eq!(retained, fresh.client_rects_for_source(node));
         }
+    }
+}
+
+#[test]
+fn realtime_scrollbar_visibility_reuses_layout_and_refreshes_hit_testing() {
+    let mut vm = realtime_vm(concat!(
+        "<!doctype html><style>body{margin:0}",
+        "#scroller{width:200px;height:100px;overflow:auto}",
+        "#scroller div{height:300px}#stable{margin-top:10px;width:50px;height:50px}</style>",
+        "<div id=scroller><div></div></div><div id=stable></div>",
+    ));
+    vm.set_scrollbars_hidden(false);
+    vm.publish_layout().unwrap();
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let hits_scrollbar = || {
+        host.borrow()
+            .with_latest_layout_tree_for_document(document, |tree| {
+                tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(196.0, 12.0))
+                    .is_some()
+            })
+            .expect("published scrollbar layout")
+    };
+    let geometry =
+        "JSON.stringify([scroller.clientWidth,scroller.clientHeight,scroller.scrollHeight])";
+    assert!(hits_scrollbar());
+    assert_eq!(vm.eval(geometry).unwrap(), "[200,100,300]");
+    let box_count = vm.layout_pass_observability_for_test().3.unwrap().box_count;
+
+    for hidden in [true, false] {
+        assert!(vm.set_scrollbars_hidden(hidden));
+        vm.publish_layout().unwrap();
+        let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+        assert_eq!(metrics.retained_box_count, box_count, "hidden={hidden}");
+        assert!(
+            metrics.retained_numeric_layout_hits > 0,
+            "hidden={hidden}: {metrics:?}"
+        );
+        assert_eq!(hits_scrollbar(), !hidden, "hidden={hidden}");
+        assert_eq!(vm.eval(geometry).unwrap(), "[200,100,300]");
     }
 }
 

@@ -3987,9 +3987,8 @@ mod tests {
             )
         };
 
-        // Exercise the same order used by Taffy: intrinsic constraints may
-        // alternate with definite widths, and a scrollbar correction may ask
-        // the accepted paragraph to break at another width later in the pass.
+        // Taffy may probe several widths on one shaped paragraph before
+        // returning to the final layout width.
         for width in [45.0, 160.0, 65.0, 160.0] {
             reused.break_all_lines(Some(width));
             let mut fresh = shaped.clone();
