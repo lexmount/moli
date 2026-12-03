@@ -31,7 +31,9 @@ use super::{
 };
 use crate::network::{BrowserResourceRuntimeOwner, BrowserResourceRuntimeOwnerRoot};
 use crate::protocol_types::OptionalResourceFetchMask;
-use crate::types::{SubresourceResourceType, SubresourceResponseBodyWriter};
+use crate::types::{
+    SubresourceRequestInitiatorType, SubresourceResourceType, SubresourceResponseBodyWriter,
+};
 
 // These transport/cache tests use browser navigation semantics; origin policy
 // tests below construct their own explicit origin.
@@ -1025,7 +1027,7 @@ async fn browser_resource_text_rejects_cors_redirect_destination_before_reading_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn browser_resource_text_checks_cors_on_a_shared_script_cache_hit() -> Result<()> {
+async fn resource_text_checks_cors_on_a_shared_script_cache_hit() -> Result<()> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let url = Url::parse(&format!("http://{}/app.js", listener.local_addr()?))?;
     let server = tokio::spawn(async move {
@@ -1047,14 +1049,23 @@ async fn browser_resource_text_checks_cors_on_a_shared_script_cache_hit() -> Res
         .await?;
     server.await??;
 
-    let error = loader
-        .fetch_browser_resource_text(request, None)
-        .await
-        .expect_err("a shared transport response must still pass the resource's CORS check");
-    assert_eq!(
-        error.to_string(),
-        "CORS check failed: no Access-Control-Allow-Origin for http://document.test"
-    );
+    let document_outcome = loader
+        .fetch_resource_text(
+            request.clone(),
+            SubresourceResourceType::Script,
+            SubresourceRequestInitiatorType::Script,
+            None,
+        )
+        .await;
+    let browser_response = loader.fetch_browser_resource_text(request, None).await;
+    for response in [document_outcome.response, browser_response] {
+        let error = response
+            .expect_err("a shared transport response must still pass the resource's CORS check");
+        assert_eq!(
+            error.to_string(),
+            "CORS check failed: no Access-Control-Allow-Origin for http://document.test"
+        );
+    }
     Ok(())
 }
 

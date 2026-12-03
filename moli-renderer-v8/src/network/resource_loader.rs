@@ -2,7 +2,7 @@
 //! Network identity and completion; consumers own decoding and execution.
 
 use anyhow::{Result, anyhow};
-use moli_fetch::{FetchCancelHandle, Request, Response};
+use moli_fetch::{FetchCancelHandle, Request, RequestMode, Response};
 
 use super::{
     ResourceRequestClient,
@@ -111,10 +111,6 @@ impl ResourceRequestClient {
         resource_load: Option<ResourceLoadLease>,
         service_worker: Option<ResourceServiceWorkerContext>,
     ) -> ResourceLoadOutcome {
-        let cors_origin = (request.request_mode == moli_fetch::RequestMode::Cors)
-            .then(|| request.browser_origin().ok().cloned())
-            .flatten();
-        let credentials = request.credentials_mode;
         let load = if resource_load
             .as_ref()
             .is_some_and(|load| load.network_request_handle().is_some())
@@ -150,7 +146,7 @@ impl ResourceRequestClient {
         let interception = load
             .as_ref()
             .and_then(ResourceLoadLease::interception_context);
-        let (mut outcome, body) = self
+        let (outcome, body) = self
             .fetch_resource_text_inner(
                 request,
                 resource_type,
@@ -160,18 +156,6 @@ impl ResourceRequestClient {
                 interception,
             )
             .await;
-        if matches!(outcome.source, ResourceResponseSource::Network)
-            && let Some(origin) = cors_origin
-            && let Ok(response) = &outcome.response
-            && let Err(error) = crate::network_host::validate_cors_response_chain(
-                &origin,
-                &response.head(),
-                credentials,
-                self.web_security_disabled(),
-            )
-        {
-            outcome.response = Err(anyhow!(error));
-        }
         if let Some(load) = load {
             load.finish_network(
                 outcome.response.as_ref().map_err(|error| error.to_string()),
@@ -310,21 +294,40 @@ impl ResourceRequestClient {
                 }
             }
         }
-        let response = match resource_load {
-            Some(load) if resource_type == SubresourceResourceType::Script => {
-                self.fetch_cacheable_script_text_stream_with_load(request, load)
-                    .await
-            }
-            Some(load) => {
+        let response = if resource_type == SubresourceResourceType::Script {
+            // The shared script cache returns raw responses. Each consumer
+            // applies its own CORS check before publishing the load result.
+            let cors_origin = (request.request_mode == RequestMode::Cors
+                && !self.web_security_disabled())
+            .then(|| request.request_origin().cloned())
+            .flatten();
+            let credentials = request.credentials_mode;
+            let response = match resource_load {
+                Some(load) => {
+                    self.fetch_cacheable_script_text_stream_with_load(request, load)
+                        .await
+                }
+                None => self.fetch_cacheable_script_text_stream(request).await,
+            };
+            response.and_then(|response| {
+                if let Some(origin) = cors_origin {
+                    crate::network_host::validate_cors_response_chain(
+                        origin,
+                        &response.head(),
+                        credentials,
+                        false,
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                }
+                Ok(response)
+            })
+        } else {
+            let cancel = resource_load.map(|load| {
                 let cancel = FetchCancelHandle::new();
                 load.attach_cancel_handle(cancel.clone());
-                self.fetch_browser_resource_text(request, Some(cancel))
-                    .await
-            }
-            None if resource_type == SubresourceResourceType::Script => {
-                self.fetch_cacheable_script_text_stream(request).await
-            }
-            None => self.fetch_browser_resource_text(request, None).await,
+                cancel
+            });
+            self.fetch_browser_resource_text(request, cancel).await
         };
         (
             ResourceLoadOutcome {
