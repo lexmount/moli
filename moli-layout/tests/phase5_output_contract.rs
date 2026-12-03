@@ -4322,7 +4322,7 @@ fn point_hits_select_paint_order_before_deduplicating_sources() {
 }
 
 #[test]
-fn transformed_hit_retains_exact_local_content_box_and_inverse_mapping() {
+fn transformed_frame_hit_uses_the_content_origin_in_both_directions() {
     let source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("embedded-content", Vec::new()),
@@ -4374,23 +4374,33 @@ fn transformed_hit_retains_exact_local_content_box_and_inverse_mapping() {
         .hit_test(viewport_point, false)
         .expect("scaled embedded content should be hit");
     assert_eq!(hit.source, 1);
-    let mapped = hit.viewport_to_local.map_point(viewport_point);
-    assert_close(mapped.x, hit.local_point.x);
-    assert_close(mapped.y, hit.local_point.y);
-
-    let local_content = hit
-        .local_content_box
-        .expect("box hit should retain its unprojected content box");
+    let local_content = output.local_content_box_for_source(hit.source).unwrap();
     assert_rect(local_content, LayoutRect::new(7.0, 7.0, 100.0, 60.0));
-    // Full CSSOM geometry is an explicit query, not part of every hit. It
-    // still comes from the same tree without another layout pass.
+    let placement = output.frame_placement_for_hit(hit.source, hit).unwrap();
+    let child_point = placement
+        .parent_to_child()
+        .unwrap()
+        .map_point(viewport_point);
+    assert_close(child_point.x, hit.local_point.x - local_content.x);
+    assert_close(child_point.y, hit.local_point.y - local_content.y);
+    let round_trip = placement.child_to_parent().map_point(child_point);
+    assert_close(round_trip.x, viewport_point.x);
+    assert_close(round_trip.y, viewport_point.y);
+
     let projected_content = output
         .box_model_for_source(hit.source)
         .expect("the hit source should have a projected protocol model")
         .content
         .bounding_rect();
+    let origin = placement.child_to_parent().map_point(LayoutPoint::ZERO);
+    assert_close(origin.x, projected_content.x);
+    assert_close(origin.y, projected_content.y);
     assert_close(projected_content.width, 50.0);
     assert_close(projected_content.height, 30.0);
+    let padding_point = LayoutPoint::new(origin.x - 1.0, origin.y);
+    let hit = output.hit_test(padding_point, false).unwrap();
+    assert_eq!(hit.source, 1);
+    assert!(output.frame_placement_for_hit(hit.source, hit).is_none());
 }
 
 #[test]

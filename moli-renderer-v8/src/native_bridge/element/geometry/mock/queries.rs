@@ -207,8 +207,6 @@ fn mock_layout_hit(
         paint_order: None,
         local_point: point,
         is_text: false,
-        local_content_box: None,
-        viewport_to_local: moli_layout::LayoutTransform2D::IDENTITY,
     })
 }
 

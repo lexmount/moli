@@ -10,18 +10,11 @@ use std::{
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
 
 use super::model::{
-    FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode, LayoutCoordinateSpaceId,
-    LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId, LayoutFragmentKind,
-    LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutRect, LayoutScrollExtent,
+    FramePlacement, FrozenCoordinateSpace, LayoutBoxGeometry, LayoutClipNode,
+    LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentBoxModel, LayoutFragmentId,
+    LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad, LayoutScrollExtent,
     LayoutScrollbarControls, LayoutSize, LayoutTransform2D, LayoutViewport,
 };
-
-pub(super) fn frame_viewport_transform(
-    content: LayoutRect,
-    viewport_to_local: LayoutTransform2D,
-) -> LayoutTransform2D {
-    LayoutTransform2D::translation(-content.x, -content.y).concatenate(viewport_to_local)
-}
 
 /// A source object without a CSS box, expressed in its owner's local space.
 #[derive(Clone, Debug, PartialEq)]
@@ -570,42 +563,14 @@ where
             .map(|layout_box| &layout_box.geometry)
     }
 
-    /// Maps this member's viewport into the embedded viewport owned by `id`.
-    /// The transform is independent of the child tree and of hit-test bounds.
-    pub fn frame_viewport_transform(&self, id: LayoutOutputBoxId) -> Option<LayoutTransform2D> {
+    /// Resolve a frame's content origin using this Document's scroll projection.
+    pub fn frame_placement(&self, id: LayoutOutputBoxId) -> Option<FramePlacement> {
         let geometry = self.box_geometry(id)?;
-        let viewport_to_local = self
-            .coordinate_space(geometry.coordinate_space)?
-            .local_to_viewport
-            .inverse()?;
-        let transform = frame_viewport_transform(geometry.content_box, viewport_to_local);
-        transform.is_finite().then_some(transform)
-    }
-
-    /// Maps the child viewport to this Document's viewport. The child uses
-    /// rounded CSS dimensions, while the parent retains the content box.
-    pub fn embedded_viewport_to_parent(
-        &self,
-        frame: &FrozenEmbeddedFrame<N>,
-    ) -> Option<LayoutTransform2D> {
-        let geometry = self.box_geometry(frame.parent_box)?;
         let content = geometry.content_box;
-        let scale = |extent: f32, viewport: u32| {
-            if viewport == 0 {
-                0.0
-            } else {
-                f64::from(extent) / f64::from(viewport)
-            }
-        };
-        let transform = self
-            .coordinate_space(geometry.coordinate_space)?
-            .local_to_viewport
-            .concatenate(LayoutTransform2D::translation(content.x, content.y))
-            .concatenate(LayoutTransform2D::scale(
-                scale(content.width, frame.viewport.css_width),
-                scale(content.height, frame.viewport.css_height),
-            ));
-        transform.is_finite().then_some(transform)
+        FramePlacement::from_content_origin(
+            LayoutPoint::new(content.x, content.y),
+            self.local_to_viewport(geometry.coordinate_space)?,
+        )
     }
 
     pub fn fragment(&self, id: LayoutFragmentId) -> Option<&LayoutFragment> {

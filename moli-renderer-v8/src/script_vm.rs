@@ -2911,33 +2911,6 @@ impl ScriptVm {
     }
 }
 
-#[cfg(feature = "devtools")]
-fn map_child_viewport_point_to_parent_content(
-    point: moli_layout::LayoutPoint,
-    child_viewport: moli_layout::LayoutViewport,
-    parent_content: moli_layout::LayoutQuad,
-) -> moli_layout::LayoutPoint {
-    let [origin, x_corner, _, y_corner] = parent_content.points;
-    let u = if child_viewport.css_width == 0 {
-        0.0
-    } else {
-        f64::from(point.x) / f64::from(child_viewport.css_width)
-    };
-    let v = if child_viewport.css_height == 0 {
-        0.0
-    } else {
-        f64::from(point.y) / f64::from(child_viewport.css_height)
-    };
-    moli_layout::LayoutPoint::new(
-        (f64::from(origin.x)
-            + f64::from(x_corner.x - origin.x) * u
-            + f64::from(y_corner.x - origin.x) * v) as f32,
-        (f64::from(origin.y)
-            + f64::from(x_corner.y - origin.y) * u
-            + f64::from(y_corner.y - origin.y) * v) as f32,
-    )
-}
-
 fn module_script_source_for_execution(
     script_url: &Url,
     source: &str,

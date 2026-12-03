@@ -134,12 +134,12 @@ impl EmbeddedIntersectionGeometry {
                         root_to_target,
                     });
             }
-            let (frame, parent, to_parent) = runtime.published_frame_placement(document)?;
-            root_to_target = root_to_target.concatenate(to_parent.inverse()?);
+            let (frame, parent, placement) = runtime.published_frame_placement(document)?;
+            root_to_target = root_to_target.concatenate(placement.parent_to_child()?);
             let geometry = runtime.with_latest_layout_tree_for_document(parent, |tree| {
                 tree.intersection_geometry(frame, None)
             })??;
-            ancestors.push((to_parent, geometry));
+            ancestors.push((placement.child_to_parent(), geometry));
             document = parent;
         }
         None

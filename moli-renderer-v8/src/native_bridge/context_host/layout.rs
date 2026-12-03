@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
+#[cfg(feature = "devtools")]
+use moli_layout::LayoutTransform2D;
 use moli_layout::{
-    FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError, LayoutPassRequest,
-    LayoutPassResult, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect,
-    LayoutTransform2D, LayoutViewport,
+    FramePlacement, FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError,
+    LayoutPassRequest, LayoutPassResult, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch,
+    LayoutSize, LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
@@ -42,10 +44,10 @@ pub(crate) enum LayoutQueryMode {
 }
 
 struct FrameLayoutPublication {
-    // Full layout publication tracks the content boxes for viewport updates.
+    // Full layout publication publishes the constraints used for child layout.
     // An absent entry leaves the prior viewport alone. A visited frame
     // without a box records None so publication can apply the layout policy.
-    content_boxes: Option<HashMap<DomHandle, Option<LayoutRect>>>,
+    viewports: Option<HashMap<DomHandle, Option<LayoutViewport>>>,
     #[cfg(feature = "devtools")]
     geometry: PublishedFrameGeometry,
 }
@@ -64,53 +66,47 @@ impl FrameLayoutPublication {
             return;
         };
         let realtime = host.layout_policy().is_realtime();
-        let owner_boxes: HashMap<_, _> = if realtime {
-            tree.embedded_frames()
-                .filter_map(|placement| {
-                    let geometry = tree.box_geometry(placement.parent_box())?;
-                    Some((placement.source, (geometry, Some(placement.viewport))))
-                })
-                .collect()
-        } else {
-            tree.boxes
-                .iter()
-                .filter_map(|layout_box| {
-                    let source = layout_box.principal_source?;
-                    frames
-                        .contains(&source)
-                        .then_some((source, (&layout_box.geometry, None)))
-                })
-                .collect()
-        };
+        let mut owner_boxes: HashMap<_, _> = tree
+            .embedded_frames()
+            .filter(|placement| frames.contains(&placement.source))
+            .map(|placement| {
+                (
+                    placement.source,
+                    (placement.parent_box(), placement.viewport),
+                )
+            })
+            .collect();
+        if !realtime && owner_boxes.len() < frames.len() {
+            // Lazy can omit the child layout of a zero-sized frame. A live
+            // captured pointer still has a content origin in the parent.
+            for layout_box in &tree.boxes {
+                if let Some(frame) = layout_box.principal_source
+                    && frames.contains(&frame)
+                {
+                    owner_boxes.entry(frame).or_insert_with(|| {
+                        let geometry = &layout_box.geometry;
+                        let content = geometry.content_box;
+                        let viewport = LayoutViewport::for_embedded_content(
+                            LayoutSize::new(content.width, content.height),
+                            tree.viewport.device_pixel_ratio,
+                        );
+                        (geometry.id, viewport)
+                    });
+                }
+            }
+        }
         for &frame in frames {
-            let (owner_box, child_viewport) = owner_boxes
-                .get(&frame)
-                .map_or((None, None), |&(geometry, viewport)| {
-                    (Some(geometry), viewport)
-                });
-            if let Some(content_boxes) = &mut self.content_boxes {
-                content_boxes.insert(frame, owner_box.map(|owner_box| owner_box.content_box));
+            let placement = owner_boxes.get(&frame);
+            let child_viewport = placement.map(|&(_, viewport)| viewport);
+            if let Some(viewports) = &mut self.viewports {
+                viewports.insert(frame, child_viewport);
             }
             let Some(child_document) = host.child_browsing_context_document_handle(frame) else {
                 continue;
             };
-            let child_tree = member(child_document)
-                .filter(|child| {
-                    child.frame == Some(frame)
-                        && (!realtime || child_viewport == Some(child.tree.viewport))
-                })
-                .map(|child| child.tree.as_ref());
-            if child_tree.is_some_and(|child| {
-                host.dom_host()
-                    .dom()
-                    .document_element_handle_for_document(child_document)
-                    != Some(child.source_root())
-            }) {
-                continue;
-            }
             #[cfg(feature = "devtools")]
             let child_transform = root_to_viewport
-                .zip(owner_box.and_then(|owner_box| tree.frame_viewport_transform(owner_box.id)))
+                .zip(placement.and_then(|&(id, _)| tree.frame_placement(id)?.parent_to_child()))
                 .map(|(parent, child)| child.concatenate(parent))
                 .filter(|transform| transform.is_finite());
             #[cfg(feature = "devtools")]
@@ -121,11 +117,17 @@ impl FrameLayoutPublication {
             {
                 self.geometry.insert(child_document, owner, transform);
             }
-            if let Some(child_tree) = child_tree {
+            // The parent can supply this frame's origin before the child's
+            // layout is current. Descendants need the child's matching tree.
+            if let Some(child) = member(child_document).filter(|child| {
+                child.frame == Some(frame)
+                    && child_viewport == Some(child.tree.viewport)
+                    && host.layout_member_is_live(child_document, child)
+            }) {
                 self.collect(
                     host,
                     child_document,
-                    child_tree,
+                    &child.tree,
                     member,
                     frames_by_document,
                     #[cfg(feature = "devtools")]
@@ -722,23 +724,17 @@ impl PageScriptHost {
                 true,
             )
         };
-        let content_boxes = frames
-            .content_boxes
-            .expect("full layout publication collects frame content boxes");
+        let placed_viewports = frames
+            .viewports
+            .expect("full layout publication collects frame viewports");
         let frame_viewports = live_frames
             .into_iter()
             .filter_map(|frame| {
-                let content = content_boxes.get(&frame);
-                if content.is_none() && !self.layout_policy.is_realtime() {
+                let viewport = placed_viewports.get(&frame);
+                if viewport.is_none() && !self.layout_policy.is_realtime() {
                     return None;
                 }
-                let viewport = content.and_then(|content| *content).map(|content| {
-                    LayoutViewport::new(
-                        css_viewport_dimension(f64::from(content.width)),
-                        css_viewport_dimension(f64::from(content.height)),
-                        pass_viewport.device_pixel_ratio,
-                    )
-                });
+                let viewport = viewport.copied().flatten();
                 let viewport = if self.layout_policy.is_realtime() {
                     // Hiding a live frame removes its geometry, not its last
                     // Window viewport. Initially hidden frames start at zero.
@@ -794,7 +790,7 @@ impl PageScriptHost {
         tree: &FrozenLayoutTree<DomHandle>,
         member: impl Fn(DomHandle) -> Option<&'a PublishedDocumentLayout>,
         live_frames: &[DomHandle],
-        collect_content_boxes: bool,
+        collect_viewports: bool,
     ) -> FrameLayoutPublication {
         let mut frames_by_document: HashMap<_, HashSet<_>> = HashMap::new();
         for &frame in live_frames {
@@ -803,7 +799,7 @@ impl PageScriptHost {
             }
         }
         let mut frames = FrameLayoutPublication {
-            content_boxes: collect_content_boxes.then(HashMap::new),
+            viewports: collect_viewports.then(HashMap::new),
             #[cfg(feature = "devtools")]
             geometry: PublishedFrameGeometry::new(
                 self.current_window_document_task_target_for_dispatch_scope(
@@ -942,41 +938,45 @@ impl PageScriptHost {
         document: DomHandle,
         inspect: impl FnOnce(&FrozenLayoutTree<DomHandle>) -> T,
     ) -> Option<T> {
+        let state = self.document_layout_state.borrow();
+        let member = state.latest_layout.member(document)?;
+        self.layout_member_is_live(document, member)
+            .then(|| inspect(&member.tree))
+    }
+
+    fn layout_member_is_live(&self, document: DomHandle, member: &PublishedDocumentLayout) -> bool {
         let root = self
             .dom_host()
             .dom()
             .document_element_handle_for_document(document);
-        let state = self.document_layout_state.borrow();
-        let member = state.latest_layout.member(document)?;
         let owner = if let Some(frame) = member.frame {
+            if self.child_browsing_context_document_handle(frame) != Some(document) {
+                return false;
+            }
             self.current_child_document_task_owner(frame)
         } else {
             self.current_main_document_task_owner()
         };
-        (member.owner == owner && Some(member.tree.source_root()) == root)
-            .then(|| inspect(&member.tree))
+        member.owner == owner && Some(member.tree.source_root()) == root
     }
 
     pub(crate) fn published_frame_placement(
         &self,
         document: DomHandle,
-    ) -> Option<(DomHandle, DomHandle, LayoutTransform2D)> {
+    ) -> Option<(DomHandle, DomHandle, FramePlacement)> {
         let frame = self
             .document_layout_state
             .borrow()
             .latest_layout
             .member(document)?
             .frame?;
-        if self.child_browsing_context_document_handle(frame) != Some(document) {
-            return None;
-        }
         let viewport = self.with_latest_layout_tree_for_document(document, |tree| tree.viewport)?;
         let parent = self.dom_host().owner_document_handle(frame)?;
         let transform = self.with_latest_layout_tree_for_document(parent, |tree| {
             let placement = tree
                 .embedded_frames()
                 .find(|placement| placement.source == frame && placement.viewport == viewport)?;
-            tree.embedded_viewport_to_parent(placement)
+            tree.frame_placement(placement.parent_box())
         })??;
         Some((frame, parent, transform))
     }

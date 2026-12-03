@@ -968,9 +968,8 @@ where
         {
             continue;
         }
-        let viewport = LayoutViewport::new(
-            css_viewport_dimension(width),
-            css_viewport_dimension(height),
+        let viewport = LayoutViewport::for_embedded_content(
+            crate::LayoutSize::new(width, height),
             request.viewport.device_pixel_ratio,
         );
         embedded_viewports.insert(id, (source, viewport));
@@ -1314,11 +1313,4 @@ where
     }
     metrics.retained_layout_hits = world.finish_retained_cache_reads();
     Ok((metrics, overflow_projection))
-}
-
-fn css_viewport_dimension(value: f32) -> u32 {
-    if !value.is_finite() {
-        return 0;
-    }
-    value.round().clamp(0.0, u32::MAX as f32) as u32
 }

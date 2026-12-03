@@ -4,7 +4,7 @@ use std::{collections::HashSet, fmt::Debug, hash::Hash};
 
 use super::{
     model::{
-        LayoutBoxModel, LayoutClipChainId, LayoutClipNode, LayoutCoordinateSpaceId,
+        FramePlacement, LayoutBoxModel, LayoutClipChainId, LayoutClipNode, LayoutCoordinateSpaceId,
         LayoutFragmentId, LayoutFragmentKind, LayoutOutputBoxId, LayoutPoint, LayoutQuad,
         LayoutRect, LayoutTransform2D,
     },
@@ -53,28 +53,6 @@ pub struct LayoutHit<N> {
     pub paint_order: Option<u32>,
     pub local_point: LayoutPoint,
     pub is_text: bool,
-    /// The exact physical content box in the hit fragment's own coordinate
-    /// space.
-    ///
-    /// This rectangle has not been projected through CSS transforms.
-    /// Embedded-content consumers use it to enter the child frame
-    /// without reconstructing the iframe's used size from authored CSS.
-    pub local_content_box: Option<LayoutRect>,
-    /// Converts a point from this tree's viewport into the hit fragment's
-    /// coordinate space. This is retained on the short-lived hit result so
-    /// frame and native-scrollbar routing can compose the same inverse
-    /// transforms that produced `local_point`.
-    pub viewport_to_local: LayoutTransform2D,
-}
-
-impl<N> LayoutHit<N> {
-    /// Projects into the embedded viewport when this hit enters its content.
-    pub fn embedded_viewport_hit_transform(&self) -> Option<LayoutTransform2D> {
-        let content = self.local_content_box?;
-        content
-            .contains(self.local_point)
-            .then(|| super::tree::frame_viewport_transform(content, self.viewport_to_local))
-    }
 }
 
 /// Caret geometry resolved from the same text fragments and coordinate spaces
@@ -96,6 +74,18 @@ impl<N> FrozenLayoutTree<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    /// Resolve the placement when the hit is inside the frame's content box.
+    pub fn frame_placement_for_hit(&self, frame: N, hit: LayoutHit<N>) -> Option<FramePlacement> {
+        let id = self.fragment_box_id(hit.fragment?)?;
+        let layout_box = self.boxes.get(id.index())?;
+        if layout_box.principal_source != Some(frame)
+            || !layout_box.geometry.content_box.contains(hit.local_point)
+        {
+            return None;
+        }
+        self.frame_placement(id)
+    }
+
     pub fn hit_test(
         &self,
         viewport_point: LayoutPoint,
@@ -485,22 +475,12 @@ where
         if !clips.passes(entry.clip_chain) {
             return None;
         }
-        let local_content_box = self
-            .fragment(entry.fragment)
-            .and_then(|fragment| self.fragment_box_model(fragment).map(|model| model.content))
-            .or_else(|| {
-                let box_id = self.fragment_box_id(entry.fragment)?;
-                let geometry = self.box_geometry(box_id)?;
-                Some(geometry.content_box)
-            });
         Some(LayoutHit {
             source: entry.source,
             fragment: Some(entry.fragment),
             paint_order: Some(entry.paint_order),
             local_point,
             is_text: entry.is_text,
-            local_content_box,
-            viewport_to_local: inverse,
         })
     }
 }
