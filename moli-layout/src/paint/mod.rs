@@ -694,7 +694,7 @@ where
                     );
                 }
             }
-            PaintOrderEvent::BoxOutline(id) => {
+            PaintOrderEvent::BoxOutline(id) | PaintOrderEvent::EndBoxGroup(id) => {
                 let geometry = projection.geometry(projection.world.boxes.index_of(id));
                 active_clips.transition_to(projection, geometry.clip_chain, &mut snapshot);
                 project_box_outline(projection, id, &mut snapshot);
