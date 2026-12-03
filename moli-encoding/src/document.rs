@@ -59,6 +59,7 @@ pub struct DocumentStreamingDecoder {
     decoder: Option<Decoder>,
     selected_encoding: Option<&'static Encoding>,
     declaration_policy: DocumentDeclarationPolicy,
+    had_errors: bool,
 }
 
 impl DocumentStreamingDecoder {
@@ -152,7 +153,12 @@ impl DocumentStreamingDecoder {
             decoder: None,
             selected_encoding: None,
             declaration_policy,
+            had_errors: false,
         }
+    }
+
+    pub fn had_errors(&self) -> bool {
+        self.had_errors
     }
 
     pub fn selected_encoding_name(&self) -> Option<&'static str> {
@@ -319,11 +325,12 @@ impl DocumentStreamingDecoder {
                 .and_then(|decoder| decoder.max_utf8_buffer_length(input.len()))
                 .unwrap_or_else(|| input.len().saturating_mul(3).saturating_add(16));
             output.reserve(reserve);
-            let (result, read, _) = self
+            let (result, read, had_errors) = self
                 .decoder
                 .as_mut()
                 .expect("document decoder should be initialized before decode")
                 .decode_to_string(input, &mut output, last);
+            self.had_errors |= had_errors;
             total_read += read;
             match result {
                 CoderResult::InputEmpty => return output,
