@@ -263,7 +263,9 @@ where
                 }
             }
         }
-        PaintOrderEvent::BoxOutline(id) => box_outline_bounds(projection, id),
+        PaintOrderEvent::BoxOutline(id) | PaintOrderEvent::EndBoxGroup(id) => {
+            box_outline_bounds(projection, id)
+        }
         PaintOrderEvent::Scrollbar(id) => scrollbar_bounds(projection, id),
         PaintOrderEvent::PushStackingContext(_) | PaintOrderEvent::PopStackingContext(_) => {
             PaintCullBounds::Empty

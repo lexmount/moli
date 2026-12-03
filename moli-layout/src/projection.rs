@@ -1265,6 +1265,7 @@ where
                 }
                 PaintOrderEvent::BoxOutsetShadow(_)
                 | PaintOrderEvent::BoxOutline(_)
+                | PaintOrderEvent::EndBoxGroup(_)
                 | PaintOrderEvent::BoxContents(_)
                 | PaintOrderEvent::BoxCaret(_)
                 | PaintOrderEvent::InlineSelection { .. }
@@ -1276,8 +1277,9 @@ where
     }
 
     /// A scroller that owns a stacking context paints its controls inside
-    /// that context after the outlines. Other controls follow clipped content,
-    /// since deferred outlines can paint after unrelated stacking contexts.
+    /// that context after the outlines. Other controls follow clipped content
+    /// and local paint group ends. Deferred outlines can paint after unrelated
+    /// stacking contexts.
     fn place_scrollbar_events(&mut self) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
@@ -1311,7 +1313,8 @@ where
                     }
                     self.boxes[owner].clip_chain
                 }
-                PaintOrderEvent::BoxContents(owner)
+                PaintOrderEvent::EndBoxGroup(owner)
+                | PaintOrderEvent::BoxContents(owner)
                 | PaintOrderEvent::InlineContents(owner)
                 | PaintOrderEvent::BoxText(owner)
                 | PaintOrderEvent::BoxCaret(owner)
