@@ -627,7 +627,7 @@ where
     let list_marker_elapsed = phase_started.elapsed();
     let phase_started = Instant::now();
     if matches!(numeric_plan, NumericLayoutPlan::Document(_)) {
-        prepare_form_controls(&mut world, source, styles)?;
+        prepare_form_controls(&mut world, styles)?;
     }
     let form_control_elapsed = phase_started.elapsed();
     Ok(PreparedLayoutPass {

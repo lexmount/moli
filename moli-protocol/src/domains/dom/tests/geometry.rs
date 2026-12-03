@@ -1125,7 +1125,7 @@ async fn listbox_options_have_layout_boxes() {
             "emptyLeftInset": 9,
             "emptyWidth": 102,
             "hiddenRectCount": 0,
-            "narrowWidths": [4, 2],
+            "narrowWidths": [4, 4],
             "narrowRowsHaveArea": true,
         }),
         "option geometry returned by Runtime.evaluate: {response}",
@@ -1164,6 +1164,172 @@ async fn listbox_options_have_layout_boxes() {
     assert_eq!(
         model["border"][2].as_f64().unwrap() - model["content"][2].as_f64().unwrap(),
         2.0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_use_their_own_box_model_inside_the_scrollport() {
+    for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+        let mut ctx = TestContext::new_with_layout_policy(policy);
+        load_bc(&mut ctx, "BID-A");
+        navigate_to_data_html_async(
+            &mut ctx,
+            1,
+            r#"<!doctype html><style>
+            select { width:160px; height:60px; padding:0; border:0; font:16px/20px sans-serif }
+            option { box-sizing:border-box; height:20px }
+            [id=first] { height:30px; border:2px solid; padding-left:7px }
+            [id=group] { padding-left:6px; border-left:2px solid }
+            </style>
+            <select id="list" size="3">
+              <option id="first">First</option>
+              <optgroup hidden label="Hidden"><option id="hiddenOption">Hidden</option></optgroup>
+              <optgroup id="group" label="Group"><option id="grouped">Grouped</option></optgroup>
+              <option id="last">Last</option>
+            </select>"#,
+        )
+        .await;
+        if policy == LayoutPolicy::Lazy {
+            ctx.capture_fixture_layout(None).await;
+        }
+        let sample = ctx
+            .evaluate_fixture_expression(
+                r#"(() => {
+                    const rect = element => element.getBoundingClientRect();
+                    globalThis.firstTop = rect(first).top;
+                    const sample = {
+                        firstHeight: rect(first).height,
+                        lastHeight: rect(last).height,
+                        groupFollowsFirst: rect(group).top === rect(first).bottom,
+                        groupIncludesHeading: rect(grouped).top > rect(group).top,
+                        groupInset: rect(grouped).left - rect(group).left,
+                        scrollbarReservesSpace: list.clientWidth < rect(list).width,
+                        rowFillsScrollport: rect(first).width === list.clientWidth,
+                        contentOverflows: list.scrollHeight > list.clientHeight,
+                        hiddenGroupHasNoRow: hiddenOption.getClientRects().length === 0,
+                    };
+                    list.scrollTop = list.scrollHeight;
+                    return sample;
+                })()"#,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            sample["value"],
+            json!({
+                "firstHeight": 30,
+                "lastHeight": 20,
+                "groupFollowsFirst": true,
+                "groupIncludesHeading": true,
+                "groupInset": 8,
+                "scrollbarReservesSpace": true,
+                "rowFillsScrollport": true,
+                "contentOverflows": true,
+                "hiddenGroupHasNoRow": true,
+            }),
+            "{policy:?}: {sample}",
+        );
+        if policy == LayoutPolicy::Lazy {
+            ctx.capture_fixture_layout(None).await;
+        }
+        let scrolled = ctx
+            .evaluate_fixture_expression(
+                r#"(() => {
+                    const offset = list.scrollTop;
+                    const target = last.getBoundingClientRect();
+                    return {
+                        hasOffset: offset > 0,
+                        rowTracksScroll: first.getBoundingClientRect().top === firstTop - offset,
+                        hitLastRow: document.elementFromPoint(target.left + 10, target.top + 10) === last,
+                    };
+                })()"#,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            scrolled["value"],
+            json!({ "hasOffset": true, "rowTracksScroll": true, "hitLastRow": true }),
+            "{policy:?}: {scrolled}",
+        );
+        for (changes, check) in [
+            (
+                "group.hidden = true",
+                "grouped.getClientRects().length === 0",
+            ),
+            ("list.size = 1", "first.getClientRects().length === 0"),
+            (
+                "list.size = 3",
+                "first.getBoundingClientRect().height === 30",
+            ),
+            (
+                "const wrapper = document.createElement('div'); last.before(wrapper); wrapper.append(last)",
+                "last.getBoundingClientRect().height === 20 && last.parentElement.getClientRects().length === 1",
+            ),
+        ] {
+            ctx.evaluate_fixture_expression(changes, false)
+                .await
+                .unwrap();
+            if policy == LayoutPolicy::Lazy {
+                ctx.capture_fixture_layout(None).await;
+            }
+            let result = ctx.evaluate_fixture_expression(check, false).await.unwrap();
+            assert_eq!(result["value"], true, "{policy:?}: {changes}: {result}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_keep_native_outer_sizing_in_flex_grid_and_vertical_flow() {
+    let mut ctx = TestContext::new();
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(
+        &mut ctx,
+        1,
+        r#"<!doctype html><style>
+        select { margin:0; padding:0; border:0; scrollbar-width:none; font:16px/20px sans-serif }
+        .tall { height:30px; min-width:65px; box-sizing:border-box }
+        [id=vertical] { writing-mode:vertical-rl; inline-size:100px; block-size:44px }
+        [id=vertical] option { block-size:22px; box-sizing:border-box }
+        </style>
+        <div style="display:flex;align-items:start"><select size="2">
+          <option class="tall">A</option><option>B</option><option>C</option><option>D</option>
+        </select></div>
+        <div style="display:grid;justify-items:start"><select size="2">
+          <option class="tall">A</option><option>B</option><option>C</option><option>D</option>
+        </select></div>
+        <select id="vertical" size="2"><option>A</option><option>B</option><option>C</option></select>"#,
+    )
+    .await;
+    ctx.capture_fixture_layout(None).await;
+    let sample = ctx
+        .evaluate_fixture_expression(
+            r#"(() => {
+                const rect = element => element.getBoundingClientRect();
+                const controls = [...document.querySelectorAll('div > select')].map(select => ({
+                    width: rect(select).width,
+                    height: rect(select).height,
+                    tallRow: rect(select.options[0]).height,
+                    optionsOverflow: rect(select.options[3]).bottom > rect(select).bottom,
+                }));
+                const [a, b, c] = [...vertical.options].map(rect);
+                return {
+                    controls,
+                    verticalRow: [a.width, a.height],
+                    verticalOrder: a.right === rect(vertical).right && b.right === a.left && c.right === b.left,
+                };
+            })()"#,
+            false,
+        )
+        .await
+        .unwrap();
+    let expected_control =
+        json!({"width": 65, "height": 60, "tallRow": 30, "optionsOverflow": true});
+    assert_eq!(
+        sample["value"],
+        json!({ "controls": [expected_control, expected_control], "verticalRow": [22, 100], "verticalOrder": true }),
+        "{sample}",
     );
 }
 

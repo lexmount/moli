@@ -52,7 +52,7 @@ pub use capture::{
 };
 pub use environment::LayoutEnvironment;
 pub use error::LayoutError;
-pub use form::{form_control_text, select_control_texts};
+pub use form::form_control_text;
 pub use layout_tree::{
     FramePlacement, FrozenCoordinateSpace, FrozenEmbeddedFrame, FrozenLayoutBox, FrozenLayoutTree,
     GeometryProvider, LayoutAnswers, LayoutBoxGeometry, LayoutBoxModel, LayoutCaretPosition,

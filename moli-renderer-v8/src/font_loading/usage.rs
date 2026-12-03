@@ -5,9 +5,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use moli_layout::{
     AnonymousInlineRunRole, ChildBoxPolicy, LayoutDisplay, LayoutElementCategory,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutListMarkerType, TextCharacter,
-    TextTransform, TextTransformState, TextWhiteSpaceCollapse, classify_text_character,
-    form_control_text, list_marker_text, select_control_texts, text_is_ignorable_in_anonymous_run,
+    LayoutFormControlKind, LayoutInputControlKind, LayoutListMarkerType, LayoutNamespace,
+    TextCharacter, TextTransform, TextTransformState, TextWhiteSpaceCollapse,
+    classify_text_character, form_control_text, list_marker_text,
+    text_is_ignorable_in_anonymous_run,
 };
 use style::{
     computed_values::{list_style_position::T as MarkerPosition, position::T as Position},
@@ -22,7 +23,7 @@ use style::{
 use crate::{
     document_runtime::DomHandle,
     dom_presentation::{
-        element_child_box_policy, flat_children, layout_element_classification,
+        element_child_box_policy, flat_children, layout_element_classification, listbox_item_label,
         select_control_data, suppresses_noscript_box,
     },
     native_bridge::{
@@ -39,6 +40,7 @@ use lists::ListCounters;
 
 enum Work {
     Node(DomHandle, Option<Arc<ComputedValues>>),
+    ListboxItem { node: DomHandle, in_optgroup: bool },
     Text(Arc<ComputedValues>, String),
     Generated(Arc<ComputedValues>, bool, Option<String>),
     Restore(TextContext),
@@ -68,7 +70,7 @@ pub(crate) fn collect_font_uses(
     };
     let mut pending = vec![Work::Node(root, None)];
     while let Some(work) = pending.pop() {
-        let (node, inherited) = match work {
+        let (node, inherited, listbox_group) = match work {
             Work::Restore(context) => {
                 collector.restore(context);
                 continue;
@@ -101,7 +103,8 @@ pub(crate) fn collect_font_uses(
                 }
                 continue;
             }
-            Work::Node(node, inherited) => (node, inherited),
+            Work::Node(node, inherited) => (node, inherited, None),
+            Work::ListboxItem { node, in_optgroup } => (node, None, Some(in_optgroup)),
         };
         let Some(native) = host.dom_host().node(node) else {
             continue;
@@ -124,6 +127,15 @@ pub(crate) fn collect_font_uses(
         };
         let display = LayoutDisplay::from(&*style);
         let (category, replaced) = layout_element_classification(element);
+        if listbox_group.is_some_and(|in_optgroup| {
+            !category.is_listbox_child(
+                &LayoutNamespace::from_uri(element.namespace()),
+                element.local_name(),
+                in_optgroup,
+            )
+        }) {
+            continue;
+        }
         let children = element_child_box_policy(element, category, replaced.is_some(), display);
         if display == LayoutDisplay::None
             || (display == LayoutDisplay::Contents && children == ChildBoxPolicy::None)
@@ -144,7 +156,8 @@ pub(crate) fn collect_font_uses(
             ) => Some(kind),
             _ => None,
         };
-        if let Some(context) = collector.enter(&style, replaced.is_some(), false) {
+        if let Some(context) = collector.enter(&style, replaced.is_some(), listbox_group.is_some())
+        {
             pending.push(Work::Restore(context));
         }
         // Hidden contents still leave a principal box and its text boundary.
@@ -158,12 +171,46 @@ pub(crate) fn collect_font_uses(
         }
         if category == LayoutElementCategory::FormControl(LayoutFormControlKind::Select) {
             let data = select_control_data(host.dom_host(), node, element);
-            for text in select_control_texts(&data) {
-                // Each rendered listbox row has its own inline text context.
-                collector.context = TextContext::default();
+            if data.select_rows() > 1 {
+                pending.extend(
+                    flat_children(host.dom_host(), root, node)
+                        .into_iter()
+                        .rev()
+                        .map(|node| Work::ListboxItem {
+                            node,
+                            in_optgroup: false,
+                        }),
+                );
+            } else {
+                let (text, _) = form_control_text(
+                    LayoutFormControlKind::Select,
+                    &data.value,
+                    &data.placeholder,
+                    TextTransform::None,
+                );
                 collector.text(&style, &text);
             }
-            // Option children supply labels, not independent rendered text.
+            continue;
+        }
+        if let Some(in_optgroup) = listbox_group {
+            let is_option =
+                category == LayoutElementCategory::FormControl(LayoutFormControlKind::Option);
+            let is_group =
+                category == LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup);
+            if is_option || is_group {
+                collector.text(&style, &listbox_item_label(host.dom_host(), node, element));
+            }
+            if !is_option {
+                pending.extend(
+                    flat_children(host.dom_host(), root, node)
+                        .into_iter()
+                        .rev()
+                        .map(|node| Work::ListboxItem {
+                            node,
+                            in_optgroup: in_optgroup || is_group,
+                        }),
+                );
+            }
             continue;
         }
         if let Some(kind) = control {
