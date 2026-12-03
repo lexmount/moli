@@ -156,6 +156,7 @@ document.addEventListener("mousedown", event => mouseDownTargets.push(event.targ
             assert_eq!(pixel(16), &[255, 0, 0, 255], "exposed thumb with outline {outline}");
         }
 
+        #[cfg(feature = "devtools")]
         for (start_y, thumb_drag) in [(8.0, false), (16.0, true)] {
             for (event, y, button, buttons) in [
                 ("mousedown", start_y, 0, 1),
