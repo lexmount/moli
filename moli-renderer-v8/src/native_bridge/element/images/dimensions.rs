@@ -2,14 +2,16 @@ use crate::document_runtime::DomHandle;
 use crate::webidl;
 
 use super::super::super::{PageScriptHost, node::node_runtime_and_handle_from_object_or_detached};
-use super::super::{parse_non_negative_dimension, set_reflected_attribute};
+use super::super::{
+    geometry::read_element_metrics, parse_non_negative_dimension, set_reflected_attribute,
+};
 
 pub(in crate::native_bridge) fn image_width_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    rv.set_uint32(image_width_value(scope, args.this()));
+    rv.set_uint32(image_dimension(scope, args.this(), "width"));
 }
 
 pub(in crate::native_bridge) fn image_width_setter_function<'s>(
@@ -26,7 +28,7 @@ pub(in crate::native_bridge) fn image_height_getter_function<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    rv.set_uint32(image_height_value(scope, args.this()));
+    rv.set_uint32(image_dimension(scope, args.this(), "height"));
 }
 
 pub(in crate::native_bridge) fn image_height_setter_function<'s>(
@@ -44,39 +46,33 @@ pub(in crate::native_bridge) fn image_height_setter_function<'s>(
     rv.set_undefined();
 }
 
-fn image_width_value<'s>(
+fn image_dimension<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    attribute: &str,
 ) -> u32 {
     let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
     else {
         return 0;
     };
     let runtime = unsafe { &*runtime_ptr };
+    let width = attribute == "width";
+    if runtime.layout_policy().uses_real_layout()
+        && let Ok(Some(metrics)) = read_element_metrics(runtime, handle)
+    {
+        let size = metrics.content_size;
+        return (if width { size.width } else { size.height }).round() as u32;
+    }
     runtime
         .dom_host()
-        .get_attribute_ns(handle, None, "width")
+        .get_attribute_ns(handle, None, attribute)
         .map(|value| parse_non_negative_dimension(Some(value)))
         .filter(|value| *value > 0)
-        .or_else(|| image_intrinsic_dimensions(runtime, handle).map(|(width, _)| width))
-        .unwrap_or(0)
-}
-
-fn image_height_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-) -> u32 {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object_or_detached(scope, object)
-    else {
-        return 0;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    runtime
-        .dom_host()
-        .get_attribute_ns(handle, None, "height")
-        .map(|value| parse_non_negative_dimension(Some(value)))
-        .filter(|value| *value > 0)
-        .or_else(|| image_intrinsic_dimensions(runtime, handle).map(|(_, height)| height))
+        .or_else(|| {
+            image_intrinsic_dimensions(runtime, handle).map(|(natural_width, natural_height)| {
+                if width { natural_width } else { natural_height }
+            })
+        })
         .unwrap_or(0)
 }
 
