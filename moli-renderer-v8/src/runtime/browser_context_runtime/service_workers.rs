@@ -567,6 +567,7 @@ impl RendererBrowserContextRuntime {
         &self,
         document_url: Url,
         storage_key: String,
+        client_id: ServiceWorkerClientId,
         request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
@@ -575,6 +576,7 @@ impl RendererBrowserContextRuntime {
             .watch_ready_registration_with_storage_key(
                 document_url,
                 storage_key,
+                Some(client_id),
                 request_id,
                 document_owner,
                 completion_tx,

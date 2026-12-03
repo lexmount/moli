@@ -776,7 +776,10 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: register_owner.window_document_owner(),
             storage_key,
-            registration: registration_snapshot,
+            registration_id: registration_snapshot.registration_id(),
+            attributes: Some(registration_snapshot),
+            cleared: false,
+            worker_states: Vec::new(),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("queue a lifecycle notification before document.open()");

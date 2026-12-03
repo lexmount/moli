@@ -1656,7 +1656,9 @@ fn update_install_waits_when_existing_active_version_has_not_been_skipped() {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -1828,7 +1830,9 @@ fn force_update_install_skips_waiting_even_with_active_controllee() {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -2152,7 +2156,9 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(client_queue.sender()),
                 focused: false,
             },
@@ -2229,6 +2235,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 last_start_error: None,
             },
         );
+        state.observe_registration_for_window_client(registration_id, client_id);
     }
 
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
@@ -2259,24 +2266,56 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
         ServiceWorkerVersionLifecycleState::Redundant
     );
     drop(state);
-    let completion = match client_queue.pop_internal() {
-        Some(crate::page_task_queue::RendererServiceWorkerInternalTask::ControllerChange(
-            completion,
-        )) => completion,
-        other => panic!("expected replacement controllerchange completion, got {other:?}"),
-    };
-    assert_eq!(completion.target.client_id, client_id);
-    let lifecycle = match client_queue.pop_internal() {
-        Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) => {
-            lifecycle
-        }
-        other => {
-            panic!("expected lifecycle publication for the replacement controller, got {other:?}")
-        }
+    let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) =
+        client_queue.pop_internal()
+    else {
+        panic!("publish the active worker before controllerchange");
     };
     assert_eq!(
-        lifecycle.registration.active().unwrap().version_id(),
+        lifecycle
+            .attributes
+            .as_ref()
+            .unwrap()
+            .active()
+            .unwrap()
+            .version_id(),
         waiting_version_id
+    );
+    assert!(lifecycle.events.is_empty());
+    assert_eq!(
+        lifecycle.worker_states,
+        vec![
+            (waiting_version_id, "activated"),
+            (active_version_id, "redundant")
+        ]
+    );
+
+    let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::ControllerChange(
+        completion,
+    )) = client_queue.pop_internal()
+    else {
+        panic!("expected replacement controllerchange completion");
+    };
+    assert_eq!(completion.target.client_id, client_id);
+
+    let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) =
+        client_queue.pop_internal()
+    else {
+        panic!("dispatch statechange after controllerchange");
+    };
+    assert_eq!(lifecycle.registration_id, registration_id);
+    assert!(lifecycle.attributes.is_none());
+    assert!(lifecycle.worker_states.is_empty());
+    assert_eq!(
+        lifecycle.events,
+        vec![
+            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                version_id: waiting_version_id
+            },
+            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
+                version_id: active_version_id
+            },
+        ]
     );
     assert!(!client_queue.has_ready_task());
 }

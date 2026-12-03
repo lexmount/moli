@@ -155,14 +155,6 @@ impl ServiceWorkerRuntimeService {
         else {
             return Vec::new();
         };
-        publish_registration_lifecycle_locked(
-            state,
-            registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                version_id: waiting_version_id,
-                state: "activating",
-            }],
-        );
         Self::lifecycle_start_to_progress(start)
             .into_iter()
             .collect()
@@ -260,100 +252,89 @@ impl ServiceWorkerRuntimeService {
             )
         };
 
-        let target_status_changed = kind == ServiceWorkerLifecycleEventKind::Activate;
-
         enum LifecycleRunningAction {
             Dispatch(SharedRendererServiceWorkerHost),
             QueueStarting,
             StartStopped,
         }
 
-        let start = {
-            let version = state.versions.get_mut(&version_id)?;
+        let version = state.versions.get_mut(&version_id)?;
 
-            let running_action = match &version.running_state {
-                ServiceWorkerVersionRunningState::Running { host } if host.has_running_worker() => {
-                    LifecycleRunningAction::Dispatch(host.clone())
-                }
-                ServiceWorkerVersionRunningState::Starting { .. } => {
-                    LifecycleRunningAction::QueueStarting
-                }
-                ServiceWorkerVersionRunningState::Stopped => LifecycleRunningAction::StartStopped,
-                ServiceWorkerVersionRunningState::Running { .. } => return None,
-            };
-
-            if target_status_changed {
-                version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
+        let running_action = match &version.running_state {
+            ServiceWorkerVersionRunningState::Running { host } if host.has_running_worker() => {
+                LifecycleRunningAction::Dispatch(host.clone())
             }
+            ServiceWorkerVersionRunningState::Starting { .. } => {
+                LifecycleRunningAction::QueueStarting
+            }
+            ServiceWorkerVersionRunningState::Stopped => LifecycleRunningAction::StartStopped,
+            ServiceWorkerVersionRunningState::Running { .. } => return None,
+        };
 
-            match running_action {
-                LifecycleRunningAction::Dispatch(host) => {
-                    Self::begin_version_event_locked(version);
-                    let event_id = ServiceWorkerEventId(
-                        self.inner.next_event_id.fetch_add(1, Ordering::Relaxed),
-                    );
-                    Some(ServiceWorkerLifecycleStart::Dispatch((
-                        host,
+        match running_action {
+            LifecycleRunningAction::Dispatch(host) => {
+                Self::begin_version_event_locked(version);
+                let event_id =
+                    ServiceWorkerEventId(self.inner.next_event_id.fetch_add(1, Ordering::Relaxed));
+                Some(ServiceWorkerLifecycleStart::Dispatch((
+                    host,
+                    ServiceWorkerLifecycleEvent {
+                        event_id,
+                        owner: version.run_owner(),
+                        kind,
+                    },
+                )))
+            }
+            LifecycleRunningAction::QueueStarting => {
+                Self::begin_version_event_locked(version);
+                let event_id =
+                    ServiceWorkerEventId(self.inner.next_event_id.fetch_add(1, Ordering::Relaxed));
+                version
+                    .pending_start_events
+                    .push_back(ServiceWorkerPendingStartEvent::Lifecycle(
                         ServiceWorkerLifecycleEvent {
                             event_id,
                             owner: version.run_owner(),
                             kind,
                         },
-                    )))
-                }
-                LifecycleRunningAction::QueueStarting => {
-                    Self::begin_version_event_locked(version);
-                    let event_id = ServiceWorkerEventId(
-                        self.inner.next_event_id.fetch_add(1, Ordering::Relaxed),
-                    );
-                    version.pending_start_events.push_back(
-                        ServiceWorkerPendingStartEvent::Lifecycle(ServiceWorkerLifecycleEvent {
-                            event_id,
-                            owner: version.run_owner(),
-                            kind,
-                        }),
-                    );
-                    Some(ServiceWorkerLifecycleStart::Queued)
-                }
-                LifecycleRunningAction::StartStopped => {
-                    let owner = version.replace_run_owner();
-                    version.last_start_error = None;
-                    let host = RendererServiceWorkerHost::new_loading(&owner);
-                    let params = version.launch_config.to_launch_params(
-                        registration_id,
-                        &owner,
-                        version.script_url.clone(),
-                        scope_url,
-                        storage_key,
-                        version.script_kind,
-                    );
-                    Self::begin_version_event_locked(version);
-                    let event_id = ServiceWorkerEventId(
-                        self.inner.next_event_id.fetch_add(1, Ordering::Relaxed),
-                    );
-                    version.pending_start_events.push_back(
-                        ServiceWorkerPendingStartEvent::Lifecycle(ServiceWorkerLifecycleEvent {
+                    ));
+                Some(ServiceWorkerLifecycleStart::Queued)
+            }
+            LifecycleRunningAction::StartStopped => {
+                let owner = version.replace_run_owner();
+                version.last_start_error = None;
+                let host = RendererServiceWorkerHost::new_loading(&owner);
+                let params = version.launch_config.to_launch_params(
+                    registration_id,
+                    &owner,
+                    version.script_url.clone(),
+                    scope_url,
+                    storage_key,
+                    version.script_kind,
+                );
+                Self::begin_version_event_locked(version);
+                let event_id =
+                    ServiceWorkerEventId(self.inner.next_event_id.fetch_add(1, Ordering::Relaxed));
+                version
+                    .pending_start_events
+                    .push_back(ServiceWorkerPendingStartEvent::Lifecycle(
+                        ServiceWorkerLifecycleEvent {
                             event_id,
                             owner,
                             kind,
-                        }),
-                    );
-                    version.running_state =
-                        ServiceWorkerVersionRunningState::Starting { host: host.clone() };
-                    Some(ServiceWorkerLifecycleStart::Start(Box::new(
-                        ServiceWorkerQueuedLaunch {
-                            params,
-                            host,
-                            preloaded_script: None,
                         },
-                    )))
-                }
+                    ));
+                version.running_state =
+                    ServiceWorkerVersionRunningState::Starting { host: host.clone() };
+                Some(ServiceWorkerLifecycleStart::Start(Box::new(
+                    ServiceWorkerQueuedLaunch {
+                        params,
+                        host,
+                        preloaded_script: None,
+                    },
+                )))
             }
-        };
-        if target_status_changed {
-            state.record_target_version_updated(version_id);
         }
-        start
     }
 
     pub(super) fn start_message_event_locked(
@@ -675,10 +656,17 @@ impl ServiceWorkerRuntimeService {
         if version.registration_id != registration_id {
             return None;
         }
-        self.lifecycle_event_for_version_locked(
-            state,
-            version_id,
-            ServiceWorkerLifecycleEventKind::Activate,
-        )
+        state.commit_registration_lifecycle(registration_id, |state, change| {
+            let start = self.lifecycle_event_for_version_locked(
+                state,
+                version_id,
+                ServiceWorkerLifecycleEventKind::Activate,
+            )?;
+            if let Some(version) = state.versions.get_mut(&version_id) {
+                change.set_worker_state(version, ServiceWorkerVersionLifecycleState::Activating);
+            }
+            state.record_target_version_updated(version_id);
+            Some(start)
+        })
     }
 }

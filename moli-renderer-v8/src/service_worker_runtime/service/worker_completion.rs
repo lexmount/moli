@@ -123,16 +123,9 @@ impl ServiceWorkerRuntimeService {
                         })
             {
                 let callbacks = pending_job.complete_install_started();
-                let snapshot = service_worker_registration_snapshot(
-                    &state,
-                    &state.registrations[&registration_id],
-                );
-                ServiceWorkerRegisterJob::publish_locked(&mut state, callbacks, snapshot);
-                publish_registration_lifecycle_locked(
-                    &state,
-                    registration_id,
-                    vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-                );
+                state.commit_registration_lifecycle(registration_id, |_, change| {
+                    change.install_started = Some(callbacks);
+                });
             }
             state.record_target_started(version_id, run);
             (lifecycle_start, pending_events)
@@ -799,44 +792,39 @@ impl ServiceWorkerRuntimeService {
             let registration_id = version.registration_id;
             let failed_installing_version =
                 version.lifecycle_state == ServiceWorkerVersionLifecycleState::Installing;
-            if failed_installing_version {
-                version.lifecycle_state = ServiceWorkerVersionLifecycleState::Redundant;
-            }
-            let completion =
-                state
-                    .registrations
-                    .get_mut(&registration_id)
-                    .and_then(|registration| {
-                        let completion = registration
-                            .pending_register_jobs
-                            .remove(&version_id)
-                            .map(|mut pending_job| pending_job.abort_before_install());
-                        if registration.installing_version_id == Some(version_id) {
-                            registration.installing_version_id = None;
+            let (completion, force_update_page_load_waiters) =
+                state.commit_registration_lifecycle(registration_id, |state, change| {
+                    let completion =
+                        state
+                            .registrations
+                            .get_mut(&registration_id)
+                            .and_then(|registration| {
+                                let completion = registration
+                                    .pending_register_jobs
+                                    .remove(&version_id)
+                                    .map(|mut pending_job| pending_job.abort_before_install());
+                                if registration.installing_version_id == Some(version_id) {
+                                    registration.installing_version_id = None;
+                                }
+                                completion
+                            });
+                    let waiters = if failed_installing_version {
+                        let version = state.versions.get_mut(&version_id).unwrap();
+                        change.set_worker_state(
+                            version,
+                            ServiceWorkerVersionLifecycleState::Redundant,
+                        );
+                        state.record_target_destroyed(version_id);
+                        state.versions.remove(&version_id);
+                        state.take_force_update_page_load_waiters_for_version(version_id)
+                    } else {
+                        if let Some(run) = target_run {
+                            state.record_target_stopped(version_id, run, "start_failed");
                         }
-                        completion
-                    });
-            let force_update_page_load_waiters = if failed_installing_version {
-                state.take_force_update_page_load_waiters_for_version(version_id)
-            } else {
-                Vec::new()
-            };
-            if failed_installing_version {
-                state.record_target_destroyed(version_id);
-                state.versions.remove(&version_id);
-            } else if let Some(run) = target_run {
-                state.record_target_stopped(version_id, run, "start_failed");
-            }
-            if failed_installing_version {
-                publish_registration_lifecycle_locked(
-                    &state,
-                    registration_id,
-                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                        version_id,
-                        state: "redundant",
-                    }],
-                );
-            }
+                        Vec::new()
+                    };
+                    (completion, waiters)
+                });
             if let Some(callbacks) = completion {
                 ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
             }
@@ -1004,9 +992,6 @@ fn prune_empty_registration_after_start_failure_locked(
                     == 0
         });
     if should_remove {
-        state.registrations.remove(&registration_id);
-        state
-            .lifecycle_watchers
-            .retain(|watcher| watcher.registration_id != registration_id);
+        state.remove_registration(registration_id);
     }
 }

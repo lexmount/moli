@@ -1,9 +1,8 @@
 use super::*;
 use crate::service_worker_request_ids::request_id_for_test;
-use crate::service_worker_runtime::state::ServiceWorkerLifecycleWatcher;
 
 #[test]
-fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_owner() {
+fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_same_owner() {
     use crate::page_task_queue::{
         RendererPageServiceWorkerTestHarness, RendererServiceWorkerInternalTask,
     };
@@ -27,36 +26,22 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
     let mut second_page = RendererPageServiceWorkerTestHarness::new();
     let first_client_url = url("https://lifecycle-partition.test/page.html");
     let first_client = service.register_client(first_client_url.clone(), 7, first_page.sender());
-    service.register_client(first_client_url.clone(), 7, second_page.sender());
-    for page in [&first_page, &second_page] {
-        service.watch_registration_lifecycle(
-            registration_id,
-            storage_key.clone(),
-            owner,
-            page.sender(),
-        );
+    let second_client = service.register_client(first_client_url.clone(), 7, second_page.sender());
+    for client_id in [first_client, second_client] {
+        service.watch_registration_lifecycle(registration_id, client_id);
     }
     let mut unrelated_page = RendererPageServiceWorkerTestHarness::new();
+    let unrelated_client =
+        service.register_client(first_client_url.clone(), 8, unrelated_page.sender());
+    service.watch_registration_lifecycle(ServiceWorkerRegistrationId(2), unrelated_client);
     {
-        let mut state = service.inner.state.lock();
-        state.lifecycle_watchers.extend([
-            ServiceWorkerLifecycleWatcher {
-                registration_id: ServiceWorkerRegistrationId(2),
-                storage_key: storage_key.clone(),
-                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(8),
-                completion_tx: unrelated_page.sender(),
-            },
-            ServiceWorkerLifecycleWatcher {
-                registration_id,
-                storage_key: "different-partition".to_owned(),
-                document_owner: crate::native_bridge::WindowDocumentOwner::for_test(9),
-                completion_tx: unrelated_page.sender(),
-            },
-        ]);
-        publish_registration_lifecycle_locked(
-            &state,
+        let state = service.inner.state.lock();
+        state.publish_registration_lifecycle(
             registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
+            true,
+            false,
+            &[],
+            &[ServiceWorkerLifecycleClientEvent::UpdateFound],
         );
     }
     for (name, page) in [("first", &mut first_page), ("second", &mut second_page)] {
@@ -64,7 +49,7 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
         else {
             panic!("the {name} Page should receive a lifecycle notification");
         };
-        assert_eq!(notification.registration.registration_id(), registration_id);
+        assert_eq!(notification.registration_id, registration_id);
         assert_eq!(notification.document_owner, owner);
         assert_eq!(notification.storage_key, storage_key);
         assert!(matches!(
@@ -82,7 +67,13 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
         ServiceWorkerClientFrameType::TopLevel,
         Some(crate::native_bridge::WindowDocumentOwner::for_test(10)),
     ));
-    publish_registration_lifecycle_locked(&service.inner.state.lock(), registration_id, Vec::new());
+    service.inner.state.lock().publish_registration_lifecycle(
+        registration_id,
+        true,
+        false,
+        &[],
+        &[],
+    );
     assert!(first_page.pop_internal().is_none());
     assert!(matches!(
         second_page.pop_internal(),
@@ -353,6 +344,7 @@ fn pending_unregistration_deletion_clears_owner_state() {
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
                 completion_tx: test_completion_sender(),
                 registration_id,
+                subscription: None,
             });
             state
                 .notification_records
@@ -572,12 +564,12 @@ fn queued_unregister_preserves_fifo_before_later_register() {
         request_id_for_test(11),
         first_queue.sender(),
     );
-    service.watch_registration_lifecycle(
-        registration_id,
-        ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
-        crate::native_bridge::WindowDocumentOwner::for_test(1),
+    let observing_client = service.register_client(
+        scope_url.join("/observer.html").unwrap(),
+        1,
         test_completion_sender(),
     );
+    service.watch_registration_lifecycle(registration_id, observing_client);
 
     assert!(service.mark_registration_unregistered(&scope_url));
     service.start_registration(
@@ -603,6 +595,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
             document_owner: crate::native_bridge::WindowDocumentOwner::for_test(1),
             completion_tx: test_completion_sender(),
             registration_id,
+            subscription: None,
         });
         state
             .notification_records
@@ -667,7 +660,7 @@ fn queued_unregister_preserves_fifo_before_later_register() {
     );
     {
         let state = service.inner.state.lock();
-        assert!(state.lifecycle_watchers.is_empty());
+        assert!(state.lifecycle_subscriptions.is_empty());
         assert!(
             state
                 .pending_ready_jobs
@@ -1299,12 +1292,12 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         request_id_for_test(10),
         register_queue.sender(),
     );
-    service.watch_registration_lifecycle(
-        registration_id,
-        storage_key.clone(),
-        crate::native_bridge::WindowDocumentOwner::for_test(1),
+    let observing_client = service.register_client(
+        scope_url.join("/observer.html").unwrap(),
+        1,
         test_completion_sender(),
     );
+    service.watch_registration_lifecycle(registration_id, observing_client);
 
     // Two concurrent update() calls while v1 is installing must queue behind v1
     // (not coalesce onto v1's Register job) and coalesce with each other.
@@ -1316,6 +1309,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         test_request_client(&service),
         WorkerNetworkPolicy::default(),
         service.browser_context_runtime(),
+        None,
         None,
         None,
         None,
@@ -1331,6 +1325,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         test_request_client(&service),
         WorkerNetworkPolicy::default(),
         service.browser_context_runtime(),
+        None,
         None,
         None,
         None,
@@ -1382,7 +1377,7 @@ fn update_job_queues_behind_installing_worker_and_rejects_after_failed_install()
         !state.registrations.contains_key(&registration_id),
         "empty registration should be deleted once queued update rejects"
     );
-    assert!(state.lifecycle_watchers.is_empty());
+    assert!(state.lifecycle_subscriptions.is_empty());
     drop(state);
 
     service.terminate_all_for_context_shutdown();
@@ -1437,6 +1432,7 @@ fn update_job_queued_after_unregister_rejects_even_with_controlled_client() {
         test_request_client(&service),
         WorkerNetworkPolicy::default(),
         service.browser_context_runtime(),
+        None,
         None,
         None,
         None,
@@ -1516,6 +1512,7 @@ fn update_job_rejects_when_intervening_register_changes_script_url() {
         test_request_client(&service),
         WorkerNetworkPolicy::default(),
         service.browser_context_runtime(),
+        None,
         None,
         None,
         None,
@@ -1622,6 +1619,7 @@ fn update_job_refreshes_update_via_cache_and_script_kind_after_intervening_regis
         test_request_client(&service),
         WorkerNetworkPolicy::default(),
         service.browser_context_runtime(),
+        None,
         None,
         None,
         None,
@@ -2109,6 +2107,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
                 request_id_for_test(200),
                 crate::window_document_identity::WindowDocumentOwner::for_test(1),
                 first_update_queue.sender(),
+                None,
             )];
             assert!(
                 service
@@ -2138,6 +2137,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             test_request_client(&service),
             WorkerNetworkPolicy::default(),
             service.browser_context_runtime(),
+            None,
             None,
             None,
             None,
@@ -2257,6 +2257,7 @@ fn update_and_register_jobs_do_not_coalesce_across_queued_unregister() {
             test_request_client(&service),
             WorkerNetworkPolicy::default(),
             service.browser_context_runtime(),
+            None,
             None,
             None,
             None,

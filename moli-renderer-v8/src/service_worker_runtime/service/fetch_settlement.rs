@@ -1135,7 +1135,9 @@ mod tests {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(
                     crate::page_task_queue::RendererPageServiceWorkerTestHarness::new().sender(),
                 ),

@@ -110,6 +110,7 @@ impl ServiceWorkerRuntimeService {
             indexed_db_manager,
             storage_bucket_store,
             update_via_cache,
+            None,
             register_request_id,
             crate::window_document_identity::WindowDocumentOwner::for_test(
                 register_document_owner_identity,
@@ -132,10 +133,17 @@ impl ServiceWorkerRuntimeService {
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
         update_via_cache: ServiceWorkerUpdateViaCache,
+        client_id: Option<ServiceWorkerClientId>,
         register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
+        let subscription = client_id.and_then(|client_id| {
+            self.inner
+                .state
+                .lock()
+                .document_subscription(client_id, &register_completion_tx)
+        });
         let queued_job = ServiceWorkerQueuedRegisterJob {
             job_kind: ServiceWorkerRegistrationJobKind::Register,
             script_url,
@@ -158,6 +166,7 @@ impl ServiceWorkerRuntimeService {
                 register_request_id,
                 register_document_owner,
                 register_completion_tx,
+                subscription,
             )],
         };
         self.start_queued_register_job(queued_job);
@@ -175,17 +184,22 @@ impl ServiceWorkerRuntimeService {
         broadcast_channel_top_level_site: Option<String>,
         indexed_db_manager: Option<crate::context_bootstrap::WeakIndexedDbManager>,
         storage_bucket_store: Option<crate::context_bootstrap::SharedStorageBucketStore>,
+        client_id: Option<ServiceWorkerClientId>,
         register_request_id: ServiceWorkerRegistrationRequestId,
         register_document_owner: crate::window_document_identity::WindowDocumentOwner,
         register_completion_tx: RendererPageServiceWorkerTaskSender,
     ) {
-        let callback = ServiceWorkerRegisterJob::window(
-            register_request_id,
-            register_document_owner,
-            register_completion_tx,
-        );
         let progress = {
             let mut state = self.inner.state.lock();
+            let subscription = client_id.and_then(|client_id| {
+                state.document_subscription(client_id, &register_completion_tx)
+            });
+            let callback = ServiceWorkerRegisterJob::window(
+                register_request_id,
+                register_document_owner,
+                register_completion_tx,
+                subscription,
+            );
             let newest = state
                 .registrations
                 .get(&registration_id)
@@ -871,8 +885,6 @@ impl ServiceWorkerRuntimeService {
         let registration = state.registrations.get_mut(&registration_id)?;
         registration.script_url = queued_job.script_url.clone();
         registration.scope_url = queued_job.scope_url.clone();
-        let cache_mode_changed = registration.update_via_cache != queued_job.update_via_cache;
-        registration.update_via_cache = queued_job.update_via_cache;
         registration.installing_version_id = Some(version_id);
         registration.pending_unregistration = false;
         let launch_config = ServiceWorkerVersionLaunchConfig::from_queued_register_job(queued_job);
@@ -918,9 +930,13 @@ impl ServiceWorkerRuntimeService {
             queued_job.script_url.clone(),
             queued_job.scope_url.clone(),
         );
-        if cache_mode_changed {
-            publish_registration_lifecycle_locked(state, registration_id, Vec::new());
-        }
+        state.commit_registration_lifecycle(registration_id, |state, _| {
+            state
+                .registrations
+                .get_mut(&registration_id)
+                .unwrap()
+                .update_via_cache = queued_job.update_via_cache;
+        });
         Some((version_id, owner, launch_config, host))
     }
 

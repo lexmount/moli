@@ -24,6 +24,7 @@ fn service_worker_message(
         source_script_url: Url::parse("https://service-worker-page-source.test/worker.js")
             .expect("worker URL"),
 
+        published_source: None,
         payload: V8StructuredClonePayload::default(),
     }
 }
