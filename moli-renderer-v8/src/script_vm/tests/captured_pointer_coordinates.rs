@@ -550,6 +550,84 @@ async fn tap_mousemove_keeps_child_coordinates_after_mouseover_invalidates_layou
     );
 }
 
+async fn realtime_nested_tap_samples(callback: &str, mutation: &str) -> serde_json::Value {
+    let mut vm = captured_child_vm(true, false).await;
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm.eval(&format!(
+        r#"
+        inner.style.left='10%';
+        globalThis.tapSamples=[];
+        globalThis.parentWidths=[];
+        for(const type of ['mouseover','mousemove','mousedown','mouseup','click']) {{
+            captured.addEventListener(type,event=>
+                tapSamples.push([event.type,event.clientX,event.clientY,event.screenX,event.screenY]));
+        }}
+        captured.addEventListener('{callback}',()=>{{
+            {mutation}
+            parentWidths.push(frame.offsetWidth);
+        }}, {{once:true}});
+        "#,
+    ))
+    .unwrap();
+    for event in ["touchstart", "touchend"] {
+        assert!(
+            vm.dispatch_touch_event_at_point(150.0, 100.0, event, false)
+                .unwrap()
+                .handled
+        );
+    }
+    serde_json::from_str(
+        &vm.eval("JSON.stringify([parentWidths,tapSamples])")
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_nested_tap_refreshes_coordinates_after_partial_layout() {
+    for (callback, expected) in [
+        (
+            "mouseover",
+            serde_json::json!([
+                ["mouseover", 30, 30, 150, 100],
+                ["mousemove", 25, 30, 150, 100],
+                ["mousedown", 25, 30, 150, 100],
+                ["mouseup", 25, 30, 150, 100],
+                ["click", 25, 30, 150, 100],
+            ]),
+        ),
+        (
+            "mouseup",
+            serde_json::json!([
+                ["mouseover", 30, 30, 150, 100],
+                ["mousemove", 30, 30, 150, 100],
+                ["mousedown", 30, 30, 150, 100],
+                ["mouseup", 30, 30, 150, 100],
+                ["click", 25, 30, 150, 100],
+            ]),
+        ),
+    ] {
+        let actual = realtime_nested_tap_samples(callback, "frame.style.width='250px';").await;
+        assert_eq!(actual, serde_json::json!([[250], expected]), "{callback}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_nested_tap_stops_when_frame_projection_disappears() {
+    for (mutation, width) in [
+        ("frame.style.display='none';", 0),
+        ("frame.style.transform='scale(0)';", 200),
+        ("frame.remove();", 0),
+    ] {
+        let actual = realtime_nested_tap_samples("mouseover", mutation).await;
+        assert_eq!(
+            actual,
+            serde_json::json!([[width], [["mouseover", 30, 30, 150, 100]]]),
+            "{mutation}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn capture_transfers_in_a_live_child_document_without_published_geometry() {
     let mut vm = captured_child_vm(true, false).await;
