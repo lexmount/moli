@@ -1275,9 +1275,9 @@ where
         }
     }
 
-    /// Overlay controls follow the content clipped to their scrollport. A
-    /// positioned child can paint later than its owner's foreground. The
-    /// deferred outline pass can follow unrelated higher stacking contexts.
+    /// A scroller that owns a stacking context paints its controls inside
+    /// that context after the outlines. Other controls follow clipped content,
+    /// since deferred outlines can paint after unrelated stacking contexts.
     fn place_scrollbar_events(&mut self) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
@@ -1295,14 +1295,21 @@ where
         }
 
         let mut last_event_in_clip = vec![None; self.clip_chain.len()];
+        let mut context_ends = vec![None; self.scrollbar_controls.len()];
         for (index, &event) in events.iter().enumerate() {
             let clip = match event {
                 PaintOrderEvent::BoxBackground(id)
                 | PaintOrderEvent::BoxOutsetShadow(id)
-                | PaintOrderEvent::TableCollapsedBorders(id)
-                // A descendant's effects and clip scope end at its pop.
-                | PaintOrderEvent::PopStackingContext(id) => {
+                | PaintOrderEvent::TableCollapsedBorders(id) => {
                     self.boxes[self.world.boxes.index_of(id)].clip_chain
+                }
+                // A descendant's effects and clip scope end at its pop.
+                PaintOrderEvent::PopStackingContext(id) => {
+                    let owner = self.world.boxes.index_of(id);
+                    if let Some(slot) = self.scroll_extents[owner].scrollbar_controls_index() {
+                        context_ends[slot] = Some(index);
+                    }
+                    self.boxes[owner].clip_chain
                 }
                 PaintOrderEvent::BoxContents(owner)
                 | PaintOrderEvent::InlineContents(owner)
@@ -1333,11 +1340,14 @@ where
         let mut insertions = self
             .scrollbar_controls
             .iter()
-            .filter_map(|control| {
+            .enumerate()
+            .filter_map(|(slot, control)| {
                 let owner = control.owner.index();
                 let content_clip = self.paint_metadata.boxes[owner].content_clip?.index();
                 let before = if control.owner == root_owner {
                     root_outline
+                } else if let Some(end) = context_ends[slot] {
+                    end
                 } else {
                     last_event_in_clip[content_clip]? + 1
                 };
