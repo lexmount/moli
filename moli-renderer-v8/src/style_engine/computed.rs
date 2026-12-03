@@ -1099,7 +1099,7 @@ fn populate_inline_style_attribute_for_resolution(
     let Some(world) = engine.owner_document_world(host, node) else {
         return;
     };
-    let attribute = host.dom().find_attribute(node, "style");
+    let attribute = host.dom().find_attribute_ns(node, None, "style");
     let cssom = attribute.and_then(moli_dom::native::Attribute::cssom_style);
     if !cssom.is_some_and(crate::css_style::CssomStyleAttribute::is_cssom_authored)
         && world.inline_style_metadata.csp_state(node)

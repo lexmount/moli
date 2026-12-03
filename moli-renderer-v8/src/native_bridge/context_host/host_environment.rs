@@ -2740,7 +2740,7 @@ impl PageScriptHost {
     ) -> Option<&crate::css_style::CssomStyleAttribute> {
         self.dom_host()
             .dom()
-            .find_attribute(handle, "style")?
+            .find_attribute_ns(handle, None, "style")?
             .cssom_style()
     }
 
@@ -2759,7 +2759,7 @@ impl PageScriptHost {
         state: crate::css_style::CssInlineStyleDeclarationState,
         resolution_text: Option<String>,
     ) {
-        let Some(text) = self.dom_host().get_attribute(handle, "style") else {
+        let Some(text) = self.dom_host().get_attribute_ns(handle, None, "style") else {
             return;
         };
         let cssom_authored = self.element_inline_style_csp_state(handle)
@@ -2783,10 +2783,7 @@ impl PageScriptHost {
 
     pub(crate) fn can_defer_cssom_attribute(&self, handle: DomHandle) -> bool {
         let dom = self.dom_host();
-        dom.dom()
-            .find_attribute(handle, "style")
-            .is_none_or(|attribute| attribute.namespace().is_empty())
-            && !dom.devtools_mutation_records_enabled()
+        !dom.devtools_mutation_records_enabled()
             && !self.has_dom_debugger_dom_breakpoints()
             && (!dom.is_connected(handle)
                 || !self

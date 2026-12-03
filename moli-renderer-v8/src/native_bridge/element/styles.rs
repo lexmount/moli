@@ -1037,7 +1037,7 @@ pub(crate) fn style_for_element_handle<'s>(
         .wrap_style(scope, runtime_ptr, handle)?;
     if get_private_value(scope, style, STYLE_DECLARATION_BASE_URL_SLOT).is_none() {
         let base_url = style_base_url(runtime, handle);
-        if runtime.dom_host().get_attribute(handle, "style").is_some() {
+        if runtime.dom_host().has_attribute_ns(handle, None, "style") {
             runtime.ensure_element_inline_style_base_url(handle, base_url.clone());
         }
         if let Some(value) = v8_string(scope, base_url.as_str()) {

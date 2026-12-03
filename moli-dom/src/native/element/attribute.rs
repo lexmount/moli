@@ -67,7 +67,9 @@ impl Attribute {
         prefix: Option<String>,
         value: String,
     ) -> Self {
-        let is_style = local_name == "style" && prefix.as_deref().is_none_or(str::is_empty);
+        let is_style = namespace.is_empty()
+            && local_name == "style"
+            && prefix.as_deref().is_none_or(str::is_empty);
         Self {
             local_name: LocalName::from(local_name),
             namespace: Namespace::from(namespace),
@@ -183,7 +185,10 @@ impl Attribute {
     }
 
     pub(super) fn set_value(&mut self, value: String) {
-        self.value = AttributeValue::new(value, self.name_matches("style"));
+        self.value = AttributeValue::new(
+            value,
+            self.namespace().is_empty() && self.name_matches("style"),
+        );
     }
 }
 

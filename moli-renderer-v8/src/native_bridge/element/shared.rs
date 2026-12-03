@@ -36,5 +36,8 @@ pub(super) fn element_attribute_names(runtime: &PageScriptHost, handle: DomHandl
 }
 
 pub(super) fn style_string(runtime: &PageScriptHost, handle: DomHandle) -> String {
-    element_attribute(runtime, handle, "style").unwrap_or_default()
+    runtime
+        .dom_host()
+        .get_attribute_ns(handle, None, "style")
+        .unwrap_or_default()
 }

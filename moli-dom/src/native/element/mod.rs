@@ -242,7 +242,7 @@ impl Element {
     pub(super) fn style_attribute_mut(&mut self) -> Option<&mut Attribute> {
         self.attributes
             .iter_mut()
-            .find(|attribute| attribute.name_matches("style"))
+            .find(|attribute| attribute.namespace().is_empty() && attribute.local_name() == "style")
     }
 
     pub fn attribute(&self, name: &str) -> Option<&str> {
