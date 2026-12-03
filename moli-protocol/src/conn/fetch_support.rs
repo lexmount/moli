@@ -18,7 +18,8 @@ use moli_core::page::{
 };
 use moli_fetch::{
     InterceptedResponseKind, NetworkFetchResult, NetworkObservationJournal, RawResponse,
-    ResponseHead, StreamingRawResponse, url_pattern_matches,
+    RequestHeaderOverride, RequestOverrides, ResponseHead, StreamingRawResponse,
+    url_pattern_matches,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::IntoStaticStr)]
@@ -215,6 +216,62 @@ pub struct PendingFetchNavigation {
     pub intercept_response: bool,
     pub response_stage_url_match_policy: ResponseStageUrlMatchPolicy,
     pub auth_required_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
+}
+
+impl PendingFetchNavigation {
+    pub(crate) fn apply_request_overrides(
+        &mut self,
+        url: Option<Url>,
+        method: Option<String>,
+        body: Option<bytes::Bytes>,
+        headers: Option<moli_fetch::RequestHeaders>,
+        temporary_headers: bool,
+    ) {
+        if url.is_none() && method.is_none() && body.is_none() && headers.is_none() {
+            return;
+        }
+        if let Some(executor) = self.interception.as_mut() {
+            let request = executor.request_mut();
+            let headers = headers.map(|headers| {
+                if temporary_headers {
+                    RequestHeaderOverride::CurrentRequest {
+                        headers,
+                        redirect_headers: request.redirect_headers().cloned(),
+                    }
+                } else {
+                    RequestHeaderOverride::RedirectChain(headers)
+                }
+            });
+            RequestOverrides {
+                url,
+                method,
+                body: body.map(Some),
+                headers,
+            }
+            .apply(request);
+            self.navigation.update_request_snapshot(request);
+            return;
+        }
+
+        let navigation = &mut self.navigation;
+        if let Some(url) = url {
+            navigation.requested_url = url;
+        }
+        if let Some(method) = method {
+            navigation.request_method = method;
+        }
+        if let Some(body) = body {
+            navigation.set_request_body_bytes(body);
+        }
+        if let Some(headers) = headers {
+            let previous = std::mem::replace(&mut navigation.request_headers, headers);
+            if temporary_headers {
+                navigation.redirect_headers.get_or_insert(previous);
+            } else {
+                navigation.redirect_headers = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

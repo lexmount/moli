@@ -385,6 +385,15 @@ pub struct NavigationDispatchState {
 }
 
 impl NavigationDispatchState {
+    pub(crate) fn update_request_snapshot(&mut self, request: &moli_fetch::Request) {
+        self.requested_url.clone_from(&request.url);
+        self.request_method.clone_from(&request.method);
+        self.request_headers.clone_from(&request.request_headers);
+        self.request_body_bytes = request.body.clone();
+        self.request_body = request.body_text().map(|text| text.into_owned());
+        self.redirect_headers = request.redirect_headers().cloned();
+    }
+
     pub(crate) fn clone_request_body_bytes(&self) -> Option<bytes::Bytes> {
         self.request_body_bytes
             .clone()
