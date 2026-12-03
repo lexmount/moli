@@ -95,6 +95,18 @@ impl NativeDom {
         local_name: &str,
         value: &str,
     ) -> bool {
+        self.set_attribute_ns_with_prefix_mode(node_id, namespace, prefix, local_name, value, false)
+    }
+
+    pub(super) fn set_attribute_ns_with_prefix_mode(
+        &mut self,
+        node_id: NativeNodeId,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        replace_existing_prefix: bool,
+    ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         super::serialization_probe::record(super::serialization_probe::Access::Mutation);
         let namespace = namespace.unwrap_or_default();
@@ -104,11 +116,12 @@ impl NativeDom {
             .node_mut(node_id)
             .and_then(|node| node.data_mut().as_element_mut())
             .is_some_and(|element| {
-                element.set_attribute_ns(
+                element.set_attribute_ns_with_prefix_mode(
                     local_name.to_owned(),
                     namespace.to_owned(),
                     prefix.map(str::to_owned),
                     value.to_owned(),
+                    replace_existing_prefix,
                 )
             });
         if changed && let Some(document) = base_document {

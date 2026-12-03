@@ -505,6 +505,34 @@ impl DomHost {
         local_name: &str,
         value: &str,
     ) -> DomAttributeMutationOutcome {
+        self.set_attribute_ns_mutation_with_prefix_mode(
+            handle, namespace, prefix, local_name, value, false,
+        )
+    }
+
+    /// Keep a replacement Attr at the same namespace and local-name position.
+    pub fn set_attribute_node_mutation_outcome(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+    ) -> DomAttributeMutationOutcome {
+        self.set_attribute_ns_mutation_with_prefix_mode(
+            handle, namespace, prefix, local_name, value, true,
+        )
+    }
+
+    fn set_attribute_ns_mutation_with_prefix_mode(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        replace_existing_prefix: bool,
+    ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
         if namespace.is_none() && local_name.eq_ignore_ascii_case("form") {
             self.reset_parser_form_owner_for_form_attribute_mutation(handle);
@@ -514,9 +542,14 @@ impl DomHost {
             .get_attribute_ns(handle, namespace, local_name)
             .map(Arc::from);
         let focus_before = self.focus_before_attribute_change(handle, namespace, local_name);
-        let changed = self
-            .dom
-            .set_attribute_ns(handle, namespace, prefix, local_name, value);
+        let changed = self.dom.set_attribute_ns_with_prefix_mode(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            value,
+            replace_existing_prefix,
+        );
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             // Namespace-aware calls can still target HTML id/name by local name.
