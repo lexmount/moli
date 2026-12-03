@@ -84,8 +84,10 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
             document.body.appendChild(blank);
             const child = blank.contentWindow;
             const childSw = child.navigator.serviceWorker;
-            checks.push((await childSw.getRegistration(app.scope + 'page.html#fragment')).scope === app.scope);
-            checks.push((await childSw.getRegistration()).scope === app.scope);
+            const childRegistration = await sw.getRegistration.call(childSw, app.scope + 'page.html#fragment');
+            checks.push(childRegistration.scope === app.scope &&
+                        childRegistration instanceof child.ServiceWorkerRegistration);
+            checks.push(await childSw.getRegistration() === childRegistration);
             checks.push((await childSw.getRegistration('deep/page.html')).scope === app.scope);
             const childBase = setBase(child, other.scope);
             checks.push((await childSw.getRegistration()).scope === other.scope);
@@ -607,6 +609,7 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
     vm.eval(
         r#"
         const sw = navigator.serviceWorker;
+        sw.ready.then(r => { globalThis.readyAfterOpen = r === keptRegistration; });
         sw.register('worker.js').then(r => {
           globalThis.keptRegistration = r;
           globalThis.keptWorker = r.installing;
@@ -637,6 +640,7 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
         vm.eval("controllerAfterOpen").unwrap(),
         "true|true|activated"
     );
+    assert_eq!(vm.eval("readyAfterOpen").unwrap(), "true");
     server.await.unwrap();
 }
 
@@ -794,6 +798,154 @@ async fn service_worker_registration_lifecycle_reaches_each_world() {
         expected
     );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_message_source_is_published_before_message_and_observes_state() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![(
+        "/app/worker.js",
+        "text/javascript",
+        r#"
+        self.addEventListener('message', event => event.waitUntil((async () => {
+          for (const client of await clients.matchAll({includeUncontrolled: true})) {
+            if (client.url.endsWith('/observer.html')) client.postMessage('from-worker');
+          }
+        })()));
+        "#,
+    )])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut registrar, runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &format!("{base_url}/app/page.html"),
+            &loader,
+        );
+    let mut observer =
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+            url::Url::parse(&format!("{base_url}/observer.html")).unwrap(),
+            &loader,
+            runtime.handle(),
+        );
+    observer.eval(r#"
+        globalThis.messageStates = [];
+        navigator.serviceWorker.onmessage = event => {
+          globalThis.sourceWorker = event.source;
+          messageStates.push(event.data + ':' + sourceWorker.state);
+          sourceWorker.addEventListener('statechange', () => messageStates.push(sourceWorker.state));
+        };
+    "#).unwrap();
+    registrar
+        .eval(
+            r#"
+            navigator.serviceWorker.register('worker.js');
+            navigator.serviceWorker.ready.then(r => { globalThis.registration = r; });
+            'queued'
+            "#,
+        )
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut registrar,
+        &runtime,
+        &loader,
+        "String(globalThis.registration?.active?.state)",
+        "activated",
+    )
+    .await;
+
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    runtime.add_service_worker_owner_wake_sender(wake_tx);
+    registrar
+        .eval("registration.active.postMessage('send')")
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            runtime.drain_service_worker_service_lane();
+            assert!(
+                !observer
+                    .run_one_service_worker_client_message_executor_turn(&loader)
+                    .await
+                    .unwrap()
+            );
+            if observer
+                .run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                break;
+            }
+            wake_rx.recv().await.expect("service lane wake source");
+        }
+    })
+    .await
+    .expect("message source should arrive on the internal task source");
+    assert_eq!(observer.eval("messageStates.join('|')").unwrap(), "");
+    assert!(
+        observer
+            .run_one_service_worker_client_message_executor_turn(&loader)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        observer.eval("messageStates.join('|')").unwrap(),
+        "from-worker:activated"
+    );
+
+    // The observer has only seen the worker through MessageEvent.source.
+    // Clearing the registration must still publish the worker's final state.
+    registrar
+        .eval("registration.unregister().then(result => { globalThis.unregistered = result; }); 'queued'")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut registrar,
+        &runtime,
+        &loader,
+        "String(globalThis.unregistered)",
+        "true",
+    )
+    .await;
+    drain_service_worker_test_until_eval_equals(
+        &mut observer,
+        &runtime,
+        &loader,
+        "messageStates.join('|')",
+        "from-worker:activated|redundant",
+    )
+    .await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_lookup_retires_with_its_isolated_realm() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://service-worker-realm.test/page.html",
+        &loader,
+    );
+    let isolated = vm.create_isolated_world("pending-lookup", false).unwrap();
+    let observe = "navigator.serviceWorker.getRegistrations().then(() => { document.documentElement.setAttribute('data-retired-lookup', 'settled'); });";
+    vm.eval_in_isolated_context(isolated, observe).unwrap();
+    vm.eval("navigator.serviceWorker.getRegistrations().then(() => { globalThis.mainLookupSettled = true; });").unwrap();
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_service_worker_registration_owners_for_test()
+            .len(),
+        2
+    );
+    vm.destroy_isolated_world_context(isolated);
+    assert_eq!(
+        vm._context_host
+            .borrow()
+            .pending_service_worker_registration_owners_for_test()
+            .len(),
+        1
+    );
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(vm.eval("[mainLookupSettled, document.documentElement.hasAttribute('data-retired-lookup')].join('|')").unwrap(), "true|false");
 }
 
 #[tokio::test]

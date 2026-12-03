@@ -23,7 +23,7 @@ fn service_worker_message(
         source_version_id: ServiceWorkerVersionId::from_u64_for_test(43),
         source_script_url: Url::parse("https://service-worker-page-source.test/worker.js")
             .expect("worker URL"),
-        source_state: "activated",
+
         payload: V8StructuredClonePayload::default(),
     }
 }

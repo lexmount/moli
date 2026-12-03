@@ -42,12 +42,12 @@ pub(crate) use service_worker::{
     ServiceWorkerClientMessageCallbackDispatchEffect, ServiceWorkerClientMessageDispatchEffect,
     ServiceWorkerInternalEventCallbackDispatchEffect, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
+    dispatch_worker_service_worker_controller_change, publish_service_worker_client_message_source,
     settle_service_worker_ready_completion, settle_service_worker_registration_completion,
     settle_service_worker_unregister_completion,
 };
 pub(super) use service_worker::{
-    install_initial_service_worker_ready_promise,
-    navigator_service_worker_controller_getter_callback,
+    initialize_service_worker_container, navigator_service_worker_controller_getter_callback,
     navigator_service_worker_controllerchange_handler_getter_callback,
     navigator_service_worker_controllerchange_handler_setter_callback,
     navigator_service_worker_get_registration_callback,

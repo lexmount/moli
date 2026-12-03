@@ -303,6 +303,7 @@ pub(crate) use window_runtime::{
     ServiceWorkerClientMessageCallbackDispatchEffect, ServiceWorkerClientMessageDispatchEffect,
     ServiceWorkerInternalEventCallbackDispatchEffect, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
+    dispatch_worker_service_worker_controller_change, publish_service_worker_client_message_source,
     settle_service_worker_ready_completion, settle_service_worker_registration_completion,
     settle_service_worker_unregister_completion,
 };

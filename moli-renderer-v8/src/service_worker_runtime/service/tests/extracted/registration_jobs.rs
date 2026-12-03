@@ -25,6 +25,9 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
     let owner = crate::native_bridge::WindowDocumentOwner::for_test(7);
     let mut first_page = RendererPageServiceWorkerTestHarness::new();
     let mut second_page = RendererPageServiceWorkerTestHarness::new();
+    let first_client_url = url("https://lifecycle-partition.test/page.html");
+    let first_client = service.register_client(first_client_url.clone(), 7, first_page.sender());
+    service.register_client(first_client_url.clone(), 7, second_page.sender());
     for page in [&first_page, &second_page] {
         service.watch_registration_lifecycle(
             registration_id,
@@ -61,7 +64,7 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
         else {
             panic!("the {name} Page should receive a lifecycle notification");
         };
-        assert_eq!(notification.registration_id, registration_id);
+        assert_eq!(notification.registration.registration_id(), registration_id);
         assert_eq!(notification.document_owner, owner);
         assert_eq!(notification.storage_key, storage_key);
         assert!(matches!(
@@ -71,6 +74,20 @@ fn registration_lifecycle_watchers_deliver_to_independent_pages_with_the_same_ow
         assert!(page.pop_internal().is_none());
     }
     assert!(unrelated_page.pop_internal().is_none());
+
+    assert!(service.update_client_document_with_storage_key(
+        first_client,
+        first_client_url,
+        storage_key,
+        ServiceWorkerClientFrameType::TopLevel,
+        Some(crate::native_bridge::WindowDocumentOwner::for_test(10)),
+    ));
+    publish_registration_lifecycle_locked(&service.inner.state.lock(), registration_id, Vec::new());
+    assert!(first_page.pop_internal().is_none());
+    assert!(matches!(
+        second_page.pop_internal(),
+        Some(RendererServiceWorkerInternalTask::Lifecycle(_))
+    ));
 }
 #[test]
 fn queued_unregister_job_phase_transitions_to_complete() {

@@ -730,6 +730,12 @@ impl PageScriptHost {
                 let current_owner = transition
                     .current_owner()
                     .expect("committed child document-open replacement must install an owner");
+                host.rebind_service_worker_document_after_open(
+                    OwnerDispatchScope::Child(child_handle),
+                    retired_owner,
+                    current_owner,
+                    document_url.clone(),
+                );
                 host.retire_embedded_document_fonts(document_handle);
                 host.rebind_rendering_document_after_open(
                     document_handle,

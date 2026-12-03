@@ -34,6 +34,7 @@ impl ScriptVm {
         &mut self,
         completion: ServiceWorkerControllerChangeCompletion,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
+        let controller = completion.controller.clone();
         let Some(owner) = self
             ._context_host
             .borrow()
@@ -42,11 +43,13 @@ impl ScriptVm {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
 
-        let callback_effect = self.with_default_context_scope(move |scope, _host_ptr| {
+        let callback_effect = self.with_default_context_scope(move |scope, host_ptr| {
             Ok(
                 crate::context_bootstrap::dispatch_service_worker_controller_change(
                     scope,
-                    owner.dispatch_scope(),
+                    host_ptr,
+                    owner,
+                    controller.as_deref(),
                 ),
             )
         })?;

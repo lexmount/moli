@@ -591,15 +591,12 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .expect("child registration scope should evaluate"),
         registration_scope.as_str()
     );
-    let (_, _, lifecycle_storage_key) = vm
+    let (_, lifecycle_storage_key) = vm
         ._context_host
         .borrow()
-        .service_worker_registration_watchers_for_test()
+        .service_worker_container_observers_for_test()
         .into_iter()
-        .find(|(owner, registration_id, _)| {
-            owner.document_owner() == Some(child_owner)
-                && *registration_id == registration_snapshot.registration_id()
-        })
+        .find(|(owner, _)| owner.document_owner() == Some(child_owner))
         .expect("registration lifecycle watcher must retain the child document owner");
     vm.eval(
         r#"
@@ -618,8 +615,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: "wrong-partition".to_owned(),
-            registration_id: registration_snapshot.registration_id(),
-            registration: Some(registration_snapshot.clone()),
+            registration: registration_snapshot.clone(),
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("wrong-partition lifecycle completion should enter the typed Page source");
@@ -641,8 +637,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: lifecycle_storage_key,
-            registration_id: registration_snapshot.registration_id(),
-            registration: Some(registration_snapshot),
+            registration: registration_snapshot,
             events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("owner-bound lifecycle completion should enter the typed Page source");
@@ -710,9 +705,9 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
     assert!(
         vm._context_host
             .borrow()
-            .service_worker_registration_watchers_for_test()
+            .service_worker_container_observers_for_test()
             .into_iter()
-            .all(|(owner, _, _)| owner.document_owner() != Some(child_owner)),
+            .all(|(owner, _)| owner.document_owner() != Some(child_owner)),
         "child navigation must retire old registration lifecycle watchers"
     );
 
@@ -749,22 +744,19 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             .pending_service_worker_ready_owners_for_test()
             .into_iter()
             .all(|(_, owner)| {
-                owner.document_owner() != Some(main_owner)
-                    && owner.document_owner() != Some(child_owner)
+                owner.document_owner() != Some(child_owner)
                     && owner.document_owner() != Some(replacement_child_owner)
             }),
-        "replacement must retire old main and child ready resolvers"
+        "replacement must retire ready resolvers for the detached child"
     );
     assert!(
         vm._context_host
             .borrow()
-            .service_worker_registration_watchers_for_test()
+            .service_worker_container_observers_for_test()
             .into_iter()
-            .all(|(owner, _, _)| {
-                owner.document_owner() != Some(main_owner)
-                    && owner.document_owner() != Some(child_owner)
-            }),
-        "replacement must retire lifecycle watchers bound to old documents"
+            .all(|(owner, _)| owner.dispatch_scope()
+                == crate::native_bridge::OwnerDispatchScope::Top),
+        "replacement must retire container observers for the detached child"
     );
 }
 #[tokio::test]

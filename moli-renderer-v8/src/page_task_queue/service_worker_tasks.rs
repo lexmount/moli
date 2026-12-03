@@ -1,9 +1,10 @@
 use crate::types::{
     ServiceWorkerClientFocusRequestCompletion, ServiceWorkerClientMessageCompletion,
-    ServiceWorkerClientNavigateRequestCompletion, ServiceWorkerClientsOpenWindowRequestCompletion,
-    ServiceWorkerControllerChangeCompletion, ServiceWorkerLifecycleNotification,
-    ServiceWorkerNotificationActionNavigateRequestCompletion, ServiceWorkerReadyCompletion,
-    ServiceWorkerRegistrationCompletion, ServiceWorkerUnregisterCompletion,
+    ServiceWorkerClientMessagePublication, ServiceWorkerClientNavigateRequestCompletion,
+    ServiceWorkerClientsOpenWindowRequestCompletion, ServiceWorkerControllerChangeCompletion,
+    ServiceWorkerLifecycleNotification, ServiceWorkerNotificationActionNavigateRequestCompletion,
+    ServiceWorkerReadyCompletion, ServiceWorkerRegistrationCompletion,
+    ServiceWorkerUnregisterCompletion,
 };
 
 use super::{
@@ -71,6 +72,15 @@ impl RendererPageServiceWorkerTaskSender {
     ) -> Result<(), RendererPageServiceWorkerTaskRouteClosed> {
         self.send_internal(RendererServiceWorkerInternalTask::ControllerChange(
             completion,
+        ))
+    }
+
+    pub(crate) fn publish_service_worker_client_message(
+        &self,
+        publication: ServiceWorkerClientMessagePublication,
+    ) -> Result<(), RendererPageServiceWorkerTaskRouteClosed> {
+        self.send_internal(RendererServiceWorkerInternalTask::ClientMessagePublication(
+            publication,
         ))
     }
 
@@ -235,7 +245,7 @@ mod tests {
                 source_version_id: ServiceWorkerVersionId::from_u64_for_test(41),
                 source_script_url: url::Url::parse("https://service-worker-source.test/worker.js")
                     .expect("worker URL"),
-                source_state: "activated",
+
                 payload: V8StructuredClonePayload::default(),
             })
             .expect("client message should enter its typed source");

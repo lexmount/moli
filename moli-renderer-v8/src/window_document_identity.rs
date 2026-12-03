@@ -58,6 +58,18 @@ pub(crate) enum WindowDocumentOwner {
 }
 
 impl WindowDocumentOwner {
+    /// A frame can replace its Document while retaining its script Window.
+    /// Popup tasks continue to use their exact Document owner.
+    pub(crate) fn same_window(self, other: Self) -> bool {
+        match (self.frame_document_owner(), other.frame_document_owner()) {
+            (Some(left), Some(right)) => {
+                left.local_window_id == right.local_window_id
+                    && left.scheduler_lane_id == right.scheduler_lane_id
+            }
+            _ => self == other,
+        }
+    }
+
     pub(crate) fn frame_document_owner(self) -> Option<FrameDocumentTaskOwner> {
         match self {
             Self::Frame(owner) => Some(owner),

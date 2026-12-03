@@ -470,6 +470,18 @@ impl RendererBrowserContextRuntime {
             .unregister_client(client_id);
     }
 
+    pub(crate) fn rebind_service_worker_window_document(
+        &self,
+        client_id: ServiceWorkerClientId,
+        previous: crate::window_document_identity::WindowDocumentOwner,
+        current: crate::window_document_identity::WindowDocumentOwner,
+        document_url: Url,
+    ) -> bool {
+        self.inner
+            .service_worker_runtime
+            .rebind_window_client_document(client_id, previous, current, document_url)
+    }
+
     pub(crate) fn update_service_worker_client_document(
         &self,
         client_id: ServiceWorkerClientId,

@@ -76,6 +76,9 @@ impl ScriptVm {
             RendererServiceWorkerInternalTask::ControllerChange(completion) => {
                 self.apply_service_worker_controller_change_body(completion)
             }
+            RendererServiceWorkerInternalTask::ClientMessagePublication(publication) => {
+                self.apply_service_worker_client_message_publication_body(publication)
+            }
             RendererServiceWorkerInternalTask::ClientNavigateRequest(completion) => {
                 self.apply_service_worker_client_navigate_request_body(completion)
             }

@@ -103,6 +103,14 @@ pub(super) fn ensure_navigator_subobject<'s>(
     subobject: NavigatorSubobject,
 ) -> Result<v8::Local<'s, v8::Value>> {
     if let Some(value) = cached_value(scope, backing, subobject) {
+        if subobject == NavigatorSubobject::ServiceWorker
+            && let Ok(container) = v8::Local::<v8::Object>::try_from(value)
+            && let Some(context) = container.get_creation_context(scope)
+        {
+            // Initial navigation can reuse the Window's navigator object.
+            let scope = &mut v8::ContextScope::new(scope, context);
+            super::super::window_runtime::initialize_service_worker_container(scope, container);
+        }
         return Ok(value);
     }
     let relevant_context = backing

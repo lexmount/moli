@@ -392,6 +392,18 @@ impl PageVmTaskExecutorTestHarness {
             .await
     }
 
+    pub(crate) async fn run_one_service_worker_client_message_executor_turn(
+        &mut self,
+        loader: &ResourceRequestClient,
+    ) -> anyhow::Result<bool> {
+        self.selected_task_local_set
+            .run_until(self.page_vm.run_exact_selected_page_task_for_test(
+                PageSelectedTaskTestSelector::ServiceWorkerClientMessage,
+                loader,
+            ))
+            .await
+    }
+
     /// Execute one exact child-frame semantic family through the production
     /// selected-task dispatcher.
     ///

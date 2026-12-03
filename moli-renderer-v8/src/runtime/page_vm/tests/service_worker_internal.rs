@@ -71,10 +71,7 @@ navigator.serviceWorker.ready.then(registration => {
 
     let (watcher_owner, storage_key) = page_vm
         .vm()
-        .service_worker_lifecycle_watcher_for_test(
-            crate::native_bridge::OwnerDispatchScope::Top,
-            registration.registration_id(),
-        )
+        .service_worker_container_observer_for_test(crate::native_bridge::OwnerDispatchScope::Top)
         .expect("ready registration should install one exact lifecycle watcher");
     anyhow::ensure!(
         watcher_owner == document_owner,
@@ -94,8 +91,7 @@ fn send_updatefound(page_vm: &PageVm, target: &PreparedServiceWorkerLifecycleTar
         .send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
             document_owner: target.document_owner,
             storage_key: target.storage_key.clone(),
-            registration_id: target.registration.registration_id(),
-            registration: Some(target.registration.clone()),
+            registration: target.registration.clone(),
             events: vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
         })
         .expect("lifecycle notification should enter the stable internal source");

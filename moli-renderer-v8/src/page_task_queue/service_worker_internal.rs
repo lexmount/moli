@@ -4,7 +4,8 @@ use crate::{
     resource_ready::{ReadyPageTask, RendererPageTaskReadyMetadata},
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
     types::{
-        ServiceWorkerClientFocusRequestCompletion, ServiceWorkerClientNavigateRequestCompletion,
+        ServiceWorkerClientFocusRequestCompletion, ServiceWorkerClientMessagePublication,
+        ServiceWorkerClientNavigateRequestCompletion,
         ServiceWorkerClientsOpenWindowRequestCompletion, ServiceWorkerControllerChangeCompletion,
         ServiceWorkerLifecycleNotification,
         ServiceWorkerNotificationActionNavigateRequestCompletion, ServiceWorkerReadyCompletion,
@@ -26,6 +27,7 @@ pub(crate) enum RendererServiceWorkerInternalTask {
     Unregister(ServiceWorkerUnregisterCompletion),
     Lifecycle(ServiceWorkerLifecycleNotification),
     ControllerChange(ServiceWorkerControllerChangeCompletion),
+    ClientMessagePublication(ServiceWorkerClientMessagePublication),
     ClientNavigateRequest(ServiceWorkerClientNavigateRequestCompletion),
     ClientFocusRequest(ServiceWorkerClientFocusRequestCompletion),
     ClientsOpenWindowRequest(ServiceWorkerClientsOpenWindowRequestCompletion),
@@ -39,6 +41,7 @@ pub(crate) enum RendererServiceWorkerInternalTaskKind {
     Unregister,
     Lifecycle,
     ControllerChange,
+    ClientMessagePublication,
     ClientNavigateRequest,
     ClientFocusRequest,
     ClientsOpenWindowRequest,
@@ -53,6 +56,9 @@ impl RendererServiceWorkerInternalTask {
             Self::Unregister(_) => RendererServiceWorkerInternalTaskKind::Unregister,
             Self::Lifecycle(_) => RendererServiceWorkerInternalTaskKind::Lifecycle,
             Self::ControllerChange(_) => RendererServiceWorkerInternalTaskKind::ControllerChange,
+            Self::ClientMessagePublication(_) => {
+                RendererServiceWorkerInternalTaskKind::ClientMessagePublication
+            }
             Self::ClientNavigateRequest(_) => {
                 RendererServiceWorkerInternalTaskKind::ClientNavigateRequest
             }

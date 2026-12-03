@@ -308,7 +308,7 @@ impl ServiceWorkerRuntimeService {
                         // Keep the worker's statechange events after that event.
                         publish_registration_lifecycle_locked(&state, registration_id, Vec::new());
                         publish_controller_change_for_controlled_clients_locked(
-                            &state,
+                            &mut state,
                             registration_id,
                         );
                     }

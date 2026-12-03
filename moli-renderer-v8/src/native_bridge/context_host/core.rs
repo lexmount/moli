@@ -468,7 +468,7 @@ impl PageScriptHost {
             pending_service_worker_registrations: Default::default(),
             pending_service_worker_unregisters: Default::default(),
             pending_service_worker_ready: Default::default(),
-            service_worker_registration_watchers: Vec::new(),
+            service_worker_container_observers: Vec::new(),
             service_worker_popup_clients: HashMap::new(),
             pending_service_worker_clients_open_window_popups: HashMap::new(),
             pending_window_messages: VecDeque::new(),
@@ -790,7 +790,13 @@ impl PageScriptHost {
         );
         let image_decode_retirement =
             self.retire_image_decode_requests_for_document_owner(scope, transition.retired_owner());
-        self.rebind_main_service_worker_document_after_open(transition);
+        self.retire_web_mcp_document(WindowDocumentOwner::Frame(transition.retired_owner()));
+        self.rebind_service_worker_document_after_open(
+            super::OwnerDispatchScope::Top,
+            transition.retired_owner(),
+            transition.current_owner(),
+            self.document_url().clone(),
+        );
         tracing::debug!(
             retired_owner = ?transition.retired_owner(),
             current_owner = ?transition.current_owner(),

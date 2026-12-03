@@ -205,7 +205,7 @@ impl PageScriptHost {
         self.pending_service_worker_registrations.clear();
         self.pending_service_worker_unregisters.clear();
         self.pending_service_worker_ready.clear();
-        self.service_worker_registration_watchers.clear();
+        self.service_worker_container_observers.clear();
         self.pending_window_messages.clear();
         drop(std::mem::take(&mut self.file_reading_tasks));
         drop(std::mem::take(&mut self.misc_platform_api_tasks));
@@ -582,6 +582,7 @@ impl PageScriptHost {
         &mut self,
         context_token: RuntimeObservableContextToken,
     ) -> usize {
+        self.retire_service_worker_realm(context_token);
         self.retire_font_face_loads_for_context_token(context_token);
         self.retire_media_query_realm(context_token);
         self.retire_realtime_animation_frame_realm(context_token);
@@ -636,6 +637,7 @@ impl PageScriptHost {
         &mut self,
         context_token: RuntimeObservableContextToken,
     ) -> usize {
+        self.retire_service_worker_realm(context_token);
         self.retire_font_face_loads_for_context_token(context_token);
         self.retire_media_query_realm(context_token);
         self.retire_realtime_animation_frame_realm(context_token);

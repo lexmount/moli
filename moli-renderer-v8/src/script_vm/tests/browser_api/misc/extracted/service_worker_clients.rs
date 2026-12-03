@@ -249,12 +249,15 @@ async fn navigator_service_worker_post_message_routes_to_installing_version() {
               }));
             });
             self.addEventListener("message", event => {
+              if (event.data === "ack") {
+                finishInstall();
+                return;
+              }
               event.source.postMessage([
                 event.data,
                 self.registration.installing && self.registration.installing.scriptURL,
                 self.registration.installing && self.registration.installing.state
               ].join("|"));
-              setTimeout(() => finishInstall(), 0);
             });
             "#,
         ),
@@ -291,6 +294,7 @@ async fn navigator_service_worker_post_message_routes_to_installing_version() {
                     event.source && event.source.scriptURL,
                     event.source && event.source.state
                   ].join("|"));
+                  installingWorker.postMessage("ack");
                 }
                 sw.addEventListener("message", onMessage);
                 installingWorker.postMessage("installing");
