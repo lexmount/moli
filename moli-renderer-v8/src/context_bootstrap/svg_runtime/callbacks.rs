@@ -3708,10 +3708,16 @@ pub(super) fn svg_geometry_get_point_at_length_callback<'s>(
 
 pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::Integer::new(scope, 0).into());
+    let Ok((runtime, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        rv.set_uint32(0);
+        return;
+    };
+    rv.set_uint32(text::number_of_characters(unsafe { &*runtime }, handle));
 }
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(

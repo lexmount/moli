@@ -35,6 +35,28 @@ fn svg_create_rect_supports_capability_detection_and_detached_float_values() {
         "svg-create-rect:ok"
     );
 }
+
+#[test]
+fn svg_text_counts_addressable_utf16_units_after_whitespace_processing() {
+    let mut vm = new_parsed_test_vm(
+        "https://example.com/svg-text-count",
+        concat!(
+            "<svg><text id=main>  ab <tspan id=span> 😀 c </tspan>   d  <title>ignore</title></text>",
+            "<text id=hidden style='display:none'>hidden</text>",
+            "<text id=preserved style='white-space:pre'> a\n b </text></svg>"
+        ),
+    );
+    let counts = vm
+        .eval(
+            r#"
+            JSON.stringify(['main', 'span', 'hidden', 'preserved']
+                .map(id => document.getElementById(id).getNumberOfChars()))
+            "#,
+        )
+        .unwrap();
+    assert_eq!(counts, "[9,5,0,6]");
+}
+
 #[test]
 fn document_wrapper_does_not_expose_element_only_accessors() {
     let mut vm = new_storage_test_vm("https://example.com/");
