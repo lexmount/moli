@@ -95,15 +95,30 @@ impl ServiceWorkerWindowRequestContext {
 pub(super) type ServiceWorkerWindowPending<I, P> = PendingLedger<I, (), P, WindowDocumentOwner>;
 
 pub(crate) struct ServiceWorkerPromiseResolver {
-    pub(crate) owner: ServiceWorkerWindowOwner,
+    owner: ServiceWorkerWindowOwner,
     realm: Option<WindowExecutionContextIdentity>,
     pub(crate) context: v8::Global<v8::Context>,
     pub(crate) resolver: v8::Global<v8::PromiseResolver>,
 }
 
+pub(crate) struct ServiceWorkerRegistrationResolver {
+    pub(crate) promise: ServiceWorkerPromiseResolver,
+    pub(crate) container: v8::Global<v8::Object>,
+    container_realm: Option<WindowExecutionContextIdentity>,
+}
+
+impl ServiceWorkerRegistrationResolver {
+    fn belongs_to_realm(&self, token: RuntimeObservableContextToken) -> bool {
+        [self.promise.realm, self.container_realm]
+            .into_iter()
+            .flatten()
+            .any(|realm| realm.realm_token() == token)
+    }
+}
+
 pub(crate) struct PendingServiceWorkerReady {
     request_context: ServiceWorkerWindowRequestContext,
-    promise: ServiceWorkerPromiseResolver,
+    registration: ServiceWorkerRegistrationResolver,
     attached: bool,
 }
 
@@ -179,7 +194,6 @@ impl PageScriptHost {
                 .set_current_main_service_worker_client_id(Some(client_id)),
             "initial Document commit requires a current service worker client owner"
         );
-        self.retire_service_worker_document_owner(transition.retired_owner());
     }
 
     pub(crate) fn service_worker_task_sender(
@@ -377,13 +391,6 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn retire_service_worker_document_owner(
-        &mut self,
-        retired_owner: FrameDocumentTaskOwner,
-    ) {
-        self.retire_service_worker_window_document_owner(WindowDocumentOwner::Frame(retired_owner));
-    }
-
     pub(crate) fn retire_service_worker_window_document_owner(
         &mut self,
         retired_owner: WindowDocumentOwner,
@@ -415,6 +422,39 @@ impl PageScriptHost {
             retired_containers = watcher_count - self.service_worker_container_observers.len(),
             "retired service worker window state with document owner"
         );
+    }
+
+    pub(crate) fn rebind_service_worker_containers_after_navigation(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut Self,
+        retired: FrameDocumentTaskOwner,
+        current: FrameDocumentTaskOwner,
+    ) {
+        let retired = WindowDocumentOwner::Frame(retired);
+        let current = WindowDocumentOwner::Frame(current);
+        debug_assert!(retired.same_window(current));
+        let containers = {
+            let host = unsafe { &mut *host_ptr };
+            let containers = host.service_worker_containers_for_window(scope, retired, None);
+            host.retire_service_worker_window_document_owner(retired);
+            containers
+        };
+        // The navigation installed a new client for the retained Window.
+        // Project its baseline into the existing containers before scripts run.
+        for (owner, realm, container) in containers {
+            let host = unsafe { &*host_ptr };
+            if !host.window_document_owner_is_current_for_dispatch_scope(
+                current,
+                owner.dispatch_scope(),
+            ) || !host.window_execution_context_identity_is_current(realm)
+            {
+                continue;
+            }
+            if let Some(context) = container.get_creation_context(scope) {
+                let scope = &mut v8::ContextScope::new(scope, context);
+                crate::context_bootstrap::initialize_service_worker_container(scope, container);
+            }
+        }
     }
 
     pub(crate) fn rebind_service_worker_document_after_open(
@@ -450,11 +490,11 @@ impl PageScriptHost {
                 .is_some_and(|realm| realm.realm_token() == token)
         };
         self.pending_service_worker_registrations
-            .retain(|pending| !is_retired(pending.payload()));
+            .retain(|pending| !pending.payload().belongs_to_realm(token));
         self.pending_service_worker_unregisters
             .retain(|pending| !is_retired(pending.payload()));
         self.pending_service_worker_ready
-            .retain(|pending| !is_retired(&pending.payload().promise));
+            .retain(|pending| !pending.payload().registration.belongs_to_realm(token));
         self.service_worker_container_observers
             .retain(|observer| observer.realm.realm_token() != token);
     }
@@ -490,6 +530,38 @@ impl PageScriptHost {
             .is_some_and(|realm| self.service_worker_observation_is_current(pending.owner, realm))
     }
 
+    fn service_worker_registration_resolver(
+        &self,
+        scope: &mut v8::PinScope<'_, '_>,
+        resolver: v8::Local<'_, v8::PromiseResolver>,
+        owner: ServiceWorkerWindowOwner,
+        container: v8::Local<'_, v8::Object>,
+    ) -> ServiceWorkerRegistrationResolver {
+        let promise = self.service_worker_promise_resolver(scope, resolver, owner);
+        let container_realm = container.get_creation_context(scope).and_then(|context| {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            self.current_runtime_window_execution_context_identity_for_dispatch_scope(
+                scope,
+                owner.dispatch_scope(),
+            )
+        });
+        ServiceWorkerRegistrationResolver {
+            promise,
+            container: v8::Global::new(scope, container),
+            container_realm,
+        }
+    }
+
+    fn service_worker_registration_resolver_is_current(
+        &self,
+        pending: &ServiceWorkerRegistrationResolver,
+    ) -> bool {
+        self.service_worker_promise_is_current(&pending.promise)
+            && pending
+                .container_realm
+                .is_some_and(|realm| self.window_execution_context_identity_is_current(realm))
+    }
+
     fn service_worker_document_storage_key(&mut self) -> String {
         self.top_document_storage_context()
             .storage_key()
@@ -501,16 +573,18 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         owner: ServiceWorkerWindowOwner,
+        container: v8::Local<'_, v8::Object>,
     ) -> (
         ServiceWorkerRegistrationRequestId,
         WindowDocumentOwner,
         crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        let promise = self.service_worker_promise_resolver(scope, resolver, owner);
+        let registration =
+            self.service_worker_registration_resolver(scope, resolver, owner, container);
         let request_id = self.pending_service_worker_registrations.insert(
             owner.window_document_owner(),
             (),
-            promise,
+            registration,
         );
         tracing::debug!(
             ?request_id,
@@ -529,11 +603,11 @@ impl PageScriptHost {
         &mut self,
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: WindowDocumentOwner,
-    ) -> Option<ServiceWorkerPromiseResolver> {
+    ) -> Option<ServiceWorkerRegistrationResolver> {
         self.pending_service_worker_registrations
             .remove_exact(request_id, document_owner, ())
             .map(PendingEntry::into_payload)
-            .filter(|pending| self.service_worker_promise_is_current(pending))
+            .filter(|pending| self.service_worker_registration_resolver_is_current(pending))
     }
 
     #[cfg(test)]
@@ -543,7 +617,7 @@ impl PageScriptHost {
         let mut owners = self
             .pending_service_worker_registrations
             .entries()
-            .map(|(request_id, pending)| (request_id, pending.payload().owner))
+            .map(|(request_id, pending)| (request_id, pending.payload().promise.owner))
             .collect::<Vec<_>>();
         owners.sort_by_key(|(request_id, _)| *request_id);
         owners
@@ -594,15 +668,17 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         request_context: ServiceWorkerWindowRequestContext,
+        container: v8::Local<'_, v8::Object>,
     ) {
         let owner = request_context.owner();
-        let promise = self.service_worker_promise_resolver(scope, resolver, owner);
+        let registration =
+            self.service_worker_registration_resolver(scope, resolver, owner, container);
         let request_id = self.pending_service_worker_ready.insert(
             owner.window_document_owner(),
             (),
             PendingServiceWorkerReady {
                 request_context,
-                promise,
+                registration,
                 attached: false,
             },
         );
@@ -638,11 +714,11 @@ impl PageScriptHost {
         &mut self,
         request_id: ServiceWorkerReadyRequestId,
         document_owner: WindowDocumentOwner,
-    ) -> Option<ServiceWorkerPromiseResolver> {
+    ) -> Option<ServiceWorkerRegistrationResolver> {
         self.pending_service_worker_ready
             .remove_exact(request_id, document_owner, ())
-            .map(|entry| entry.into_payload().promise)
-            .filter(|pending| self.service_worker_promise_is_current(pending))
+            .map(|entry| entry.into_payload().registration)
+            .filter(|pending| self.service_worker_registration_resolver_is_current(pending))
     }
 
     #[cfg(test)]
@@ -1787,11 +1863,17 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         resolver: v8::Local<'_, v8::PromiseResolver>,
         request_context: &ServiceWorkerWindowRequestContext,
+        container: v8::Local<'_, v8::Object>,
         client_url: Option<&Url>,
     ) {
         self.ensure_service_worker_client_for_request_context(request_context);
         let (request_id, document_owner, completion_tx) = self
-            .register_pending_service_worker_registration(scope, resolver, request_context.owner());
+            .register_pending_service_worker_registration(
+                scope,
+                resolver,
+                request_context.owner(),
+                container,
+            );
         let storage_key = request_context.serialized_storage_key();
         self.browser_context_runtime
             .service_worker_runtime()

@@ -27,16 +27,17 @@ impl ScriptVm {
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let owner = pending.owner;
-        let context = pending.context;
-        let resolver = pending.resolver;
+        let context = pending.promise.context;
+        let resolver = pending.promise.resolver;
+        let container = pending.container;
         let context_ptr: *const v8::Global<v8::Context> = &context;
         self.with_context_scope_by_ptr(context_ptr, move |scope, _host_ptr| {
             let resolver = v8::Local::new(scope, &resolver);
+            let container = v8::Local::new(scope, &container);
             crate::context_bootstrap::settle_service_worker_registration_completion(
                 scope,
                 resolver,
-                owner.dispatch_scope(),
+                container,
                 completion.result,
             );
             Ok(())
@@ -55,17 +56,18 @@ impl ScriptVm {
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let owner = pending.owner;
-        let context = pending.context;
-        let resolver = pending.resolver;
+        let context = pending.promise.context;
+        let resolver = pending.promise.resolver;
+        let container = pending.container;
         let registration = completion.registration;
         let context_ptr: *const v8::Global<v8::Context> = &context;
         self.with_context_scope_by_ptr(context_ptr, move |scope, _host_ptr| {
             let resolver = v8::Local::new(scope, &resolver);
+            let container = v8::Local::new(scope, &container);
             crate::context_bootstrap::settle_service_worker_ready_completion(
                 scope,
                 resolver,
-                owner.dispatch_scope(),
+                container,
                 registration,
             );
             Ok(())

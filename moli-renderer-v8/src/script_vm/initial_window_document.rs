@@ -78,13 +78,6 @@ impl ScriptVm {
             env,
             &document_url,
             |vm, inherited| {
-                vm.with_default_context_scope(|scope, host_ptr| {
-                    unsafe { &*host_ptr }.clear_service_worker_controllers_for_window(
-                        scope,
-                        crate::native_bridge::WindowDocumentOwner::Frame(transition.retired_owner()),
-                    );
-                    Ok(())
-                })?;
                 let mut dom_host = vm.document_runtime.dom_host().clone();
                 let document_handle = dom_host.replace_main_document(document);
                 if let Some(base) = inherited
@@ -166,6 +159,12 @@ impl ScriptVm {
                             host.service_worker_client_id(),
                         );
                 }
+                vm.with_default_context_scope(|scope, host_ptr| {
+                    crate::native_bridge::PageScriptHost::rebind_service_worker_containers_after_navigation(
+                        scope, host_ptr, transition.retired_owner(), transition.current_owner(),
+                    );
+                    Ok(())
+                })?;
                 let context = &vm.main_world.current()
                     .ok_or_else(|| anyhow!("initial Window reuse requires an existing realm"))?.context;
                 vm.renderer_document_isolate

@@ -81,7 +81,8 @@ impl ScriptVm {
                     .borrow()
                     .same_service_worker_document(previous, WindowDocumentOwner::Frame(current))
             });
-            if !document_preserved {
+            let execution_context_retired = retired_local_window_id.is_some();
+            if execution_context_retired {
                 let _ = self.with_default_context_scope(|scope, host_ptr| {
                     unsafe { &*host_ptr }
                         .clear_service_worker_controllers_for_window(scope, previous);
@@ -93,7 +94,6 @@ impl ScriptVm {
             let execution_context_owner = crate::native_bridge::WindowExecutionContextOwner::Frame(
                 retired_owner.local_window_id,
             );
-            let execution_context_retired = retired_local_window_id.is_some();
             debug_assert!(
                 retired_local_window_id
                     .is_none_or(|local_window_id| local_window_id == retired_owner.local_window_id),
@@ -237,13 +237,24 @@ impl ScriptVm {
             } else {
                 0
             };
+            if document_preserved {
+                self._context_host
+                    .borrow_mut()
+                    .retire_web_mcp_document(previous);
+            } else if let Some(current) = transition
+                .current_owner()
+                .filter(|_| !execution_context_retired)
             {
-                let mut host = self._context_host.borrow_mut();
-                if document_preserved {
-                    host.retire_web_mcp_document(previous);
-                } else {
-                    host.retire_service_worker_window_document_owner(previous);
-                }
+                let _ = self.with_default_context_scope(|scope, host_ptr| {
+                    crate::native_bridge::PageScriptHost::rebind_service_worker_containers_after_navigation(
+                        scope, host_ptr, retired_owner, current,
+                    );
+                    Ok(())
+                });
+            } else {
+                self._context_host
+                    .borrow_mut()
+                    .retire_service_worker_window_document_owner(previous);
             }
             tracing::debug!(
                 ?retired_owner,

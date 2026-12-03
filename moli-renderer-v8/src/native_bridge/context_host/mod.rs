@@ -1003,7 +1003,7 @@ pub(crate) struct PageScriptHost {
     service_worker_control: Option<ServiceWorkerControlState>,
     pending_service_worker_registrations: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerRegistrationRequestId,
-        service_workers::ServiceWorkerPromiseResolver,
+        service_workers::ServiceWorkerRegistrationResolver,
     >,
     pending_service_worker_unregisters: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerUnregisterRequestId,
