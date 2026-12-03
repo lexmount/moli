@@ -1203,7 +1203,7 @@ async fn listbox_options_use_their_own_box_model_inside_the_scrollport() {
                         groupFollowsFirst: rect(group).top === rect(first).bottom,
                         groupIncludesHeading: rect(grouped).top > rect(group).top,
                         groupInset: rect(grouped).left - rect(group).left,
-                        scrollbarReservesSpace: list.clientWidth < rect(list).width,
+                        scrollportWidth: list.clientWidth,
                         rowFillsScrollport: rect(first).width === list.clientWidth,
                         contentOverflows: list.scrollHeight > list.clientHeight,
                         hiddenGroupHasNoRow: hiddenOption.getClientRects().length === 0,
@@ -1223,7 +1223,7 @@ async fn listbox_options_use_their_own_box_model_inside_the_scrollport() {
                 "groupFollowsFirst": true,
                 "groupIncludesHeading": true,
                 "groupInset": 8,
-                "scrollbarReservesSpace": true,
+                "scrollportWidth": 160,
                 "rowFillsScrollport": true,
                 "contentOverflows": true,
                 "hiddenGroupHasNoRow": true,
@@ -1264,8 +1264,12 @@ async fn listbox_options_use_their_own_box_model_inside_the_scrollport() {
                 "first.getBoundingClientRect().height === 30",
             ),
             (
-                "const wrapper = document.createElement('div'); last.before(wrapper); wrapper.append(last)",
-                "last.getBoundingClientRect().height === 20 && last.parentElement.getClientRects().length === 1",
+                "const wrapper = document.createElement('div'); const bold = document.createElement('b'); last.before(wrapper); wrapper.append(bold); bold.append(last)",
+                "last.getBoundingClientRect().height === 20 && last.parentElement.parentElement.getClientRects().length === 1",
+            ),
+            (
+                "last.parentElement.hidden = true",
+                "last.getClientRects().length === 0",
             ),
         ] {
             ctx.evaluate_fixture_expression(changes, false)
@@ -1329,6 +1333,112 @@ async fn listbox_options_keep_native_outer_sizing_in_flex_grid_and_vertical_flow
     assert_eq!(
         sample["value"],
         json!({ "controls": [expected_control, expected_control], "verticalRow": [22, 100], "verticalOrder": true }),
+        "{sample}",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_preserve_out_of_flow_geometry() {
+    let mut ctx = TestContext::new_with_layout_policy(LayoutPolicy::Realtime);
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(
+        &mut ctx,
+        1,
+        r#"<!doctype html><style>
+        select { display:block; width:200px; height:100px; border:0; padding:0; scrollbar-width:none }
+        option.abs { position:absolute; left:10px; top:12px; box-sizing:border-box;
+                     width:40px; height:20px; min-height:0; padding:0 }
+        </style>
+        <select id="positioned" size="3" style="position:relative">
+          <option>Normal</option><option class="abs">Inside</option>
+        </select>
+        <div id="outside" style="position:relative">
+          <select size="3"><option>Normal</option><option class="abs">Outside</option></select>
+        </div>"#,
+    )
+    .await;
+    let sample = ctx
+        .evaluate_fixture_expression(
+            r#"['positioned', 'outside'].map(id => {
+                const container = document.getElementById(id);
+                const option = container.querySelector('.abs');
+                const cb = container.getBoundingClientRect();
+                const rect = option.getBoundingClientRect();
+                const hit = document.elementFromPoint(rect.left + 5, rect.top + 5) === option;
+                return [rect.left - cb.left, rect.top - cb.top, rect.width, rect.height, hit];
+            })"#,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sample["value"],
+        json!([[10, 12, 40, 20, true], [10, 12, 40, 20, true]]),
+        "{sample}",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_size_the_control_at_the_used_inline_size() {
+    let mut ctx = TestContext::new_with_layout_policy(LayoutPolicy::Realtime);
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(
+        &mut ctx,
+        1,
+        r#"<!doctype html><style>
+        select { display:block; width:200px; padding:0; border:0; font:16px/20px sans-serif }
+        .padded option { height:20px; min-height:0; box-sizing:content-box; padding:10% 0 }
+        [id=wrapped] { max-width:110px; scrollbar-width:none }
+        [id=wrapped] optgroup { padding:0 20px }
+        [id=wrapped] option { white-space:normal }
+        </style>
+        <select id="padded" class="padded" size="2" style="scrollbar-width:none">
+          <option>A</option><option>B</option>
+        </select>
+        <select id="overflowing" class="padded" size="2">
+          <option>A</option><option>B</option><option>C</option>
+        </select>
+        <select id="wrapped" size="2">
+          <optgroup label="A"><option>one two three four five six seven eight</option></optgroup>
+        </select>"#,
+    )
+    .await;
+    let sample = ctx
+        .evaluate_fixture_expression(
+            r#"(() => {
+                const rect = node => node.getBoundingClientRect();
+                const padded = document.getElementById('padded');
+                const overflowing = document.getElementById('overflowing');
+                const wrapped = document.getElementById('wrapped');
+                const overflowingRow = rect(overflowing.options[0]);
+                const wrappedRow = rect(wrapped.options[0]);
+                return {
+                    paddedHeight: rect(padded).height,
+                    paddedRowHeight: rect(padded.options[0]).height,
+                    overflowingSize: [overflowing.clientWidth, rect(overflowing).height],
+                    overflowingRowSize: [overflowingRow.width, overflowingRow.height],
+                    overflowingScrollHeight: overflowing.scrollHeight,
+                    wrappedRowWidth: wrappedRow.width,
+                    wraps: wrappedRow.height > 21,
+                    wrappedFitsTwoRows: Math.abs(rect(wrapped).height - 2 * wrappedRow.height) < 0.04,
+                };
+            })()"#,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sample["value"],
+        json!({
+            "paddedHeight": 120,
+            "paddedRowHeight": 60,
+            "overflowingSize": [200, 120],
+            "overflowingRowSize": [200, 60],
+            "overflowingScrollHeight": 180,
+            "wrappedRowWidth": 70,
+            "wraps": true,
+            "wrappedFitsTwoRows": true,
+        }),
         "{sample}",
     );
 }
