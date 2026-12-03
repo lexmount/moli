@@ -852,9 +852,14 @@ where
             return self.viewport_scroll_policy.establishes_scroll_container();
         }
         let layout_box = &self.boxes[id];
-        // A non-atomic inline has no independent scrollport.
+        // Non-atomic inlines and replaced content have no independent scrollport.
+        // Image inputs retain their form-control box role for construction.
         !self.is_viewport_defining_body(id)
             && layout_box.is_css_box()
+            && layout_box.kind != LayoutBoxKind::Replaced
+            && !layout_box
+                .element_semantics()
+                .is_some_and(LayoutElementSemantics::is_image_input)
             && layout_box
                 .style
                 .overflow_modes()
