@@ -24,6 +24,18 @@ fn automatic_fonts_select_labels_match_the_rendered_control_rows() {
             "loaded",
         ),
         ("multiple", "<option label='AAAA'></option>", "", "loaded"),
+        (
+            "multiple",
+            "",
+            "const wrapper = document.createElement('div'); const bold = document.createElement('b'); bold.append(new Option('AAAA')); wrapper.append(bold); control.append(wrapper)",
+            "loaded",
+        ),
+        (
+            "multiple",
+            "",
+            "const bold = document.createElement('b'); bold.append(new Option('AAAA')); control.append(bold)",
+            "unloaded",
+        ),
         ("multiple", "<option label=''> A  A </option>", "", "loaded"),
         (
             "multiple",

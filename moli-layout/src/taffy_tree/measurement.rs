@@ -57,7 +57,9 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         self.0.resolve_calc_value(value, basis)
     }
 
-    fn set_unrounded_layout(&mut self, _: NodeId, _: &Layout) {}
+    fn set_unrounded_layout(&mut self, node: NodeId, layout: &Layout) {
+        self.0.record_measured_listbox_row(node, layout.size);
+    }
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         if self.0.should_hide(node_id, inputs) {

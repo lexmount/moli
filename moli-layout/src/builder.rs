@@ -300,20 +300,16 @@ where
         world: &mut LayoutWorld<S::NodeId>,
         source_node: S::NodeId,
         may_replace_leaf: bool,
-        listbox_group: Option<bool>,
+        listbox_scope: Option<crate::LayoutListboxScope>,
     ) -> Result<Vec<LayoutBoxId>, LayoutError> {
         self.enter_source(source_node)?;
 
         let result = (|| {
             let semantics =
                 self.validated_element_semantics(source_node, self.source.node_kind(source_node))?;
-            if listbox_group.is_some_and(|in_optgroup| {
-                !semantics.category.is_listbox_child(
-                    &semantics.namespace,
-                    &semantics.local_name,
-                    in_optgroup,
-                )
-            }) {
+            if listbox_scope
+                .is_some_and(|scope| !scope.accepts(&semantics.namespace, &semantics.local_name))
+            {
                 return Ok(Vec::new());
             }
             let Some(styles) = self.styles.element_styles(source_node)? else {
@@ -323,7 +319,7 @@ where
             self.record_viewport_body_candidate(source_node, &semantics, &style);
             let metrics = self.source.replaced_metrics(source_node);
             style.apply_principal_box_semantics(&semantics);
-            if listbox_group.is_some()
+            if listbox_scope.is_some()
                 && matches!(
                     semantics.category,
                     LayoutElementCategory::Generic
@@ -350,13 +346,13 @@ where
             match style.display() {
                 LayoutDisplay::None => Ok(Vec::new()),
                 LayoutDisplay::Contents => {
-                    let children = if let Some(in_optgroup) = listbox_group {
+                    let children = if let Some(scope) = listbox_scope {
                         self.build_listbox_item_children(
                             world,
                             source_node,
                             &style,
                             semantics.category,
-                            in_optgroup,
+                            scope,
                         )?
                     } else {
                         self.build_element_child_stream(world, source_node, &style, before, after)?
@@ -400,13 +396,13 @@ where
                         return Ok(vec![id]);
                     }
 
-                    let children = if let Some(in_optgroup) = listbox_group {
+                    let children = if let Some(scope) = listbox_scope {
                         self.build_listbox_item_children(
                             world,
                             source_node,
                             &style,
                             semantics.category,
-                            in_optgroup,
+                            scope,
                         )?
                     } else {
                         self.build_element_child_stream(world, source_node, &style, before, after)?

@@ -583,6 +583,8 @@ where
     /// compact size and published layout caches.
     pub(crate) complete_measurements:
         Option<HashMap<LayoutBoxId, crate::taffy_tree::CompleteMeasureCache>>,
+    /// Row sizes from a listbox's current constrained measurement pass.
+    pub(crate) measured_listbox_rows: Option<HashMap<LayoutBoxId, Size<f32>>>,
     #[cfg(test)]
     pub(crate) uncached_layout_calls: usize,
     /// The active table cell's used height need not be a percentage guarantee.
@@ -629,6 +631,7 @@ where
             retained_inline_fonts: None,
             measure_baselines: false,
             complete_measurements: None,
+            measured_listbox_rows: None,
             #[cfg(test)]
             uncached_layout_calls: 0,
             table_cell_percentage_height: None,

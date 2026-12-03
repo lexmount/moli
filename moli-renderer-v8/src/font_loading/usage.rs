@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use moli_layout::{
     AnonymousInlineRunRole, ChildBoxPolicy, LayoutDisplay, LayoutElementCategory,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutListMarkerType, LayoutNamespace,
-    TextCharacter, TextTransform, TextTransformState, TextWhiteSpaceCollapse,
+    LayoutFormControlKind, LayoutInputControlKind, LayoutListMarkerType, LayoutListboxScope,
+    LayoutNamespace, TextCharacter, TextTransform, TextTransformState, TextWhiteSpaceCollapse,
     classify_text_character, form_control_text, list_marker_text,
     text_is_ignorable_in_anonymous_run,
 };
@@ -40,7 +40,7 @@ use lists::ListCounters;
 
 enum Work {
     Node(DomHandle, Option<Arc<ComputedValues>>),
-    ListboxItem { node: DomHandle, in_optgroup: bool },
+    ListboxItem(DomHandle, LayoutListboxScope),
     Text(Arc<ComputedValues>, String),
     Generated(Arc<ComputedValues>, bool, Option<String>),
     Restore(TextContext),
@@ -70,7 +70,7 @@ pub(crate) fn collect_font_uses(
     };
     let mut pending = vec![Work::Node(root, None)];
     while let Some(work) = pending.pop() {
-        let (node, inherited, listbox_group) = match work {
+        let (node, inherited, listbox_scope) = match work {
             Work::Restore(context) => {
                 collector.restore(context);
                 continue;
@@ -104,7 +104,7 @@ pub(crate) fn collect_font_uses(
                 continue;
             }
             Work::Node(node, inherited) => (node, inherited, None),
-            Work::ListboxItem { node, in_optgroup } => (node, None, Some(in_optgroup)),
+            Work::ListboxItem(node, scope) => (node, None, Some(scope)),
         };
         let Some(native) = host.dom_host().node(node) else {
             continue;
@@ -127,11 +127,10 @@ pub(crate) fn collect_font_uses(
         };
         let display = LayoutDisplay::from(&*style);
         let (category, replaced) = layout_element_classification(element);
-        if listbox_group.is_some_and(|in_optgroup| {
-            !category.is_listbox_child(
+        if listbox_scope.is_some_and(|scope| {
+            !scope.accepts(
                 &LayoutNamespace::from_uri(element.namespace()),
                 element.local_name(),
-                in_optgroup,
             )
         }) {
             continue;
@@ -156,7 +155,7 @@ pub(crate) fn collect_font_uses(
             ) => Some(kind),
             _ => None,
         };
-        if let Some(context) = collector.enter(&style, replaced.is_some(), listbox_group.is_some())
+        if let Some(context) = collector.enter(&style, replaced.is_some(), listbox_scope.is_some())
         {
             pending.push(Work::Restore(context));
         }
@@ -176,10 +175,7 @@ pub(crate) fn collect_font_uses(
                     flat_children(host.dom_host(), root, node)
                         .into_iter()
                         .rev()
-                        .map(|node| Work::ListboxItem {
-                            node,
-                            in_optgroup: false,
-                        }),
+                        .map(|node| Work::ListboxItem(node, LayoutListboxScope::Select)),
                 );
             } else {
                 let (text, _) = form_control_text(
@@ -192,7 +188,7 @@ pub(crate) fn collect_font_uses(
             }
             continue;
         }
-        if let Some(in_optgroup) = listbox_group {
+        if let Some(scope) = listbox_scope {
             let is_option =
                 category == LayoutElementCategory::FormControl(LayoutFormControlKind::Option);
             let is_group =
@@ -200,15 +196,13 @@ pub(crate) fn collect_font_uses(
             if is_option || is_group {
                 collector.text(&style, &listbox_item_label(host.dom_host(), node, element));
             }
-            if !is_option {
+            if !is_option && children != ChildBoxPolicy::None {
+                let scope = scope.descendants(category);
                 pending.extend(
                     flat_children(host.dom_host(), root, node)
                         .into_iter()
                         .rev()
-                        .map(|node| Work::ListboxItem {
-                            node,
-                            in_optgroup: in_optgroup || is_group,
-                        }),
+                        .map(|node| Work::ListboxItem(node, scope)),
                 );
             }
             continue;

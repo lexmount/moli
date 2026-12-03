@@ -64,25 +64,43 @@ pub enum ChildBoxPolicy {
     ColumnsOnly,
 }
 
-impl LayoutElementCategory {
-    /// The elements admitted to a native listbox's contents. Wrapper elements
-    /// retain their style and can contain options of the same select.
-    pub fn is_listbox_child(
-        self,
-        namespace: &LayoutNamespace,
-        local_name: &str,
-        in_optgroup: bool,
-    ) -> bool {
-        match self {
-            Self::FormControl(LayoutFormControlKind::Option) => true,
-            Self::FormControl(LayoutFormControlKind::OptionGroup) => !in_optgroup,
-            Self::Generic => {
-                *namespace == LayoutNamespace::Html && matches!(local_name, "div" | "span")
-            }
-            _ => false,
+/// The native listbox slot filters direct children of the select. Inside
+/// slotted elements, ordinary ancestors can wrap an option of that select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutListboxScope {
+    Select,
+    Descendant,
+    Optgroup,
+}
+
+impl LayoutListboxScope {
+    pub fn accepts(self, namespace: &LayoutNamespace, local_name: &str) -> bool {
+        if self == Self::Select {
+            return *namespace == LayoutNamespace::Html
+                && matches!(local_name, "option" | "optgroup" | "div" | "span");
+        }
+        if *namespace != LayoutNamespace::Html {
+            return true;
+        }
+        match local_name {
+            "select" | "datalist" | "hr" => false,
+            "optgroup" => self != Self::Optgroup,
+            _ => true,
         }
     }
 
+    pub fn descendants(self, category: LayoutElementCategory) -> Self {
+        if self == Self::Optgroup
+            || category == LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup)
+        {
+            Self::Optgroup
+        } else {
+            Self::Descendant
+        }
+    }
+}
+
+impl LayoutElementCategory {
     /// DOM-specific `display: contents` suppression is applied by the adapter.
     pub const fn child_box_policy(self, replaced: bool, display: LayoutDisplay) -> ChildBoxPolicy {
         match display {
