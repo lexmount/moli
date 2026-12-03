@@ -17,7 +17,7 @@ pub enum LayoutError {
     /// A source or box tree would exceed the recursion budget of a layout pass.
     #[error("layout nesting exceeds the supported depth of {limit}")]
     DepthLimitExceeded { limit: usize },
-    /// A container-query size table repeated with no new scrollbar axis to freeze.
+    /// Container-query layout repeated a previously measured size table.
     #[error("container query sizes repeated in a cycle of {period} feedback iterations")]
     ContainerQueryFeedbackCycle { period: usize },
     /// The page exhausted the work budget for rebuilding layout boxes during feedback.

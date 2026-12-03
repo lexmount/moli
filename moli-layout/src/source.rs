@@ -603,7 +603,7 @@ pub trait LayoutSource {
         style::context::QuirksMode::NoQuirks
     }
     /// Whether the embedding context disables user scrolling of this viewport,
-    /// including its scrollbar UI and gutters, independently of CSS overflow.
+    /// including its overlay scrollbar controls, independently of CSS overflow.
     /// Sampled for this layout pass; descendant scroll containers and
     /// programmatic viewport scrolling keep their ordinary behavior.
     fn disables_viewport_user_scrolling(&self) -> bool {

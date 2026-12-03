@@ -527,11 +527,8 @@ where
     if request.is_print_layout() {
         request.environment.scrollbars_hidden = true;
     }
-    let reusable = retained.filter(|retained| {
-        request.retains_layout_world()
-            && retained.can_reuse_layout()
-            && retained.world.environment == request.environment
-    });
+    let reusable =
+        retained.filter(|retained| request.retains_layout_world() && retained.can_reuse_layout());
     let mut positioned_scope = None;
     let reused = if let Some(retained) = reusable {
         let viewport_changed = retained.viewport != request.viewport;

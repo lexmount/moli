@@ -5,7 +5,6 @@
 /// the same target policy when composing embedded documents.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayoutEnvironment {
-    /// Removes scrollbar controls and automatic gutters. Authored stable
-    /// gutters still reserve space using the CSS scrollbar width.
+    /// Suppresses painting and hit testing of overlay scrollbar controls.
     pub scrollbars_hidden: bool,
 }
