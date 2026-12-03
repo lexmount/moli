@@ -39,11 +39,12 @@ pub(super) use navigator::{
 pub(super) use obsolete::window_obsolete_noop_callback;
 pub(super) use performance::performance_now_callback;
 pub(crate) use service_worker::{
-    ServiceWorkerClientMessageCallbackDispatchEffect, ServiceWorkerClientMessageDispatchEffect,
-    ServiceWorkerInternalEventCallbackDispatchEffect, dispatch_service_worker_client_message_body,
+    PublishedServiceWorker, ServiceWorkerClientMessageCallbackDispatchEffect,
+    ServiceWorkerClientMessageDispatchEffect, ServiceWorkerInternalEventCallbackDispatchEffect,
+    ServiceWorkerWindowObjects, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
     dispatch_worker_service_worker_controller_change, initialize_service_worker_container,
-    publish_service_worker_client_message_source, set_service_worker_container_controller,
+    publish_service_worker_client_message_source, retire_service_worker_container,
     settle_service_worker_ready_completion, settle_service_worker_registration_completion,
     settle_service_worker_unregister_completion,
 };

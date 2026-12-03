@@ -732,6 +732,118 @@ async fn service_worker_pending_lookups_survive_document_open_and_observe_clear(
 }
 
 #[tokio::test]
+async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (requested_tx, requested_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut worker, _) = listener.accept().await.unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut worker)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /app/worker.js "));
+        requested_tx.send(()).unwrap();
+
+        let (mut frame, _) = listener.accept().await.unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut frame)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /next.html "));
+        let body = "<!doctype html><title>replacement</title>";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        frame.write_all(response.as_bytes()).await.unwrap();
+        drop(frame);
+
+        release_rx.await.unwrap();
+        let source = "self.addEventListener('install', () => {});";
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{source}",
+            source.len(),
+        );
+        worker.write_all(response.as_bytes()).await.unwrap();
+    });
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/observer.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const frame = document.createElement('iframe');
+        (document.body || document.documentElement || document).appendChild(frame);
+        const oldWindow = frame.contentWindow;
+        const oldDocument = frame.contentDocument;
+        let oldRegisterSettled = false;
+        oldWindow.navigator.serviceWorker.register(location.origin + '/app/worker.js').then(
+          () => { oldRegisterSettled = true; },
+          () => { oldRegisterSettled = true; }
+        );
+        "#,
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), requested_rx)
+        .await
+        .expect("worker script should be requested before navigation")
+        .unwrap();
+    vm.eval(
+        r#"
+        const nextURL = new URL('/next.html', location.href).href;
+        let loaded = false;
+        frame.onload = () => { loaded = frame.contentDocument.URL === nextURL; };
+        frame.src = nextURL;
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(&mut vm, &runtime, &loader, "loaded", "true").await;
+    assert_eq!(
+        vm.eval(
+            "[frame.contentWindow === oldWindow, frame.contentDocument !== oldDocument].join('|')"
+        )
+        .unwrap(),
+        "true|true"
+    );
+    release_tx.send(()).unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+
+    vm.eval(
+        r#"
+        let result = 'pending';
+        (async () => {
+          const child = frame.contentWindow.navigator.serviceWorker;
+          const registration = await child.getRegistration('/app/page.html');
+          const worker = registration.active;
+          const states = [];
+          worker.addEventListener('statechange', () => states.push(worker.state));
+          const other = await navigator.serviceWorker.getRegistration('/app/page.html');
+          const removed = await other.unregister();
+          // A lookup is delivered after earlier lifecycle tasks on this Page.
+          const matching = await child.getRegistration('/app/page.html');
+          result = [oldRegisterSettled, removed, matching === undefined,
+                    registration.active === null, worker.state, ...states].join('|');
+        })().catch(error => { result = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "result === 'pending'",
+        "false",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("result").unwrap(),
+        "false|true|true|true|redundant|redundant"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_registration_lifecycle_reaches_each_world() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/one.js", "/app/two.js"]).await;
@@ -781,6 +893,37 @@ async fn service_worker_registration_lifecycle_reaches_each_world() {
         .unwrap();
     assert_eq!(vm.eval("observedRegistration.testMarker").unwrap(), "main");
 
+    let isolated_context = vm
+        .page_isolated_world_contexts
+        .context(isolated)
+        .unwrap()
+        .context
+        .clone();
+    vm.with_default_context_scope_for_test(|scope, _| {
+        let context = v8::Local::new(scope, &isolated_context);
+        let view = {
+            let scope = &mut v8::ContextScope::new(scope, context);
+            let name = v8::String::new(scope, "observedRegistration").unwrap();
+            context.global(scope).get(scope, name.into()).unwrap()
+        };
+        let name = v8::String::new(scope, "isolatedRegistration").unwrap();
+        let global = scope.get_current_context().global(scope);
+        assert_eq!(global.set(scope, name.into(), view), Some(true));
+        Ok(())
+    })
+    .unwrap();
+    vm.eval(
+        r#"
+        let observedBothRealms = false;
+        observedRegistration.addEventListener('updatefound', () => {
+          observedBothRealms = observedRegistration !== isolatedRegistration
+            && isolatedRegistration.installing !== observedRegistration.installing
+            && isolatedRegistration.installing?.state === 'installing';
+        });
+        "#,
+    )
+    .unwrap();
+
     vm.eval("navigator.serviceWorker.register('two.js'); 'queued'")
         .unwrap();
     drain_service_worker_test_until_eval_equals(
@@ -799,6 +942,7 @@ async fn service_worker_registration_lifecycle_reaches_each_world() {
         vm.eval_in_isolated_context(isolated, final_state).unwrap(),
         expected
     );
+    assert_eq!(vm.eval("observedBothRealms").unwrap(), "true");
     server.await.unwrap();
 }
 

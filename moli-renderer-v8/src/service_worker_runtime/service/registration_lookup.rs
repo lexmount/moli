@@ -36,6 +36,7 @@ impl ServiceWorkerRuntimeService {
         self.watch_ready_registration_with_storage_key(
             document_url,
             storage_key,
+            None,
             request_id,
             crate::window_document_identity::WindowDocumentOwner::for_test(document_owner_identity),
             completion_tx,
@@ -46,12 +47,15 @@ impl ServiceWorkerRuntimeService {
         &self,
         document_url: Url,
         storage_key: String,
+        client_id: Option<ServiceWorkerClientId>,
         request_id: ServiceWorkerReadyRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
     ) -> bool {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
         let mut state = self.inner.state.lock();
+        let subscription =
+            client_id.and_then(|client_id| state.document_subscription(client_id, &completion_tx));
         self.restore_stored_registrations_for_document_url_locked(
             &mut state,
             &current_document_url,
@@ -80,6 +84,7 @@ impl ServiceWorkerRuntimeService {
                 document_owner,
                 completion_tx,
                 registration_id,
+                subscription,
             }
             .publish_locked(&mut state, snapshot);
             return true;
@@ -108,6 +113,7 @@ impl ServiceWorkerRuntimeService {
             document_owner,
             completion_tx,
             registration_id,
+            subscription,
         };
         state.pending_ready_jobs.push(ready_job);
         true
@@ -117,18 +123,12 @@ impl ServiceWorkerRuntimeService {
     pub(super) fn watch_registration_lifecycle(
         &self,
         registration_id: ServiceWorkerRegistrationId,
-        storage_key: String,
-        document_owner: WindowDocumentOwner,
-        completion_tx: RendererPageServiceWorkerTaskSender,
+        client_id: ServiceWorkerClientId,
     ) {
-        let mut state = self.inner.state.lock();
-        if state
-            .registrations
-            .get(&registration_id)
-            .is_some_and(|registration| registration.storage_key == storage_key)
-        {
-            state.add_lifecycle_watcher(registration_id, document_owner, completion_tx);
-        }
+        self.inner
+            .state
+            .lock()
+            .observe_registration_for_window_client(registration_id, client_id);
     }
 
     pub(crate) fn queue_registration_lookup(
@@ -136,6 +136,7 @@ impl ServiceWorkerRuntimeService {
         document_url: &Url,
         storage_key: &str,
         client_url: Option<&Url>,
+        client_id: ServiceWorkerClientId,
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
@@ -160,11 +161,7 @@ impl ServiceWorkerRuntimeService {
             )
         };
         for snapshot in matching.iter().chain(&all) {
-            state.add_lifecycle_watcher(
-                snapshot.registration_id(),
-                document_owner,
-                completion_tx.clone(),
-            );
+            state.observe_registration_for_window_client(snapshot.registration_id(), client_id);
         }
         let result = if client_url.is_some() {
             ServiceWorkerRegistrationResult::Matching(matching)

@@ -2,6 +2,7 @@ use super::{
     OwnerDispatchScope, PageScriptHost, RuntimeObservableContextToken, WindowDocumentOwner,
     WindowExecutionContextIdentity, WorkerOwnerScope,
 };
+use crate::context_bootstrap::ServiceWorkerWindowObjects;
 use crate::frame_owner_model::FrameDocumentTaskOwner;
 use crate::pending_ledger::{PendingEntry, PendingLedger};
 use crate::runtime::ServiceWorkerControlState;
@@ -22,6 +23,7 @@ use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::ServiceWorkerControllerChangeCompletion;
 use crate::worker::{WorkerNetworkPolicy, WorkerScriptKind, WorkerSecureContextPolicy};
 use moli_storage_key::MoliStorageKey;
+use std::rc::Rc;
 use url::Url;
 
 pub(super) fn service_worker_first_party_storage_key(document_url: &Url) -> String {
@@ -127,6 +129,7 @@ pub(crate) struct ServiceWorkerContainerObserver {
     realm: WindowExecutionContextIdentity,
     storage_key: String,
     container: v8::Weak<v8::Object>,
+    objects: Rc<ServiceWorkerWindowObjects>,
 }
 
 #[derive(Clone)]
@@ -756,7 +759,7 @@ impl PageScriptHost {
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        self.ensure_service_worker_client_for_request_context(request_context);
+        let client_id = self.ensure_service_worker_client_for_request_context(request_context);
         let creator_secure_context =
             moli_url::is_potentially_trustworthy_url(request_context.document_url());
         let secure_context =
@@ -787,6 +790,7 @@ impl PageScriptHost {
                 self.indexed_db_manager(),
                 Some(self.storage_bucket_store()),
                 update_via_cache,
+                Some(client_id),
                 register_request_id,
                 register_document_owner,
                 register_completion_tx,
@@ -804,7 +808,7 @@ impl PageScriptHost {
         register_document_owner: WindowDocumentOwner,
         register_completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
     ) {
-        self.ensure_service_worker_client_for_request_context(request_context);
+        let client_id = self.ensure_service_worker_client_for_request_context(request_context);
         let creator_secure_context =
             moli_url::is_potentially_trustworthy_url(request_context.document_url());
         let secure_context =
@@ -833,6 +837,7 @@ impl PageScriptHost {
                 storage_key_top_level_site,
                 self.indexed_db_manager(),
                 Some(self.storage_bucket_store()),
+                Some(client_id),
                 register_request_id,
                 register_document_owner,
                 register_completion_tx,
@@ -844,12 +849,13 @@ impl PageScriptHost {
         let requests = self.pending_service_worker_ready_requests();
         let mut attached_any = false;
         for (request_id, request_context, completion_tx) in requests {
-            self.ensure_service_worker_client_for_request_context(&request_context);
+            let client_id = self.ensure_service_worker_client_for_request_context(&request_context);
             if self
                 .browser_context_runtime
                 .watch_service_worker_ready_registration(
                     request_context.document_url().clone(),
                     request_context.serialized_storage_key(),
+                    client_id,
                     request_id,
                     request_context.owner().window_document_owner(),
                     completion_tx,
@@ -982,16 +988,12 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         container: v8::Local<'_, v8::Object>,
         context: &ServiceWorkerWindowRequestContext,
-    ) -> bool {
+    ) -> Option<Rc<ServiceWorkerWindowObjects>> {
         let owner = context.owner();
-        let Some(realm) = self
-            .current_runtime_window_execution_context_identity_for_dispatch_scope(
-                scope,
-                owner.dispatch_scope(),
-            )
-        else {
-            return false;
-        };
+        let realm = self.current_runtime_window_execution_context_identity_for_dispatch_scope(
+            scope,
+            owner.dispatch_scope(),
+        )?;
         if self
             .service_worker_container_observers
             .iter()
@@ -999,18 +1001,32 @@ impl PageScriptHost {
                 observer.realm == realm && observer.container.to_local(scope) == Some(container)
             })
         {
-            return false;
+            return None;
         }
         self.service_worker_container_observers
             .retain(|observer| !observer.container.is_empty());
+        let storage_key = context.serialized_storage_key();
+        let objects = self
+            .service_worker_container_observers
+            .iter()
+            .find(|observer| {
+                observer.storage_key == storage_key
+                    && self.same_service_worker_document(
+                        observer.owner.window_document_owner(),
+                        owner.window_document_owner(),
+                    )
+            })
+            .map(|observer| observer.objects.clone())
+            .unwrap_or_default();
         self.service_worker_container_observers
             .push(ServiceWorkerContainerObserver {
                 owner,
                 realm,
-                storage_key: context.serialized_storage_key(),
+                storage_key,
                 container: v8::Weak::new(scope, container),
+                objects: objects.clone(),
             });
-        true
+        Some(objects)
     }
 
     pub(crate) fn service_worker_observation_is_current(
@@ -1060,17 +1076,12 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         retired_owner: WindowDocumentOwner,
     ) {
-        for (owner, _, container) in
+        for (_, _, container) in
             self.service_worker_containers_for_window(scope, retired_owner, None)
         {
             if let Some(context) = container.get_creation_context(scope) {
                 let scope = &mut v8::ContextScope::new(scope, context);
-                crate::context_bootstrap::set_service_worker_container_controller(
-                    scope,
-                    container,
-                    None,
-                    owner.dispatch_scope(),
-                );
+                crate::context_bootstrap::retire_service_worker_container(scope, container);
             }
         }
     }
@@ -1866,7 +1877,7 @@ impl PageScriptHost {
         container: v8::Local<'_, v8::Object>,
         client_url: Option<&Url>,
     ) {
-        self.ensure_service_worker_client_for_request_context(request_context);
+        let client_id = self.ensure_service_worker_client_for_request_context(request_context);
         let (request_id, document_owner, completion_tx) = self
             .register_pending_service_worker_registration(
                 scope,
@@ -1881,6 +1892,7 @@ impl PageScriptHost {
                 request_context.document_url(),
                 &storage_key,
                 client_url,
+                client_id,
                 request_id,
                 document_owner,
                 completion_tx,

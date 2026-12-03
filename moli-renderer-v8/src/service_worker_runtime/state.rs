@@ -25,6 +25,7 @@ use crate::{
         ServiceWorkerClientMessagePublication, ServiceWorkerControllerChangeCompletion,
         ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
     },
+    window_document_identity::WindowDocumentOwner,
     worker::WorkerMessage,
     worker_owner_wake::WorkerOwnerWakeRoutes,
 };
@@ -197,7 +198,8 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) versions: HashMap<ServiceWorkerVersionId, ServiceWorkerVersion>,
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
-    pub(super) lifecycle_watchers: Vec<ServiceWorkerLifecycleWatcher>,
+    pub(super) lifecycle_subscriptions:
+        HashMap<ServiceWorkerRegistrationId, HashSet<ServiceWorkerDocumentSubscription>>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
     /// A Window reads this selection after its controllerchange task. Fetch
     /// continues to use the service lane's current registry control state.
@@ -307,7 +309,7 @@ impl ServiceWorkerRuntimeState {
             versions: HashMap::new(),
             pending_ready_jobs: Vec::new(),
             pending_fetch_jobs: HashMap::new(),
-            lifecycle_watchers: Vec::new(),
+            lifecycle_subscriptions: HashMap::new(),
             live_clients: HashMap::new(),
             published_window_controllers: HashMap::new(),
             notification_records: Vec::new(),
@@ -848,6 +850,7 @@ pub(super) struct ServiceWorkerReadyJob {
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
     pub(super) registration_id: ServiceWorkerRegistrationId,
+    pub(super) subscription: Option<ServiceWorkerDocumentSubscription>,
 }
 
 impl ServiceWorkerReadyJob {
@@ -856,11 +859,13 @@ impl ServiceWorkerReadyJob {
         state: &mut ServiceWorkerRuntimeState,
         registration: ServiceWorkerRegistrationSnapshot,
     ) {
-        state.add_lifecycle_watcher(
-            registration.registration_id(),
-            self.document_owner,
-            self.completion_tx.clone(),
-        );
+        if let Some(subscription) = self.subscription {
+            state.observe_registration_for_subscription(
+                registration.registration_id(),
+                subscription,
+                &self.completion_tx,
+            );
+        }
         let _ = self
             .completion_tx
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
@@ -871,54 +876,89 @@ impl ServiceWorkerReadyJob {
     }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct ServiceWorkerLifecycleWatcher {
-    pub(super) registration_id: ServiceWorkerRegistrationId,
-    pub(super) storage_key: String,
-    pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
-    pub(super) completion_tx: RendererPageServiceWorkerTaskSender,
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ServiceWorkerDocumentSubscription {
+    client_id: ServiceWorkerClientId,
+    initial_document_owner: WindowDocumentOwner,
 }
 
 impl ServiceWorkerRuntimeState {
+    pub(super) fn document_subscription(
+        &self,
+        client_id: ServiceWorkerClientId,
+        sender: &RendererPageServiceWorkerTaskSender,
+    ) -> Option<ServiceWorkerDocumentSubscription> {
+        let client = self.live_clients.get(&client_id)?;
+        let ServiceWorkerClientEndpoint::Page(client_sender) = &client.endpoint else {
+            return None;
+        };
+        if !client_sender.same_internal_route_as(sender) {
+            return None;
+        }
+        client.document_subscription()
+    }
+
+    pub(super) fn observe_registration_for_subscription(
+        &mut self,
+        registration_id: ServiceWorkerRegistrationId,
+        subscription: ServiceWorkerDocumentSubscription,
+        sender: &RendererPageServiceWorkerTaskSender,
+    ) {
+        // A navigation can preserve both the Window and the Page route.
+        if self.document_subscription(subscription.client_id, sender) == Some(subscription) {
+            self.subscribe_to_registration(registration_id, subscription);
+        }
+    }
+
     pub(super) fn observe_registration_for_window_client(
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
         client_id: ServiceWorkerClientId,
     ) {
-        let Some(client) = self.live_clients.get(&client_id) else {
-            return;
-        };
-        if let (Some(target), Some(sender)) = (
-            client.window_completion_target(),
-            client.endpoint.page_task_sender(),
-        ) {
-            self.add_lifecycle_watcher(registration_id, target.document_owner, sender);
+        if let Some(subscription) = self
+            .live_clients
+            .get(&client_id)
+            .and_then(ServiceWorkerClient::document_subscription)
+        {
+            self.subscribe_to_registration(registration_id, subscription);
         }
     }
 
-    pub(super) fn add_lifecycle_watcher(
+    fn subscribe_to_registration(
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
-        document_owner: crate::window_document_identity::WindowDocumentOwner,
-        completion_tx: RendererPageServiceWorkerTaskSender,
+        subscription: ServiceWorkerDocumentSubscription,
     ) {
-        let Some(registration) = self.registrations.get(&registration_id) else {
-            return;
-        };
-        if self.lifecycle_watchers.iter().any(|existing| {
-            existing.registration_id == registration_id
-                && existing.document_owner.same_window(document_owner)
-                && existing
-                    .completion_tx
-                    .same_internal_route_as(&completion_tx)
-        }) {
-            return;
+        if self.registrations.contains_key(&registration_id) {
+            self.lifecycle_subscriptions
+                .entry(registration_id)
+                .or_default()
+                .insert(subscription);
         }
-        self.lifecycle_watchers.push(ServiceWorkerLifecycleWatcher {
-            registration_id,
-            storage_key: registration.storage_key.clone(),
-            document_owner,
-            completion_tx,
+    }
+
+    pub(super) fn registration_subscriber(
+        &self,
+        subscription: ServiceWorkerDocumentSubscription,
+    ) -> Option<(&RendererPageServiceWorkerTaskSender, WindowDocumentOwner)> {
+        let client = self.live_clients.get(&subscription.client_id)?;
+        if client.document_subscription() != Some(subscription) {
+            return None;
+        }
+        let ServiceWorkerClientEndpoint::Page(sender) = &client.endpoint else {
+            return None;
+        };
+        Some((sender, client.document_owner()?))
+    }
+
+    pub(super) fn retire_registration_subscriptions(&mut self, client_id: ServiceWorkerClientId) {
+        self.lifecycle_subscriptions.retain(|_, subscriptions| {
+            subscriptions.retain(|subscription| subscription.client_id != client_id);
+            !subscriptions.is_empty()
+        });
+        self.pending_ready_jobs.retain(|job| {
+            !job.subscription
+                .is_some_and(|subscription| subscription.client_id == client_id)
         });
     }
 }
@@ -964,6 +1004,7 @@ impl ServiceWorkerClientEndpoint {
                             target,
                             source_version_id,
                             source_script_url,
+                            published_source: None,
                             payload,
                         },
                         source_state,
@@ -989,12 +1030,40 @@ pub(super) struct ServiceWorkerClient {
     pub(super) secure_context: bool,
     pub(super) execution_ready: bool,
     pub(super) discarded_or_frozen: bool,
-    pub(super) document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
+    pub(super) window_document: Option<ServiceWorkerClientDocument>,
     pub(super) endpoint: ServiceWorkerClientEndpoint,
     pub(super) focused: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ServiceWorkerClientDocument {
+    pub(super) owner: WindowDocumentOwner,
+    // document.open() changes the task owner of the surviving Document.
+    initial_owner: WindowDocumentOwner,
+}
+
+impl ServiceWorkerClientDocument {
+    pub(super) fn new(owner: WindowDocumentOwner) -> Self {
+        Self {
+            owner,
+            initial_owner: owner,
+        }
+    }
+}
+
 impl ServiceWorkerClient {
+    fn document_subscription(&self) -> Option<ServiceWorkerDocumentSubscription> {
+        self.window_completion_target()?;
+        Some(ServiceWorkerDocumentSubscription {
+            client_id: self.id,
+            initial_document_owner: self.window_document?.initial_owner,
+        })
+    }
+
+    pub(super) fn document_owner(&self) -> Option<WindowDocumentOwner> {
+        self.window_document.map(|document| document.owner)
+    }
+
     pub(super) fn send_controller_change(
         &self,
         controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
@@ -1024,7 +1093,7 @@ impl ServiceWorkerClient {
         }
         Some(ServiceWorkerWindowClientTarget {
             client_id: self.id,
-            document_owner: self.document_owner?,
+            document_owner: self.document_owner()?,
         })
     }
 }

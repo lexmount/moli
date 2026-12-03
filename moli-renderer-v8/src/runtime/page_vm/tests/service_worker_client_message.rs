@@ -19,6 +19,7 @@ fn service_worker_client_message(
         source_version_id: ServiceWorkerVersionId::from_u64_for_test(41),
         source_script_url: Url::parse("https://service-worker-client-message.test/worker.js")
             .expect("ServiceWorker test script URL"),
+        published_source: None,
         payload,
     }
 }

@@ -112,11 +112,12 @@ use super::start_completion::ServiceWorkerRuntimeCompletion;
 #[cfg(feature = "devtools")]
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
-    LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientEndpoint, ServiceWorkerFetchJob,
-    ServiceWorkerLifecycleStart, ServiceWorkerMessageStart, ServiceWorkerNotificationStart,
-    ServiceWorkerPeriodicSyncStart, ServiceWorkerPushStart, ServiceWorkerQueuedLaunch,
-    ServiceWorkerReadyJob, ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState,
-    ServiceWorkerSyncStart, WeakServiceWorkerRuntimeService,
+    LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientDocument,
+    ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
+    ServiceWorkerMessageStart, ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
+    ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
+    ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
+    WeakServiceWorkerRuntimeService,
 };
 use super::version::{
     ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout,
@@ -139,6 +140,7 @@ mod functional_requests;
 mod idle_scheduling;
 mod lifecycle_completion;
 mod lifecycle_requests;
+mod publication;
 mod registration_jobs;
 mod registration_lookup;
 mod registration_store;
@@ -625,32 +627,6 @@ fn current_epoch_millis() -> u64 {
         .unwrap_or(0)
 }
 
-// Queue publications before releasing the registry lock. Every Window sees the
-// same order of committed snapshots, including queries from another Page owner.
-pub(super) fn publish_registration_lifecycle_locked(
-    state: &ServiceWorkerRuntimeState,
-    registration_id: ServiceWorkerRegistrationId,
-    events: Vec<ServiceWorkerLifecycleClientEvent>,
-) {
-    let Some(registration) = state.registrations.get(&registration_id) else {
-        return;
-    };
-    let snapshot = service_worker_registration_snapshot(state, registration);
-    for watcher in state.lifecycle_watchers.iter().filter(|watcher| {
-        watcher.registration_id == registration_id
-            && watcher.storage_key == registration.storage_key
-    }) {
-        let _ = watcher.completion_tx.send_service_worker_lifecycle(
-            crate::types::ServiceWorkerLifecycleNotification {
-                document_owner: watcher.document_owner,
-                storage_key: watcher.storage_key.clone(),
-                registration: snapshot.clone(),
-                events: events.clone(),
-            },
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,8 +833,8 @@ mod tests {
                         secure_context: true,
                         execution_ready: true,
                         discarded_or_frozen: false,
-                        document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(
-                            0,
+                        window_document: Some(ServiceWorkerClientDocument::new(
+                            crate::native_bridge::WindowDocumentOwner::for_test(0),
                         )),
                         endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                         focused: false,
@@ -1208,7 +1184,9 @@ mod tests {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -1370,6 +1348,7 @@ mod tests {
                 request_id_for_test(1),
                 crate::native_bridge::WindowDocumentOwner::for_test(1),
                 test_completion_sender(),
+                None,
             )],
         }
     }
@@ -1407,6 +1386,7 @@ mod tests {
                 request_id,
                 crate::native_bridge::WindowDocumentOwner::for_test(1),
                 completion_tx,
+                None,
             )],
         };
         let mut state = service.inner.state.lock();
@@ -1588,6 +1568,7 @@ mod tests {
                 request_id,
                 crate::native_bridge::WindowDocumentOwner::for_test(1),
                 completion_tx,
+                None,
             )]);
         pending_register_job.start_update();
         registration
@@ -1660,6 +1641,7 @@ mod tests {
                     request_id,
                     crate::native_bridge::WindowDocumentOwner::for_test(1),
                     completion_tx,
+                    None,
                 )],
             },
         );

@@ -2291,7 +2291,9 @@ fn unregister_last_controlled_client_queues_waiting_activation() {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -3139,7 +3141,9 @@ fn notification_action_navigate_routes_to_page_owner_without_click_event() {
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(7)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(7),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(completion_queue.sender()),
                 focused: false,
             },

@@ -246,6 +246,7 @@ mod tests {
                 source_script_url: url::Url::parse("https://service-worker-source.test/worker.js")
                     .expect("worker URL"),
 
+                published_source: None,
                 payload: V8StructuredClonePayload::default(),
             })
             .expect("client message should enter its typed source");

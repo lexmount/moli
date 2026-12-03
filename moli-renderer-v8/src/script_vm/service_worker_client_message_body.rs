@@ -98,8 +98,8 @@ impl ScriptVm {
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let message = publication.message;
-        if !self.with_default_context_scope(|scope, _| {
+        let mut message = publication.message;
+        let Some(source) = self.with_default_context_scope(|scope, _| {
             Ok(
                 crate::context_bootstrap::publish_service_worker_client_message_source(
                     scope,
@@ -108,9 +108,11 @@ impl ScriptVm {
                     publication.source_state,
                 ),
             )
-        })? {
+        })?
+        else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
-        }
+        };
+        message.published_source = Some(source);
         let _ = self
             ._context_host
             .borrow()

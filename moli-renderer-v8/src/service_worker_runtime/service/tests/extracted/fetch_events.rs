@@ -2832,7 +2832,9 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
                 secure_context: true,
                 execution_ready: true,
                 discarded_or_frozen: false,
-                document_owner: Some(crate::native_bridge::WindowDocumentOwner::for_test(0)),
+                window_document: Some(ServiceWorkerClientDocument::new(
+                    crate::native_bridge::WindowDocumentOwner::for_test(0),
+                )),
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },

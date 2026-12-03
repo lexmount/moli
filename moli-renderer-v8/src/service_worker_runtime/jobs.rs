@@ -28,6 +28,7 @@ use super::{
     run_owner::ServiceWorkerRunOwner,
     script_loading::ServiceWorkerScriptUpdateCheckParams,
     snapshots::ServiceWorkerRegistrationSnapshot,
+    state::ServiceWorkerDocumentSubscription,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +61,7 @@ pub(super) enum ServiceWorkerRegisterJob {
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
+        subscription: Option<ServiceWorkerDocumentSubscription>,
     },
     Worker {
         request_id: ServiceWorkerRegistrationUpdateRequestId,
@@ -93,11 +95,13 @@ impl ServiceWorkerRegisterJob {
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: crate::window_document_identity::WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
+        subscription: Option<ServiceWorkerDocumentSubscription>,
     ) -> Self {
         Self::Window {
             request_id,
             document_owner,
             completion_tx,
+            subscription,
         }
     }
 
@@ -120,6 +124,7 @@ impl ServiceWorkerRegisterJob {
                 request_id,
                 document_owner,
                 completion_tx,
+                ..
             } => {
                 let _ = completion_tx.send_service_worker_registration(
                     ServiceWorkerRegistrationCompletion {
@@ -145,15 +150,15 @@ impl ServiceWorkerRegisterJob {
     ) {
         for job in &jobs {
             if let Self::Window {
-                document_owner,
+                subscription: Some(subscription),
                 completion_tx,
                 ..
             } = job
             {
-                state.add_lifecycle_watcher(
+                state.observe_registration_for_subscription(
                     snapshot.registration_id(),
-                    *document_owner,
-                    completion_tx.clone(),
+                    *subscription,
+                    completion_tx,
                 );
             }
         }
@@ -754,6 +759,7 @@ mod tests {
             request_id_for_test(1),
             crate::window_document_identity::WindowDocumentOwner::for_test(1),
             queue.sender(),
+            None,
         )]);
 
         job.start_update();

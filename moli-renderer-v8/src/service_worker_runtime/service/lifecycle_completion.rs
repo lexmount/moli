@@ -24,33 +24,62 @@ impl ServiceWorkerRuntimeService {
             let mut failed_replaced_pending_events = Vec::new();
             let mut failed_replaced_fetch_completions = Vec::new();
             version.in_flight_event_count = version.in_flight_event_count.saturating_sub(1);
+            let registration_id = version.registration_id;
             let mut progress = match completion.kind {
                 ServiceWorkerLifecycleEventKind::Install => {
-                    if let Err(message) = completion.result {
-                        let register_error =
-                            ServiceWorkerRegistrationError::install(message.clone());
-                        version.lifecycle_state = ServiceWorkerVersionLifecycleState::Redundant;
-                        version.last_start_error = Some(message.clone());
-                        let registration_id = version.registration_id;
-                        let pending_job = state.registrations.get_mut(&registration_id).and_then(
-                            |registration| {
-                                registration.installing_version_id = None;
-                                registration.pending_register_jobs.remove(&version_id)
-                            },
-                        );
-                        publish_registration_lifecycle_locked(
-                            &state,
-                            registration_id,
-                            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                version_id,
-                                state: "redundant",
-                            }],
-                        );
+                    let skip_waiting_requested = version.skip_waiting_requested;
+                    let (pending_job, result) =
+                        state.commit_registration_lifecycle(registration_id, |state, change| {
+                            let pending_job = state
+                                .registrations
+                                .get_mut(&registration_id)
+                                .and_then(|registration| {
+                                    registration.installing_version_id = None;
+                                    registration.pending_register_jobs.remove(&version_id)
+                                });
+                            let result = completion
+                                .result
+                                .map_err(ServiceWorkerRegistrationError::install)
+                                .and_then(|()| {
+                                    let version = state.versions.get_mut(&version_id).unwrap();
+                                    change.set_worker_state(
+                                        version,
+                                        ServiceWorkerVersionLifecycleState::Installed,
+                                    );
+                                    state.record_target_version_updated(version_id);
+                                    let previous_waiting_version_id = state
+                                        .registrations
+                                        .get_mut(&registration_id)
+                                        .and_then(|registration| {
+                                            registration.waiting_version_id.replace(version_id)
+                                        });
+                                    let stored = self.store_registration_resources_locked(
+                                        state,
+                                        registration_id,
+                                        version_id,
+                                    );
+                                    if stored.is_err()
+                                        && let Some(registration) =
+                                            state.registrations.get_mut(&registration_id)
+                                    {
+                                        registration.waiting_version_id =
+                                            previous_waiting_version_id;
+                                    }
+                                    stored
+                                });
+                            if let Err(error) = &result {
+                                let version = state.versions.get_mut(&version_id).unwrap();
+                                change.set_worker_state(
+                                    version,
+                                    ServiceWorkerVersionLifecycleState::Redundant,
+                                );
+                                version.last_start_error = Some(error.message.clone());
+                            }
+                            (pending_job, result)
+                        });
+                    if let Err(error) = result {
                         if let Some(mut pending_job) = pending_job {
-                            ServiceWorkerRegisterJob::send_all(
-                                pending_job.complete(),
-                                Err(register_error),
-                            );
+                            ServiceWorkerRegisterJob::send_all(pending_job.complete(), Err(error));
                         }
                         let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
                             state.take_force_update_page_load_waiters_for_version(version_id),
@@ -62,261 +91,168 @@ impl ServiceWorkerRuntimeService {
                         ));
                         progress
                     } else {
-                        version.lifecycle_state = ServiceWorkerVersionLifecycleState::Installed;
-                        let registration_id = version.registration_id;
-                        let skip_waiting_requested = version.skip_waiting_requested;
-                        state.record_target_version_updated(version_id);
-                        let mut pending_register_job = None;
-                        let previous_waiting_version_id = if let Some(registration) =
-                            state.registrations.get_mut(&registration_id)
+                        let should_skip_waiting = skip_waiting_requested
+                            || pending_job
+                                .as_ref()
+                                .is_some_and(|job| job.skip_waiting_after_install());
+                        if let Some(mut job) = pending_job
+                            && let Some(registration) = state.registrations.get(&registration_id)
                         {
-                            let previous_waiting_version_id = registration.waiting_version_id;
-                            registration.installing_version_id = None;
-                            registration.waiting_version_id = Some(version_id);
-                            pending_register_job =
-                                registration.pending_register_jobs.remove(&version_id);
-                            previous_waiting_version_id
-                        } else {
-                            None
-                        };
-                        match self.store_registration_resources_locked(
-                            &state,
-                            registration_id,
-                            version_id,
-                        ) {
-                            Err(register_error) => {
-                                let message = register_error.message.clone();
-                                if let Some(version) = state.versions.get_mut(&version_id) {
-                                    version.lifecycle_state =
-                                        ServiceWorkerVersionLifecycleState::Redundant;
-                                    version.last_start_error = Some(message.clone());
-                                }
-                                if let Some(registration) =
-                                    state.registrations.get_mut(&registration_id)
-                                    && registration.waiting_version_id == Some(version_id)
-                                {
-                                    registration.waiting_version_id = previous_waiting_version_id;
-                                }
-                                publish_registration_lifecycle_locked(
-                                    &state,
-                                    registration_id,
-                                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                        version_id,
-                                        state: "redundant",
-                                    }],
+                            let callbacks = job.complete();
+                            if !callbacks.is_empty() {
+                                let snapshot =
+                                    service_worker_registration_snapshot(&state, registration);
+                                ServiceWorkerRegisterJob::publish_locked(
+                                    &mut state, callbacks, snapshot,
                                 );
-                                if let Some(mut pending_job) = pending_register_job {
-                                    ServiceWorkerRegisterJob::send_all(
-                                        pending_job.complete(),
-                                        Err(register_error),
-                                    );
-                                }
-                                let mut progress =
-                                    vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                                        state.take_force_update_page_load_waiters_for_version(
-                                            version_id,
-                                        ),
-                                    )];
-                                progress.extend(self.cleanup_failed_install_version_locked(
-                                    &mut state,
-                                    registration_id,
-                                    version_id,
-                                ));
-                                progress
-                            }
-                            Ok(_) => {
-                                let skip_waiting_after_install =
-                                    pending_register_job.as_ref().is_some_and(|pending_job| {
-                                        pending_job.skip_waiting_after_install()
-                                    });
-                                let should_skip_waiting =
-                                    skip_waiting_requested || skip_waiting_after_install;
-                                publish_registration_lifecycle_locked(
-                                    &state,
-                                    registration_id,
-                                    vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                        version_id,
-                                        state: "installed",
-                                    }],
-                                );
-                                if let Some(mut job) = pending_register_job
-                                    && let Some(registration) =
-                                        state.registrations.get(&registration_id)
-                                {
-                                    let callbacks = job.complete();
-                                    if !callbacks.is_empty() {
-                                        let snapshot = service_worker_registration_snapshot(
-                                            &state,
-                                            registration,
-                                        );
-                                        ServiceWorkerRegisterJob::publish_locked(
-                                            &mut state, callbacks, snapshot,
-                                        );
-                                    }
-                                }
-                                if should_skip_waiting
-                                    && let Some(version) = state.versions.get_mut(&version_id)
-                                {
-                                    version.skip_waiting_requested = true;
-                                }
-                                let mut progress = self
-                                    .activation_progress_for_registration_if_ready_locked(
-                                        &mut state,
-                                        registration_id,
-                                    );
-                                progress.extend(self.advance_registration_job_queue_locked(
-                                    &mut state,
-                                    registration_id,
-                                ));
-                                progress
                             }
                         }
+                        if should_skip_waiting
+                            && let Some(version) = state.versions.get_mut(&version_id)
+                        {
+                            version.skip_waiting_requested = true;
+                        }
+                        let mut progress = self
+                            .activation_progress_for_registration_if_ready_locked(
+                                &mut state,
+                                registration_id,
+                            );
+                        progress.extend(
+                            self.advance_registration_job_queue_locked(&mut state, registration_id),
+                        );
+                        progress
                     }
                 }
                 ServiceWorkerLifecycleEventKind::Activate => {
-                    if let Err(message) = completion.result {
-                        // Chromium still commits a non-shutdown activate event failure; a rejected
-                        // activate waitUntil is observable as an error, not as a failed install.
-                        version.last_start_error = Some(message);
-                    }
-                    version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activated;
-                    activated_pending_fetch_events =
-                        version.pending_activation_fetch_events.drain(..).collect();
                     let should_claim_clients = version.clients_claim_requested;
-                    let registration_id = version.registration_id;
-                    state.record_target_version_updated(version_id);
-                    let Some(registration) = state.registrations.get_mut(&registration_id) else {
+                    if !state.registrations.contains_key(&registration_id) {
                         return;
-                    };
-                    let previous_active_version_id = registration.active_version_id;
-                    if registration.installing_version_id == Some(version_id) {
-                        registration.installing_version_id = None;
                     }
-                    if registration.waiting_version_id == Some(version_id) {
-                        registration.waiting_version_id = None;
-                    }
-                    registration.active_version_id = Some(version_id);
-                    let _ = registration;
-                    let _ = self.store_registration_resources_locked(
-                        &state,
-                        registration_id,
-                        version_id,
-                    );
-                    let mut progress = Vec::new();
-                    let mut previous_target_cleanup = None;
-                    if let Some(previous_active_version_id) = previous_active_version_id
-                        && previous_active_version_id != version_id
-                        && let Some(previous_version) =
-                            state.versions.get_mut(&previous_active_version_id)
-                    {
-                        previous_version.lifecycle_state =
-                            ServiceWorkerVersionLifecycleState::Redundant;
-                        previous_version.skip_waiting_requested = false;
-                        let previous_owner = previous_version.run_owner();
-                        failed_replaced_pending_events =
-                            previous_version.pending_start_events.drain(..).collect();
-                        let failed_replaced_activation_fetch_events = previous_version
-                            .pending_activation_fetch_events
-                            .drain(..)
-                            .collect::<Vec<_>>();
-                        let previous_host = previous_version.running_state.take_host_for_shutdown();
-                        let previous_host_run =
-                            previous_host.as_ref().map(|host| host.run_identity());
-                        if let Some(host) = previous_host {
-                            progress.push(LifecycleProgress::TerminateHost(host));
-                        }
-                        previous_target_cleanup =
-                            Some((previous_active_version_id, previous_host_run));
-                        let pending_start_fetch_event_ids = failed_replaced_pending_events
-                            .iter()
-                            .filter_map(|event| match event {
-                                ServiceWorkerPendingStartEvent::Fetch(event) => {
-                                    Some(event.event_id)
+                    let mut progress =
+                        state.commit_registration_lifecycle(registration_id, |state, change| {
+                            let version = state.versions.get_mut(&version_id).unwrap();
+                            if let Err(message) = completion.result {
+                                // A rejected activate waitUntil is an error, and activation still commits.
+                                version.last_start_error = Some(message);
+                            }
+                            change.set_worker_state(
+                                version,
+                                ServiceWorkerVersionLifecycleState::Activated,
+                            );
+                            activated_pending_fetch_events =
+                                version.pending_activation_fetch_events.drain(..).collect();
+                            state.record_target_version_updated(version_id);
+                            let registration =
+                                state.registrations.get_mut(&registration_id).unwrap();
+                            if registration.installing_version_id == Some(version_id) {
+                                registration.installing_version_id = None;
+                            }
+                            if registration.waiting_version_id == Some(version_id) {
+                                registration.waiting_version_id = None;
+                            }
+                            let previous_active_version_id =
+                                registration.active_version_id.replace(version_id);
+                            let _ = self.store_registration_resources_locked(
+                                state,
+                                registration_id,
+                                version_id,
+                            );
+                            let mut progress = Vec::new();
+                            let mut previous_target_cleanup = None;
+                            if let Some(previous_active_version_id) = previous_active_version_id
+                                && previous_active_version_id != version_id
+                                && let Some(previous_version) =
+                                    state.versions.get_mut(&previous_active_version_id)
+                            {
+                                change.set_worker_state(
+                                    previous_version,
+                                    ServiceWorkerVersionLifecycleState::Redundant,
+                                );
+                                previous_version.skip_waiting_requested = false;
+                                let previous_owner = previous_version.run_owner();
+                                failed_replaced_pending_events =
+                                    previous_version.pending_start_events.drain(..).collect();
+                                let failed_replaced_activation_fetch_events = previous_version
+                                    .pending_activation_fetch_events
+                                    .drain(..)
+                                    .collect::<Vec<_>>();
+                                let previous_host =
+                                    previous_version.running_state.take_host_for_shutdown();
+                                let previous_host_run =
+                                    previous_host.as_ref().map(|host| host.run_identity());
+                                if let Some(host) = previous_host {
+                                    progress.push(LifecycleProgress::TerminateHost(host));
                                 }
-                                _ => None,
-                            })
-                            .collect::<HashSet<_>>();
-                        let pending_activation_fetch_event_ids =
-                            failed_replaced_activation_fetch_events
-                                .iter()
-                                .map(|event| event.event_id)
-                                .collect::<HashSet<_>>();
-                        failed_replaced_fetch_completions = state
-                            .pending_fetch_jobs
-                            .iter()
-                            .filter(|(event_id, job)| {
-                                job.is_bound_to_owner(&previous_owner)
-                                    && !pending_start_fetch_event_ids.contains(event_id)
-                                    && !pending_activation_fetch_event_ids.contains(event_id)
-                            })
-                            .map(|(event_id, job)| ServiceWorkerFetchCompletion {
-                                event_id: *event_id,
-                                owner: ServiceWorkerRunOwner::new(
-                                    job.version_id(),
-                                    job.run_identity().clone(),
-                                ),
-                                result: ServiceWorkerFetchResult::Failure(
-                                    "service worker was replaced by a newer active worker"
-                                        .to_owned(),
-                                ),
-                            })
-                            .collect();
-                        failed_replaced_fetch_completions.extend(
-                            failed_replaced_activation_fetch_events
-                                .into_iter()
-                                .map(|event| ServiceWorkerFetchCompletion {
+                                previous_target_cleanup =
+                                    Some((previous_active_version_id, previous_host_run));
+                                let pending_start_fetch_event_ids = failed_replaced_pending_events
+                                    .iter()
+                                    .filter_map(|event| match event {
+                                        ServiceWorkerPendingStartEvent::Fetch(event) => {
+                                            Some(event.event_id)
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect::<HashSet<_>>();
+                                let pending_activation_fetch_event_ids =
+                                    failed_replaced_activation_fetch_events
+                                        .iter()
+                                        .map(|event| event.event_id)
+                                        .collect::<HashSet<_>>();
+                                failed_replaced_fetch_completions = state
+                                    .pending_fetch_jobs
+                                    .iter()
+                                    .filter(|(event_id, job)| {
+                                        job.is_bound_to_owner(&previous_owner)
+                                            && !pending_start_fetch_event_ids.contains(event_id)
+                                            && !pending_activation_fetch_event_ids
+                                                .contains(event_id)
+                                    })
+                                    .map(|(event_id, job)| ServiceWorkerFetchCompletion {
+                                        event_id: *event_id,
+                                        owner: ServiceWorkerRunOwner::new(
+                                            job.version_id(),
+                                            job.run_identity().clone(),
+                                        ),
+                                        result: ServiceWorkerFetchResult::Failure(
+                                            "service worker was replaced by a newer active worker"
+                                                .to_owned(),
+                                        ),
+                                    })
+                                    .collect();
+                                failed_replaced_fetch_completions.extend(
+                                    failed_replaced_activation_fetch_events.into_iter().map(
+                                        |event| {
+                                            ServiceWorkerFetchCompletion {
                                     event_id: event.event_id,
                                     owner: event.owner,
                                     result: ServiceWorkerFetchResult::Failure(
                                         "service worker was replaced by a newer active worker"
                                             .to_owned(),
                                     ),
-                                }),
-                        );
-                    }
-                    if let Some((previous_active_version_id, previous_run)) =
-                        previous_target_cleanup
-                    {
-                        if let Some(run) = previous_run {
-                            state.record_target_stopped(
-                                previous_active_version_id,
-                                run,
-                                "replaced_by_newer_active_worker",
-                            );
-                        }
-                        state.record_target_destroyed(previous_active_version_id);
-                    }
-                    let mut lifecycle_events =
-                        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                            version_id,
-                            state: "activated",
-                        }];
-                    if let Some(previous_active_version_id) = previous_active_version_id
-                        && previous_active_version_id != version_id
-                    {
-                        lifecycle_events.push(
-                            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                                version_id: previous_active_version_id,
-                                state: "redundant",
-                            },
-                        );
-                    }
-                    if previous_active_version_id
-                        .is_some_and(|previous_version_id| previous_version_id != version_id)
-                    {
-                        // The new active worker is observable in controllerchange.
-                        // Keep the worker's statechange events after that event.
-                        publish_registration_lifecycle_locked(&state, registration_id, Vec::new());
-                        publish_controller_change_for_controlled_clients_locked(
-                            &mut state,
-                            registration_id,
-                        );
-                    }
-                    publish_registration_lifecycle_locked(
-                        &state,
-                        registration_id,
-                        lifecycle_events,
-                    );
+                                }
+                                        },
+                                    ),
+                                );
+                            }
+                            if let Some((previous_active_version_id, previous_run)) =
+                                previous_target_cleanup
+                            {
+                                if let Some(run) = previous_run {
+                                    state.record_target_stopped(
+                                        previous_active_version_id,
+                                        run,
+                                        "replaced_by_newer_active_worker",
+                                    );
+                                }
+                                state.record_target_destroyed(previous_active_version_id);
+                            }
+                            change.replace_controller =
+                                previous_active_version_id.is_some_and(|previous_version_id| {
+                                    previous_version_id != version_id
+                                });
+                            progress
+                        });
                     progress.push(LifecycleProgress::ForceUpdatePageLoadCompleted(
                         state.take_force_update_page_load_waiters_for_version(version_id),
                     ));

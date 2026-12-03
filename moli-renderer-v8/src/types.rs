@@ -1018,6 +1018,8 @@ pub(super) struct ServiceWorkerClientMessageCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_script_url: url::Url,
+    pub(super) published_source:
+        Option<std::sync::Arc<crate::context_bootstrap::PublishedServiceWorker>>,
     pub(super) payload: crate::structured_clone::V8StructuredClonePayload,
 }
 
@@ -1104,7 +1106,6 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
     UpdateFound,
     WorkerStateChanged {
         version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
-        state: &'static str,
     },
 }
 
@@ -1112,7 +1113,13 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
 pub(super) struct ServiceWorkerLifecycleNotification {
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) storage_key: String,
-    pub(super) registration: crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+    pub(super) registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
+    pub(super) attributes: Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
+    pub(super) cleared: bool,
+    pub(super) worker_states: Vec<(
+        crate::service_worker_runtime::ServiceWorkerVersionId,
+        &'static str,
+    )>,
     pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
 }
 
