@@ -63,12 +63,7 @@ impl CorsPreflightNetworkObserver {
                 None,
                 self.resource_type,
                 response.request_cookie_report.clone(),
-                response
-                    .redirect_chain
-                    .clone()
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
+                response.redirect_chain.clone(),
                 response.final_url.clone(),
                 response.status,
                 response.headers.clone(),

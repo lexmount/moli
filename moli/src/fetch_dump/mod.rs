@@ -106,12 +106,7 @@ pub(crate) fn render_raw_document_output(
     match policy {
         RawDocumentOutputPolicy::Passthrough => Ok(raw.body_bytes().to_vec()),
         RawDocumentOutputPolicy::Json => {
-            let redirect_chain = raw
-                .navigation_redirect_chain()
-                .iter()
-                .cloned()
-                .map(Into::into)
-                .collect::<Vec<_>>();
+            let redirect_chain = raw.navigation_redirect_chain().to_vec();
             let payload = dom::render_raw_json_payload(
                 raw.final_url().as_str(),
                 raw.status(),

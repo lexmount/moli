@@ -141,7 +141,7 @@ pub(super) fn apply_pending_response_effects(
                     pending.info.request_headers.clone(),
                     pending.info.request_body_bytes.clone(),
                 )
-                .with_response_redirect_chain(redirect_chain.iter().cloned().map(Into::into))
+                .with_response_redirect_chain(redirect_chain.iter().cloned())
             },
             response_url,
             status,

@@ -1391,7 +1391,7 @@ impl ChildDocumentFetch {
             .map_err(|error| error.to_string())?
         {
             self.discard_response_body();
-            self.redirect = Some(redirect.into());
+            self.redirect = Some(redirect);
             self.request = Some(request);
             return Ok(None);
         }
@@ -1573,12 +1573,7 @@ fn child_document_load_outcome_from_response(
         from_cache: head.from_cache,
         cache_state: head.cache_state,
         request_body,
-        redirect_chain: head
-            .redirect_chain
-            .clone()
-            .into_iter()
-            .map(Into::into)
-            .collect(),
+        redirect_chain: head.redirect_chain.clone(),
         network_response_extra_info: network_response_extra_info.map(Box::new),
         negotiated_http_version: head.negotiated_http_version,
     };

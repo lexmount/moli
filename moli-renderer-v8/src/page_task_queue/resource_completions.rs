@@ -428,7 +428,7 @@ impl RendererResourceCompletionSender {
             let _ = sender.send_async_subresource_event(
                 crate::types::AsyncSubresourceFetchEvent::RequestExtraInfo {
                     internal_id,
-                    redirects: redirects.into_iter().map(Into::into).collect(),
+                    redirects,
                     info: Box::new(info),
                 },
             );

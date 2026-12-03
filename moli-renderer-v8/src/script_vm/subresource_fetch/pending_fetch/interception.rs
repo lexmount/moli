@@ -403,13 +403,7 @@ impl ScriptVm {
         }
         request.url = response.final_url.clone();
         request.set_auth(Some(auth.into()));
-        request = request.with_redirect_chain(
-            response
-                .redirect_chain
-                .into_iter()
-                .map(Into::into)
-                .collect(),
-        );
+        request = request.with_redirect_chain(response.redirect_chain);
         let request_headers = original_request_headers;
         if self._context_host.borrow().network_offline() {
             let activity = self.resolve_pending_subresource_fetch_body(

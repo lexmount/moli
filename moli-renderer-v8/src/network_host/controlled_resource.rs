@@ -446,13 +446,7 @@ impl ControlledResourceLoad {
             }
             if announce_request {
                 self.sync_info();
-                self.publish_request_observation(
-                    self.request
-                        .redirect_chain()
-                        .last()
-                        .cloned()
-                        .map(Into::into),
-                );
+                self.publish_request_observation(self.request.redirect_chain().last().cloned());
             }
             if self.interception.worker_control_closed() {
                 if self.load.disposition()
@@ -562,7 +556,7 @@ impl ControlledResourceLoad {
                                 crate::types::ScriptNetworkOutputItem::SubresourceRequestExtraInfo {
                                     handle,
                                     request: snapshot.clone(),
-                                    redirects: redirects.into_iter().map(Into::into).collect(),
+                                    redirects,
                                     info: Box::new(info),
                                 },
                             );

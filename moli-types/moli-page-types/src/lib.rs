@@ -258,65 +258,8 @@ impl DomScrollIntoViewRect {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NavigationRedirect {
-    pub source: moli_fetch::RedirectSource,
-    pub from_url: Url,
-    pub to_url: Url,
-    pub status: u16,
-    pub headers: Vec<(String, Vec<u8>)>,
-    pub network_extra_info_available: bool,
-    pub request_extra_info: Option<NetworkRequestExtraInfo>,
-    pub dispatched_request: Option<std::sync::Arc<moli_fetch::DispatchedRequest>>,
-    pub response_extra_info: Option<NetworkResponseExtraInfo>,
-    pub redirect_has_extra_info: bool,
-    pub request_cookie_report: Option<StoredCookieQueryReport>,
-    pub cookie_set_reports: Vec<StoredCookieSetReport>,
-    pub from_cache: bool,
-    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
-}
-
-impl From<RedirectInfo> for NavigationRedirect {
-    fn from(value: RedirectInfo) -> Self {
-        Self {
-            source: value.source,
-            from_url: value.from_url,
-            to_url: value.to_url,
-            status: value.status,
-            headers: value.headers,
-            network_extra_info_available: value.network_extra_info_available,
-            request_extra_info: value.request_extra_info,
-            dispatched_request: value.dispatched_request,
-            response_extra_info: value.response_extra_info,
-            redirect_has_extra_info: value.redirect_has_extra_info,
-            request_cookie_report: value.request_cookie_report,
-            cookie_set_reports: value.cookie_set_reports,
-            from_cache: value.from_cache,
-            negotiated_http_version: value.negotiated_http_version,
-        }
-    }
-}
-
-impl From<NavigationRedirect> for RedirectInfo {
-    fn from(value: NavigationRedirect) -> Self {
-        Self {
-            source: value.source,
-            from_url: value.from_url,
-            to_url: value.to_url,
-            status: value.status,
-            headers: value.headers,
-            network_extra_info_available: value.network_extra_info_available,
-            request_extra_info: value.request_extra_info,
-            dispatched_request: value.dispatched_request,
-            response_extra_info: value.response_extra_info,
-            redirect_has_extra_info: value.redirect_has_extra_info,
-            request_cookie_report: value.request_cookie_report,
-            cookie_set_reports: value.cookie_set_reports,
-            from_cache: value.from_cache,
-            negotiated_http_version: value.negotiated_http_version,
-        }
-    }
-}
+/// Document navigations retain the loader's per-hop metadata directly.
+pub type NavigationRedirect = RedirectInfo;
 
 #[derive(Debug)]
 pub struct NavigationResponse {
@@ -421,12 +364,7 @@ impl NavigationResponse {
             request_cookie_report: self.request_cookie_report.clone(),
             cookie_set_reports: self.cookie_set_reports.clone(),
             redirected: self.redirected,
-            redirect_chain: self
-                .redirect_chain
-                .clone()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
             negotiated_http_version: self.negotiated_http_version,
@@ -499,7 +437,7 @@ impl NavigationResponse {
             request_cookie_report: head.request_cookie_report,
             cookie_set_reports: head.cookie_set_reports,
             redirected: head.redirected,
-            redirect_chain: head.redirect_chain.into_iter().map(Into::into).collect(),
+            redirect_chain: head.redirect_chain,
             from_cache: head.from_cache,
             cache_state: head.cache_state,
             negotiated_http_version: head.negotiated_http_version,
@@ -562,7 +500,7 @@ impl NavigationResponse {
             request_cookie_report: self.request_cookie_report,
             cookie_set_reports: self.cookie_set_reports,
             redirected: self.redirected,
-            redirect_chain: self.redirect_chain.into_iter().map(Into::into).collect(),
+            redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
             negotiated_http_version: self.negotiated_http_version,
@@ -600,7 +538,7 @@ impl NavigationResponse {
             request_cookie_report: self.request_cookie_report,
             cookie_set_reports: self.cookie_set_reports,
             redirected: self.redirected,
-            redirect_chain: self.redirect_chain.into_iter().map(Into::into).collect(),
+            redirect_chain: self.redirect_chain,
             from_cache: self.from_cache,
             cache_state: self.cache_state,
             negotiated_http_version: self.negotiated_http_version,
@@ -4401,14 +4339,11 @@ mod tests {
         };
         let response =
             NavigationResponse::from_text_body(test_url("/first"), 302, Vec::new(), String::new());
-        let redirect: NavigationRedirect = response
-            .head()
-            .into_redirect(
-                test_url("/child"),
-                moli_fetch::RedirectSource::Network,
-                true,
-            )
-            .into();
+        let redirect: NavigationRedirect = response.head().into_redirect(
+            test_url("/child"),
+            moli_fetch::RedirectSource::Network,
+            true,
+        );
         let mut request = ChildDocumentFetchRequest {
             loader_id: "child".into(),
             redirect: Some(redirect),

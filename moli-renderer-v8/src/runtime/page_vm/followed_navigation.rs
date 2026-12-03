@@ -318,12 +318,7 @@ pub(super) async fn bootstrap_committed_followed_location_navigation(
                 }
             };
             let navigation_redirected = response.redirected;
-            let navigation_redirect_chain = response
-                .redirect_chain
-                .iter()
-                .cloned()
-                .map(Into::into)
-                .collect();
+            let navigation_redirect_chain = response.redirect_chain.clone();
             let bootstrap = Box::pin(async move {
                 let started = Instant::now();
                 let result = match boundary {

@@ -1423,7 +1423,7 @@ mod tests {
                             negotiated_http_version: None,
                         })
                         .unwrap();
-                    dispatched.redirect_chain().last().unwrap().clone().into()
+                    dispatched.redirect_chain().last().unwrap().clone()
                 })
                 .collect::<Vec<NavigationRedirect>>();
             let complete = SubresourceNetworkRecord::success_with_body(
@@ -1743,7 +1743,7 @@ mod tests {
                 };
                 from_url = to_url;
                 dispatched.follow_redirect(redirect).unwrap();
-                dispatched.redirect_chain().last().unwrap().clone().into()
+                dispatched.redirect_chain().last().unwrap().clone()
             })
             .collect();
         let handle = SubresourceNetworkRequestHandle::new(1);

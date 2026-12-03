@@ -102,12 +102,7 @@ impl ResourceLoadResult {
                         .request_cookie_report
                         .clone()
                         .or_else(|| info.request_cookie_report.clone()),
-                    response
-                        .redirect_chain
-                        .clone()
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
+                    response.redirect_chain.clone(),
                     response.final_url.clone(),
                     response.status,
                     response.headers.clone(),

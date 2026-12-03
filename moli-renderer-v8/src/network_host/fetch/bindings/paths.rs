@@ -170,12 +170,7 @@ pub(super) fn resolve_local_fetch(
             request_body_text(&prepared.body),
             SubresourceResourceType::Fetch,
             response.request_cookie_report.clone(),
-            response
-                .redirect_chain
-                .clone()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            response.redirect_chain.clone(),
             response.final_url.clone(),
             response.status,
             response.headers.clone(),

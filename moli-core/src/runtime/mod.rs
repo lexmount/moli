@@ -1440,12 +1440,7 @@ impl Browser {
         let response_headers = response.headers.clone();
         let redirected = response.redirected;
         let redirect_count = response.redirect_chain.len();
-        let navigation_redirect_chain = response
-            .redirect_chain
-            .iter()
-            .cloned()
-            .map(Into::into)
-            .collect();
+        let navigation_redirect_chain = response.redirect_chain.clone();
         let raw_body =
             external_raw_document_body_from_streaming_response_with_page_creation_progress(
                 response,

@@ -983,7 +983,7 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
         let expected_bytes = replacement
             .map(|replacement| bytes::Bytes::from_static(replacement.as_bytes()))
             .unwrap_or_else(|| upload.clone());
-        let mut redirect = RedirectInfo::from(moli_core::page::NavigationRedirect {
+        let mut redirect = RedirectInfo {
             source: moli_fetch::RedirectSource::Network,
             from_url: request.url.clone(),
             to_url: Url::parse("http://example.test/final").unwrap(),
@@ -998,7 +998,7 @@ fn completed_multipart_redirect_keeps_protocol_text_separate_from_upload_bytes()
             cookie_set_reports: Vec::new(),
             from_cache: false,
             negotiated_http_version: None,
-        });
+        };
         request.follow_redirect(redirect.clone()).unwrap();
         redirect = request.redirect_chain()[0].clone();
         assert_eq!(

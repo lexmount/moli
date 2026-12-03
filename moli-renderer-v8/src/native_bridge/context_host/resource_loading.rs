@@ -1709,7 +1709,7 @@ impl PageScriptHost {
                 pending.load.request_client().web_security_disabled(),
             );
         }
-        self.push_subresource_fetch_pause(visible_info, None, Some(redirect.into()));
+        self.push_subresource_fetch_pause(visible_info, None, Some(redirect));
         self.restore_pending_subresource_fetch(pending);
     }
 
@@ -1896,13 +1896,7 @@ impl PageScriptHost {
             self.record_subresource_response_started(
                 SubresourceResponseStarted::new(
                     handle,
-                    streaming
-                        .head
-                        .redirect_chain
-                        .clone()
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
+                    streaming.head.redirect_chain.clone(),
                     streaming.head.final_url.clone(),
                     streaming.head.status,
                     streaming.head.headers.clone(),
