@@ -628,7 +628,7 @@ impl DocumentRuntime {
         scripting_enabled: bool,
         allow_declarative_shadow_roots: bool,
     ) -> Option<DomHandle> {
-        let first_node_index = self.dom_host().dom().len();
+        let first_node_index = self.dom_host().dom().next_node_index();
         let parser = HtmlParser::with_scripting_enabled(scripting_enabled);
         let context_node = context_handle.and_then(|element| self.dom_host().node(element));
         let context_namespace = context_node

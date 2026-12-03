@@ -14,8 +14,10 @@ mod queries;
 mod scripts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod serialization_probe;
+mod storage;
 
-use std::sync::Arc;
+pub use storage::NativeDomNodes;
+use storage::NativeNodeStorage;
 
 use document::DocumentKind;
 pub use document::{
@@ -51,110 +53,6 @@ pub use node::{
 };
 pub use parser_construction::ParserConstruction;
 pub(crate) use queries::select_display_size;
-
-// Node IDs remain dense indexes, while immutable page snapshots share complete
-// chunks. A mutation detaches only its 256-node chunk, bounding copy-on-write
-// work without introducing a pointer per node or changing tree identity.
-const NATIVE_DOM_NODE_CHUNK_CAPACITY: usize = 256;
-
-#[derive(Debug, Clone)]
-struct NativeNodeStorage {
-    chunks: Arc<Vec<Arc<Vec<Node>>>>,
-    len: usize,
-}
-
-impl NativeNodeStorage {
-    fn from_node(node: Node) -> Self {
-        Self {
-            chunks: Arc::new(vec![Arc::new(vec![node])]),
-            len: 1,
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    fn get(&self, index: usize) -> Option<&Node> {
-        let chunk = self.chunks.get(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?;
-        chunk.get(index % NATIVE_DOM_NODE_CHUNK_CAPACITY)
-    }
-
-    fn get_mut(&mut self, index: usize) -> Option<&mut Node> {
-        let chunks = Arc::make_mut(&mut self.chunks);
-        let chunk = chunks.get_mut(index / NATIVE_DOM_NODE_CHUNK_CAPACITY)?;
-        Arc::make_mut(chunk).get_mut(index % NATIVE_DOM_NODE_CHUNK_CAPACITY)
-    }
-
-    fn push(&mut self, node: Node) {
-        #[cfg(any(test, feature = "test-support"))]
-        serialization_probe::record(serialization_probe::Access::Mutation);
-        let chunks = Arc::make_mut(&mut self.chunks);
-        match chunks.last_mut() {
-            Some(chunk) if chunk.len() < NATIVE_DOM_NODE_CHUNK_CAPACITY => {
-                Arc::make_mut(chunk).push(node);
-            }
-            _ => chunks.push(Arc::new(vec![node])),
-        }
-        self.len += 1;
-    }
-
-    fn iter(&self) -> NativeDomNodes<'_> {
-        NativeDomNodes {
-            storage: self,
-            front: 0,
-            back: self.len,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct NativeDomNodes<'a> {
-    storage: &'a NativeNodeStorage,
-    front: usize,
-    back: usize,
-}
-
-impl<'a> NativeDomNodes<'a> {
-    pub fn iter(&self) -> Self {
-        self.clone()
-    }
-}
-
-impl<'a> Iterator for NativeDomNodes<'a> {
-    type Item = &'a Node;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.front == self.back {
-            return None;
-        }
-        let index = self.front;
-        self.front += 1;
-        self.storage.get(index)
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.back - self.front;
-        (remaining, Some(remaining))
-    }
-}
-
-impl<'a> DoubleEndedIterator for NativeDomNodes<'a> {
-    fn next_back(&mut self) -> Option<Self::Item> {
-        if self.front == self.back {
-            return None;
-        }
-        self.back -= 1;
-        self.storage.get(self.back)
-    }
-}
-
-impl ExactSizeIterator for NativeDomNodes<'_> {}
-impl std::iter::FusedIterator for NativeDomNodes<'_> {}
 
 #[derive(Debug)]
 pub struct NativeDom {
@@ -226,12 +124,17 @@ impl NativeDom {
         self.nodes.len()
     }
 
+    /// Index that the next admitted node will receive. Reclaimed IDs are never reused.
+    pub fn next_node_index(&self) -> usize {
+        self.nodes.next_index()
+    }
+
     pub fn nodes(&self) -> NativeDomNodes<'_> {
         self.nodes.iter()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.nodes.is_empty()
+        self.len() == 0
     }
 
     pub fn document_node_id(&self) -> NativeNodeId {
@@ -371,7 +274,7 @@ impl NativeDom {
         connected: bool,
         in_document_tree: bool,
     ) -> NativeNodeId {
-        let node_id = NativeNodeId::new(self.nodes.len());
+        let node_id = NativeNodeId::new(self.next_node_index());
         let mut flags = NodeFlags::new(in_document_tree);
         flags.set_connected(connected);
         self.nodes
@@ -3901,40 +3804,5 @@ mod tests {
             .expect("shadow-including HTML");
         assert!(html.contains("<template shadowrootmode=\"open\">"));
         assert!(html.contains("</template></article><script></script>"));
-    }
-
-    #[test]
-    fn cloned_dom_detaches_only_the_mutated_node_chunk() {
-        let mut dom = NativeDom::new_html(test_url());
-        let mut handles = Vec::new();
-        for index in 0..(NATIVE_DOM_NODE_CHUNK_CAPACITY * 2) {
-            handles.push(dom.create_element(&format!("x-{index}")));
-        }
-        let snapshot = dom.clone();
-        assert!(Arc::ptr_eq(&dom.nodes.chunks, &snapshot.nodes.chunks));
-
-        let changed = handles[NATIVE_DOM_NODE_CHUNK_CAPACITY + 7];
-        let changed_chunk = changed.index() / NATIVE_DOM_NODE_CHUNK_CAPACITY;
-        assert!(dom.set_attribute(changed, "data-state", "changed"));
-
-        assert!(!Arc::ptr_eq(&dom.nodes.chunks, &snapshot.nodes.chunks));
-        for (index, (live, frozen)) in dom
-            .nodes
-            .chunks
-            .iter()
-            .zip(snapshot.nodes.chunks.iter())
-            .enumerate()
-        {
-            assert_eq!(
-                Arc::ptr_eq(live, frozen),
-                index != changed_chunk,
-                "only the chunk containing the changed node should detach"
-            );
-        }
-        assert_eq!(
-            dom.get_attribute(changed, "data-state").as_deref(),
-            Some("changed")
-        );
-        assert_eq!(snapshot.get_attribute(changed, "data-state"), None);
     }
 }

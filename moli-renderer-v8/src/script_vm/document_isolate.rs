@@ -841,7 +841,11 @@ impl RendererIsolateHandle {
         self.with_renderer_document_isolate_mut(op)
     }
 
-    pub(super) fn maintain_memory_pressure(&self, now: Instant) -> Instant {
+    pub(super) fn maintain_memory_pressure(
+        &self,
+        now: Instant,
+        notify: impl FnOnce(&mut v8::OwnedIsolate),
+    ) -> Instant {
         let mut holder = self.inner.borrow_mut();
         let RendererIsolateHolder {
             isolate,
@@ -850,7 +854,7 @@ impl RendererIsolateHandle {
         } = &mut *holder;
         with_entered_owned_isolate(isolate, |isolate| {
             if memory_pressure.sample_when_due(now, || isolate_memory_usage(isolate)) {
-                isolate.memory_pressure_notification(v8::MemoryPressureLevel::Moderate);
+                notify(isolate);
             }
             self.deferred_context_host_releases
                 .drain_on_entered_isolate(isolate);

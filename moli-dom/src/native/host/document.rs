@@ -199,6 +199,55 @@ impl DomHost {
         &self.dom
     }
 
+    /// Reclaims sorted handles for whole detached trees whose external owners
+    /// have been checked by the runtime. IDs and existing snapshots stay valid.
+    pub fn reclaim_detached_nodes(&mut self, handles: &[DomHandle]) {
+        debug_assert!(
+            handles
+                .windows(2)
+                .all(|pair| pair[0].index() < pair[1].index())
+        );
+        debug_assert!(
+            handles
+                .iter()
+                .all(|&handle| self.node(handle).is_some_and(|node| {
+                    !node.flags().connected()
+                        && !node.is_document()
+                        && node.parent_node().is_none_or(|parent| {
+                            handles
+                                .binary_search_by_key(&parent.index(), |handle| handle.index())
+                                .is_ok()
+                        })
+                        && self.dom.child_ids(handle).all(|child| {
+                            handles
+                                .binary_search_by_key(&child.index(), |handle| handle.index())
+                                .is_ok()
+                        })
+                }))
+        );
+        self.dom.nodes.remove_sorted(handles);
+    }
+
+    pub fn extend_detached_node_roots(&self, roots: &mut HashSet<DomHandle>) {
+        roots.extend(
+            self.manual_slot_assignments
+                .borrow()
+                .values()
+                .flatten()
+                .copied(),
+        );
+        roots.extend(self.hovered_elements.borrow().iter().copied());
+        roots.extend(self.active_element_raw());
+        for node in self.dom.nodes() {
+            if let Some(element) = node.as_element() {
+                roots.extend(element.explicit_element_reference_targets());
+            }
+            if let Some(document) = node.as_document() {
+                roots.extend(document.css_target());
+            }
+        }
+    }
+
     pub fn query_version(&self) -> u64 {
         self.query_version.get()
     }

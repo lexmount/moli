@@ -209,6 +209,16 @@ impl ElementControlState {
             .map(Vec::as_slice)
     }
 
+    pub(super) fn explicit_element_reference_targets(
+        &self,
+    ) -> impl Iterator<Item = NativeNodeId> + '_ {
+        self.explicit_element_references
+            .iter()
+            .flat_map(|references| references.references_by_attribute.values())
+            .flatten()
+            .copied()
+    }
+
     pub fn set_explicit_element_references(
         &mut self,
         attribute: &str,

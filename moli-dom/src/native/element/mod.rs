@@ -186,6 +186,12 @@ impl Element {
         self.control_state().explicit_element_references(attribute)
     }
 
+    pub(crate) fn explicit_element_reference_targets(
+        &self,
+    ) -> impl Iterator<Item = NativeNodeId> + '_ {
+        self.control_state().explicit_element_reference_targets()
+    }
+
     pub fn set_explicit_element_references(
         &mut self,
         attribute: &str,

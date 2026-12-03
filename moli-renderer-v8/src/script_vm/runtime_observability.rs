@@ -462,15 +462,10 @@ impl ScriptVm {
     #[cfg(any(test, feature = "devtools"))]
     pub(super) fn collect_renderer_document_isolate_garbage(&mut self) -> Result<()> {
         self.renderer_document_isolate
-            .with_entered_renderer_document_isolate(|isolate| {
-                isolate.memory_pressure_notification(v8::MemoryPressureLevel::Critical);
-                isolate.low_memory_notification();
-                Ok(())
-            })?;
-        let mut host = self._context_host.borrow_mut();
-        host.prune_collected_iframe_content_surfaces();
-        host.native_bridge_mut()
-            .prune_collected_isolated_world_wrapper_caches();
+            .with_renderer_document_isolate_mut(|isolate| {
+                self.sweep_detached_dom_nodes(isolate, v8::MemoryPressureLevel::Critical);
+            });
+        self.prune_collected_dom_wrappers();
         Ok(())
     }
 
@@ -478,12 +473,49 @@ impl ScriptVm {
         &mut self,
         now: Instant,
     ) -> Instant {
-        let next_deadline = self.renderer_document_isolate.maintain_memory_pressure(now);
+        let next_deadline =
+            self.renderer_document_isolate
+                .maintain_memory_pressure(now, |isolate| {
+                    self.sweep_detached_dom_nodes(isolate, v8::MemoryPressureLevel::Moderate);
+                });
+        self.prune_collected_dom_wrappers();
+        next_deadline
+    }
+
+    fn sweep_detached_dom_nodes(
+        &self,
+        isolate: &mut v8::OwnedIsolate,
+        pressure: v8::MemoryPressureLevel,
+    ) {
+        let sweep = {
+            let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+            self._context_host
+                .borrow_mut()
+                .prepare_detached_node_sweep(&mut scope.init())
+        };
+        // Release all Local handles and Rust registry borrows before V8 runs
+        // its weak finalizers. No script runs between preparation and sweep.
+        if pressure == v8::MemoryPressureLevel::Critical {
+            isolate.memory_pressure_notification(pressure);
+            isolate.low_memory_notification();
+        } else if sweep.as_ref().is_some_and(|sweep| sweep.has_wrappers()) {
+            isolate.low_memory_notification();
+        } else {
+            isolate.memory_pressure_notification(pressure);
+        }
+        if let Some(sweep) = sweep {
+            let scope = std::pin::pin!(v8::HandleScope::new(isolate));
+            self._context_host
+                .borrow_mut()
+                .finish_detached_node_sweep(&mut scope.init(), sweep);
+        }
+    }
+
+    fn prune_collected_dom_wrappers(&mut self) {
         let mut host = self._context_host.borrow_mut();
         host.prune_collected_iframe_content_surfaces();
         host.native_bridge_mut()
             .prune_collected_isolated_world_wrapper_caches();
-        next_deadline
     }
 
     pub(super) fn snapshot_console_messages_in_context(

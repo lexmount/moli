@@ -688,6 +688,14 @@ impl PublicEventDispatchResult {
 }
 
 impl HostEventTargetRegistry {
+    pub(crate) fn extend_detached_node_roots(&self, roots: &mut HashSet<NativeNodeId>) {
+        for target in self.listeners.keys().chain(self.handler_properties.keys()) {
+            if let EventTargetHandle::Node(handle) = target {
+                roots.insert(*handle);
+            }
+        }
+    }
+
     pub(crate) fn clear_targets_matching(
         &mut self,
         mut should_clear: impl FnMut(EventTargetHandle) -> bool,
