@@ -70,8 +70,8 @@ async fn classic_xhr_initiator_uses_outer_source_and_survives_promise_and_lazy_p
     )
     .await;
     assert_eq!(vm.eval("String(finished)").unwrap(), "3");
-    assert_eq!(vm.eval(r#"JSON.stringify(performance.getEntriesByType('resource').map(entry => [entry.initiatorUrl, entry.toJSON().initiatorUrl]))"#).unwrap(),
-        serde_json::json!([[caller.as_str(),caller.as_str()],[caller.as_str(),caller.as_str()],[caller.as_str(),caller.as_str()]]).to_string());
+    assert_eq!(vm.eval(r#"JSON.stringify(performance.getEntriesByType('resource').map(entry => [entry.initiatorUrl, Object.hasOwn(entry.toJSON(), 'initiatorUrl')]))"#).unwrap(),
+        serde_json::json!([[caller.as_str(),false],[caller.as_str(),false],[caller.as_str(),false]]).to_string());
     assert_eq!(server.finish().await.len(), 3);
 }
 

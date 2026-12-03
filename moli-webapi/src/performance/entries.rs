@@ -34,7 +34,6 @@ struct PerformanceEntryObjectDeclaration<'scope, 'entry_type> {
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
 struct PerformanceEntryJsonSnapshotDeclaration {
-    id: f64,
     name: PerformanceEntryName,
     entry_type: String,
     start_time: f64,
@@ -112,14 +111,12 @@ struct PerformanceResourceTimingSlotDeclaration {
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
 struct PerformanceResourceTimingJsonSnapshotDeclaration {
-    id: f64,
     name: PerformanceEntryName,
     entry_type: String,
     start_time: f64,
     duration: f64,
     navigation_id: f64,
     initiator_type: String,
-    initiator_url: String,
     next_hop_protocol: String,
     worker_start: f64,
     redirect_start: f64,
@@ -146,15 +143,14 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
         scope: &mut v8::PinScope<'s, '_>,
         entry: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
+        performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_ID_SLOT)?;
         Some(Self::new(
-            performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_ID_SLOT)?,
             PerformanceEntryName::from_entry(scope, entry)?,
             performance_entry_slot_string(scope, entry, PERFORMANCE_ENTRY_TYPE_SLOT)?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_START_TIME_SLOT)?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_DURATION_SLOT)?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT)?,
             performance_entry_slot_string(scope, entry, PERFORMANCE_RESOURCE_INITIATOR_TYPE_SLOT)?,
-            performance_entry_slot_string(scope, entry, PERFORMANCE_RESOURCE_INITIATOR_URL_SLOT)?,
             performance_entry_slot_string(
                 scope,
                 entry,
@@ -483,10 +479,10 @@ fn performance_entry_to_json_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let receiver = args.this();
-    let Some(id) = performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_ID_SLOT) else {
+    if performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_ID_SLOT).is_none() {
         throw_type_error(scope, "Illegal invocation");
         return;
-    };
+    }
     let Some(name) = PerformanceEntryName::from_entry(scope, receiver) else {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -516,7 +512,6 @@ fn performance_entry_to_json_callback<'s>(
         return;
     };
     let snapshot = PerformanceEntryJsonSnapshotDeclaration::new(
-        id,
         name,
         entry_type,
         start_time,

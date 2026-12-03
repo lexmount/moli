@@ -37,7 +37,7 @@ fn parser_resource_timing_uses_document_source_only_for_fresh_same_origin_respon
             initiator,
             &Ok(response),
         );
-        assert_eq!(vm.eval("JSON.stringify(performance.getEntriesByType('resource').map(e => [e.initiatorUrl,e.toJSON().initiatorUrl]))").unwrap(),
-            serde_json::json!([[expected,expected]]).to_string(), "{initiator:?}, {cache:?}");
+        assert_eq!(vm.eval("JSON.stringify(performance.getEntriesByType('resource').map(e => [e.initiatorUrl,Object.hasOwn(e.toJSON(), 'initiatorUrl')]))").unwrap(),
+            serde_json::json!([[expected,false]]).to_string(), "{initiator:?}, {cache:?}");
     }
 }

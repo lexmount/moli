@@ -72,7 +72,7 @@ async fn fetch_resource_timing_keeps_script_attribution_and_iframe_timeline_isol
         let name = format!("{base}/asset?context={document}");
         serde_json::json!({
             "body":"body", "name":name, "type":"fetch", "source":format!("{base}/{script}"),
-            "jsonSource":format!("{base}/{script}"), "status":200, "decoded":4,
+            "jsonHasInternal":false, "status":200, "decoded":4,
             "native":true, "entries":[name]
         })
     };

@@ -103,7 +103,7 @@ fn fetch_resource_timing_publishes_once_after_buffered_and_streaming_body_comple
         assert_eq!(vm.eval(r#"JSON.stringify({
           entries:performance.getEntriesByType('resource').map(entry => ({
             name:entry.name, type:entry.initiatorType, source:entry.initiatorUrl,
-            jsonSource:entry.toJSON().initiatorUrl, status:entry.responseStatus,
+            jsonHasInternal:Object.hasOwn(entry.toJSON(), 'id') || Object.hasOwn(entry.toJSON(), 'initiatorUrl'), status:entry.responseStatus,
             encoded:entry.encodedBodySize, decoded:entry.decodedBodySize,
             transfer:entry.transferSize, native:entry instanceof PerformanceResourceTiming,
             start:entry.startTime >= started && entry.startTime <= performance.now()
@@ -111,7 +111,7 @@ fn fetch_resource_timing_publishes_once_after_buffered_and_streaming_body_comple
           observer:[...observed, ...observer.takeRecords()].map(entry => entry.name)
         })"#).unwrap(), serde_json::json!({
             "entries":[{"name":request.url.as_str(),"type":"fetch","source":caller.as_str(),
-                "jsonSource":caller.as_str(),"status":200,"encoded":4,"decoded":4,"transfer":304,"native":true,"start":true}],
+                "jsonHasInternal":false,"status":200,"encoded":4,"decoded":4,"transfer":304,"native":true,"start":true}],
             "observer":[request.url.as_str()]
         }).to_string(), "streaming={streaming}");
     }
@@ -163,11 +163,11 @@ async fn fetch_resource_timing_retains_initiators_through_real_network_and_lazy_
     )
     .await;
     assert_eq!(vm.eval(r#"JSON.stringify(performance.getEntriesByType('resource')
-      .map(entry => [new URL(entry.name).pathname, entry.initiatorType, entry.initiatorUrl, entry.toJSON().initiatorUrl]).sort())"#).unwrap(),
+      .map(entry => [new URL(entry.name).pathname, entry.initiatorType, entry.initiatorUrl, Object.hasOwn(entry.toJSON(), 'initiatorUrl')]).sort())"#).unwrap(),
       serde_json::json!([
-          ["/direct","fetch",caller.as_str(),caller.as_str()],
-          ["/promise","fetch",caller.as_str(),caller.as_str()],
-          ["/timer","fetch",caller.as_str(),caller.as_str()]
+          ["/direct","fetch",caller.as_str(),false],
+          ["/promise","fetch",caller.as_str(),false],
+          ["/timer","fetch",caller.as_str(),false]
       ]).to_string());
     assert_eq!(server.finish().await.len(), 3);
 }
