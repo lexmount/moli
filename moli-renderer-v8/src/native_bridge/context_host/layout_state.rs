@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use moli_layout::RetainedLayoutWorld;
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutError, LayoutPoint, LayoutViewport,
-    ScrollProjectionRefresh,
 };
 
 use super::layout_snapshot::LatestLayoutTreeCache;
@@ -13,7 +12,7 @@ use super::layout_snapshot::PublishedFrameGeometry;
 use crate::{
     css_resource_urls::{CompletedStylesheetWebFont, StylesheetLoadBlockingResource},
     document_runtime::DomHandle,
-    layout_renderer::{DocumentLayout, PublishedDocumentLayout},
+    layout_renderer::DocumentLayout,
     script_vm::web_fonts::{
         DocumentWebFontCompletion, DocumentWebFontState, PreparedStylesheetResourceLoad,
     },
@@ -264,23 +263,6 @@ impl DocumentLayoutState {
         self.latest_layout.frame_geometry()
     }
 
-    pub(super) fn publish_latest_layout(
-        &mut self,
-        document: DomHandle,
-        main: PublishedDocumentLayout,
-        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
-        retain_paint: bool,
-    ) {
-        self.latest_layout.publish(document, main, embedded);
-        if !retain_paint {
-            self.discard_full_screen_paint();
-        }
-    }
-
-    pub(super) fn clear_inline_svg_content(&mut self) {
-        self.latest_layout.clear_inline_svg_geometry();
-    }
-
     #[cfg(feature = "devtools")]
     pub(super) fn discard_screen_paint(&mut self) {
         self.latest_layout.discard_paint();
@@ -355,22 +337,6 @@ impl DocumentLayoutState {
             .main()
             .and_then(|member| member.work.as_deref())
             .is_some_and(|retained| retained.has_full_paint())
-    }
-
-    pub(super) fn refresh_scroll_projection(
-        &mut self,
-        document: DomHandle,
-        offset: impl Fn(DomHandle) -> LayoutPoint,
-        #[cfg(feature = "devtools")] frame_geometry: impl FnOnce(
-            &LatestLayoutTreeCache,
-        ) -> PublishedFrameGeometry,
-    ) -> Result<ScrollProjectionRefresh, LayoutError> {
-        self.latest_layout.refresh_scroll_projection(
-            document,
-            offset,
-            #[cfg(feature = "devtools")]
-            frame_geometry,
-        )
     }
 
     pub(super) fn clear_latest_layout(&mut self) {

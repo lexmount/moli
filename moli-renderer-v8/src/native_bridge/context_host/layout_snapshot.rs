@@ -1,8 +1,6 @@
 #[cfg(feature = "devtools")]
 use moli_layout::LayoutTransform2D;
-use moli_layout::{
-    FrozenLayoutTree, LayoutError, LayoutPoint, LayoutTreeRetentionMetrics, ScrollProjectionRefresh,
-};
+use moli_layout::{FrozenLayoutTree, LayoutError, LayoutTreeRetentionMetrics};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "devtools")]
 use std::rc::Rc;
@@ -80,7 +78,10 @@ impl LatestLayoutTreeCache {
         }
     }
 
-    fn member_mut(&mut self, document: DomHandle) -> Option<&mut PublishedDocumentLayout> {
+    pub(super) fn member_mut(
+        &mut self,
+        document: DomHandle,
+    ) -> Option<&mut PublishedDocumentLayout> {
         if self.document == Some(document) {
             self.main.published.as_mut()
         } else {
@@ -146,18 +147,6 @@ impl LatestLayoutTreeCache {
         Ok(())
     }
 
-    pub(super) fn clear_inline_svg_geometry(&mut self) {
-        for (_, member) in self.members_mut() {
-            if member.tree.has_svg_viewports() {
-                member.tree.clear_inline_svg_geometry();
-                member.retention = member.tree.retention_metrics();
-            }
-            if let Some(work) = &mut member.work {
-                work.clear_inline_svg_images();
-            }
-        }
-    }
-
     #[cfg(feature = "devtools")]
     pub(super) fn frame_geometry(&self) -> Option<&Rc<PublishedFrameGeometry>> {
         self.frame_geometry.as_ref()
@@ -186,7 +175,8 @@ impl LatestLayoutTreeCache {
         &mut self,
         document: DomHandle,
         mut updated: HashMap<DomHandle, PublishedDocumentLayout>,
-        visible: &HashSet<DomHandle>,
+        visible: Option<&HashSet<DomHandle>>,
+        retired: &HashSet<DomHandle>,
     ) {
         let main = updated.remove(&document);
         if self.document != Some(document) {
@@ -200,9 +190,17 @@ impl LatestLayoutTreeCache {
         if let Some(main) = main {
             self.main.published = Some(main);
         }
-        for (&document, slot) in &mut self.embedded {
-            if !visible.contains(&document) {
-                slot.published = None;
+        if let Some(visible) = visible {
+            for (&document, slot) in &mut self.embedded {
+                if !visible.contains(&document) {
+                    slot.published = None;
+                }
+            }
+        } else {
+            for document in retired {
+                if let Some(slot) = self.embedded.get_mut(document) {
+                    slot.published = None;
+                }
             }
         }
         for (document, publication) in updated {
@@ -214,51 +212,6 @@ impl LatestLayoutTreeCache {
         let member = self.main_mut().expect("projection needs published layout");
         member.retention = tree.retention_metrics();
         *member.tree = tree;
-    }
-
-    pub(super) fn refresh_scroll_projection(
-        &mut self,
-        document: DomHandle,
-        offset: impl Fn(DomHandle) -> LayoutPoint,
-        #[cfg(feature = "devtools")] frame_geometry: impl FnOnce(&Self) -> PublishedFrameGeometry,
-    ) -> Result<ScrollProjectionRefresh, LayoutError> {
-        if self.document != Some(document)
-            || !self
-                .members()
-                .all(|(_, member)| member.tree.has_scroll_projection())
-        {
-            return Ok(ScrollProjectionRefresh::Unavailable);
-        }
-        let mut changed = false;
-        for (_, member) in self.members_mut() {
-            changed |=
-                member.tree.refresh_scroll_projection(&offset)? == ScrollProjectionRefresh::Changed;
-        }
-        #[cfg(feature = "devtools")]
-        if changed {
-            self.set_frame_geometry(frame_geometry(self));
-        }
-        Ok(if changed {
-            ScrollProjectionRefresh::Changed
-        } else {
-            ScrollProjectionRefresh::Unchanged
-        })
-    }
-
-    pub(super) fn refresh_reused_scroll_projection(
-        &mut self,
-        visible: &HashSet<DomHandle>,
-        updated: &HashMap<DomHandle, PublishedDocumentLayout>,
-        offset: impl Fn(DomHandle) -> LayoutPoint,
-    ) -> Result<bool, LayoutError> {
-        let mut changed = false;
-        for (document, member) in self.members_mut() {
-            if visible.contains(&document) && !updated.contains_key(&document) {
-                changed |= member.tree.refresh_scroll_projection(&offset)?
-                    == ScrollProjectionRefresh::Changed;
-            }
-        }
-        Ok(changed)
     }
 
     pub(super) fn take_document_work(

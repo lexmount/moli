@@ -1413,13 +1413,19 @@ fn realtime_reuses_the_frame_layout_across_parent_changes() {
         .unwrap(),
         "100",
     );
+    let before = vm.layout_pass_observability_for_test().1;
     assert_eq!(
         vm.eval("outside.style.width='110px'; String(outside.offsetWidth)")
             .unwrap(),
         "110",
     );
-    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
-    assert!(metrics.retained_embedded_box_count > 0, "{metrics:?}");
+    assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
+    assert_eq!(
+        vm.eval("String(child.contentDocument.getElementById('inside').offsetWidth)")
+            .unwrap(),
+        "100",
+    );
+    assert_eq!(vm.layout_pass_observability_for_test().1, before + 1);
     assert_eq!(
         vm.eval(concat!(
             "child.style.width='260px';",

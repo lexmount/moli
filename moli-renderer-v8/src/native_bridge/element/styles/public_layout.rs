@@ -21,10 +21,10 @@ pub(super) fn prepare_public_style_read(
 ) -> Result<(), LayoutError> {
     if mode == StyleMode::Computed
         && runtime.layout_policy().is_realtime()
-        && style_read_needs_layout(runtime, handle, || {
+        && let Some(document) = runtime.layout_document_for_source(handle)
+        && style_read_needs_layout(runtime, handle, document, || {
             property.is_some_and(property_may_observe_used_geometry)
         })
-        && let Some(document) = runtime.layout_document_for_source(handle)
     {
         runtime.ensure_observable_document_layout(document)?;
     }
@@ -34,26 +34,22 @@ pub(super) fn prepare_public_style_read(
 fn style_read_needs_layout(
     runtime: &PageScriptHost,
     handle: DomHandle,
+    document: DomHandle,
     observes_used_geometry: impl FnOnce() -> bool,
 ) -> bool {
-    runtime.dom_host().is_connected_to_document(handle)
-        && runtime.owner_dispatch_scope_for_node(handle).is_some()
-        && (observes_used_geometry()
-            || runtime
-                .layout_document_for_source(handle)
-                .is_some_and(|document| {
-                    runtime
-                        .child_browsing_context_host_for_document_handle(document)
-                        .is_some()
-                })
-            || size_container_style_needs_layout(runtime, handle))
+    if !runtime.dom_host().is_connected_to_document(handle) {
+        return false;
+    }
+    runtime.layout_frame_for_document(document).is_some()
+        || (runtime.owner_dispatch_scope_for_node(handle).is_some()
+            && (observes_used_geometry() || size_container_style_needs_layout(runtime, handle)))
 }
 
 fn size_container_style_needs_layout(runtime: &PageScriptHost, handle: DomHandle) -> bool {
     // Stylo records size containers on the flat-tree style path. Refresh the
     // connected element's style as a whole when that geometry can be stale,
     // including queries originating from its pseudos and inherited values.
-    !runtime.realtime_screen_layout_is_current()
+    !runtime.realtime_main_layout_is_current()
         && ComputedStyleRead::new(runtime, handle)
             .computed_values()
             .is_none_or(|style| {
@@ -101,10 +97,13 @@ pub(super) fn prepare_public_style_batch(
     let used_geometry = properties
         .iter()
         .any(|property| property_may_observe_used_geometry(property));
-    let needs_layout = handles
-        .iter()
-        .copied()
-        .any(|handle| style_read_needs_layout(runtime, handle, || used_geometry));
+    let needs_layout = handles.iter().copied().any(|handle| {
+        runtime
+            .layout_document_for_source(handle)
+            .is_some_and(|document| {
+                style_read_needs_layout(runtime, handle, document, || used_geometry)
+            })
+    });
     if needs_layout {
         runtime.ensure_observable_layout()?;
     }

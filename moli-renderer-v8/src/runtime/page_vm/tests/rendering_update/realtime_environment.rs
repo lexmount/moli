@@ -331,8 +331,10 @@ fn realtime_environment_cache_reset_and_document_open_do_not_fabricate_resize() 
             page.vm_mut().eval("String(child.innerWidth)").unwrap(),
             "320"
         );
-        run_opportunity(&mut page, &loader).await.unwrap();
+        // Reading the Window viewport only needs the containing layout.
         assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 1);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, builds + 2);
         assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
         assert!(
             page.next_rendering_opportunity_deadline_for_test()
