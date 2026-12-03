@@ -176,12 +176,7 @@ pub(super) fn record_xhr_response_success(
             request_body_text(&prepared.send_body),
             SubresourceResourceType::Xhr,
             response.request_cookie_report.clone(),
-            response
-                .redirect_chain
-                .clone()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            response.redirect_chain.clone(),
             response.final_url.clone(),
             response.status,
             response.headers.clone(),

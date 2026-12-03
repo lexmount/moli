@@ -108,11 +108,7 @@ impl ControlledFetchStream {
                 Box::new(
                     SubresourceResponseStarted::new(
                         handle,
-                        head.redirect_chain
-                            .clone()
-                            .into_iter()
-                            .map(Into::into)
-                            .collect(),
+                        head.redirect_chain.clone(),
                         head.final_url.clone(),
                         head.status,
                         head.headers.clone(),

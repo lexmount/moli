@@ -600,7 +600,7 @@ fn append_redirect_request_event(
         nav.requested_url.clone(),
         &info,
     )
-    .with_redirect(Some(redirect.clone().into()));
+    .with_redirect(Some(redirect.clone()));
     for session in conn.network_event_session_ids_for_owner(&nav.owner) {
         plan.extend_background_events(network::fetch_navigation_redirect_request_network_events(
             session.as_deref(),

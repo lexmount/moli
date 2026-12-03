@@ -67,7 +67,7 @@ impl RendererPreparedNetworkResourceLoad {
                 completion_error,
                 request_cookie_report: head.request_cookie_report,
                 cookie_set_reports: head.cookie_set_reports,
-                redirect_chain: head.redirect_chain.into_iter().map(Into::into).collect(),
+                redirect_chain: head.redirect_chain,
                 from_cache: head.from_cache,
                 cache_state: head.cache_state,
                 negotiated_http_version: head.negotiated_http_version,
@@ -108,12 +108,7 @@ impl RendererNetworkResourceLoadResponse {
             request_cookie_report: self.request_cookie_report.clone(),
             cookie_set_reports: self.cookie_set_reports.clone(),
             redirected: !self.redirect_chain.is_empty(),
-            redirect_chain: self
-                .redirect_chain
-                .iter()
-                .cloned()
-                .map(Into::into)
-                .collect(),
+            redirect_chain: self.redirect_chain.clone(),
             from_cache: self.from_cache,
             cache_state: self.cache_state,
             negotiated_http_version: self.negotiated_http_version,

@@ -87,8 +87,7 @@ pub(crate) fn subresource_fetch_pause_prepared_outputs_for_renderer_record(
         });
     let network_redirect = network_pause
         .as_ref()
-        .and_then(|pause| pause.request_redirect().cloned())
-        .map(Into::into);
+        .and_then(|pause| pause.request_redirect().cloned());
     let redirect = redirect.or(network_redirect);
     let residence = if let Some(pause) = network_pause {
         if !conn
@@ -825,7 +824,7 @@ pub(crate) fn worker_fetch_pause_prepared_outputs(
     info: moli_core::page::PendingSubresourceFetchInfo,
     pause: moli_core::network::ResourceInterceptionPause,
 ) -> network::NetworkPreparedOutputs {
-    let redirect = pause.request_redirect().cloned().map(Into::into);
+    let redirect = pause.request_redirect().cloned();
     let initiator = pause.request_initiator_type();
     prepare_subresource_fetch_pause_sources(
         conn,

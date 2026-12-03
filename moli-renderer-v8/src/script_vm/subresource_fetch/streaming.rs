@@ -825,7 +825,6 @@ impl ScriptVm {
                                     .head
                                     .redirect_chain
                                     .iter().skip(reported_redirects).cloned()
-                                    .map(Into::into)
                                     .collect(),
                                 started.head.final_url.clone(),
                                 started.head.status,
@@ -906,7 +905,6 @@ impl ScriptVm {
                                 .head
                                 .redirect_chain
                                 .iter().skip(reported_redirects).cloned()
-                                .map(Into::into)
                                 .collect(),
                             started.head.final_url.clone(),
                             started.head.status,
@@ -1061,10 +1059,7 @@ impl ScriptVm {
                                     started
                                         .head
                                         .redirect_chain
-                                        .clone()
-                                        .into_iter()
-                                        .map(Into::into)
-                                        .collect(),
+                                        .clone(),
                                     started.head.final_url.clone(),
                                     started.head.status,
                                     started.head.headers.clone(),
@@ -1407,12 +1402,7 @@ impl ScriptVm {
                     streaming.request_body,
                     streaming.pending.info.resource_type,
                     request_cookie_report,
-                    streaming
-                        .head
-                        .redirect_chain
-                        .into_iter()
-                        .map(Into::into)
-                        .collect(),
+                    streaming.head.redirect_chain,
                     streaming.head.final_url,
                     streaming.head.status,
                     streaming.head.headers,
@@ -1440,12 +1430,7 @@ impl ScriptVm {
                         .record_subresource_response_started(
                             crate::types::SubresourceResponseStarted::new(
                                 handle,
-                                streaming
-                                    .head
-                                    .redirect_chain
-                                    .into_iter()
-                                    .map(Into::into)
-                                    .collect(),
+                                streaming.head.redirect_chain,
                                 streaming.head.final_url,
                                 streaming.head.status,
                                 streaming.head.headers,
@@ -1801,10 +1786,7 @@ impl ScriptVm {
                                     streaming
                                         .head
                                         .redirect_chain
-                                        .clone()
-                                        .into_iter()
-                                        .map(Into::into)
-                                        .collect(),
+                                        .clone(),
                                     streaming.head.final_url.clone(),
                                     streaming.head.status,
                                     streaming.head.headers.clone(),
@@ -1927,10 +1909,7 @@ impl ScriptVm {
                                             streaming
                                                 .head
                                                 .redirect_chain
-                                                .clone()
-                                                .into_iter()
-                                                .map(Into::into)
-                                                .collect(),
+                                                .clone(),
                                             streaming.head.final_url.clone(),
                                             streaming.head.status,
                                             streaming.head.headers.clone(),

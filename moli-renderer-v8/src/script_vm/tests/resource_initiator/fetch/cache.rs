@@ -83,25 +83,22 @@ async fn cached_fetch_keeps_timing_authorization_for_ready_and_pending_bodies() 
                 "body".to_owned(),
             );
             response.redirected = true;
-            response.redirect_chain.push(
-                moli_fetch::RedirectInfo {
-                    source: moli_fetch::RedirectSource::Network,
-                    from_url: start.clone(),
-                    to_url: url.clone(),
-                    status: 302,
-                    headers: Vec::new(),
-                    network_extra_info_available: false,
-                    request_extra_info: None,
-                    dispatched_request: None,
-                    response_extra_info: None,
-                    redirect_has_extra_info: false,
-                    request_cookie_report: None,
-                    cookie_set_reports: Vec::new(),
-                    from_cache: false,
-                    negotiated_http_version: None,
-                }
-                .into(),
-            );
+            response.redirect_chain.push(moli_fetch::RedirectInfo {
+                source: moli_fetch::RedirectSource::Network,
+                from_url: start.clone(),
+                to_url: url.clone(),
+                status: 302,
+                headers: Vec::new(),
+                network_extra_info_available: false,
+                request_extra_info: None,
+                dispatched_request: None,
+                response_extra_info: None,
+                redirect_has_extra_info: false,
+                request_cookie_report: None,
+                cookie_set_reports: Vec::new(),
+                from_cache: false,
+                negotiated_http_version: None,
+            });
             if streaming {
                 let body_source_id = crate::network_host::new_network_body_source_id();
                 vm.start_streaming_async_subresource_fetch(
