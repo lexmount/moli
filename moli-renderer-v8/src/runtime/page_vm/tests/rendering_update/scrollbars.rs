@@ -177,6 +177,50 @@ document.addEventListener("mousedown", event => mouseDownTargets.push(event.targ
     .expect("in-flow scrollbar stacking fixture");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn overlay_scrollbar_paints_above_outlines_in_its_stacking_context() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/overlay-scrollbar-outline.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.set_scrollbars_hidden(false);
+        vm.eval(
+            r#"
+document.head.innerHTML = `<style>
+    html, body { margin: 0; background: white }
+    #scroller { position: relative; z-index: 0; width: 200px; height: 100px;
+                overflow: auto; scrollbar-color: red transparent }
+    #content { height: 500px; background: lime;
+               outline: 12px solid magenta; outline-offset: -12px }
+</style>`;
+document.body.innerHTML = `<div id="scroller"><div id="content"></div></div>`;
+"#,
+        )?;
+
+        let snapshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(240, 120, 1.0))?
+            .expect("outlined scrollport layout");
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: u32| {
+            let offset = ((16 * image.width + x) * 4) as usize;
+            &image.rgba[offset..offset + 4]
+        };
+        assert_eq!(pixel(190), &[255, 0, 255, 255], "inset outline is visible");
+        assert_eq!(
+            pixel(196),
+            &[255, 0, 0, 255],
+            "thumb covers the inset outline"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("overlay scrollbar outline fixture");
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn scrollbar_emulation_republishes_frames_hit_targets_and_screencast_pixels() {
