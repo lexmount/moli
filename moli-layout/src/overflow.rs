@@ -234,7 +234,7 @@ impl OverflowProjection {
             // Clip/visible does not establish a scroll container. Clip just
             // that physical axis and keep overflow on the other axis. Native
             // controls and scrolling mechanisms still clip both axes.
-            let independent_clip = !establishes_scroll_container(world, child)
+            let independent_clip = !world.establishes_scroll_container(child)
                 && modes.contains(&LayoutOverflowMode::Clip);
             if !independent_clip || modes[0] == LayoutOverflowMode::Clip {
                 visual_overflow.x = geometry.border_box.x;
@@ -264,7 +264,7 @@ impl OverflowProjection {
             LayoutDisplay::Grid | LayoutDisplay::InlineGrid
         );
         let scrolls_in_flow_bounds =
-            !parent_is_grid && establishes_scroll_container(world, world.boxes.id_at(parent_index));
+            !parent_is_grid && world.establishes_scroll_container(world.boxes.id_at(parent_index));
         let margin_bounds = if parent_is_grid {
             // Grid tracks already supply the untransformed area. Keep the
             // item's margin bounds in the same space as its transformed box.
@@ -399,7 +399,7 @@ where
         // alignment. Empty or undersized items must not erase a large grid
         // area, and overflowing items must not enlarge that untransformed area.
         let reversed = layout_box.style.reversed_scroll_axes();
-        let padding = if establishes_scroll_container(world, id) {
+        let padding = if world.establishes_scroll_container(id) {
             layout.padding
         } else {
             taffy::Rect::ZERO
@@ -432,7 +432,7 @@ where
         let origin = world.inline_content_origin(id);
         let inline_bounds = |rect| {
             let rect = offset_rect(rect, origin);
-            if establishes_scroll_container(world, id) {
+            if world.establishes_scroll_container(id) {
                 extend_end_padding(
                     rect,
                     layout.padding,
@@ -525,19 +525,6 @@ fn extend_end_padding(
     rect.width += x;
     rect.height += y;
     rect
-}
-
-fn establishes_scroll_container<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool
-where
-    N: Copy + Debug + Eq + Hash,
-{
-    if id == world.root {
-        world.viewport_scroll_policy.establishes_scroll_container()
-    } else if world.is_viewport_defining_body(id) {
-        false
-    } else {
-        world.boxes[id].style.establishes_scroll_container()
-    }
 }
 
 fn clips_overflow<N>(world: &LayoutWorld<N>, id: LayoutBoxId) -> bool
