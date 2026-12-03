@@ -198,8 +198,8 @@ impl DomHost {
             namespace: None,
             prior_value: self
                 .dom
-                .get_attribute_ns(handle, None, "style")
-                .map(Arc::from),
+                .get_attribute_ns_dom_string_value(handle, None, "style")
+                .map(Arc::new),
         });
         let Some(element) = self
             .node_mut(handle)
