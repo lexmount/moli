@@ -168,14 +168,43 @@ fn performance_resource_and_navigation_json_read_native_state() {
         legacy::NAV_LOAD_EVENT_END_SLOT,
         8.0,
     );
+    perf::set_performance_entry_slot_number(
+        scope,
+        navigation,
+        perf::PERFORMANCE_ENTRY_ID_SLOT,
+        42.0,
+    );
+    perf::set_performance_entry_slot_number(
+        scope,
+        navigation,
+        perf::PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT,
+        24.0,
+    );
+    let initiator = v8str(scope, "https://example.test/script.js");
+    set_private_value(
+        scope,
+        navigation,
+        perf::PERFORMANCE_RESOURCE_INITIATOR_URL_SLOT,
+        initiator.into(),
+    );
     publish(scope, "navigation", navigation);
     eval(
         scope,
         r#"
-      for (const key of ['name', 'duration', 'responseStatus', 'loadEventEnd', 'type']) {
+      check(navigation.id === 42 && navigation.navigationId === 24, 'native identity getters');
+      check(navigation.initiatorUrl === 'https://example.test/script.js', 'native initiator getter');
+      for (const key of ['name', 'duration', 'responseStatus', 'loadEventEnd', 'type', 'id', 'navigationId', 'initiatorUrl']) {
         Object.defineProperty(navigation, key, {get() {throw Error('author shadow ' + key);}});
       }
       const json = navigation.toJSON();
+      check(!Object.hasOwn(json, 'id') && !Object.hasOwn(json, 'initiatorUrl'), 'resource JSON omits internal attribution');
+      const resource = PerformanceResourceTiming.prototype.toJSON.call(navigation);
+      check(!Object.hasOwn(resource, 'id') && !Object.hasOwn(resource, 'initiatorUrl'), 'resource snapshot omits internal fields');
+      const base = PerformanceEntry.prototype.toJSON.call(navigation);
+      check(!Object.hasOwn(base, 'id'), 'base JSON omits internal identity');
+      check([json, resource, base].every(snapshot => snapshot.navigationId === 24), 'JSON keeps native navigation identity');
+      check(Object.getOwnPropertyDescriptor(PerformanceEntry.prototype, 'id').get.call(navigation) === 42, 'native identity survives shadowing');
+      check(Object.getOwnPropertyDescriptor(PerformanceResourceTiming.prototype, 'initiatorUrl').get.call(navigation) === 'https://example.test/script.js', 'native attribution survives shadowing');
       check(json.name === 'https://example.test/' && json.duration === 8, 'entry state');
       check(json.responseStatus === 200 && json.transferSize === 100 && json.decodedBodySize === 120, 'resource state');
       check(json.type === 'reload' && json.loadEventEnd === 8, 'navigation state');

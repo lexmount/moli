@@ -12,7 +12,8 @@ window.fetchTimingDone = (async () => {
   const entry = await observed;
   return {
     body, name: entry.name, type: entry.initiatorType,
-    source: entry.initiatorUrl, jsonSource: entry.toJSON().initiatorUrl,
+    source: entry.initiatorUrl,
+    jsonHasInternal: Object.hasOwn(entry.toJSON(), 'id') || Object.hasOwn(entry.toJSON(), 'initiatorUrl'),
     status: entry.responseStatus, decoded: entry.decodedBodySize,
     native: entry instanceof PerformanceResourceTiming,
     entries: performance.getEntriesByType('resource')

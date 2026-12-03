@@ -338,8 +338,8 @@ fn performance_entry_ids_follow_the_current_navigation() {
                 detached: detached.id === 0 && detached.navigationId === 0,
                 json:
                   Object.keys(markJson).join(",") ===
-                    "id,name,entryType,startTime,duration,navigationId"
-                  && markJson.id === mark.id
+                    "name,entryType,startTime,duration,navigationId"
+                  && !Object.hasOwn(markJson, "id")
                   && markJson.navigationId === navigation.id
               });
             })()
@@ -531,13 +531,11 @@ fn performance_entry_to_json_returns_native_base_snapshot() {
               const markJson = mark.toJSON();
               const measureJson = measure.toJSON();
               const identities =
-                markJson.id === mark.id
+                !Object.hasOwn(markJson, "id")
                 && markJson.navigationId === mark.navigationId
-                && measureJson.id === measure.id
+                && !Object.hasOwn(measureJson, "id")
                 && measureJson.navigationId === measure.navigationId;
-              delete markJson.id;
               delete markJson.navigationId;
-              delete measureJson.id;
               delete measureJson.navigationId;
               return JSON.stringify({
                 descriptor: [

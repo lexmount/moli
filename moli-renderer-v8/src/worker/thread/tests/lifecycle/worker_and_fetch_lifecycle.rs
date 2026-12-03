@@ -2032,7 +2032,7 @@ async fn worker_performance_cache_is_private_and_cannot_be_spoofed_by_author_pro
             descriptorAbsent,
             samePerformance: performance === original,
             hasEntryId: Number.isSafeInteger(entry.id) && entry.id > 0,
-            serializedEntryId: entry.toJSON().id === entry.id
+            jsonOmitsEntryId: !Object.hasOwn(entry.toJSON(), "id")
         });
         "#
         .into(),
@@ -2045,7 +2045,7 @@ async fn worker_performance_cache_is_private_and_cannot_be_spoofed_by_author_pro
     match message {
         WorkerToParentMessage::Post(payload) => assert_eq!(
             stringify_payload(&payload),
-            r#"{"leaked":false,"descriptorAbsent":true,"samePerformance":true,"hasEntryId":true,"serializedEntryId":true}"#,
+            r#"{"leaked":false,"descriptorAbsent":true,"samePerformance":true,"hasEntryId":true,"jsonOmitsEntryId":true}"#,
         ),
         other => panic!("unexpected worker performance cache result: {other:?}"),
     }

@@ -45,8 +45,10 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
         globalThis.nativeNavigationSnapshot = () =>
           PerformanceNavigationTiming.prototype.toJSON.call(navigationEntry);
         globalThis.initialNavigationSnapshot = nativeNavigationSnapshot();
+        globalThis.initialNavigationId = navigationEntry.id;
+        globalThis.initialInitiatorUrl = navigationEntry.initiatorUrl;
         globalThis.navigationAuthorReads = 0;
-        for (const name of Object.keys(initialNavigationSnapshot)) {
+        for (const name of [...Object.keys(initialNavigationSnapshot), 'id', 'initiatorUrl']) {
           Object.defineProperty(navigationEntry, name, {
             get() { navigationAuthorReads++; throw new Error('author getter called'); }
           });
@@ -70,8 +72,13 @@ fn navigation_timing_json_reads_native_inherited_state_after_freezing_and_lifecy
               const read = (prototype, key) =>
                 Object.getOwnPropertyDescriptor(prototype, key).get.call(navigationEntry);
               return JSON.stringify({
-                identity: ['id', 'navigationId'].every(key => typeof json[key] === 'number')
-                  && ['name', 'entryType', 'startTime', 'id', 'navigationId'].every(key =>
+                identity: Number.isSafeInteger(initialNavigationId) && initialNavigationId > 0
+                  && read(PerformanceEntry.prototype, 'id') === initialNavigationId
+                  && read(PerformanceResourceTiming.prototype, 'initiatorUrl') === initialInitiatorUrl
+                  && [json, base, resource].every(snapshot =>
+                    !Object.hasOwn(snapshot, 'id') && !Object.hasOwn(snapshot, 'initiatorUrl'))
+                  && typeof json.navigationId === 'number'
+                  && ['name', 'entryType', 'startTime', 'navigationId'].every(key =>
                   json[key] === initialNavigationSnapshot[key]
                   && base[key] === json[key] && resource[key] === json[key]
                   && read(PerformanceEntry.prototype, key) === json[key]),

@@ -404,7 +404,7 @@ fn resource_timing_dropped_count_survives_recovery_resize_and_clear() {
 }
 
 #[test]
-fn resource_timing_initiator_url_is_a_native_readonly_attribute_and_json_snapshot() {
+fn resource_timing_initiator_url_stays_readonly_and_is_omitted_from_json() {
     let mut vm = new_storage_test_vm("https://resource-initiator-surface.test/");
     install_test_resource_recorder(&mut vm);
     assert_eq!(vm.eval(r#"
@@ -421,10 +421,9 @@ fn resource_timing_initiator_url_is_a_native_readonly_attribute_and_json_snapsho
   return JSON.stringify([
     descriptor.get.name, descriptor.get.length, descriptor.set === undefined,
     descriptor.enumerable, descriptor.configurable,
-    Object.hasOwn(entry, 'initiatorUrl'), entry.initiatorUrl, snapshot.initiatorUrl,
-    Object.hasOwn(snapshot, 'initiatorUrl'), rejects,
-    Object.getOwnPropertyDescriptor(snapshot, 'initiatorUrl').writable
+    Object.hasOwn(entry, 'initiatorUrl'), entry.initiatorUrl,
+    Object.hasOwn(snapshot, 'initiatorUrl'), Object.hasOwn(snapshot, 'id'), rejects
   ]);
 })()
-"#).unwrap(), r#"["get initiatorUrl",0,true,true,true,false,"","",true,3,true]"#);
+"#).unwrap(), r#"["get initiatorUrl",0,true,true,true,false,"",false,false,3]"#);
 }

@@ -2361,7 +2361,7 @@ async fn worker_user_timing_uses_shared_mark_measure_runtime() {
                 && measure.navigationId === 0
                 && detached.id === 0
                 && detached.navigationId === 0
-                && mark.toJSON().id === mark.id
+                && !Object.hasOwn(mark.toJSON(), "id")
                 && mark.toJSON().navigationId === 0,
             detachedTimelineCount:
                 performance.getEntriesByName("detached", "mark").length,
