@@ -67,6 +67,60 @@ fn run_eval_source(
 }
 
 #[test]
+fn eval_worker_navigator_omits_window_only_legacy_fields_before_and_after_materialization()
+-> Result<()> {
+    let output = run_eval(
+        "data:text/html,<body>",
+        r#"(async () => {
+            const keys = ['vendor', 'vendorSub', 'productSub'];
+            const source = `const keys = ${JSON.stringify(keys)};
+                const prototype = WorkerNavigator.prototype;
+                const before = keys.map(key => Object.hasOwn(prototype, key));
+                const workerNavigator = navigator;
+                const agent = typeof workerNavigator.userAgent;
+                const actual = keys.map(key => key in workerNavigator);
+                const after = keys.map(key => Object.hasOwn(prototype, key));
+                postMessage({before, actual, after, agent}); close();`;
+            const url = URL.createObjectURL(new Blob([source], {type: 'text/javascript'}));
+            const worker = new Worker(url);
+            try {
+                const result = await new Promise((resolve, reject) => {
+                    const timer = setTimeout(() => reject(Error('worker did not respond')), 5000);
+                    worker.onmessage = event => { clearTimeout(timer); resolve(event.data); };
+                    worker.onerror = event => { clearTimeout(timer); reject(Error(event.message)); };
+                });
+                return {
+                    window: {
+                        getters: keys.map(key => typeof Object.getOwnPropertyDescriptor(Navigator.prototype, key)?.get),
+                        actual: keys.map(key => key in navigator),
+                        values: keys.map(key => navigator[key])
+                    },
+                    worker: result
+                };
+            } finally { worker.terminate(); URL.revokeObjectURL(url); }
+        })()"#,
+        &[],
+    )?;
+    assert!(output.status.success(), "{}", clean_output(&output.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(
+        result,
+        serde_json::json!({
+            "window": {
+                "getters": ["function", "function", "function"],
+                "actual": [true, true, true],
+                "values": ["Google Inc.", "", "20030107"]
+            },
+            "worker": {
+                "before": [false, false, false], "actual": [false, false, false],
+                "after": [false, false, false], "agent": "string"
+            }
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn outermost_svg_load_fires_before_its_window_load() -> Result<()> {
     let page = r#"<!doctype html>
         <body onload="document.body.setAttribute('data-svg-load', [
