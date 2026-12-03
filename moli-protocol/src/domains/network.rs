@@ -84,7 +84,6 @@ pub(crate) use events::{
     emit_body_finished, emit_loading_failed, emit_loading_finished, emit_request_will_be_sent,
     emit_request_will_be_sent_extra_info, emit_response_received,
     emit_response_received_extra_info, emit_response_received_without_extra_info_event,
-    fetch_navigation_redirect_request_network_events,
     fetch_subresource_initial_request_network_events, headers_as_json_object,
     request_headers_as_json_object,
 };
@@ -102,8 +101,8 @@ pub(crate) use main_document_progress::{
     MaterializedLoadedDocumentProgress, MaterializedNavigationLoadOutcome,
     StreamingMainDocumentCapture, emit_child_document_navigation_network_background_events,
     emit_fetch_navigation_initial_request_for_pause_background_events,
-    failed_navigation_progress_gate, fetch_navigation_network_progress,
-    materialize_loaded_navigation_progress,
+    emit_fetch_navigation_redirect_request_background_events, failed_navigation_progress_gate,
+    fetch_navigation_network_progress, materialize_loaded_navigation_progress,
     materialize_navigation_failure_preserving_committed_document,
     materialize_navigation_load_result, record_completed_main_document_response_body,
     record_failed_main_document_response_body, record_main_document_request_body,

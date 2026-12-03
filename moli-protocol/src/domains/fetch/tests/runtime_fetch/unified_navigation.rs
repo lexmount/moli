@@ -68,6 +68,13 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
         );
         assert_eq!(request["params"]["redirectResponse"]["status"], 302);
         assert_eq!(request["params"]["redirectResponse"]["url"], start);
+        assert_eq!(request["params"]["initiator"]["type"], "script");
+        assert!(
+            request["params"]["request"]["headers"]
+                .get("Cookie")
+                .is_none()
+        );
+        assert!(request["params"].get("cookieAccessReport").is_none());
         ctx.process_async(
             json!({"id": 5, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
                 "params": {"requestId": paused["params"]["requestId"], "responseCode": 200,
