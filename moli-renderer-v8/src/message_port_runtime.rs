@@ -90,7 +90,7 @@ impl RendererMessagePortRegistry {
         match &wake.owner {
             MessagePortOwner::Page(_) => self.wake_port_if_owned(Some(wake)),
             MessagePortOwner::Worker(_) => {
-                for task in wake.tasks() {
+                for task in wake.uncovered_tasks() {
                     if !wake_owner(&wake.owner, port_id, task) {
                         self.inner.clear_message_port_task_owner(port_id, task);
                         return;
@@ -356,6 +356,52 @@ mod tests {
     }
 
     #[test]
+    fn worker_port_start_reuses_parked_and_mailbox_wakes() {
+        let (owner, mut wake_rx) = worker_owner();
+        let registry = new_message_port_registry();
+        let (source, target) = registry.create_entangled_message_port_pair(owner);
+        for _ in 0..3 {
+            assert_eq!(
+                registry
+                    .enqueue_message_to_message_port(source, V8StructuredClonePayload::default()),
+                Some(target)
+            );
+            registry.wake_message_port_if_pending(target);
+        }
+        registry.close_message_port(source);
+        let first = wake_rx.try_recv().unwrap();
+        let WorkerMessage::MessagePortWake(port, task) = first else {
+            panic!("expected MessagePort wake");
+        };
+        assert_eq!(port, target);
+        assert!(matches!(
+            registry.poll_message_port(target, false, Some(task)),
+            MessagePortPoll::WaitingForStart
+        ));
+
+        registry.wake_started_message_port(target);
+        let mut wake_count = 0;
+        let mut messages = 0;
+        let mut closes = 0;
+        let mut ready = Some(first);
+        while let Some(wake) = ready.take().or_else(|| wake_rx.try_recv().ok()) {
+            let WorkerMessage::MessagePortWake(port, task) = wake else {
+                panic!("expected MessagePort wake");
+            };
+            assert_eq!(port, target);
+            wake_count += 1;
+            match registry.poll_message_port(port, true, Some(task)) {
+                MessagePortPoll::Message(_) => messages += 1,
+                MessagePortPoll::Close(MessagePortCloseKind::PeerClosed) => closes += 1,
+                _ => continue,
+            }
+            registry.continue_worker_message_port_task(port, task);
+        }
+        assert_eq!((messages, closes), (3, 1));
+        assert_eq!(wake_count, messages + closes);
+    }
+
+    #[test]
     fn transferred_message_waits_for_activation_after_owner_reattach() {
         let (stale_owner, stale_wake_rx) = worker_owner();
         let registry = new_message_port_registry();
@@ -374,7 +420,7 @@ mod tests {
             fresh_wake_rx.try_recv(),
             Err(mpsc::error::TryRecvError::Empty)
         ));
-        registry.wake_message_port_if_pending(target);
+        registry.wake_started_message_port(target);
         assert_eq!(take_message_port_wake(&mut fresh_wake_rx), target);
         assert!(
             registry.take_pending_message_port_message(target).is_some(),

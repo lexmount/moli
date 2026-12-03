@@ -49,6 +49,8 @@ struct MessagePortState<P, O> {
     pending_close: Option<MessagePortCloseKind>,
     attachment: u64,
     messages_delivered: u64,
+    scheduled_through_message: u64,
+    scheduled_close: bool,
 }
 
 impl<P, O: Clone> MessagePortState<P, O> {
@@ -60,6 +62,8 @@ impl<P, O: Clone> MessagePortState<P, O> {
             pending_close: None,
             attachment: 1,
             messages_delivered: 0,
+            scheduled_through_message: 0,
+            scheduled_close: false,
         }
     }
 
@@ -68,16 +72,27 @@ impl<P, O: Clone> MessagePortState<P, O> {
         if self.pending_messages.is_empty() && !includes_close {
             return None;
         }
+        let through_message = self.messages_delivered + self.pending_messages.len() as u64;
         Some(MessagePortWake {
             port_id,
             owner: self.owner.clone()?,
-            messages_delivered: self.messages_delivered,
+            covered_through_message: self.messages_delivered.max(self.scheduled_through_message),
+            needs_close_task: includes_close
+                && (!self.scheduled_close || self.scheduled_through_message < through_message),
             task: MessagePortTask {
                 attachment: self.attachment,
-                through_message: self.messages_delivered + self.pending_messages.len() as u64,
+                through_message,
                 includes_close,
             },
         })
+    }
+
+    fn schedule_wake(&mut self, port_id: MessagePortId) -> Option<MessagePortWake<O>> {
+        let wake = self.wake(port_id)?;
+        let task = wake.task();
+        self.scheduled_through_message = task.through_message;
+        self.scheduled_close = task.includes_close;
+        Some(wake)
     }
 
     fn can_deliver(&self, task: MessagePortTask) -> bool {
@@ -158,6 +173,8 @@ where
         let state = ports.get_mut(&port_id)?;
         state.owner = Some(owner);
         state.attachment += 1;
+        state.scheduled_through_message = 0;
+        state.scheduled_close = false;
         state.wake(port_id)
     }
 
@@ -168,12 +185,13 @@ where
         }
     }
 
-    /// Return the owner that should be woken for already queued work.
+    /// Reserve a wake for queued work before publishing it to the owner.
+    /// The embedding clears the attachment if publication fails.
     pub fn wake_message_port_if_pending(
         &self,
         port_id: MessagePortId,
     ) -> Option<MessagePortWake<O>> {
-        self.ports.lock().get(&port_id)?.wake(port_id)
+        self.ports.lock().get_mut(&port_id)?.schedule_wake(port_id)
     }
 
     /// Return the current owner if the given task still covers queued work.
@@ -356,7 +374,7 @@ where
             let peer_state = ports.get_mut(&peer_id)?;
             peer_state.peer_id = None;
             peer_state.pending_close = Some(MessagePortCloseKind::PeerClosed);
-            peer_state.wake(peer_id)
+            peer_state.schedule_wake(peer_id)
         });
         drop(ports);
         MessagePortCloseResult {

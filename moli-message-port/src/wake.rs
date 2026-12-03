@@ -24,7 +24,8 @@ pub struct MessagePortWake<O> {
     pub port_id: MessagePortId,
     /// Embedding-owned wake handle.
     pub owner: O,
-    pub(crate) messages_delivered: u64,
+    pub(crate) covered_through_message: u64,
+    pub(crate) needs_close_task: bool,
     pub(crate) task: MessagePortTask,
 }
 
@@ -34,14 +35,15 @@ impl<O> MessagePortWake<O> {
         self.task
     }
 
-    /// Publish an individual task for each event exposed by starting a queue.
-    pub fn tasks(&self) -> impl Iterator<Item = MessagePortTask> + '_ {
-        (self.messages_delivered + 1..=self.task.through_message)
+    /// Publish individual startup tasks for work that still needs a wake.
+    /// Previously scheduled tasks cover work in the mailbox or parked at the worker.
+    pub fn uncovered_tasks(&self) -> impl Iterator<Item = MessagePortTask> + '_ {
+        (self.covered_through_message..self.task.through_message)
             .map(|through_message| MessagePortTask {
-                through_message,
+                through_message: through_message + 1,
                 includes_close: false,
                 ..self.task
             })
-            .chain(self.task.includes_close.then_some(self.task))
+            .chain(self.needs_close_task.then_some(self.task))
     }
 }
