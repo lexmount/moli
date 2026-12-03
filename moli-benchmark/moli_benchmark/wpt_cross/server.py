@@ -219,6 +219,7 @@ FORM_ECHO_PATH = "/html/semantics/forms/form-submission-0/form-echo.py"
 FORM_SUBMISSION_PATH = (
     "/html/semantics/forms/form-submission-0/resources/form-submission.py"
 )
+ESCAPED_FORM_BODY_ECHO_PATH = "/FileAPI/file/resources/echo-content-escaped.py"
 BENCH_REPORT_BRIDGE_SRC_RE = re.compile(
     rb"(?P<prefix>\bsrc\s*=\s*)(?P<quote>['\"])"
     rb"/resources/testharnessreport\.js(?P=quote)",
@@ -1023,6 +1024,18 @@ def _workers_url_encoding_response(query: str) -> bytes:
 
 def _form_echo_response(body: bytes) -> bytes:
     return b" ".join(f"{byte:02x}".encode("ascii") for byte in body)
+
+
+def _escaped_form_body_echo_response(body: bytes) -> bytes:
+    escaped = bytearray()
+    for byte in body:
+        if byte < 0x20 or byte >= 0x7F:
+            escaped.extend(b"\\x%02x" % byte)
+        elif byte == ord("\\"):
+            escaped.extend(b"\\\\")
+        else:
+            escaped.append(byte)
+    return bytes(escaped).replace(b"\\x0d\\x0a", b"\r\n")
 
 
 def _form_submission_response(
@@ -2337,6 +2350,20 @@ requestExecutor("{executor_uuid}", {start_on_js});
                         "text/plain",
                         _form_echo_response(raw),
                         emit_body=True,
+                    )
+                return
+            if path == ESCAPED_FORM_BODY_ECHO_PATH:
+                raw = self._read_content_length_request_body()
+                if raw is not None:
+                    self._send_bytes(
+                        "text/plain; charset=UTF-8",
+                        _escaped_form_body_echo_response(raw),
+                        emit_body=True,
+                        extra_headers=[
+                            ("X-Request-Method", self.command),
+                            ("X-Request-Content-Length", self.headers.get("Content-Length", "NO")),
+                            ("X-Request-Content-Type", self.headers.get("Content-Type", "NO")),
+                        ],
                     )
                 return
             if path == "/xhr/resources/delay.py":
