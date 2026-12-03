@@ -1100,11 +1100,15 @@ impl TargetRuntimeSlot {
         &mut self,
         item: &ScriptNetworkOutputItem,
         allocator: &mut ConnectionNetworkRequestIdAllocator,
-    ) -> TargetNetworkBacklogPreparedDelivery {
-        self.network_agent
+    ) -> PendingNetworkBacklogDeliverySnapshot {
+        let mut delivery = self
+            .network_agent
             .ingest_renderer_output_item_and_prepare_live_delivery(
                 item, "", None, None, None, allocator,
-            )
+            );
+        self.network_agent
+            .pending_network_backlog_delivery_snapshot_from_backlog(&mut delivery)
+            .unwrap_or_default()
     }
 
     /// Appends one concrete renderer-produced network fact to the protocol
@@ -1123,7 +1127,7 @@ impl TargetRuntimeSlot {
         primary_session_id: Option<&str>,
         preferred_request_id: Option<NetworkBacklogPreferredRequestId<'_>>,
         network_request_id_allocator: &mut ConnectionNetworkRequestIdAllocator,
-    ) -> Option<TargetNetworkBacklogPreparedDelivery> {
+    ) -> Option<PendingNetworkBacklogDeliverySnapshot> {
         let (current_renderer_page, binding) = match self.prepared_document_output.as_ref() {
             Some(output) => (Some(output.renderer_page), Some(&output.binding)),
             None => (
@@ -1134,22 +1138,32 @@ impl TargetRuntimeSlot {
             ),
         };
         if let Some(binding) = binding
-            && binding.renderer_document_identity() == source_document
+            // document.open() advances the lifecycle epoch while retaining
+            // the Page/Window's admitted requests and their captured identity.
+            // Only Network facts can cross that same-Document epoch boundary;
+            // owner actions still require their exact lifecycle identity.
+            && binding.renderer_document_identity().frame == source_document.frame
+            && binding.renderer_document_identity().document == source_document.document
+            && source_document.epoch <= binding.renderer_document_identity().epoch
             && source_renderer_page.is_none_or(|page| Some(page) == current_renderer_page)
         {
             let loader_id = binding.loader_id.clone();
             self.log_output_queue
                 .ingest_renderer_network_output_item(item);
+            let mut delivery = self
+                .network_agent
+                .ingest_renderer_output_item_and_prepare_live_delivery(
+                    item,
+                    &loader_id,
+                    trigger_session_id,
+                    primary_session_id,
+                    preferred_request_id,
+                    network_request_id_allocator,
+                );
             return Some(
                 self.network_agent
-                    .ingest_renderer_output_item_and_prepare_live_delivery(
-                        item,
-                        &loader_id,
-                        trigger_session_id,
-                        primary_session_id,
-                        preferred_request_id,
-                        network_request_id_allocator,
-                    ),
+                    .pending_network_backlog_delivery_snapshot_from_backlog(&mut delivery)
+                    .unwrap_or_default(),
             );
         }
 
@@ -1160,7 +1174,10 @@ impl TargetRuntimeSlot {
             .retiring_renderer_document_outputs
             .iter_mut()
             .find(|entry| {
-                entry.binding.renderer_document_identity() == source_document
+                let retired = entry.binding.renderer_document_identity();
+                retired.frame == source_document.frame
+                    && retired.document == source_document.document
+                    && source_document.epoch <= retired.epoch
                     && source_renderer_page.is_none_or(|page| entry.renderer_page == page)
             })?;
         Some(

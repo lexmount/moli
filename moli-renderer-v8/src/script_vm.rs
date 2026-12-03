@@ -632,9 +632,7 @@ use super::runtime::{
     RendererPageDiagnosticsSnapshot, RendererRuntimeObservableSourceQueue,
     renderer_page_context_cancel_channel,
 };
-use super::types::{
-    JsValueSnapshot, ScriptKind, ScriptMode, ScriptSourceKind, SubresourceResourceType,
-};
+use super::types::{JsValueSnapshot, ScriptKind, ScriptMode, ScriptSourceKind};
 use super::util::v8_string;
 
 #[cfg(test)]

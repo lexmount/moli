@@ -312,11 +312,7 @@ pub(crate) async fn load_external_script_source_outcome(
     request: Request,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
-    if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
-        script,
-        request_origin,
-        document_character_set,
-    ) {
+    if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
     // Box the streaming fetch future so parser/script planning does not
@@ -350,16 +346,9 @@ fn external_script_source_load_outcome_from_resource(
 ) -> PreparedScriptSourceLoadOutcome {
     let result = response
         .response
-        .map(|value| {
-            let value = crate::protocol_types::NavigationResponse::from(value);
-            if response.network_observed {
-                value.with_observed_network()
-            } else {
-                value
-            }
-        })
+        .map(crate::protocol_types::NavigationResponse::from)
         .map_err(|error| format!("failed to fetch script `{}`: {error}", script.url));
-    let mut outcome = match response.source {
+    match response.source {
         crate::network::ResourceResponseSource::Network => {
             external_script_source_load_outcome_from_result(
                 script,
@@ -379,16 +368,7 @@ fn external_script_source_load_outcome_from_resource(
             ),
             Err(error) => failed_external_script_source_load_outcome(error),
         },
-    };
-    if response.network_observed
-        && outcome
-            .network_result
-            .as_ref()
-            .is_some_and(|result| result.is_err())
-    {
-        outcome.network_result = None;
     }
-    outcome
 }
 
 pub(crate) fn external_script_request(
@@ -426,11 +406,7 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
     service_worker: crate::network::ResourceServiceWorkerContext,
     resource_load: Option<crate::network::loads::ResourceLoadLease>,
 ) -> PreparedScriptSourceLoadOutcome {
-    if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(
-        script,
-        request_origin,
-        document_character_set,
-    ) {
+    if let Some(outcome) = local_or_unsupported_external_script_source_load_outcome(script) {
         return outcome;
     }
     let request = external_script_request(script, request_origin, request_resource_type);
@@ -459,8 +435,6 @@ pub(crate) async fn load_service_worker_aware_external_script_source_outcome(
 /// this document may read it.
 fn local_or_unsupported_external_script_source_load_outcome(
     script: &PreparedScript,
-    request_origin: &moli_url::WebOrigin,
-    document_character_set: Option<&str>,
 ) -> Option<PreparedScriptSourceLoadOutcome> {
     match script.url.scheme() {
         "data" => Some(PreparedScriptSourceLoadOutcome {
@@ -469,23 +443,7 @@ fn local_or_unsupported_external_script_source_load_outcome(
             source_bytes: None,
             network_result: None,
         }),
-        "blob" => Some(match crate::network_host::local_url_response(&script.url) {
-            Some(response) => {
-                let response = crate::protocol_types::NavigationResponse::from(response);
-                external_script_source_load_outcome_from_response(
-                    script,
-                    request_origin,
-                    response,
-                    document_character_set,
-                    false,
-                )
-            }
-            None => failed_external_script_source_load_outcome(format!(
-                "failed to fetch script `{}`: blob URL is unavailable",
-                script.url
-            )),
-        }),
-        "http" | "https" | "file" => None,
+        "http" | "https" | "file" | "blob" => None,
         scheme => Some(failed_external_script_source_load_outcome(format!(
             "failed to fetch script `{}`: URL scheme `{scheme}` is not allowed",
             script.url
@@ -495,17 +453,11 @@ fn local_or_unsupported_external_script_source_load_outcome(
 
 pub(crate) fn immediate_external_script_source_load_outcome(
     script: &PreparedScript,
-    request_origin: &moli_url::WebOrigin,
-    document_character_set: Option<&str>,
 ) -> Option<PreparedScriptSourceLoadOutcome> {
     if !matches!(script.source, ScriptSource::External) {
         return None;
     }
-    local_or_unsupported_external_script_source_load_outcome(
-        script,
-        request_origin,
-        document_character_set,
-    )
+    local_or_unsupported_external_script_source_load_outcome(script)
 }
 
 fn failed_external_script_source_load_outcome(message: String) -> PreparedScriptSourceLoadOutcome {
@@ -932,12 +884,8 @@ mod tests {
             "data:text/javascript,globalThis.localSource%3Dtrue",
             ScriptKind::Classic,
         );
-        let data_outcome = immediate_external_script_source_load_outcome(
-            &data,
-            &moli_url::WebOrigin::from_url(&data.initiator_url),
-            Some("utf-8"),
-        )
-        .expect("data URL source should be synchronously terminal");
+        let data_outcome = immediate_external_script_source_load_outcome(&data)
+            .expect("data URL source should be synchronously terminal");
         assert_eq!(
             data_outcome.source_result.expect("decoded data URL source"),
             "globalThis.localSource=true"
@@ -945,29 +893,17 @@ mod tests {
 
         let unsupported = prepared_external_script("custom:script", ScriptKind::Classic);
         assert!(
-            immediate_external_script_source_load_outcome(
-                &unsupported,
-                &moli_url::WebOrigin::from_url(&unsupported.initiator_url),
-                None,
-            )
-            .expect("unsupported scheme should be synchronously terminal")
-            .source_result
-            .is_err()
+            immediate_external_script_source_load_outcome(&unsupported)
+                .expect("unsupported scheme should be synchronously terminal")
+                .source_result
+                .is_err()
         );
 
         let network = prepared_external_script("https://example.test/app.js", ScriptKind::Classic);
-        assert!(
-            immediate_external_script_source_load_outcome(
-                &network,
-                &moli_url::WebOrigin::from_url(&network.initiator_url),
-                None,
-            )
-            .is_none()
-        );
+        assert!(immediate_external_script_source_load_outcome(&network).is_none());
 
         let file = prepared_external_script("file:///reports/app.js", ScriptKind::Classic);
-        let file_origin = moli_url::WebOrigin::from_url(&file.initiator_url);
-        assert!(immediate_external_script_source_load_outcome(&file, &file_origin, None).is_none());
+        assert!(immediate_external_script_source_load_outcome(&file).is_none());
     }
 
     #[tokio::test]

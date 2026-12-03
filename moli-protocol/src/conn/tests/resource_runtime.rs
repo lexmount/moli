@@ -2812,8 +2812,8 @@ async fn direct_network_enable_for_loaded_background_owner_starts_at_network_tai
         };
         assert_eq!(
             runtime_slot.emitted_subresource_record_count_for_session_for_test(None),
-            1,
-            "background Network.enable should not replay pre-enable subresource records"
+            3,
+            "background Network.enable must skip the retained start, response and body facts"
         );
         assert_eq!(
             runtime_slot.emitted_websocket_event_count_for_session_for_test(None),

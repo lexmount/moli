@@ -592,29 +592,16 @@ async fn child_module_producer_boundaries_require_exact_task_owner() {
         (realm.child_handle, realm.owner_realm_id)
     };
     let owner = current_single_child_document_owner_for_test(&vm, "child module attribution");
-    let request_url =
-        Url::parse("https://child-module-attribution.test/root.js").expect("module URL");
 
-    let (exact_target, exact_network_attribution) = vm
+    let request_url = Url::parse("https://child-module-attribution.test/root.js").unwrap();
+    let exact_target = vm
         ._context_host
         .borrow()
-        .capture_child_module_fetch_producer_for_child(
-            child_handle,
-            owner,
-            realm_id,
-            request_url.clone(),
-        )
+        .child_module_fetch_target_for_owner(child_handle, owner, realm_id)
         .expect("exact child module owner should capture producer attribution");
     assert_eq!(exact_target.child_handle(), child_handle);
     assert_eq!(exact_target.task_owner(), owner);
     assert_eq!(exact_target.realm_id(), realm_id);
-    assert_eq!(exact_network_attribution.request_url(), &request_url);
-    assert_eq!(
-        exact_network_attribution.document_url().as_str(),
-        "about:blank"
-    );
-    assert!(exact_network_attribution.frame_id().is_some());
-
     let stale_lane_owner = crate::frame_owner_model::FrameDocumentTaskOwner::new(
         crate::frame_owner_model::FrameSchedulerLaneId(owner.scheduler_lane_id.0 + 1),
         owner.local_window_id,
@@ -623,12 +610,7 @@ async fn child_module_producer_boundaries_require_exact_task_owner() {
     assert!(
         vm._context_host
             .borrow()
-            .capture_child_module_fetch_producer_for_child(
-                child_handle,
-                stale_lane_owner,
-                realm_id,
-                request_url.clone(),
-            )
+            .child_module_fetch_target_for_owner(child_handle, stale_lane_owner, realm_id,)
             .is_none(),
         "producer attribution must not collapse task owner to local-window/document IDs"
     );
@@ -642,11 +624,10 @@ async fn child_module_producer_boundaries_require_exact_task_owner() {
     assert!(
         vm._context_host
             .borrow()
-            .capture_child_module_fetch_producer_for_child(
+            .child_module_fetch_target_for_owner(
                 child_handle,
                 owner,
                 crate::frame_owner_model::FrameRealmId(realm_id.0 + 1),
-                request_url.clone(),
             )
             .is_none(),
         "producer lookup must reject an exact task owner paired with the wrong realm"

@@ -195,6 +195,11 @@ pub(crate) struct ResourcePerformanceEntry {
 }
 
 impl ResourcePerformanceEntry {
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn from_network_result(
         name: impl Into<String>,
         initiator_type: &'static str,

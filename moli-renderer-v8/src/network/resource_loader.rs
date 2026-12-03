@@ -1,5 +1,5 @@
-//! Document resource admission shared by source consumers. Interception owns
-//! transport and its Network terminal; consumers own decoding and execution.
+//! Document resource admission shared by source consumers. The load lease owns
+//! Network identity and completion; consumers own decoding and execution.
 
 use anyhow::{Result, anyhow};
 use moli_fetch::{FetchCancelHandle, Request, Response};
@@ -15,7 +15,6 @@ use crate::types::{
 pub(crate) struct ResourceLoadOutcome {
     pub(crate) response: Result<Response>,
     pub(crate) source: ResourceResponseSource,
-    pub(crate) network_observed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,8 +59,18 @@ impl ResourceRequestClient {
         callback: F,
     ) -> Result<()>
     where
-        F: FnOnce(Result<Response>, bool) + Send + 'static,
+        F: FnOnce(Result<Response>) + Send + 'static,
     {
+        if resource_load.network_request_handle().is_none()
+            && let Some(authority) = self.document_resource_loader()?
+        {
+            authority.begin_resource_load(
+                &request,
+                resource_type,
+                request_initiator_type,
+                Some(resource_load.clone()),
+            )?;
+        }
         let client = self.clone();
         resource_load.task_runner().spawn(async move {
             let outcome = client
@@ -72,7 +81,7 @@ impl ResourceRequestClient {
                     Some(resource_load),
                 )
                 .await;
-            callback(outcome.response, outcome.network_observed);
+            callback(outcome.response);
         });
         Ok(())
     }
@@ -102,74 +111,143 @@ impl ResourceRequestClient {
         resource_load: Option<ResourceLoadLease>,
         service_worker: Option<ResourceServiceWorkerContext>,
     ) -> ResourceLoadOutcome {
-        let authority = match self.document_resource_loader() {
-            Ok(authority) => authority,
-            Err(error) => {
-                return ResourceLoadOutcome {
-                    response: Err(error),
-                    source: ResourceResponseSource::Network,
-                    network_observed: false,
-                };
+        let cors_origin = (request.request_mode == moli_fetch::RequestMode::Cors)
+            .then(|| request.browser_origin().ok().cloned())
+            .flatten();
+        let credentials = request.credentials_mode;
+        let load = if resource_load
+            .as_ref()
+            .is_some_and(|load| load.network_request_handle().is_some())
+        {
+            // Admission captured the request's owner and output. A transferred
+            // Window load may start polling after document.open() has already
+            // dropped that Document authority; the live lease remains valid.
+            resource_load
+        } else {
+            let admission = self
+                .document_resource_loader()
+                .and_then(|authority| match authority {
+                    Some(authority) => authority
+                        .begin_resource_load(
+                            &request,
+                            resource_type,
+                            request_initiator_type,
+                            resource_load,
+                        )
+                        .map(Some),
+                    None => Ok(resource_load),
+                });
+            match admission {
+                Ok(load) => load,
+                Err(error) => {
+                    return ResourceLoadOutcome {
+                        response: Err(error),
+                        source: ResourceResponseSource::Network,
+                    };
+                }
             }
         };
+        let interception = load
+            .as_ref()
+            .and_then(ResourceLoadLease::interception_context);
+        let (mut outcome, body) = self
+            .fetch_resource_text_inner(
+                request,
+                resource_type,
+                request_initiator_type,
+                load.clone(),
+                service_worker,
+                interception,
+            )
+            .await;
+        if matches!(outcome.source, ResourceResponseSource::Network)
+            && let Some(origin) = cors_origin
+            && let Ok(response) = &outcome.response
+            && let Err(error) = crate::network_host::validate_cors_response_chain(
+                &origin,
+                &response.head(),
+                credentials,
+                self.web_security_disabled(),
+            )
+        {
+            outcome.response = Err(anyhow!(error));
+        }
+        if let Some(load) = load {
+            load.finish_network(
+                outcome.response.as_ref().map_err(|error| error.to_string()),
+                body,
+            );
+            load.finish();
+        }
+        outcome
+    }
+
+    async fn fetch_resource_text_inner(
+        &self,
+        request: Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+        service_worker: Option<ResourceServiceWorkerContext>,
+        interception: Option<(
+            super::interception_output::ResourceInterceptionContext,
+            Option<String>,
+            url::Url,
+        )>,
+    ) -> (
+        ResourceLoadOutcome,
+        Option<crate::types::SubresourceResponseBody>,
+    ) {
         if self
             .page_network_policy()
             .should_intercept_subresource(resource_type)
             && matches!(request.url.scheme(), "http" | "https")
-            && let Some(authority) = authority
+            && self.is_document_bound()
         {
-            let (interception, frame_id) = authority.interception_context();
-            let Some(interception) = interception else {
-                return ResourceLoadOutcome {
-                    response: Err(anyhow!(
-                        "resource interception has no Document output owner"
-                    )),
-                    source: ResourceResponseSource::Network,
-                    network_observed: false,
-                };
+            let Some((interception, frame_id, document_url)) = interception else {
+                return (
+                    ResourceLoadOutcome {
+                        response: Err(anyhow!(
+                            "resource interception has no Document output owner"
+                        )),
+                        source: ResourceResponseSource::Network,
+                    },
+                    None,
+                );
+            };
+            let load = resource_load.expect("Document resource admission owns a lease");
+            let Some(handle) = load.network_request_handle() else {
+                return (
+                    ResourceLoadOutcome {
+                        response: Err(anyhow!("net::ERR_ABORTED")),
+                        source: ResourceResponseSource::Network,
+                    },
+                    None,
+                );
             };
             let cancel = FetchCancelHandle::new();
-            let load = resource_load.or_else(|| {
-                authority.register_load(
-                    resource_type.into(),
-                    ResourceLoadDisposition::Ordinary,
-                    Some(cancel.clone()),
-                )
-            });
-            let Some(load) = load else {
-                return ResourceLoadOutcome {
-                    response: Err(anyhow!("net::ERR_ABORTED")),
-                    source: ResourceResponseSource::Network,
-                    network_observed: false,
-                };
-            };
             load.attach_cancel_handle(cancel.clone());
             let mut request = self.bind_browser_site_context(request);
             self.prepare_service_worker_request(&mut request);
             let (request_headers, request_cookie_report) =
                 self.prepare_subresource_request_observation(request.clone());
-            let info =
-                PendingSubresourceFetchInfo {
-                    internal_id: super::interception_control::next_subresource_request_id(),
-                    network_request_handle: Some(load.recorded_network_request().unwrap_or_else(
-                        super::interception_control::next_subresource_network_handle,
-                    )),
-                    frame_id,
-                    document_url: authority.fetch_context().document_url().clone(),
-                    url: request.url.clone(),
-                    websocket_socket_id: None,
-                    method: request.method.clone(),
-                    request_headers,
-                    request_body: request
-                        .body
-                        .as_ref()
-                        .map(|body| String::from_utf8_lossy(body).into_owned()),
-                    request_body_bytes: request.body.clone(),
-                    resource_type,
-                    request_cookie_report,
-                };
-            // A request owns its lease, not the Document's lifetime root.
-            drop(authority);
+            let info = PendingSubresourceFetchInfo {
+                internal_id: super::interception_control::next_subresource_request_id(),
+                network_request_handle: Some(handle),
+                frame_id,
+                document_url,
+                url: request.url.clone(),
+                websocket_socket_id: None,
+                method: request.method.clone(),
+                request_headers,
+                request_body: request
+                    .body
+                    .as_ref()
+                    .map(|body| String::from_utf8_lossy(body).into_owned()),
+                request_body_bytes: request.body.clone(),
+                resource_type,
+                request_cookie_report,
+            };
             let mut controlled =
                 crate::network_host::controlled_resource::ControlledResourceLoad::new(
                     interception,
@@ -178,8 +256,7 @@ impl ResourceRequestClient {
                     load,
                     cancel,
                     request_initiator_type,
-                )
-                .with_request_observation();
+                );
             if let Some(context) = service_worker
                 && let Some(runtime) = context
                     .browser_context_runtime
@@ -188,24 +265,13 @@ impl ResourceRequestClient {
                 controlled = controlled
                     .with_service_worker_from_request(Some(runtime), Some(context.client_id));
             }
-            let result = controlled.run().await;
-            return ResourceLoadOutcome {
-                response: result.result.map_err(anyhow::Error::msg),
-                source: result.response_source,
-                network_observed: true,
-            };
+            return controlled.run_document_resource().await;
         }
-        // The request retains its lease and a weak authority binding; it must
-        // not extend the owning Document's lifetime while awaiting transport.
-        let service_worker = service_worker.map(|context| {
-            let runner = authority.as_ref().map_or_else(
+        if let Some(context) = service_worker {
+            let task_runner = resource_load.as_ref().map_or_else(
                 || self.resource_task_runner(),
-                |authority| authority.task_runner(),
+                ResourceLoadLease::task_runner,
             );
-            (context, runner)
-        });
-        drop(authority);
-        if let Some((context, task_runner)) = service_worker {
             let fetch = context.browser_context_runtime.fetch_service_worker_subresource_for_client_with_metadata(
                 context.client_id, context.document_url, &request, self, task_runner,
                 crate::service_worker_runtime::ServiceWorkerRequestDestination::for_subresource_resource_type(resource_type)
@@ -224,19 +290,23 @@ impl ResourceRequestClient {
             };
             match response {
                 Ok(Some(response)) => {
-                    return ResourceLoadOutcome {
-                        response: Ok((*response.response).into()),
-                        source: ResourceResponseSource::ServiceWorker(response.response_filter),
-                        network_observed: false,
-                    };
+                    return (
+                        ResourceLoadOutcome {
+                            response: Ok((*response.response).into()),
+                            source: ResourceResponseSource::ServiceWorker(response.response_filter),
+                        },
+                        None,
+                    );
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    return ResourceLoadOutcome {
-                        response: Err(error),
-                        source: ResourceResponseSource::Network,
-                        network_observed: false,
-                    };
+                    return (
+                        ResourceLoadOutcome {
+                            response: Err(error),
+                            source: ResourceResponseSource::Network,
+                        },
+                        None,
+                    );
                 }
             }
         }
@@ -248,19 +318,53 @@ impl ResourceRequestClient {
             Some(load) => {
                 let cancel = FetchCancelHandle::new();
                 load.attach_cancel_handle(cancel.clone());
-                let response = self.fetch_text_stream_with_cancel(request, cancel).await;
-                load.finish();
-                response
+                self.fetch_browser_resource_text(request, Some(cancel))
+                    .await
             }
             None if resource_type == SubresourceResourceType::Script => {
                 self.fetch_cacheable_script_text_stream(request).await
             }
-            None => self.fetch_text_stream(request).await,
+            None => self.fetch_browser_resource_text(request, None).await,
         };
-        ResourceLoadOutcome {
-            response,
-            source: ResourceResponseSource::Network,
-            network_observed: false,
-        }
+        (
+            ResourceLoadOutcome {
+                response,
+                source: ResourceResponseSource::Network,
+            },
+            None,
+        )
+    }
+}
+
+impl super::context::DocumentResourceLoader {
+    /// Request admission fixes identity and output independently of Fetch policy.
+    /// It may run before the resource task is first polled.
+    pub(crate) fn begin_resource_load(
+        &self,
+        request: &Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+    ) -> Result<ResourceLoadLease> {
+        let load = resource_load
+            .or_else(|| {
+                self.register_load(
+                    resource_type.into(),
+                    ResourceLoadDisposition::Ordinary,
+                    None,
+                )
+            })
+            .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
+        let (_, frame_id) = self.interception_context();
+        load.begin_network_request(
+            self.network_output(),
+            frame_id,
+            self.fetch_context().document_url().clone(),
+            request,
+            resource_type,
+            request_initiator_type,
+        )
+        .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
+        Ok(load)
     }
 }

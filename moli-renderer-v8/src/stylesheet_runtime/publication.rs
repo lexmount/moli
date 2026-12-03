@@ -9,7 +9,7 @@ use crate::{
     document_runtime::{ConnectedLoadNetworkResult, ConnectedStyleImportRoot},
     live_stylesheet::LiveStylesheetImportResponse,
     stylesheet_blocking::DocumentBlockingStylesheetSignature,
-    types::{SubresourceRequestInitiatorType, SubresourceResourceType},
+    types::SubresourceResourceType,
 };
 use std::collections::HashSet;
 
@@ -20,6 +20,17 @@ pub(crate) struct ReadyStylesheetPublication {
 }
 
 impl DocumentRuntime {
+    #[cfg(test)]
+    pub(crate) fn observe_stylesheet_timing_for_test(
+        &mut self,
+        url: String,
+        completed: tokio::sync::oneshot::Sender<()>,
+    ) {
+        self.stylesheet_lifecycle
+            .timing_observers
+            .push((url, completed));
+    }
+
     /// Advance the stylesheet completion source and collect results already
     /// admitted to this Document. Page Networking tasks keep their own
     /// selection boundary.
@@ -90,14 +101,12 @@ impl DocumentRuntime {
         let host = unsafe { &mut *host_ptr };
         for network_result in results {
             let ConnectedLoadNetworkResult {
-                network_observed,
                 resource_timing_initiator_type,
                 stylesheet_fetch,
                 blocking_operation: _,
                 source_operation: _,
                 import_roots,
                 parsed_stylesheet,
-                document_url,
                 request_url,
                 source_owners,
                 resource_type,
@@ -219,16 +228,6 @@ impl DocumentRuntime {
                     }
                 }
             }
-            if !network_observed {
-                host.record_get_subresource_network_result_with_initiator(
-                    None,
-                    document_url,
-                    request_url,
-                    resource_type,
-                    SubresourceRequestInitiatorType::Parser,
-                    &result,
-                );
-            }
         }
         for (root, responses) in import_graph_results {
             let _ = host.install_and_refresh_live_stylesheet_import_graph(root, &responses);
@@ -298,7 +297,21 @@ impl DocumentRuntime {
                 .unwrap_or_else(|| scope.get_current_context());
             let scope = &mut v8::ContextScope::new(scope, context);
             for entry in performance_entries {
+                #[cfg(test)]
+                let name = entry.name().to_owned();
                 record_resource_performance_entry(scope, entry);
+                #[cfg(test)]
+                for (url, completed) in
+                    std::mem::take(&mut self.stylesheet_lifecycle.timing_observers)
+                {
+                    if url == name {
+                        let _ = completed.send(());
+                    } else {
+                        self.stylesheet_lifecycle
+                            .timing_observers
+                            .push((url, completed));
+                    }
+                }
             }
         }
     }

@@ -1891,7 +1891,7 @@ impl CdpConnection {
         session_id: Option<&str>,
         source_document: moli_core::RendererDocumentLifecycleIdentity,
         item: &moli_core::page::ScriptNetworkOutputItem,
-    ) -> Option<crate::domains::network::TargetNetworkBacklogPreparedDelivery> {
+    ) -> Option<crate::domains::network::PendingNetworkBacklogDeliverySnapshot> {
         let owner = CommandOwnerScope::capture(self, session_id);
         self.ingest_renderer_page_network_output_item_and_prepare_live_delivery_for_owner(
             &owner,
@@ -1907,7 +1907,7 @@ impl CdpConnection {
         source_renderer_page: Option<RendererPageResidenceIdentity>,
         source_document: moli_core::RendererDocumentLifecycleIdentity,
         item: &moli_core::page::ScriptNetworkOutputItem,
-    ) -> Option<crate::domains::network::TargetNetworkBacklogPreparedDelivery> {
+    ) -> Option<crate::domains::network::PendingNetworkBacklogDeliverySnapshot> {
         let primary_session_id = self.runtime_session_owner_primary_session_id_for_owner(owner);
         let mut request_id_allocator = std::mem::take(&mut self.network_request_id_allocator);
         let delivery = self

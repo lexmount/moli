@@ -443,11 +443,8 @@ async fn page_vm_child_modulepreload_fetch_does_not_delay_iframe_load() {
                     completion.action.output_effect,
                     PageResourceCompletionOutputEffect::CaptureRequired
                 );
-                assert!(
-                    page_vm.vm().subresource_activity_epoch()
-                        > activity_epoch_before_completion,
-                    "current modulepreload Network output must advance current Document activity"
-                );
+                assert_eq!(page_vm.vm().subresource_activity_epoch(), activity_epoch_before_completion,
+                    "source application must not report network activity a second time");
                 assert!(
                     !page_resource_queue.has_ready_completion(),
                     "one modulepreload producer terminal must be consumed exactly once"

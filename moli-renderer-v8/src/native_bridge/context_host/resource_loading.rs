@@ -12,8 +12,8 @@ use crate::{
         ScriptNetworkOutput, ScriptNetworkOutputItem, StreamingSubresourceFetchState,
         SubresourceBodyFinished, SubresourceFetchRegistration, SubresourceNetworkRecord,
         SubresourceNetworkRequestHandle, SubresourceRequestInitiatorType,
-        SubresourceRequestSnapshot, SubresourceRequestStart, SubresourceResourceType,
-        SubresourceResponseBody, SubresourceResponseStarted,
+        SubresourceRequestSnapshot, SubresourceResourceType, SubresourceResponseBody,
+        SubresourceResponseStarted,
     },
 };
 
@@ -263,7 +263,7 @@ impl PageScriptHost {
         // and benchmark consumers. Protocol live delivery is owned solely by
         // the concrete output record above and no longer rediscovers this
         // item from the accumulated report.
-        self.pending_network_output.push(item);
+        self.resource_network_output.record(item);
     }
 
     pub(crate) fn record_get_subresource_network_result_with_initiator(
@@ -275,81 +275,7 @@ impl PageScriptHost {
         request_initiator_type: SubresourceRequestInitiatorType,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
-        self.record_get_subresource_network_result(
-            frame_id,
-            document_url,
-            request_url,
-            resource_type,
-            request_initiator_type,
-            result,
-            SubresourceRequestStart::Unrecorded(None),
-        );
-    }
-
-    pub(crate) fn record_get_subresource_network_result(
-        &mut self,
-        frame_id: Option<String>,
-        document_url: url::Url,
-        request_url: url::Url,
-        resource_type: SubresourceResourceType,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-        request_start: SubresourceRequestStart,
-    ) {
-        if result
-            .as_ref()
-            .is_ok_and(|response| response.has_observed_network())
-        {
-            return;
-        }
-
-        let (request_handle, needs_start) = match request_start {
-            SubresourceRequestStart::Unrecorded(handle) => (handle, true),
-            SubresourceRequestStart::Recorded(handle) => (Some(handle), false),
-        };
-        if resource_type == SubresourceResourceType::Script
-            && let Ok(response) = result
-            && response.status >= 400
-        {
-            // Script loading rejects HTTP error responses after receiving the
-            // headers. Preserve those headers and the original request identity,
-            // then report the resource failure independently of script execution.
-            let handle =
-                request_handle.unwrap_or_else(|| self.next_subresource_network_request_handle());
-            if needs_start {
-                self.record_subresource_request_started(SubresourceRequestSnapshot::new(
-                    handle,
-                    frame_id,
-                    document_url,
-                    request_url,
-                    "GET".to_owned(),
-                    Default::default(),
-                    None,
-                    resource_type,
-                    request_initiator_type,
-                    response.request_cookie_report.clone(),
-                ));
-            }
-            self.record_subresource_response_started(
-                SubresourceResponseStarted::new(
-                    handle,
-                    response.redirect_chain.clone().into_iter().collect(),
-                    response.final_url.clone(),
-                    response.status,
-                    response.headers.clone(),
-                    response.cookie_set_reports.clone(),
-                )
-                .with_from_cache(response.from_cache)
-                .with_negotiated_http_version(response.negotiated_http_version)
-                .with_network_request_extra_info(response.network_request_extra_info().cloned()),
-            );
-            self.record_subresource_body_finished(SubresourceBodyFinished::failed(
-                handle,
-                moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
-            ));
-            return;
-        }
-        let mut record = Self::get_subresource_network_record_with_initiator(
+        let record = Self::get_subresource_network_record_with_initiator(
             frame_id,
             document_url,
             request_url,
@@ -358,9 +284,6 @@ impl PageScriptHost {
             result,
             None,
         );
-        if let Some(handle) = request_handle {
-            record = record.with_request_handle(handle);
-        }
         self.record_subresource_network(record);
     }
 
@@ -374,13 +297,6 @@ impl PageScriptHost {
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
         response_body: SubresourceResponseBody,
     ) {
-        if result
-            .as_ref()
-            .is_ok_and(|response| response.has_observed_network())
-        {
-            return;
-        }
-
         let record = Self::get_subresource_network_record_with_initiator(
             frame_id,
             document_url,
@@ -391,62 +307,6 @@ impl PageScriptHost {
             Some(response_body),
         );
         self.record_subresource_network(record);
-    }
-
-    /// Publish a completed request from a retired Document without treating it
-    /// as activity of the currently installed Document.
-    pub(crate) fn record_historical_get_subresource_network_result_with_initiator(
-        &mut self,
-        frame_id: Option<String>,
-        document_url: url::Url,
-        request_url: url::Url,
-        resource_type: SubresourceResourceType,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-    ) {
-        self.record_historical_get_subresource_network_result_with_handle(
-            frame_id,
-            document_url,
-            request_url,
-            resource_type,
-            request_initiator_type,
-            result,
-            None,
-        );
-    }
-
-    pub(crate) fn record_historical_get_subresource_network_result_with_handle(
-        &mut self,
-        frame_id: Option<String>,
-        document_url: url::Url,
-        request_url: url::Url,
-        resource_type: SubresourceResourceType,
-        request_initiator_type: SubresourceRequestInitiatorType,
-        result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
-        request_handle: Option<SubresourceNetworkRequestHandle>,
-    ) {
-        if result
-            .as_ref()
-            .is_ok_and(|response| response.has_observed_network())
-        {
-            return;
-        }
-
-        let mut record = Self::get_subresource_network_record_with_initiator(
-            frame_id,
-            document_url,
-            request_url,
-            resource_type,
-            request_initiator_type,
-            result,
-            None,
-        );
-        if let Some(handle) = request_handle {
-            record = record.with_request_handle(handle);
-        }
-        self.push_network_output_item(ScriptNetworkOutputItem::SubresourceNetworkRecord(Box::new(
-            record,
-        )));
     }
 
     fn get_subresource_network_record_with_initiator(
@@ -607,11 +467,11 @@ impl PageScriptHost {
     }
 
     pub(crate) fn take_network_output(&mut self) -> ScriptNetworkOutput {
-        ScriptNetworkOutput::from_items(std::mem::take(&mut self.pending_network_output))
+        self.resource_network_output.take()
     }
 
     pub(crate) fn subresource_activity_epoch(&self) -> u64 {
-        self.subresource_activity_epoch
+        self.resource_network_output.activity_epoch()
     }
 
     pub(crate) fn assign_pending_subresource_fetch_identity(
@@ -2214,7 +2074,7 @@ impl PageScriptHost {
             }
         });
 
-        let mut aborted = self.retire_child_classic_script_network_loads(registry_id);
+        let mut aborted = 0;
         for internal_id in ordinary_ids.iter().copied() {
             let _ = self
                 .browser_context_runtime
@@ -2874,8 +2734,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn note_subresource_activity(&mut self) {
-        self.subresource_activity_epoch = self.subresource_activity_epoch.wrapping_add(1);
-        self.subresource_last_activity_at = std::time::Instant::now();
+        self.resource_network_output.note_activity();
     }
 }
 

@@ -24,12 +24,12 @@ use crate::module_script_continuation::{
 };
 use crate::page_resource_completion::{
     MainModuleFetchNetworkAttribution, MainModulepreloadFetchCompletion,
-    MainParserDeferredClassicSourceNetworkAttribution, MainParserModuleGraphFetchCompletion,
-    MainParserModuleGraphFetchTarget, PageResourceCompletionBodyActivity,
-    PageResourceCompletionDocumentEffect, PageResourceCompletionOutputEffect,
-    PageResourceCompletionPostCheckpointEffect, PageResourceCompletionTurnAction,
-    PageResourceCompletionTurnOutcome, RendererPageResourceCompletion,
-    RendererPageResourceCompletionOwner, RendererPageResourceTerminal,
+    MainParserModuleGraphFetchCompletion, MainParserModuleGraphFetchTarget,
+    PageResourceCompletionBodyActivity, PageResourceCompletionDocumentEffect,
+    PageResourceCompletionOutputEffect, PageResourceCompletionPostCheckpointEffect,
+    PageResourceCompletionTurnAction, PageResourceCompletionTurnOutcome,
+    RendererPageResourceCompletion, RendererPageResourceCompletionOwner,
+    RendererPageResourceTerminal,
 };
 use crate::page_task_queue::{
     PageMainDocumentRuntimeActionKind, PageMainDocumentRuntimeTargetEffect,
@@ -50,8 +50,7 @@ use crate::runtime::{
 use crate::script_vm::{PostParseLifecycleAdvance, PostParseLifecycleCompletionAction};
 use crate::types::{
     ChildBlockingStylesheetLoadCompletion, ChildClassicScriptLoadCompletion,
-    ChildClassicScriptNetworkAttribution, ChildDynamicImportFetchCompletion,
-    ChildModuleDependencyFetchCompletion, ChildModuleFetchNetworkAttribution,
+    ChildDynamicImportFetchCompletion, ChildModuleDependencyFetchCompletion,
     ChildModulepreloadFetchCompletion, ChildParserModuleRootFetchCompletion,
     ModuleGraphFetchCompletion, ModuleGraphFetchOrdering, ModuleGraphFetchRequester, ScriptKind,
     ScriptMode, ScriptNetworkOutput, ScriptNetworkOutputItem, ScriptObservableOutput,
@@ -243,36 +242,16 @@ async fn wait_for_typed_page_resource_completion(page_vm: &mut PageVm) -> bool {
     page_vm.wait_for_page_resource_completion_for_test().await
 }
 
-fn test_child_module_network_attribution(label: &str) -> ChildModuleFetchNetworkAttribution {
-    ChildModuleFetchNetworkAttribution::parser(
-        Some(format!("{label}-frame")),
-        Url::parse(&format!("https://{label}.test/document")).unwrap(),
-        Url::parse(&format!("https://{label}.test/module.js")).unwrap(),
-    )
-}
-
-fn test_child_dynamic_import_network_attribution(
-    label: &str,
-) -> ChildModuleFetchNetworkAttribution {
-    ChildModuleFetchNetworkAttribution::dynamic_import(
-        Some(format!("{label}-frame")),
-        Url::parse(&format!("https://{label}.test/document")).unwrap(),
-        Url::parse(&format!("https://{label}.test/module.js")).unwrap(),
-    )
-}
-
 fn test_child_parser_module_root_completion(
     child_handle: crate::dom::native::NativeNodeId,
     owner: FrameDocumentTaskOwner,
     request_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildParserModuleRootFetchCompletion {
     test_child_parser_module_root_completion_for_target(
         ChildDocumentModuleFetchTarget::new(child_handle, owner, FrameRealmId(109)),
         request_id,
         label,
-        network_error,
     )
 }
 
@@ -280,16 +259,13 @@ fn test_child_parser_module_root_completion_for_target(
     target: ChildDocumentModuleFetchTarget,
     request_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildParserModuleRootFetchCompletion {
-    let network_attribution = test_child_module_network_attribution(label);
+    let request_url = Url::parse(&format!("https://{label}.test/module.js")).unwrap();
     ChildParserModuleRootFetchCompletion::new(
         target,
         FrameRequestId(request_id),
-        ModuleMapKey::java_script(network_attribution.request_url().clone()),
+        ModuleMapKey::java_script(request_url),
         Err(format!("{label} root completion")),
-        network_error.map(|error| Arc::new(Err(error.to_owned()))),
-        network_attribution,
     )
 }
 
@@ -298,13 +274,11 @@ fn test_child_module_dependency_completion(
     owner: FrameDocumentTaskOwner,
     request_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildModuleDependencyFetchCompletion {
     test_child_module_dependency_completion_for_target(
         ChildDocumentModuleFetchTarget::new(child_handle, owner, FrameRealmId(109)),
         request_id,
         label,
-        network_error,
     )
 }
 
@@ -312,17 +286,13 @@ fn test_child_module_dependency_completion_for_target(
     target: ChildDocumentModuleFetchTarget,
     request_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildModuleDependencyFetchCompletion {
-    let network_attribution = test_child_module_network_attribution(label);
     let task = test_child_module_dependency_fetch_task_for_target(target, request_id, label);
     ChildModuleDependencyFetchCompletion::new(
         target.child_handle(),
         FrameRequestId(request_id),
         task,
         Err(format!("{label} dependency completion")),
-        network_error.map(|error| Arc::new(Err(error.to_owned()))),
-        network_attribution,
     )
 }
 
@@ -382,14 +352,11 @@ fn test_child_modulepreload_completion_for_target(
     target: ChildDocumentModuleFetchTarget,
     load_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildModulepreloadFetchCompletion {
     ChildModulepreloadFetchCompletion::new(
         target,
         load_id,
         Err(format!("{label} modulepreload completion")),
-        network_error.map(|error| Arc::new(Err(error.to_owned()))),
-        test_child_module_network_attribution(label),
     )
 }
 
@@ -397,14 +364,11 @@ fn test_child_dynamic_import_completion_for_target(
     target: ChildDocumentModuleFetchTarget,
     load_id: u64,
     label: &str,
-    network_error: Option<&str>,
 ) -> ChildDynamicImportFetchCompletion {
     ChildDynamicImportFetchCompletion::new(
         target,
         load_id,
         Err(format!("{label} dynamic import completion")),
-        network_error.map(|error| Arc::new(Err(error.to_owned()))),
-        test_child_dynamic_import_network_attribution(label),
     )
 }
 
@@ -1347,26 +1311,13 @@ fn split_network_output_items(
     Vec<WebSocketNetworkEvent>,
     Vec<WebSocketLifecycleEvent>,
 ) {
-    let mut records = Vec::new();
-    let mut frame_events = Vec::new();
-    let mut lifecycle_events = Vec::new();
-    for item in output.into_items() {
-        match item {
-            ScriptNetworkOutputItem::SubresourceNetworkRecord(record) => records.push(*record),
-            ScriptNetworkOutputItem::WebSocketNetworkEvent(event) => frame_events.push(event),
-            ScriptNetworkOutputItem::WebSocketLifecycleEvent(event) => {
-                lifecycle_events.push(event);
-            }
-            ScriptNetworkOutputItem::SubresourceRequestStarted(_)
-            | ScriptNetworkOutputItem::SubresourceRequestUpdated(_)
-            | ScriptNetworkOutputItem::SubresourceRequestExtraInfo { .. }
-            | ScriptNetworkOutputItem::SubresourceResponseStarted(_)
-            | ScriptNetworkOutputItem::SubresourceDataReceived(_)
-            | ScriptNetworkOutputItem::SubresourceEventSourceMessageReceived(_)
-            | ScriptNetworkOutputItem::SubresourceBodyFinished(_) => {}
-        }
-    }
-    (records, frame_events, lifecycle_events)
+    let mut report = crate::types::ScriptExecutionReport::default();
+    report.extend_network_output(output);
+    (
+        report.take_subresource_network_records(),
+        report.websocket_network_events().to_vec(),
+        report.websocket_lifecycle_events().to_vec(),
+    )
 }
 
 fn detached_test_run() -> ScriptRun {

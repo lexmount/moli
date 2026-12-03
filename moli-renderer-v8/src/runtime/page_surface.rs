@@ -5123,6 +5123,11 @@ pub enum RendererPageCommand {
     SetBlockedUrlPatterns(Vec<String>),
     MsToNextTimeout,
     #[cfg(test)]
+    ObserveStylesheetTimingForTesting {
+        url: String,
+        completed: tokio::sync::oneshot::Sender<()>,
+    },
+    #[cfg(test)]
     ObserveRealtimeOpportunityForTesting {
         expression: String,
         completed: tokio::sync::oneshot::Sender<()>,

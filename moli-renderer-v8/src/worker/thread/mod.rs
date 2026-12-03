@@ -788,10 +788,19 @@ fn start_worker_module_graph_fetch(
         );
         return;
     };
+    let completion_load = load.clone();
     if let Err(error) = loader
         .request_client()
-        .fetch_cacheable_script_text_callback_with_load(fetch_request, load, send_completion)
+        .fetch_cacheable_script_text_callback_with_load(
+            fetch_request,
+            load.clone(),
+            move |result| {
+                completion_load.finish();
+                send_completion(result);
+            },
+        )
     {
+        load.finish();
         let _ = completion_tx.send(
             WorkerModuleGraphFetchCompletion::new(
                 fetch_id,

@@ -123,14 +123,6 @@ impl ScriptVm {
             Ok(())
         })
     }
-    pub(crate) fn record_historical_child_blocking_stylesheet_network_results(
-        &mut self,
-        completion: &ChildBlockingStylesheetLoadCompletion,
-    ) {
-        self._context_host
-            .borrow_mut()
-            .record_historical_child_blocking_stylesheet_network_results(completion);
-    }
     pub(crate) fn current_child_document_task_owner(
         &self,
         child_handle: crate::document_runtime::DomHandle,
@@ -169,14 +161,6 @@ impl ScriptVm {
             let _ = application.queued_document_lifecycle;
         }
         Ok(())
-    }
-    pub(crate) fn record_historical_child_classic_script_network_result(
-        &mut self,
-        completion: &ChildClassicScriptLoadCompletion,
-    ) -> bool {
-        self._context_host
-            .borrow_mut()
-            .record_historical_child_classic_script_network_result(completion)
     }
     /// Applies a parser-module terminal only after the Page owner has proved
     /// that its complete exact target is current.
@@ -234,35 +218,6 @@ impl ScriptVm {
             return self.apply_child_module_dependency_fetch_completion_to_owner(completion);
         }
         FrameDocumentModuleTerminalQueueFollowup::none()
-    }
-    pub(crate) fn record_current_child_module_fetch_network_result(
-        &mut self,
-        attribution: &crate::types::ChildModuleFetchNetworkAttribution,
-        network_result: Option<&crate::types::SharedNavigationResponseResult>,
-    ) -> bool {
-        let Some(network_result) = network_result else {
-            return false;
-        };
-        self._context_host
-            .borrow_mut()
-            .record_current_child_module_fetch_network_result(attribution, network_result.as_ref());
-        true
-    }
-    pub(crate) fn record_historical_child_module_fetch_network_result(
-        &mut self,
-        attribution: &crate::types::ChildModuleFetchNetworkAttribution,
-        network_result: Option<&crate::types::SharedNavigationResponseResult>,
-    ) -> bool {
-        let Some(network_result) = network_result else {
-            return false;
-        };
-        self._context_host
-            .borrow_mut()
-            .record_historical_child_module_fetch_network_result(
-                attribution,
-                network_result.as_ref(),
-            );
-        true
     }
     #[cfg(test)]
     pub(crate) fn complete_popup_document_load(

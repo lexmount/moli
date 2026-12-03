@@ -590,7 +590,7 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
         "void 0;".to_owned(),
     ));
 
-    vm.record_script_subresource_network_result(document_url, script_url, &response);
+    vm.record_script_resource_timing(document_url, script_url, &response);
 
     let result = vm
         .eval(

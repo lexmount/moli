@@ -450,7 +450,11 @@ impl PageScriptHost {
             .current_main_document_task_owner()
             .expect("main Document must have an owner before its resource loader is installed");
         let owner = crate::native_bridge::WindowDocumentOwner::Frame(owner);
-        loader.bind_interception_context(self.native_interception_context(), None);
+        loader.bind_resource_output(
+            self.resource_network_output.clone(),
+            self.native_interception_context(),
+            None,
+        );
         self.document_resource_loaders.register(owner, loader);
         let runtime = unsafe { &mut *self.document_runtime };
         runtime.bind_document_resource_loader(self.document_resource_loaders.clone(), owner);
@@ -662,7 +666,11 @@ impl PageScriptHost {
                 })
                 .flatten()
             });
-        document_loader.bind_interception_context(self.native_interception_context(), frame_id);
+        document_loader.bind_resource_output(
+            self.resource_network_output.clone(),
+            self.native_interception_context(),
+            frame_id,
+        );
         self.document_resource_loaders
             .register(owner, document_loader.clone());
         document_loader
@@ -724,7 +732,7 @@ impl PageScriptHost {
         // Parser source loads belong to the discarded parser, unlike Window
         // Fetch/XHR consumers that survive document.open(). Cancel them before
         // transferring the surviving loads to the replacement registry.
-        self.retire_child_classic_script_network_loads(retired.load_diagnostics().registry_id);
+        retired.cancel_document_loads();
         let replacement = self.register_committed_document_resource_loader(context, source);
         let transferred_loads = retired.transfer_existing_loads_to(&replacement);
         self.retire_document_resource_loader(retired_owner)

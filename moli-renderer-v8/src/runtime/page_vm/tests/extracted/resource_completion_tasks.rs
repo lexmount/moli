@@ -47,28 +47,17 @@ async fn page_resource_completion_rejects_stale_document_before_application() {
                 },
             )
         };
-        let network_attribution_for = |parser_position| {
-            MainParserDeferredClassicSourceNetworkAttribution::new(
-                Url::parse("https://stale-defer.test/document").unwrap(),
-                Url::parse(&format!(
-                    "https://stale-defer.test/script-{parser_position}.js"
-                ))
-                .unwrap(),
-            )
-        };
         let mut queue = RendererPageNetworkingSource::new_for_test();
         queue.enqueue_local_for_test(
             RendererPageResourceCompletion::main_parser_deferred_classic_source(
                 root_document,
                 completion_for(stale_owner, 1, 9, Some("stale defer request failed")),
-                network_attribution_for(1),
             ),
         );
         queue.enqueue_local_for_test(
             RendererPageResourceCompletion::main_parser_deferred_classic_source(
                 root_document,
                 completion_for(later_stale_owner, 2, 10, None),
-                network_attribution_for(2),
             ),
         );
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -93,7 +82,7 @@ async fn page_resource_completion_rejects_stale_document_before_application() {
                 },
                 body_activity: PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
                 post_checkpoint_effect: PageResourceCompletionPostCheckpointEffect::None,
-                output_effect: PageResourceCompletionOutputEffect::CaptureRequired,
+                output_effect: PageResourceCompletionOutputEffect::None,
             }
         );
 
@@ -129,38 +118,15 @@ async fn page_resource_completion_rejects_stale_document_before_application() {
             activity_epoch_before,
             "stale defer Network output must not become current Document activity"
         );
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(network_records.len(), 1);
-        assert_eq!(
-            network_records[0].document_url().as_str(),
-            "https://stale-defer.test/document"
-        );
-        assert_eq!(
-            network_records[0].url().as_str(),
-            "https://stale-defer.test/script-1.js"
-        );
-        assert_eq!(
-            network_records[0].outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "stale defer request failed".to_owned(),
-            }
-        );
-        assert_eq!(
-            page_vm
-                .vm_mut()
-                .eval("String(globalThis.__staleDeferRan)")
-                .expect("replacement Document should remain observable"),
-            "undefined",
-            "stale completion must not execute or rediscover the current Document"
+        assert!(
+            page_vm.vm_mut().take_network_output().is_empty(),
+            "stale source results must not replay physical Network output"
         );
     })
     .await;
 }
 #[tokio::test(flavor = "current_thread")]
-async fn stale_child_stylesheet_graph_preserves_all_physical_output_without_document_effect() {
+async fn stale_child_stylesheet_graph_has_no_network_or_document_effect() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
         let root_document = page_vm.document_lifecycle.identity().document;
@@ -213,8 +179,6 @@ async fn stale_child_stylesheet_graph_preserves_all_physical_output_without_docu
                 signature: crate::DocumentBlockingStylesheetSignature::ParserCreatedStyleImport {
                     urls: import_urls,
                 },
-                frame_id: Some("stale-child-frame".to_owned()),
-                document_url: Url::parse("https://stale-child.test/document").unwrap(),
                 graph,
             },
         ));
@@ -238,7 +202,7 @@ async fn stale_child_stylesheet_graph_preserves_all_physical_output_without_docu
                 },
                 body_activity: PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
                 post_checkpoint_effect: PageResourceCompletionPostCheckpointEffect::None,
-                output_effect: PageResourceCompletionOutputEffect::CaptureRequired,
+                output_effect: PageResourceCompletionOutputEffect::None,
             }
         );
 
@@ -248,53 +212,9 @@ async fn stale_child_stylesheet_graph_preserves_all_physical_output_without_docu
             activity_epoch_before,
             "a retired Document's Network fact must not become activity of the current Document"
         );
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(
-            network_records.len(),
-            2,
-            "stale child Document must preserve every Network fact in a failed graph"
-        );
-        let network_record = &network_records[0];
-        assert_eq!(network_record.frame_id(), Some("stale-child-frame"));
-        assert_eq!(
-            network_record.document_url().as_str(),
-            "https://stale-child.test/document"
-        );
-        assert_eq!(
-            network_record.url().as_str(),
-            "https://stale-child.test/style.css"
-        );
-        assert_eq!(
-            network_record.resource_type(),
-            SubresourceResourceType::Stylesheet
-        );
-        assert_eq!(
-            network_record.request_initiator_type(),
-            SubresourceRequestInitiatorType::Css
-        );
-        assert!(matches!(
-            network_record.outcome(),
-            SubresourceNetworkOutcome::Success { status: 200, .. }
-        ));
-        let failed_record = &network_records[1];
-        assert_eq!(failed_record.frame_id(), Some("stale-child-frame"));
-        assert_eq!(failed_record.document_url(), network_record.document_url());
-        assert_eq!(
-            failed_record.url().as_str(),
-            "https://stale-child.test/failed.css"
-        );
-        assert_eq!(
-            failed_record.request_initiator_type(),
-            SubresourceRequestInitiatorType::Css
-        );
-        assert_eq!(
-            failed_record.outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "import failed".to_owned(),
-            }
+        assert!(
+            page_vm.vm_mut().take_network_output().is_empty(),
+            "stale source results must not replay physical Network output"
         );
     })
     .await;

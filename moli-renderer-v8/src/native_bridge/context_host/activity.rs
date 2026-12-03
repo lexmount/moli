@@ -564,7 +564,10 @@ impl PageScriptHost {
         if self
             .native_interception_output
             .as_ref()
-            .is_none_or(|(owner, _)| *owner != document)
+            // document.open() changes the lifecycle epoch while retaining the
+            // Page's networking task source and Window-owned in-flight loads.
+            // Each context still stamps its own captured identity on facts.
+            .is_none_or(|(owner, _)| owner.document != document.document)
         {
             if let Some((_, output)) = self.native_interception_output.take() {
                 output.close();

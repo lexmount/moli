@@ -152,7 +152,7 @@ impl CdpConnection {
         context: &str,
         target: &str,
         item: &moli_core::page::ScriptNetworkOutputItem,
-    ) -> Option<crate::domains::network::TargetNetworkBacklogPreparedDelivery> {
+    ) -> Option<crate::domains::network::PendingNetworkBacklogDeliverySnapshot> {
         let mut allocator = std::mem::take(&mut self.network_request_id_allocator);
         let delivery = self
             .browser_context_by_id_mut(context)

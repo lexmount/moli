@@ -90,11 +90,7 @@ impl PageVm {
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {
-            let output_effect = self.record_historical_main_module_network_result(
-                completion.network_attribution().document_url(),
-                completion.network_attribution().request_url(),
-                completion.network_result(),
-            );
+            let output_effect = PageResourceCompletionOutputEffect::None;
             return Ok(PageResourceCompletionTurnAction::discarded_stale(
                 source,
                 owner,
@@ -103,7 +99,7 @@ impl PageVm {
             ));
         }
 
-        let output_effect = self.record_current_main_module_network_result(
+        let output_effect = self.record_current_main_module_resource_timing(
             completion.network_attribution().document_url(),
             completion.network_attribution().request_url(),
             completion.network_result(),
@@ -127,11 +123,7 @@ impl PageVm {
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {
-            let output_effect = self.record_historical_main_module_network_result(
-                completion.network_attribution().document_url(),
-                completion.network_attribution().request_url(),
-                completion.network_result(),
-            );
+            let output_effect = PageResourceCompletionOutputEffect::None;
             return Ok(PageResourceCompletionTurnAction::discarded_stale(
                 source,
                 owner,
@@ -140,7 +132,7 @@ impl PageVm {
             ));
         }
 
-        let output_effect = self.record_current_main_module_network_result(
+        let output_effect = self.record_current_main_module_resource_timing(
             completion.network_attribution().document_url(),
             completion.network_attribution().request_url(),
             completion.network_result(),
@@ -195,11 +187,7 @@ impl PageVm {
                     );
                 }
             }
-            let output_effect = self.record_historical_main_module_network_result(
-                completion.network_attribution().document_url(),
-                completion.network_attribution().request_url(),
-                completion.network_result(),
-            );
+            let output_effect = PageResourceCompletionOutputEffect::None;
             return Ok(PageResourceCompletionTurnAction::discarded_stale(
                 source,
                 owner,
@@ -208,7 +196,7 @@ impl PageVm {
             ));
         }
 
-        let output_effect = self.record_current_main_module_network_result(
+        let output_effect = self.record_current_main_module_resource_timing(
             completion.network_attribution().document_url(),
             completion.network_attribution().request_url(),
             completion.network_result(),
@@ -250,23 +238,11 @@ impl PageVm {
     ) -> Result<PageResourceCompletionTurnAction> {
         let current_owner = self.current_page_resource_completion_owner(owner);
         if current_owner != Some(owner) {
-            let output_effect = if let Some(network_result) = completion.network_result() {
-                self.vm_mut()
-                    .record_historical_main_modulepreload_network_result(
-                        completion.network_attribution().document_url().clone(),
-                        completion.network_attribution().request_url().clone(),
-                        network_result.as_ref(),
-                    );
-                PageResourceCompletionOutputEffect::CaptureRequired
-            } else {
-                PageResourceCompletionOutputEffect::None
-            };
             // document.open() keeps the LocalWindow/ScriptState and therefore
             // its Modulator, even though Moli advances the internal
             // Document task owner. Settle only that retained realm cache. Old
-            // link clients were removed at replacement, and the historical
-            // network path above deliberately avoids replacement-Document
-            // Resource Timing or lifecycle effects.
+            // link clients were removed at replacement; this settlement
+            // creates no replacement-Document Resource Timing or lifecycle effects.
             if owner.root_document() == self.document_lifecycle.identity().document
                 && self
                     .vm()
@@ -282,13 +258,12 @@ impl PageVm {
                 source,
                 owner,
                 current_owner,
-                output_effect,
+                PageResourceCompletionOutputEffect::None,
             ));
         }
 
         let output_effect = if let Some(network_result) = completion.network_result() {
-            self.vm_mut().record_main_modulepreload_network_result(
-                completion.network_attribution().document_url().clone(),
+            self.vm_mut().record_main_modulepreload_resource_timing(
                 completion.network_attribution().request_url().clone(),
                 network_result.as_ref(),
             );
@@ -307,7 +282,7 @@ impl PageVm {
         ))
     }
 
-    fn record_current_main_module_network_result(
+    fn record_current_main_module_resource_timing(
         &mut self,
         document_url: &url::Url,
         request_url: &url::Url,
@@ -316,7 +291,7 @@ impl PageVm {
         let Some(network_result) = network_result else {
             return PageResourceCompletionOutputEffect::None;
         };
-        self.vm_mut().record_script_subresource_network_result(
+        self.vm_mut().record_script_resource_timing(
             document_url.clone(),
             request_url.clone(),
             network_result.as_ref(),
@@ -360,24 +335,5 @@ impl PageVm {
             );
         }
         action
-    }
-
-    fn record_historical_main_module_network_result(
-        &mut self,
-        document_url: &url::Url,
-        request_url: &url::Url,
-        network_result: Option<&crate::types::SharedNavigationResponseResult>,
-    ) -> PageResourceCompletionOutputEffect {
-        let Some(network_result) = network_result else {
-            return PageResourceCompletionOutputEffect::None;
-        };
-        self.vm_mut()
-            .record_historical_script_subresource_network_result(
-                document_url.clone(),
-                request_url.clone(),
-                network_result.as_ref(),
-                None,
-            );
-        PageResourceCompletionOutputEffect::CaptureRequired
     }
 }

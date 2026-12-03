@@ -137,18 +137,6 @@ impl ScriptVm {
                 if let Err(error) = &outcome.source_result {
                     self.emit_script_load_failure(script.url.as_str(), error);
                 }
-                if let Some(network_result) = outcome.network_result.as_deref() {
-                    self._context_host
-                        .borrow_mut()
-                        .record_get_subresource_network_result_with_initiator(
-                            None,
-                            script.initiator_url.clone(),
-                            script.url.clone(),
-                            SubresourceResourceType::Script,
-                            crate::types::SubresourceRequestInitiatorType::Parser,
-                            network_result,
-                        );
-                }
                 self.enforce_external_script_redirect_csp(
                     script,
                     outcome.network_result.as_deref(),

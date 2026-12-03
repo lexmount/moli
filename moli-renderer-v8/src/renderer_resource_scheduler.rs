@@ -13,9 +13,8 @@ use crate::{
     },
     page_task_queue::RendererResourceCompletionSender,
     types::{
-        ChildDynamicImportFetchCompletion, ChildModuleFetchNetworkAttribution,
-        ChildModulepreloadFetchCompletion, ModuleGraphFetchOrdering, ModuleGraphFetchRequester,
-        SharedNavigationResponseResult,
+        ChildDynamicImportFetchCompletion, ChildModulepreloadFetchCompletion,
+        ModuleGraphFetchOrdering, ModuleGraphFetchRequester, SharedNavigationResponseResult,
     },
 };
 use moli_fetch::ScriptFetchSchedulerPriority;
@@ -243,7 +242,6 @@ impl RendererResourceScheduler {
         target: ChildDocumentModuleFetchTarget,
         load_id: u64,
         request: NativeModuleGraphFetchRequest,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) {
         let requester = ModuleGraphFetchRequester::DynamicImport;
         let ordering = ModuleGraphFetchOrdering::Runtime;
@@ -252,11 +250,10 @@ impl RendererResourceScheduler {
         trace_module_graph_fetch_scheduled(load_id, requester, ordering, &request_url);
 
         let completion_tx = self.completion_tx.clone();
-        let callback_attribution = network_attribution.clone();
         let callback_request_url = request_url.clone();
         let send_completion =
             move |result: std::result::Result<ModuleGraphFetchedSource, String>,
-                  network_result: Option<SharedNavigationResponseResult>| {
+                  _network_result: Option<SharedNavigationResponseResult>| {
                 trace_module_graph_fetch_callback(
                     load_id,
                     requester,
@@ -265,13 +262,7 @@ impl RendererResourceScheduler {
                     result.is_ok(),
                 );
                 let _ = completion_tx.send_child_dynamic_import_fetch(
-                    ChildDynamicImportFetchCompletion::new(
-                        target,
-                        load_id,
-                        result,
-                        network_result,
-                        callback_attribution,
-                    ),
+                    ChildDynamicImportFetchCompletion::new(target, load_id, result),
                 );
             };
         if let Err(error) = request.fetch_source_for_document(&loader, send_completion) {
@@ -284,13 +275,7 @@ impl RendererResourceScheduler {
                 &error,
             );
             let _ = self.completion_tx.send_child_dynamic_import_fetch(
-                ChildDynamicImportFetchCompletion::new(
-                    target,
-                    load_id,
-                    Err(error.clone()),
-                    Some(Arc::new(Err(error))),
-                    network_attribution,
-                ),
+                ChildDynamicImportFetchCompletion::new(target, load_id, Err(error.clone())),
             );
         }
     }
@@ -301,7 +286,6 @@ impl RendererResourceScheduler {
         target: ChildDocumentModuleFetchTarget,
         load_id: u64,
         request: NativeModuleGraphFetchRequest,
-        network_attribution: ChildModuleFetchNetworkAttribution,
     ) {
         let requester = ModuleGraphFetchRequester::ModulePreload;
         let ordering = ModuleGraphFetchOrdering::BackgroundPreload;
@@ -310,11 +294,10 @@ impl RendererResourceScheduler {
         trace_module_graph_fetch_scheduled(load_id, requester, ordering, &request_url);
 
         let completion_tx = self.completion_tx.clone();
-        let callback_attribution = network_attribution.clone();
         let callback_request_url = request_url.clone();
         let send_completion =
             move |result: std::result::Result<ModuleGraphFetchedSource, String>,
-                  network_result: Option<SharedNavigationResponseResult>| {
+                  _network_result: Option<SharedNavigationResponseResult>| {
                 trace_module_graph_fetch_callback(
                     load_id,
                     requester,
@@ -323,13 +306,7 @@ impl RendererResourceScheduler {
                     result.is_ok(),
                 );
                 let _ = completion_tx.send_child_modulepreload_fetch(
-                    ChildModulepreloadFetchCompletion::new(
-                        target,
-                        load_id,
-                        result,
-                        network_result,
-                        callback_attribution,
-                    ),
+                    ChildModulepreloadFetchCompletion::new(target, load_id, result),
                 );
             };
         if let Err(error) = request.fetch_source_for_document(&loader, send_completion) {
@@ -342,13 +319,7 @@ impl RendererResourceScheduler {
                 &error,
             );
             let _ = self.completion_tx.send_child_modulepreload_fetch(
-                ChildModulepreloadFetchCompletion::new(
-                    target,
-                    load_id,
-                    Err(error.clone()),
-                    Some(Arc::new(Err(error))),
-                    network_attribution,
-                ),
+                ChildModulepreloadFetchCompletion::new(target, load_id, Err(error.clone())),
             );
         }
     }

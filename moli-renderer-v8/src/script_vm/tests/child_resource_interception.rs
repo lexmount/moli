@@ -19,7 +19,7 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
     vm.eval("globalThis.frame=document.createElement('iframe');(document.body||document.documentElement||document).appendChild(frame);void frame.contentWindow;").unwrap();
     materialize_single_child_default_realm_for_test(&mut vm, "late interception child");
     vm.drain_pending_child_frame_work_for_test();
-    let (child, owner, child_loader) = {
+    let (_child, _owner, child_loader) = {
         let host = vm._context_host.borrow();
         let child = host.child_browsing_context_handles_in_document_order()[0];
         (
@@ -55,11 +55,31 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
         initiator_url: server.base_url(),
         host_script_handle: None,
     };
-    let (load, attribution) = vm
-        ._context_host
-        .borrow_mut()
-        .begin_child_classic_script_network_load_for_test(child, &script, &child_loader);
+    let origin = child_loader.fetch_context().request_origin();
+    let request = crate::planning::external_script_request(&script, &origin, None);
+    let load = child_loader
+        .begin_resource_load(
+            &request,
+            SubresourceResourceType::Script,
+            crate::types::SubresourceRequestInitiatorType::Script,
+            None,
+        )
+        .unwrap();
     let mut network: Vec<_> = vm.take_network_output().into_items().collect();
+    for item in &network {
+        if let ScriptNetworkOutputItem::SubresourceRequestStarted(request) = item {
+            assert_eq!(request.frame_id(), Some("child"));
+            assert_eq!(
+                request.document_url(),
+                child_loader.fetch_context().document_url()
+            );
+            assert_eq!(request.url(), &script_url);
+            assert_eq!(
+                request.request_initiator_type(),
+                crate::types::SubresourceRequestInitiatorType::Script
+            );
+        }
+    }
     let started: Vec<_> = network
         .iter()
         .filter_map(|item| match item {
@@ -73,8 +93,6 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
         "ordinary child admission must publish its start before Fetch.enable: {network:?}"
     );
     let original_handle = started[0];
-    let origin = child_loader.fetch_context().request_origin();
-    let request = crate::planning::external_script_request(&script, &origin, None);
     let client = child_loader.request_client().clone();
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
@@ -122,7 +140,7 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
                         },
                     );
                 }
-                ResourceInterceptionEvent::Network(item) => network.push(*item),
+                ResourceInterceptionEvent::Network(_) => {}
                 ResourceInterceptionEvent::Continue { event, .. }
                     if matches!(
                         *event,
@@ -139,21 +157,12 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
     .expect("intercepted load should finish");
     let outcome = completed_rx.await.unwrap();
     assert_eq!(outcome.source_result.as_ref().unwrap(), source);
-    let completion = crate::types::ChildClassicScriptLoadCompletion {
-        owner,
-        load_id: 0,
-        handle: child,
-        script_handle: child,
-        result: outcome.source_result,
-        network_result: outcome.network_result,
-        network_attribution: attribution,
-    };
-    assert!(
-        vm._context_host
-            .borrow_mut()
-            .record_historical_child_classic_script_network_result(&completion)
-    );
     network.extend(vm.take_network_output().into_items());
+    assert!(
+        !network
+            .iter()
+            .any(|item| matches!(item, ScriptNetworkOutputItem::SubresourceNetworkRecord(_)))
+    );
     assert_eq!(
         network
             .iter()

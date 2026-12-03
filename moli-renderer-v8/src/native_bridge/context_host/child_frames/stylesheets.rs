@@ -9,7 +9,7 @@ use crate::{
         DocumentBlockingStylesheetSignature, DocumentOwnedStylesheetDiscoveryInput,
         RendererStylesheetFetcher, StylesheetFetcher,
     },
-    types::{ChildBlockingStylesheetLoadCompletion, SubresourceResourceType},
+    types::ChildBlockingStylesheetLoadCompletion,
 };
 use futures_util::future::Either;
 
@@ -127,10 +127,6 @@ impl PageScriptHost {
         fetcher: RendererStylesheetFetcher,
     ) {
         let completion_tx = self.resource_completion_tx.clone();
-        let frame_id = self
-            .child_browsing_contexts
-            .get(&child_handle)
-            .map(|entry| entry.frame_id().to_owned());
         let resource_loader = self
             .document_resource_loader_for_owner(owner)
             .expect("accepted child stylesheet requires its Document authority");
@@ -178,8 +174,6 @@ impl PageScriptHost {
                     owner,
                     signature,
                     load_delay_token,
-                    frame_id,
-                    document_url,
                     graph: std::sync::Arc::new(graph),
                     csp_violations: csp_context
                         .map_or_else(Vec::new, |context| context.take_violations()),
@@ -193,20 +187,6 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         completion: ChildBlockingStylesheetLoadCompletion,
     ) {
-        for network_result in completion.graph.network_results() {
-            if network_result.terminal().network_was_observed() {
-                continue;
-            }
-            let physical_result = network_result.terminal().physical().as_result();
-            self.record_get_subresource_network_result_with_initiator(
-                completion.frame_id.clone(),
-                completion.document_url.clone(),
-                network_result.request_url().clone(),
-                SubresourceResourceType::Stylesheet,
-                completion.request_initiator_type(network_result.request_url()),
-                &physical_result,
-            );
-        }
         if !self
             .frame_owner_store
             .child_document_task_owner_is_current(completion.child_handle, completion.owner)
@@ -498,26 +478,6 @@ impl PageScriptHost {
         };
         for entry in std::mem::take(&mut child.pending_stylesheet_resource_timing) {
             record_resource_performance_entry(scope, entry);
-        }
-    }
-
-    pub(crate) fn record_historical_child_blocking_stylesheet_network_results(
-        &mut self,
-        completion: &ChildBlockingStylesheetLoadCompletion,
-    ) {
-        for network_result in completion.graph.network_results() {
-            if network_result.terminal().network_was_observed() {
-                continue;
-            }
-            let physical_result = network_result.terminal().physical().as_result();
-            self.record_historical_get_subresource_network_result_with_initiator(
-                completion.frame_id.clone(),
-                completion.document_url.clone(),
-                network_result.request_url().clone(),
-                SubresourceResourceType::Stylesheet,
-                completion.request_initiator_type(network_result.request_url()),
-                &physical_result,
-            );
         }
     }
 }

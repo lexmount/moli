@@ -756,40 +756,12 @@ impl ScriptVm {
                 network_result,
             );
     }
-    pub(crate) fn record_main_modulepreload_network_result(
+    pub(crate) fn record_main_modulepreload_resource_timing(
         &mut self,
-        document_url: Url,
         request_url: Url,
         network_result: &std::result::Result<crate::types::NavigationResponse, String>,
     ) {
-        self._context_host
-            .borrow_mut()
-            .record_get_subresource_network_result_with_initiator(
-                None,
-                document_url,
-                request_url.clone(),
-                SubresourceResourceType::Script,
-                SubresourceRequestInitiatorType::Parser,
-                network_result,
-            );
         self.record_modulepreload_resource_performance_entry(&request_url, network_result);
-    }
-    pub(crate) fn record_historical_main_modulepreload_network_result(
-        &mut self,
-        document_url: Url,
-        request_url: Url,
-        network_result: &std::result::Result<crate::types::NavigationResponse, String>,
-    ) {
-        self._context_host
-            .borrow_mut()
-            .record_historical_get_subresource_network_result_with_initiator(
-                None,
-                document_url,
-                request_url,
-                SubresourceResourceType::Script,
-                SubresourceRequestInitiatorType::Parser,
-                network_result,
-            );
     }
     pub(super) fn record_modulepreload_resource_performance_entry(
         &mut self,

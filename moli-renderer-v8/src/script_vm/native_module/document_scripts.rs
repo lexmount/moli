@@ -220,13 +220,6 @@ impl ScriptVm {
             ParserDeferredScriptStartAction::NoFetch => {}
             ParserDeferredScriptStartAction::ClassicSource(source_load_request) => {
                 if let Some(document_loader) = document_loader.as_ref() {
-                    let (document_url, request_url) =
-                        source_load_request.network_attribution_urls();
-                    let network_attribution = crate::page_resource_completion::
-                        MainParserDeferredClassicSourceNetworkAttribution::new(
-                            document_url,
-                            request_url,
-                        );
                     let source_load = source_load_request.start(|script, document_character_set| {
                             crate::planning::SharedScriptSourceLoad::spawn_with_request_resource_type(
                                 script,
@@ -249,7 +242,6 @@ impl ScriptVm {
                                 pending_script_id,
                                 outcome,
                             ),
-                            network_attribution,
                         );
                     });
                 } else {

@@ -264,16 +264,11 @@ pub(crate) async fn fetch_stylesheet_readiness_with_service_worker(
             StylesheetResponseProvenance::ServiceWorker { filter }
         }
     };
-    let terminal = match completed.response {
+    match completed.response {
         Ok(response) => terminal_from_response(response.into(), provenance),
         Err(error) => StylesheetFetchTerminal::network_error(format!(
             "failed to fetch stylesheet `{url}`: {error}"
         )),
-    };
-    if completed.network_observed {
-        terminal.with_observed_network()
-    } else {
-        terminal
     }
 }
 

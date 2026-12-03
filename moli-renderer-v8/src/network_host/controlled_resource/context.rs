@@ -68,6 +68,6 @@ impl ControlledXhrContext {
     ) -> super::ControlledResourceLoad {
         let headers = request.request_headers.to_byte_strings();
         self.load(request, info, load, cancel, headers)
-            .with_fetch_policy(policy)
+            .with_policy_context(policy)
     }
 }

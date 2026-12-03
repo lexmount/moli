@@ -18,15 +18,6 @@ async fn retired_announced_child_classic_completion_does_not_replay_network() {
                 handle: NodeId::new(401),
                 script_handle: NodeId::new(402),
                 result: Ok("globalThis.__retiredScriptRan = true".to_owned()),
-                network_result: Some(Arc::new(Err("late transport completion".to_owned()))),
-                network_attribution: ChildClassicScriptNetworkAttribution {
-                    // The original admission was already retired; its handle
-                    // must never become a new request in this Document.
-                    request_handle: Some(crate::types::SubresourceNetworkRequestHandle::new(77)),
-                    frame_id: Some("retired-child".to_owned()),
-                    document_url: Url::parse("https://retired-child.test/").unwrap(),
-                    request_url: Url::parse("https://retired-child.test/script.js").unwrap(),
-                },
             },
         ));
         let activity_before = page_vm.vm().subresource_activity_epoch();
@@ -56,7 +47,7 @@ async fn retired_announced_child_classic_completion_does_not_replay_network() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn stale_child_classic_completion_preserves_network_without_document_activity() {
+async fn stale_child_classic_completion_has_no_network_or_document_activity() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
         let root_document = page_vm.document_lifecycle.identity().document;
@@ -75,15 +66,6 @@ async fn stale_child_classic_completion_preserves_network_without_document_activ
                 handle: child_handle,
                 script_handle: crate::dom::native::NativeNodeId::new(402),
                 result: Ok("globalThis.__staleChildClassicRan = true".to_owned()),
-                network_result: Some(Arc::new(Err(
-                    "stale child classic request failed".to_owned()
-                ))),
-                network_attribution: ChildClassicScriptNetworkAttribution {
-                    request_handle: None,
-                    frame_id: Some("stale-child-classic-frame".to_owned()),
-                    document_url: Url::parse("https://stale-child.test/classic-document").unwrap(),
-                    request_url: Url::parse("https://stale-child.test/classic.js").unwrap(),
-                },
             },
         ));
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -106,7 +88,7 @@ async fn stale_child_classic_completion_preserves_network_without_document_activ
                 },
                 body_activity: PageResourceCompletionBodyActivity::NoPageCodeOrEventDispatch,
                 post_checkpoint_effect: PageResourceCompletionPostCheckpointEffect::None,
-                output_effect: PageResourceCompletionOutputEffect::CaptureRequired,
+                output_effect: PageResourceCompletionOutputEffect::None,
             }
         );
 
@@ -116,35 +98,7 @@ async fn stale_child_classic_completion_preserves_network_without_document_activ
             activity_epoch_before,
             "a retired child classic request must not become current Document activity"
         );
-        let (network_records, websocket_events, websocket_lifecycle_events) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(websocket_events.is_empty());
-        assert!(websocket_lifecycle_events.is_empty());
-        assert_eq!(network_records.len(), 1);
-        let network_record = &network_records[0];
-        assert_eq!(network_record.frame_id(), Some("stale-child-classic-frame"));
-        assert_eq!(
-            network_record.document_url().as_str(),
-            "https://stale-child.test/classic-document"
-        );
-        assert_eq!(
-            network_record.url().as_str(),
-            "https://stale-child.test/classic.js"
-        );
-        assert_eq!(
-            network_record.resource_type(),
-            SubresourceResourceType::Script
-        );
-        assert_eq!(
-            network_record.request_initiator_type(),
-            SubresourceRequestInitiatorType::Script
-        );
-        assert_eq!(
-            network_record.outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "stale child classic request failed".to_owned(),
-            }
-        );
+        assert!(page_vm.vm_mut().take_network_output().is_empty());
         assert_eq!(
             page_vm
                 .vm_mut()
@@ -172,16 +126,6 @@ async fn child_classic_completion_queue_runs_exactly_one_terminal_per_owner_turn
             handle: child_handle,
             script_handle: crate::dom::native::NativeNodeId::new(script_handle),
             result: Ok(format!("globalThis.__staleChildClassic{load_id} = true")),
-            network_result: None,
-            network_attribution: ChildClassicScriptNetworkAttribution {
-                request_handle: None,
-                frame_id: Some("stale-child-classic-turn-frame".to_owned()),
-                document_url: Url::parse("https://stale-child-turn.test/document").unwrap(),
-                request_url: Url::parse(&format!(
-                    "https://stale-child-turn.test/script-{load_id}.js"
-                ))
-                .unwrap(),
-            },
         };
         let mut queue = RendererPageNetworkingSource::new_for_test();
         queue.enqueue_local_for_test(RendererPageResourceCompletion::child_classic_script(

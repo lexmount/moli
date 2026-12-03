@@ -129,9 +129,18 @@ Promise.resolve().then(() => __childDependencyStartBodyCheckpoint += 1);
             "0",
             "dependency-start body must not discharge the selected task checkpoint",
         );
-        assert!(
-            page_vm.vm_mut().take_network_output().is_empty(),
-            "starting a dependency request must not synchronously consume its later terminal",
+        let starts = page_vm
+            .vm_mut()
+            .take_network_output()
+            .into_items()
+            .filter(|item| {
+                matches!(item, ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+                if request.url().as_str() == format!("{base_url}/dependency.js"))
+            })
+            .count();
+        assert_eq!(
+            starts, 1,
+            "admission publishes one start without consuming the source terminal"
         );
         await_dependency_response_server(server).await;
         Ok::<_, anyhow::Error>(())
@@ -200,9 +209,18 @@ Promise.resolve().then(() => __selectedChildDependencyStartCheckpoint += 1);
             "1",
             "the production dispatcher must submit the state-only dependency-start checkpoint",
         );
-        assert!(
-            page_vm.vm_mut().take_network_output().is_empty(),
-            "task completion must not synchronously consume the dependency network terminal",
+        let starts = page_vm
+            .vm_mut()
+            .take_network_output()
+            .into_items()
+            .filter(|item| {
+                matches!(item, ScriptNetworkOutputItem::SubresourceRequestStarted(request)
+                if request.url().as_str() == format!("{base_url}/dependency.js"))
+            })
+            .count();
+        assert_eq!(
+            starts, 1,
+            "the dependency starts once in the loader, before its source terminal is applied"
         );
         await_dependency_response_server(server).await;
         Ok::<_, anyhow::Error>(())

@@ -35,6 +35,8 @@ impl ResourceLoadId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ResourceLoadDisposition {
     Ordinary,
+    /// A discarded Document consumer cannot keep this load across document.open().
+    Document,
     Keepalive,
 }
 
@@ -145,6 +147,22 @@ impl ResourceLoadRegistry {
         self.inner.task_runner.clone()
     }
 
+    pub(crate) fn cancel_document_loads(&self) -> usize {
+        let loads = self
+            .inner
+            .state
+            .lock()
+            .loads
+            .values()
+            .filter_map(Weak::upgrade)
+            .filter(|load| load.disposition == ResourceLoadDisposition::Document)
+            .collect::<Vec<_>>();
+        for load in &loads {
+            load.cancel();
+        }
+        loads.len()
+    }
+
     pub(crate) fn register(
         &self,
         kind: ResourceLoadKind,
@@ -161,10 +179,7 @@ impl ResourceLoadRegistry {
         state
             .loads
             .insert(registration.id, Arc::downgrade(&registration));
-        Some(ResourceLoadLease {
-            registration,
-            recorded_network_request: None,
-        })
+        Some(ResourceLoadLease { registration })
     }
 
     /// Registers a network-only keepalive spawned from an already detached
@@ -190,10 +205,7 @@ impl ResourceLoadRegistry {
         registration
             .browser_runtime
             .register_detached_keepalive_load(registration.id, registration.kind, cancel_handle);
-        ResourceLoadLease {
-            registration,
-            recorded_network_request: None,
-        }
+        ResourceLoadLease { registration }
     }
 
     fn new_registration(
@@ -219,6 +231,7 @@ impl ResourceLoadRegistry {
                 auth_retry_budget: moli_fetch::AuthRetryBudget::default(),
                 cancel_handle,
                 consumer_cancel: None,
+                network: None,
                 detached_keepalive,
                 registry: Arc::downgrade(&self.inner),
             }),
@@ -326,7 +339,7 @@ impl ResourceLoadRegistry {
         let mut retirement = ResourceLoadRetirement::default();
         for registration in registrations {
             match registration.disposition {
-                ResourceLoadDisposition::Ordinary => {
+                ResourceLoadDisposition::Ordinary | ResourceLoadDisposition::Document => {
                     retirement.ordinary_load_count += 1;
                     registration.cancel();
                 }
@@ -351,7 +364,7 @@ impl ResourceLoadRegistry {
         };
         for registration in state.loads.values().filter_map(Weak::upgrade) {
             match registration.disposition {
-                ResourceLoadDisposition::Ordinary => {
+                ResourceLoadDisposition::Ordinary | ResourceLoadDisposition::Document => {
                     diagnostics.active_ordinary_load_count += 1;
                 }
                 ResourceLoadDisposition::Keepalive => {
@@ -368,6 +381,7 @@ struct ResourceLoadLifecycle {
     auth_retry_budget: moli_fetch::AuthRetryBudget,
     cancel_handle: Option<FetchCancelHandle>,
     consumer_cancel: Option<Box<dyn FnOnce() + Send + 'static>>,
+    network: Option<super::network::ResourceLoadNetwork>,
     detached_keepalive: bool,
     registry: Weak<ResourceLoadRegistryInner>,
 }
@@ -389,15 +403,19 @@ impl ResourceLoadRegistration {
         if self.finished.load(Ordering::Acquire) || self.cancelled.swap(true, Ordering::AcqRel) {
             return;
         }
-        let (cancel_handle, consumer_cancel, detached_keepalive, registry) = {
+        let (cancel_handle, consumer_cancel, network, detached_keepalive, registry) = {
             let mut lifecycle = self.lifecycle.lock();
             (
                 lifecycle.cancel_handle.take(),
                 lifecycle.consumer_cancel.take(),
+                lifecycle.network.take(),
                 lifecycle.detached_keepalive,
                 lifecycle.registry.clone(),
             )
         };
+        if let Some(network) = network {
+            network.finish(Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()), None);
+        }
         if let Some(cancel_handle) = cancel_handle {
             cancel_handle.cancel();
         }
@@ -456,6 +474,9 @@ impl ResourceLoadRegistration {
 impl Drop for ResourceLoadRegistration {
     fn drop(&mut self) {
         self.finish();
+        if let Some(network) = self.lifecycle.get_mut().network.take() {
+            network.finish(Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()), None);
+        }
     }
 }
 
@@ -467,23 +488,116 @@ impl Drop for ResourceLoadRegistration {
 #[derive(Clone)]
 pub(crate) struct ResourceLoadLease {
     registration: Arc<ResourceLoadRegistration>,
-    // Admission may already have published a start before its task is polled.
-    recorded_network_request: Option<crate::types::SubresourceNetworkRequestHandle>,
 }
 
 impl ResourceLoadLease {
-    pub(crate) fn with_recorded_network_request(
-        mut self,
-        handle: crate::types::SubresourceNetworkRequestHandle,
-    ) -> Self {
-        self.recorded_network_request = Some(handle);
-        self
+    pub(crate) fn interception_context(
+        &self,
+    ) -> Option<(
+        crate::network::interception_output::ResourceInterceptionContext,
+        Option<String>,
+        url::Url,
+    )> {
+        self.registration
+            .lifecycle
+            .lock()
+            .network
+            .as_ref()?
+            .interception_context()
     }
 
-    pub(crate) fn recorded_network_request(
+    pub(crate) fn network_request_handle(
         &self,
     ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
-        self.recorded_network_request
+        self.registration
+            .lifecycle
+            .lock()
+            .network
+            .as_ref()
+            .map(super::network::ResourceLoadNetwork::handle)
+    }
+
+    pub(crate) fn begin_network(
+        &self,
+        output: crate::network::ResourceNetworkOutput,
+        request: impl FnOnce(
+            crate::types::SubresourceNetworkRequestHandle,
+        ) -> crate::types::SubresourceRequestSnapshot,
+    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
+        let mut lifecycle = self.registration.lifecycle.lock();
+        if let Some(network) = &lifecycle.network {
+            return Some(network.handle());
+        }
+        if self.is_cancelled() || self.registration.finished.load(Ordering::Acquire) {
+            return None;
+        }
+        let handle = crate::network::interception_control::next_subresource_network_handle();
+        // Publish admission while holding the same lock used by cancellation:
+        // a terminal cannot overtake the request start.
+        lifecycle.network = Some(super::network::ResourceLoadNetwork::start(
+            output,
+            request(handle),
+        ));
+        Some(handle)
+    }
+
+    pub(crate) fn begin_network_request(
+        &self,
+        output: crate::network::ResourceNetworkOutput,
+        frame_id: Option<String>,
+        document_url: url::Url,
+        request: &moli_fetch::Request,
+        resource_type: SubresourceResourceType,
+        initiator: crate::types::SubresourceRequestInitiatorType,
+    ) -> Option<crate::types::SubresourceNetworkRequestHandle> {
+        let (headers, cookie_report) = self
+            .request_client()
+            .prepare_subresource_request_observation(request.clone());
+        self.begin_network(output, |handle| {
+            crate::types::SubresourceRequestSnapshot::new(
+                handle,
+                frame_id,
+                document_url,
+                request.url.clone(),
+                request.method.clone(),
+                headers,
+                request
+                    .body
+                    .as_ref()
+                    .map(|body| String::from_utf8_lossy(body).into_owned()),
+                resource_type,
+                initiator,
+                cookie_report,
+            )
+            .with_request_body_bytes(request.body.clone())
+        })
+    }
+
+    pub(crate) fn publish_network(&self, item: crate::types::ScriptNetworkOutputItem) -> bool {
+        self.registration
+            .lifecycle
+            .lock()
+            .network
+            .as_ref()
+            .is_some_and(|network| network.publish(item))
+    }
+
+    pub(crate) fn finish_network(
+        &self,
+        result: Result<&moli_fetch::Response, String>,
+        body: Option<crate::types::SubresourceResponseBody>,
+    ) {
+        let network = self.registration.lifecycle.lock().network.take();
+        if let Some(network) = network {
+            network.finish(
+                if self.is_cancelled() {
+                    Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned())
+                } else {
+                    result
+                },
+                body,
+            );
+        }
     }
 
     #[cfg(any(test, feature = "devtools"))]
@@ -613,7 +727,6 @@ impl fmt::Debug for ResourceLoadLease {
             .debug_struct("ResourceLoadLease")
             .field("id", &self.registration.id)
             .field("registry_id", &self.registry_id())
-            .field("recorded_network_request", &self.recorded_network_request)
             .field("kind", &self.kind())
             .field("disposition", &self.disposition())
             .field("cancelled", &self.is_cancelled())
@@ -664,6 +777,103 @@ mod tests {
                 Some(cancel_handle),
             )
             .expect("active registry should accept loads")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancellation_and_transport_completion_share_one_network_terminal() {
+        use crate::types::{ScriptNetworkOutputItem, SubresourceRequestInitiatorType};
+
+        let registry = registry();
+        let output = crate::network::ResourceNetworkOutput::default();
+        let load = lease(
+            &registry,
+            ResourceLoadDisposition::Document,
+            FetchCancelHandle::new(),
+        );
+        let document_url = url::Url::parse("https://child.test/document").unwrap();
+        let request =
+            moli_fetch::Request::get(document_url.join("script.js").unwrap().as_str()).unwrap();
+        let handle = load
+            .begin_network_request(
+                output.clone(),
+                Some("child-frame".into()),
+                document_url.clone(),
+                &request,
+                SubresourceResourceType::Script,
+                SubresourceRequestInitiatorType::Parser,
+            )
+            .unwrap();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let completion_load = load.clone();
+        let completion_barrier = barrier.clone();
+        let completion = tokio::spawn(async move {
+            completion_barrier.wait().await;
+            completion_load.finish_network(Err("transport failed".into()), None);
+            completion_load.finish();
+        });
+        barrier.wait().await;
+        registry.cancel_document_loads();
+        completion.await.unwrap();
+        load.finish_network(Err("late cancellation".into()), None);
+        drop(load);
+        let facts: Vec<_> = output.take().into_items().collect();
+        let [
+            ScriptNetworkOutputItem::SubresourceRequestStarted(start),
+            ScriptNetworkOutputItem::SubresourceBodyFinished(end),
+        ] = facts.as_slice()
+        else {
+            panic!("a canceled request must start once and finish once: {facts:?}");
+        };
+        assert_eq!(start.handle(), handle);
+        assert_eq!(end.handle(), handle);
+        assert_eq!(start.document_url(), &document_url);
+        assert_eq!(start.frame_id(), Some("child-frame"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_adoption_preserves_buffered_start_and_future_terminal() {
+        use crate::types::{ScriptNetworkOutputItem, SubresourceRequestInitiatorType};
+
+        let navigation = registry();
+        let document = ResourceLoadRegistry::new(navigation.task_runner());
+        let buffered = crate::network::ResourceNetworkOutput::default();
+        let committed = crate::network::ResourceNetworkOutput::default();
+        let load = lease(
+            &navigation,
+            ResourceLoadDisposition::Ordinary,
+            FetchCancelHandle::new(),
+        );
+        let url = url::Url::parse("https://page.test/script.js").unwrap();
+        let handle = load
+            .begin_network_request(
+                buffered.clone(),
+                None,
+                url.clone(),
+                &moli_fetch::Request::get(url.as_str()).unwrap(),
+                SubresourceResourceType::Script,
+                SubresourceRequestInitiatorType::Parser,
+            )
+            .unwrap();
+        navigation.transfer_existing_loads_to(&document);
+        buffered.adopt_into(committed.clone());
+        // Destroying the navigation group must leave the adopted load alive.
+        navigation.begin_detach();
+        assert!(!load.is_cancelled());
+        assert_eq!(load.registry_id(), document.id());
+        load.finish_network(Err("response failed".into()), None);
+        load.finish();
+        drop(load);
+        assert!(buffered.take().is_empty());
+        let facts: Vec<_> = committed.take().into_items().collect();
+        let [
+            ScriptNetworkOutputItem::SubresourceRequestStarted(start),
+            ScriptNetworkOutputItem::SubresourceBodyFinished(end),
+        ] = facts.as_slice()
+        else {
+            panic!("commit must preserve one ordered request lifecycle: {facts:?}");
+        };
+        assert_eq!(start.handle(), handle);
+        assert_eq!(end.handle(), handle);
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -742,6 +952,20 @@ mod tests {
             ResourceLoadDisposition::Keepalive,
             keepalive_cancel.clone(),
         );
+        let document_cancel = FetchCancelHandle::new();
+        let document = lease(
+            &source,
+            ResourceLoadDisposition::Document,
+            document_cancel.clone(),
+        );
+        assert_eq!(source.cancel_document_loads(), 1);
+        assert!(document.is_cancelled());
+        assert!(document_cancel.is_cancelled());
+        assert!(
+            !ordinary_cancel.is_cancelled(),
+            "Window-owned requests survive document.open()"
+        );
+        assert!(!keepalive_cancel.is_cancelled());
         let source_registry_id = source.id();
         let replacement_registry_id = replacement.id();
 

@@ -53,7 +53,8 @@ fn install_loading_parser_module(
     page_vm: &mut PageVm,
     module_url: Url,
 ) -> (MainParserModuleGraphFetchTarget, PostParsePageOwnedWork) {
-    let script = prepared_external_module_for_page_vm_test_with_node(page_vm, 9801, module_url);
+    let mut script = prepared_external_module_for_page_vm_test_with_node(page_vm, 9801, module_url);
+    script.fetch_metadata.parser_inserted = true;
     let work = install_parser_module_defer_work(page_vm, script);
     let target = page_vm
         .vm()
@@ -371,6 +372,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_parser_module_target() {
                         .expect("old PageVm parser module terminal should remain queued");
                     let old_root = page_vm.document_lifecycle.identity().document;
 
+                    let old_network = page_vm.vm_mut().take_network_output();
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm.vm_mut().eval(&format!(
                         "location.href = {replacement_url:?}; 'queued'"
@@ -420,7 +422,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_parser_module_target() {
                         "fresh PageVm counters and the identical parser slot should naturally reuse the full local target"
                     );
 
-                    let _ = page_vm.vm_mut().take_network_output();
+                    let _replacement_network = page_vm.vm_mut().take_network_output();
                     queue.enqueue_local_for_test(old_envelope);
                     queue.enqueue_local_for_test(replacement_envelope);
                     let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
@@ -440,7 +442,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_parser_module_target() {
                     );
                     assert_eq!(
                         stale.action.output_effect,
-                        PageResourceCompletionOutputEffect::CaptureRequired
+                        PageResourceCompletionOutputEffect::None
                     );
                     assert_eq!(
                         page_vm.vm().subresource_activity_epoch(),
@@ -448,7 +450,7 @@ fn real_page_vm_replacement_rejects_naturally_colliding_parser_module_target() {
                         "historical old-PageVm Network output must not become replacement activity"
                     );
                     let (network_records, _, _) =
-                        split_network_output_items(page_vm.vm_mut().take_network_output());
+                        split_network_output_items(old_network);
                     assert_eq!(
                         network_records.len(),
                         1,
@@ -603,17 +605,39 @@ async fn parser_module_terminal_failure_applies_to_its_registered_pending_script
 #[tokio::test(flavor = "current_thread")]
 async fn document_open_makes_queued_parser_module_terminal_stale_but_keeps_network_fact() {
     run_page_vm_async_test(async move {
+        let (base_url, server) = spawn_path_response_http_server(vec![(
+            "/old-parser.mjs",
+            "HTTP/1.1 200 OK",
+            "globalThis.__oldParserModuleMustNotRun = true;".to_owned(),
+            Duration::ZERO,
+        )])
+        .await;
         let loader =
             crate::network::ResourceRequestClient::new(&FetchConfig::default()).expect("loader");
-        let document_url = Url::parse("https://example.test/parser-module-old-document.html")
-            .expect("document URL");
-        let module_url =
-            Url::parse("https://example.test/parser-module-old-document.mjs").expect("module URL");
-        let mut page_vm =
-            test_page_vm_with_loader_and_document_url(&loader, Vec::new(), document_url.clone());
+        let document_url = Url::parse(&format!("{base_url}/old-document.html"))?;
+        let module_url = Url::parse(&format!("{base_url}/old-parser.mjs"))?;
+        let (mut page_vm, mut queue, mut wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url.clone());
         let (target, _parser_work) =
             install_loading_parser_module(&mut page_vm, module_url.clone());
-        let root_document = page_vm.document_lifecycle.identity().document;
+        super::child_document_completion::wait_for_page_resource_completion(
+            &mut queue,
+            &mut wake_rx,
+            "old parser module source",
+        )
+        .await;
+        let (records, _, _) = split_network_output_items(page_vm.vm_mut().take_network_output());
+        assert_eq!(
+            records.len(),
+            1,
+            "the loader finishes before the parser consumes its source"
+        );
+        assert_eq!(records[0].document_url(), &document_url);
+        assert_eq!(records[0].url(), &module_url);
+        assert_eq!(
+            records[0].request_initiator_type(),
+            SubresourceRequestInitiatorType::Parser
+        );
         page_vm.vm_mut().eval("document.open(); 'replaced'")?;
         assert_eq!(
             page_vm
@@ -623,57 +647,34 @@ async fn document_open_makes_queued_parser_module_terminal_stale_but_keeps_netwo
             "document.open must retire the old PendingScript fetch target"
         );
         let activity_epoch_before = page_vm.vm().subresource_activity_epoch();
-        let mut queue = RendererPageNetworkingSource::new_for_test();
-        enqueue_parser_module_completion(
-            &mut queue,
-            root_document,
-            parser_module_completion(
-                target,
-                document_url.clone(),
-                module_url.clone(),
-                Err("old parser module response"),
-                Some(Arc::new(Err(
-                    "old parser module transport failed".to_owned()
-                ))),
-            ),
-        );
-
         let outcome = page_vm
             .apply_one_page_resource_terminal_owner_admission_for_test(&mut queue)?
-            .expect("stale parser module terminal should consume one discard turn");
+            .expect("the real old source terminal must consume one stale turn");
         assert!(matches!(
             outcome.action.document_effect,
             PageResourceCompletionDocumentEffect::DiscardedStaleOwner { .. }
         ));
         assert_eq!(
             outcome.action.output_effect,
-            PageResourceCompletionOutputEffect::CaptureRequired
+            PageResourceCompletionOutputEffect::None
         );
         assert_eq!(
             page_vm.vm().subresource_activity_epoch(),
-            activity_epoch_before,
-            "historical parser module Network output must not become replacement activity"
+            activity_epoch_before
         );
-        let (network_records, _, _) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert_eq!(network_records.len(), 1);
-        let network_record = &network_records[0];
-        assert_eq!(network_record.document_url(), &document_url);
-        assert_eq!(network_record.url(), &module_url);
-        assert_eq!(
-            network_record.resource_type(),
-            SubresourceResourceType::Script
+        assert!(
+            page_vm.vm_mut().take_network_output().is_empty(),
+            "discarding the source must not replay its already-finished request"
         );
         assert_eq!(
-            network_record.request_initiator_type(),
-            SubresourceRequestInitiatorType::Parser
+            page_vm
+                .vm_mut()
+                .eval("String(globalThis.__oldParserModuleMustNotRun)")?,
+            "undefined"
         );
-        assert_eq!(
-            network_record.outcome(),
-            &SubresourceNetworkOutcome::Failure {
-                error_text: "old parser module transport failed".to_owned(),
-            }
-        );
+        server
+            .await
+            .expect("parser module response server should finish");
         Ok::<_, anyhow::Error>(())
     })
     .await

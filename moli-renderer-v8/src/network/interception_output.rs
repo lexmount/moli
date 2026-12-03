@@ -155,8 +155,24 @@ impl InterceptionOutput {
     /// waiters even if this Document's networking tasks will no longer run.
     pub(crate) fn close(&self) {
         let mut state = self.inner.state.lock();
+        if state.closed {
+            return;
+        }
         state.closed = true;
-        state.pending.clear();
+        // Close runs on the Document owner lane. Its resources have already
+        // retired, so preserve their terminal facts before dropping pause
+        // capabilities and the last networking-task wake. The enclosing owner
+        // turn still resolves and publishes the journal's complete prefix.
+        self.inner
+            .journal
+            .append_records(state.pending.drain(..).filter(|record| {
+                matches!(
+                    record.item(),
+                    crate::runtime::RendererOutputItem::Observation(
+                        crate::runtime::RendererProtocolObservation::Network { .. }
+                    )
+                )
+            }));
         self.inner.closed_notify.notify_waiters();
     }
 
