@@ -1064,10 +1064,16 @@ async fn listbox_options_have_layout_boxes() {
     navigate_to_data_html_async(
         &mut ctx,
         1,
-        "<!doctype html><select multiple><option>One</option><option>Two</option></select>\
+        "<!doctype html><style>\
+         .listbox { height:80px; border:0; padding:0; overflow:hidden; scrollbar-width:none }\
+         </style><select class=listbox multiple style='width:200px'>\
+         <option>One</option><option>Two</option></select>\
          <select><option>Collapsed</option></select>\
-         <select size=3><optgroup label=Group><option></option></optgroup>\
-         <option hidden>Hidden</option></select>",
+         <select class=listbox size=3 style='width:120px;border:3px solid;padding:0 6px'>\
+         <optgroup label=Group><option></option></optgroup>\
+         <option hidden>Hidden</option></select>\
+         <select class=listbox multiple style='width:4px'><option>Narrow</option></select>\
+         <select class=listbox multiple style='width:2px'><option>Very narrow</option></select>",
     )
     .await;
     ctx.capture_fixture_layout(None).await;
@@ -1078,17 +1084,27 @@ async fn listbox_options_have_layout_boxes() {
         "params": {
             "returnByValue": true,
             "expression": r#"(() => {
-                const [first, second, collapsed, empty, hidden] = document.querySelectorAll('option');
+                const [first, second, collapsed, empty, hidden, ...narrow] = document.querySelectorAll('option');
                 const firstRect = first.getBoundingClientRect();
                 const secondRect = second.getBoundingClientRect();
+                const selectRect = first.parentElement.getBoundingClientRect();
+                const emptyRect = empty.getBoundingClientRect();
+                const groupedSelectRect = empty.closest('select').getBoundingClientRect();
                 const hasArea = rect => rect.width > 0 && rect.height > 0;
                 return {
                     firstHasArea: hasArea(firstRect),
                     secondHasArea: hasArea(secondRect),
                     rowsAreOrdered: firstRect.top < secondRect.top,
+                    firstLeftInset: firstRect.left - selectRect.left,
+                    firstWidth: firstRect.width,
+                    firstOffsetWidth: first.offsetWidth,
                     collapsedHasArea: hasArea(collapsed.getBoundingClientRect()),
-                    emptyHasArea: hasArea(empty.getBoundingClientRect()),
+                    emptyHasArea: hasArea(emptyRect),
+                    emptyLeftInset: emptyRect.left - groupedSelectRect.left,
+                    emptyWidth: emptyRect.width,
                     hiddenRectCount: hidden.getClientRects().length,
+                    narrowWidths: narrow.map(option => option.getBoundingClientRect().width),
+                    narrowRowsHaveArea: narrow.every(option => hasArea(option.getBoundingClientRect())),
                 };
             })()"#,
         }
@@ -1101,9 +1117,16 @@ async fn listbox_options_have_layout_boxes() {
             "firstHasArea": true,
             "secondHasArea": true,
             "rowsAreOrdered": true,
+            "firstLeftInset": 0,
+            "firstWidth": 200,
+            "firstOffsetWidth": 200,
             "collapsedHasArea": false,
             "emptyHasArea": true,
+            "emptyLeftInset": 9,
+            "emptyWidth": 102,
             "hiddenRectCount": 0,
+            "narrowWidths": [4, 2],
+            "narrowRowsHaveArea": true,
         }),
         "option geometry returned by Runtime.evaluate: {response}",
     );
@@ -1123,6 +1146,25 @@ async fn listbox_options_have_layout_boxes() {
     .await;
     let quads = take_response_by_id(&mut ctx, 5);
     assert_non_empty_geometry_quads(&quads["result"]["quads"]);
+    ctx.process_async(json!({
+        "id": 6,
+        "method": "DOM.getBoxModel",
+        "params": { "backendNodeId": option_id }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 6);
+    let model = &response["result"]["model"];
+    assert_eq!(model["width"], 200, "option box model: {response}");
+    assert_eq!(quads["result"]["quads"][0], model["border"]);
+    assert_eq!(model["border"], model["padding"]);
+    assert_eq!(
+        model["content"][0].as_f64().unwrap() - model["border"][0].as_f64().unwrap(),
+        2.0
+    );
+    assert_eq!(
+        model["border"][2].as_f64().unwrap() - model["content"][2].as_f64().unwrap(),
+        2.0
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
