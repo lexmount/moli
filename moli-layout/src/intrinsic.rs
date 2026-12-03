@@ -16,7 +16,10 @@ use taffy::{
     compute_leaf_layout_with_context,
 };
 
-use crate::{LayoutBoxId, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value};
+use crate::{
+    LayoutBoxId, LayoutDisplay, LayoutWorld, style::resolve_stylo_calc_value,
+    taffy_tree::MeasuredSizes,
+};
 
 impl<N> LayoutWorld<N>
 where
@@ -205,6 +208,7 @@ where
         mut inputs: LayoutInput,
         horizontal_margin: f32,
         needs_baseline: bool,
+        measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         let layout_box = &self.boxes[child];
         let preferred_width = layout_box.style.numeric().size().width;
@@ -262,9 +266,9 @@ where
             && inputs.run_mode == RunMode::ComputeSize
             && inputs.axis != RequestedAxis::from(inputs.parent_writing_mode.inline_axis())
         {
-            self.measure_complete_layout(child.to_taffy(), inputs)
+            self.measure_complete_layout(child.to_taffy(), inputs, measured_sizes)
         } else {
-            self.compute_child_layout(child.to_taffy(), inputs)
+            self.compute_child_layout_with_measurements(child.to_taffy(), inputs, measured_sizes)
         }
     }
 }

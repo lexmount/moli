@@ -24,6 +24,7 @@ use taffy::{
 use crate::{
     LayoutBoxId, LayoutBoxKind, LayoutWorld,
     style::{LayoutInlineAlignment, LayoutStyleView, NumericStyle, resolve_stylo_calc_value},
+    taffy_tree::MeasuredSizes,
 };
 
 mod block;
@@ -207,6 +208,7 @@ pub(crate) fn compute_table_layout<N>(
     world: &mut LayoutWorld<N>,
     root: LayoutBoxId,
     inputs: LayoutInput,
+    mut measured_sizes: Option<&mut MeasuredSizes>,
 ) -> LayoutOutput
 where
     N: Copy + Debug + Eq + Hash,
@@ -234,6 +236,7 @@ where
                 0.0,
                 context.writing_mode,
                 RunMode::ComputeSize,
+                None,
             );
             let style = world.boxes[root].style.numeric();
             let basis = space.margin_padding_percentage_basis();
@@ -285,11 +288,12 @@ where
             grid_inputs = space.into_layout_input();
         }
     }
-    let grid_inputs = context.resolve_row_tracks(world, grid_inputs);
+    let grid_inputs = context.resolve_row_tracks(world, grid_inputs, measured_sizes.as_deref_mut());
     let mut output = {
         let mut wrapper = TableTreeWrapper {
             world,
             context: &mut context,
+            measured_sizes: measured_sizes.as_deref_mut(),
         };
         compute_grid_layout(&mut wrapper, NodeId::from(0usize), grid_inputs)
     };
@@ -324,6 +328,7 @@ where
             0.0,
             caption_parent_writing_mode,
             inputs.run_mode,
+            measured_sizes.as_deref_mut(),
         );
         let bottom_height = layout_captions(
             world,
@@ -332,6 +337,7 @@ where
             top_height + output.size.height,
             caption_parent_writing_mode,
             inputs.run_mode,
+            measured_sizes,
         );
         if inputs.run_mode == RunMode::PerformLayout {
             context.align_row_baselines(world, &mut output);
@@ -980,6 +986,7 @@ fn layout_captions<N>(
     mut y: f32,
     parent_writing_mode: WritingMode,
     run_mode: RunMode,
+    mut measured_sizes: Option<&mut MeasuredSizes>,
 ) -> f32
 where
     N: Copy + Debug + Eq + Hash,
@@ -1016,7 +1023,11 @@ where
             block_auto_behavior: AutoSizeBehavior::FitContent,
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        let output = world.compute_child_layout(caption.to_taffy(), inputs);
+        let output = world.compute_child_layout_with_measurements(
+            caption.to_taffy(),
+            inputs,
+            measured_sizes.as_deref_mut(),
+        );
         if run_mode == RunMode::PerformLayout {
             set_box_layout(
                 world,
@@ -1312,6 +1323,7 @@ where
 {
     world: &'a mut LayoutWorld<N>,
     context: &'a mut TableContext,
+    measured_sizes: Option<&'a mut MeasuredSizes>,
 }
 
 impl<N> TableTreeWrapper<'_, N>
@@ -1325,7 +1337,7 @@ where
     fn with_grid_cell_style<R>(
         &mut self,
         cell_index: usize,
-        operation: impl FnOnce(&mut LayoutWorld<N>, LayoutBoxId) -> R,
+        operation: impl FnOnce(&mut LayoutWorld<N>, LayoutBoxId, Option<&mut MeasuredSizes>) -> R,
     ) -> R {
         let cell = self.context.structure.cells[cell_index].id;
         self.world.cache_clear(cell.to_taffy());
@@ -1333,7 +1345,7 @@ where
             &mut self.world.boxes[cell].style.numeric,
             self.context.cell_layouts[cell_index].style.clone(),
         );
-        let result = operation(self.world, cell);
+        let result = operation(self.world, cell, self.measured_sizes.as_deref_mut());
         self.world.boxes[cell].style.numeric = authored_style;
         self.world.cache_clear(cell.to_taffy());
         result
@@ -1394,8 +1406,8 @@ where
         // The virtual table grid owns the used grid-item style: margins are
         // zero, column sizing has consumed every applicable inline constraint,
         // and cell block size is a minimum contribution.
-        let output = self.with_grid_cell_style(cell_index, |world, cell| {
-            block::layout_cell(world, cell, inputs, mode, layout)
+        let output = self.with_grid_cell_style(cell_index, |world, cell, measured_sizes| {
+            block::layout_cell(world, cell, inputs, mode, layout, measured_sizes)
         });
         if inputs.run_mode == RunMode::PerformLayout
             && let Some(layout) = &mut self.context.cell_layouts[cell_index].block_layout

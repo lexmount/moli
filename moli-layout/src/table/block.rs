@@ -78,6 +78,7 @@ impl TableContext {
         &mut self,
         world: &mut LayoutWorld<N>,
         inputs: LayoutInput,
+        mut measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutInput
     where
         N: Copy + Debug + Eq + Hash,
@@ -249,9 +250,10 @@ impl TableContext {
             let mut wrapper = TableTreeWrapper {
                 world,
                 context: self,
+                measured_sizes: measured_sizes.as_deref_mut(),
             };
-            let output = wrapper.with_grid_cell_style(index, |world, cell| {
-                world.measure_complete_layout(cell.to_taffy(), measure_inputs)
+            let output = wrapper.with_grid_cell_style(index, |world, cell, measured_sizes| {
+                world.measure_complete_layout(cell.to_taffy(), measure_inputs, measured_sizes)
             });
             self.cell_layouts[index]
                 .style
@@ -415,9 +417,17 @@ impl TableContext {
             let mut wrapper = TableTreeWrapper {
                 world,
                 context: self,
+                measured_sizes: measured_sizes.as_deref_mut(),
             };
-            let output = wrapper.with_grid_cell_style(index, |world, cell| {
-                layout_cell(world, cell, measure_inputs, mode, Some(layout))
+            let output = wrapper.with_grid_cell_style(index, |world, cell, measured_sizes| {
+                layout_cell(
+                    world,
+                    cell,
+                    measure_inputs,
+                    mode,
+                    Some(layout),
+                    measured_sizes,
+                )
             });
             self.cell_layouts[index]
                 .block_layout
@@ -553,12 +563,17 @@ pub(super) fn layout_cell<N>(
     mut inputs: LayoutInput,
     mode: WritingMode,
     layout: Option<CellBlockLayout>,
+    measured_sizes: Option<&mut MeasuredSizes>,
 ) -> LayoutOutput
 where
     N: Copy + Debug + Eq + Hash,
 {
     let Some(layout) = layout else {
-        return world.compute_child_layout(cell.to_taffy(), inputs);
+        return world.compute_child_layout_with_measurements(
+            cell.to_taffy(),
+            inputs,
+            measured_sizes,
+        );
     };
     set_block(mode, &mut inputs.parent_size, None);
     set_block(mode, &mut inputs.known_dimensions, Some(layout.size));
@@ -573,7 +588,7 @@ where
         .table_cell_percentage_height
         .replace((cell, layout.definite));
     let mut output = if inputs.run_mode == RunMode::ComputeSize {
-        world.measure_complete_layout(cell.to_taffy(), inputs)
+        world.measure_complete_layout(cell.to_taffy(), inputs, measured_sizes)
     } else {
         world.compute_child_layout(cell.to_taffy(), inputs)
     };

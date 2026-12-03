@@ -15,8 +15,9 @@ use std::{
 use crate::{
     AnonymousInlineRunRole, ChildBoxPolicy, LayoutAnonymousReason, LayoutAnonymousStyleContext,
     LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic, LayoutDisplay, LayoutElementCategory,
-    LayoutElementSemantics, LayoutError, LayoutPseudo, LayoutSource, LayoutSourceKind,
-    LayoutStyleResolver, LayoutWorld, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
+    LayoutElementSemantics, LayoutError, LayoutFormControlKind, LayoutListboxScope, LayoutPseudo,
+    LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutWorld, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle,
     form::form_control_context,
     replaced::ReplacedContext,
     style::LayoutOverflowMode,
@@ -222,7 +223,7 @@ where
                 return self.build_listbox(world, root_box, source_node, style);
             }
             let children =
-                self.build_element_child_stream(world, source_node, style, before, after)?;
+                self.build_element_child_stream(world, source_node, style, before, after, None)?;
             let _ = self.attach_children(world, root_box, source_node, style, children, false)?;
             Ok(())
         })();
@@ -300,7 +301,7 @@ where
         world: &mut LayoutWorld<S::NodeId>,
         source_node: S::NodeId,
         may_replace_leaf: bool,
-        listbox_scope: Option<crate::LayoutListboxScope>,
+        listbox_scope: Option<LayoutListboxScope>,
     ) -> Result<Vec<LayoutBoxId>, LayoutError> {
         self.enter_source(source_node)?;
 
@@ -343,20 +344,19 @@ where
                 return Ok(Vec::new());
             }
 
+            let listbox_children = listbox_scope
+                .map(|scope| (scope.descendants(semantics.category), semantics.category));
             match style.display() {
                 LayoutDisplay::None => Ok(Vec::new()),
                 LayoutDisplay::Contents => {
-                    let children = if let Some(scope) = listbox_scope {
-                        self.build_listbox_item_children(
-                            world,
-                            source_node,
-                            &style,
-                            semantics.category,
-                            scope,
-                        )?
-                    } else {
-                        self.build_element_child_stream(world, source_node, &style, before, after)?
-                    };
+                    let children = self.build_element_child_stream(
+                        world,
+                        source_node,
+                        &style,
+                        before,
+                        after,
+                        listbox_children,
+                    )?;
                     world.map_display_contents_source(source_node, &children);
                     Ok(children)
                 }
@@ -396,17 +396,14 @@ where
                         return Ok(vec![id]);
                     }
 
-                    let children = if let Some(scope) = listbox_scope {
-                        self.build_listbox_item_children(
-                            world,
-                            source_node,
-                            &style,
-                            semantics.category,
-                            scope,
-                        )?
-                    } else {
-                        self.build_element_child_stream(world, source_node, &style, before, after)?
-                    };
+                    let children = self.build_element_child_stream(
+                        world,
+                        source_node,
+                        &style,
+                        before,
+                        after,
+                        listbox_children,
+                    )?;
                     self.attach_children(world, id, source_node, &style, children, true)
                 }
             }
@@ -540,16 +537,39 @@ where
         style: &ResolvedLayoutStyle,
         before: Option<ResolvedLayoutPseudoStyle>,
         after: Option<ResolvedLayoutPseudoStyle>,
+        listbox_children: Option<(LayoutListboxScope, LayoutElementCategory)>,
     ) -> Result<Vec<LayoutBoxId>, LayoutError> {
         let mut children = Vec::new();
-        if style.display().is_list_item() {
-            children.extend(self.build_list_marker(world, source_node, None)?);
+        if let Some((_, category)) = listbox_children {
+            match category {
+                LayoutElementCategory::FormControl(LayoutFormControlKind::Option) => {
+                    return Ok(self.build_listbox_text(world, source_node, style));
+                }
+                LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup) => {
+                    children.push(self.build_optgroup_heading(world, source_node, style)?);
+                }
+                _ => {}
+            }
+        } else {
+            if style.display().is_list_item() {
+                children.extend(self.build_list_marker(world, source_node, None)?);
+            }
+            children.extend(self.build_pseudo(world, source_node, LayoutPseudo::Before, before)?);
         }
-        children.extend(self.build_pseudo(world, source_node, LayoutPseudo::Before, before)?);
         for child in self.checked_flat_children(source_node)? {
-            children.extend(self.build_source_node(world, child, style, false)?);
+            if let Some((scope, _)) = listbox_children {
+                // Native listbox contents use element children and generated
+                // labels. Font discovery traverses the same element stream.
+                if self.source.node_kind(child) == LayoutSourceKind::Element {
+                    children.extend(self.build_element(world, child, false, Some(scope))?);
+                }
+            } else {
+                children.extend(self.build_source_node(world, child, style, false)?);
+            }
         }
-        children.extend(self.build_pseudo(world, source_node, LayoutPseudo::After, after)?);
+        if listbox_children.is_none() {
+            children.extend(self.build_pseudo(world, source_node, LayoutPseudo::After, after)?);
+        }
         Ok(children)
     }
 

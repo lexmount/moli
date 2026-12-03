@@ -68,7 +68,7 @@ fn inputs() -> LayoutInput {
 
 fn measure(world: &mut LayoutWorld<u8>, inputs: LayoutInput, baselines: bool) -> LayoutOutput {
     world.measure_baselines = baselines;
-    let output = world.compute_inline_formatting_context(world.root(), inputs, None);
+    let output = world.compute_inline_formatting_context(world.root(), inputs, None, None);
     world.measure_baselines = false;
     output
 }
@@ -83,7 +83,7 @@ fn button_size_probe_does_not_hide_its_baselines() {
 
     let size_only = world.compute_child_layout(root.to_taffy(), inputs());
     assert!(size_only.baselines.first.is_none());
-    let complete = world.measure_complete_layout(root.to_taffy(), inputs());
+    let complete = world.measure_complete_layout(root.to_taffy(), inputs(), None);
     assert_eq!(complete.size, size_only.size);
     assert!(complete.baselines.first.is_some());
     assert!(complete.baselines.last.is_some());
@@ -153,6 +153,7 @@ fn nested_flex_baseline_measurement_reuses_intrinsic_sizes() {
                 known_dimensions: Size::NONE,
                 ..inputs()
             },
+            None,
         );
         assert_eq!(
             output.size,
@@ -256,7 +257,7 @@ fn baseline_aligned_nested_flex_reuses_complete_measurements() {
             known_dimensions: Size::NONE,
             ..inputs()
         };
-        let measured = world.measure_complete_layout(root.to_taffy(), input);
+        let measured = world.measure_complete_layout(root.to_taffy(), input, None);
         let work = world.uncached_layout_calls;
         let final_input = LayoutInput {
             run_mode: RunMode::PerformLayout,
@@ -353,7 +354,7 @@ fn nested_inline_floats_do_not_inherit_baseline_measurement() {
             ..inputs()
         };
         let output = if needs_baselines {
-            world.measure_complete_layout(root.to_taffy(), input)
+            world.measure_complete_layout(root.to_taffy(), input, None)
         } else {
             world.compute_child_layout(root.to_taffy(), input)
         };
