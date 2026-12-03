@@ -29,6 +29,32 @@ fn update_tap_hover(
     Ok((current, fallback_sample))
 }
 
+fn tap_event_coordinates(
+    host: &PageScriptHost,
+    position: InputPosition,
+    target: DomHandle,
+    fallback_sample: Option<&PublishedFrameGeometry>,
+) -> Result<Option<InputEventCoordinates>> {
+    if !host.layout_policy().is_realtime() {
+        return Ok(Some(position.for_target(host, target, fallback_sample)));
+    }
+    let dom = host.dom_host();
+    let Some(document) = dom
+        .owner_document_handle(target)
+        .filter(|_| dom.is_connected(target))
+    else {
+        return Ok(None);
+    };
+    if document != host.document_handle() {
+        // A listener can publish its own layout while leaving a nested frame's
+        // viewport unresolved. Settle the event's frame path before sampling it.
+        host.ensure_observable_document_layout(document)?;
+    }
+    Ok(host
+        .input_frame_transform(document, None)
+        .map(|transform| position.coordinates(Some(transform))))
+}
+
 pub(super) fn dispatch_touch_tap_activation(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
@@ -39,7 +65,11 @@ pub(super) fn dispatch_touch_tap_activation(
 ) -> Result<(RendererInputDispatchOutcome, Option<DomHandle>)> {
     let position = InputPosition::headless(x, y);
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
-        position.for_target(unsafe { &*runtime_ptr }, target, sample)
+        tap_event_coordinates(unsafe { &*runtime_ptr }, position, target, sample)
+    };
+    let clear_hover = || {
+        unsafe { &mut *runtime_ptr }.set_hovered_element_for_input(None);
+        Ok((input_dispatch_outcome(true), None))
     };
     let hover =
         previous_hover.filter(|node| unsafe { &*runtime_ptr }.dom_host().is_connected(*node));
@@ -58,12 +88,15 @@ pub(super) fn dispatch_touch_tap_activation(
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
             return Ok((input_dispatch_outcome(true), hover));
         }
+        let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
+            return clear_hover();
+        };
         if let Some(event) = construct_mouse_event_with_detail_for_target(
             scope,
             runtime_ptr,
             hit,
             "mousemove",
-            coordinates(hit, fallback_sample.as_deref()),
+            event_coordinates,
             0,
             0,
             0,
@@ -85,12 +118,15 @@ pub(super) fn dispatch_touch_tap_activation(
             return Ok((input_dispatch_outcome(true), hover));
         }
         pressed = hit;
+        let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
+            return clear_hover();
+        };
         if let Some(event) = construct_mouse_event_with_detail_for_target(
             scope,
             runtime_ptr,
             hit,
             "mousedown",
-            coordinates(hit, fallback_sample.as_deref()),
+            event_coordinates,
             1,
             0,
             1,
@@ -113,12 +149,15 @@ pub(super) fn dispatch_touch_tap_activation(
         if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
             return Ok((input_dispatch_outcome(true), hover));
         }
+        let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
+            return clear_hover();
+        };
         if let Some(event) = construct_mouse_event_with_detail_for_target(
             scope,
             runtime_ptr,
             hit,
             "mouseup",
-            coordinates(hit, fallback_sample.as_deref()),
+            event_coordinates,
             1,
             0,
             0,
@@ -142,11 +181,14 @@ pub(super) fn dispatch_touch_tap_activation(
     else {
         return Ok((input_dispatch_outcome(true), hover));
     };
+    let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
+        return clear_hover();
+    };
     let outcome = activate_handle_after_touch_release(
         scope,
         runtime_ptr,
         target,
-        coordinates(hit, fallback_sample.as_deref()),
+        event_coordinates,
         touch_pointer_id(tap.id),
     );
     Ok((outcome, hover))
