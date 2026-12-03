@@ -1134,6 +1134,7 @@ impl DocumentRuntime {
             local_name,
             qualified_name,
             value,
+            false,
             AttributeChangedReactionPolicy::DispatchNow,
         )
     }
@@ -1148,6 +1149,7 @@ impl DocumentRuntime {
         local_name: &str,
         qualified_name: &str,
         value: &str,
+        replace_existing_prefix: bool,
     ) -> bool {
         self.set_attribute_ns_with_reaction_policy(
             scope,
@@ -1158,6 +1160,7 @@ impl DocumentRuntime {
             local_name,
             qualified_name,
             value,
+            replace_existing_prefix,
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
         )
     }
@@ -1172,6 +1175,7 @@ impl DocumentRuntime {
         local_name: &str,
         qualified_name: &str,
         value: &str,
+        replace_existing_prefix: bool,
         reaction_policy: AttributeChangedReactionPolicy,
     ) -> bool {
         let started = dom_binding_timing_started();
@@ -1193,10 +1197,14 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, namespace, local_name, state,
         );
-        let (effects, old_value) = self
-            .dom_host
-            .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
-            .into_parts();
+        let outcome = if replace_existing_prefix {
+            self.dom_host
+                .set_attribute_node_mutation_outcome(handle, namespace, prefix, local_name, value)
+        } else {
+            self.dom_host
+                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
+        };
+        let (effects, old_value) = outcome.into_parts();
         if old_value.as_deref() != Some(value) {
             self.note_inline_style_attribute_activity(host_ptr, handle, local_name);
         }
@@ -1284,6 +1292,7 @@ impl DocumentRuntime {
                 attribute.local_name(),
                 &qualified_name,
                 attribute.value(),
+                false,
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
             )
         }
@@ -1335,7 +1344,7 @@ impl DocumentRuntime {
     ) {
         let changed = if enabled {
             self.set_attribute_ns_appending_to_current_reaction_queue(
-                scope, host_ptr, handle, None, None, name, name, "",
+                scope, host_ptr, handle, None, None, name, name, "", false,
             )
         } else {
             self.remove_attribute_ns_appending_to_current_reaction_queue(
