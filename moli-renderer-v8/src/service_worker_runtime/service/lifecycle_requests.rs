@@ -47,9 +47,8 @@ impl ServiceWorkerRuntimeService {
     ) {
         let (version_id, run) = owner.into_parts();
         self.claim_clients_for_version(registration_id, version_id, Some(&run));
-        // Current clients can observe their controller once the registry has
-        // changed. During activation the service records the deferred claim
-        // here so an activate event can await it without waiting on itself.
+        // During activation the service records the deferred claim so an
+        // activate event can await it without waiting on itself.
         self.finish_client_query(
             version_id,
             run,
@@ -80,14 +79,9 @@ impl ServiceWorkerRuntimeService {
                 return;
             };
             if registration.active_version_id == Some(version_id) {
-                let claim_result = claim_live_scope_clients_locked(&mut state, registration_id);
-                let mut progress = claim_result
-                    .controller_change_deliveries
+                claim_live_scope_clients_locked(&mut state, registration_id)
                     .into_iter()
-                    .map(LifecycleProgress::NotifyControllerChange)
-                    .collect::<Vec<_>>();
-                progress.extend(claim_result.changed_registration_ids.into_iter().flat_map(
-                    |changed_registration_id| {
+                    .flat_map(|changed_registration_id| {
                         if state
                             .registrations
                             .get(&changed_registration_id)
@@ -103,9 +97,8 @@ impl ServiceWorkerRuntimeService {
                                 changed_registration_id,
                             )
                         }
-                    },
-                ));
-                progress
+                    })
+                    .collect()
             } else {
                 let should_defer_claim = registration.waiting_version_id == Some(version_id)
                     && version.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating;

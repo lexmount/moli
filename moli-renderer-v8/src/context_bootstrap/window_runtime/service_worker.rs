@@ -518,18 +518,27 @@ impl ServiceWorkerInternalEventCallbackDispatchEffect {
 
 pub(crate) fn dispatch_service_worker_lifecycle_notification(
     scope: &mut v8::PinScope<'_, '_>,
-    host: &mut crate::native_bridge::PageScriptHost,
+    host_ptr: *mut crate::native_bridge::PageScriptHost,
     notification: crate::types::ServiceWorkerLifecycleNotification,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
     let mut callback_effect =
         ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
-    let registrations = host.service_worker_registration_watchers_for_lifecycle(
-        scope,
-        notification.registration_id,
-        &notification.storage_key,
-        notification.document_owner,
-    );
+    let registrations = unsafe { &mut *host_ptr }
+        .service_worker_registration_watchers_for_lifecycle(
+            scope,
+            notification.registration_id,
+            &notification.storage_key,
+            notification.document_owner,
+        );
     for (owner, registration) in registrations {
+        if !unsafe { &*host_ptr }.service_worker_window_owner_is_current(owner) {
+            continue;
+        }
+        let Some(context) = registration.get_creation_context(scope) else {
+            continue;
+        };
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let owner = owner.dispatch_scope();
         let previous_owner_context = owner.enter(scope);
         if let Some(snapshot) = &notification.registration {
             update_service_worker_registration_object(scope, registration, snapshot);
@@ -545,7 +554,8 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
                 {
                     service_worker_worker_set_state(scope, worker, "redundant");
                 }
-                set_private_value(scope, registration, slot, v8::null(scope).into());
+                let absent = v8::null(scope);
+                set_private_value(scope, registration, slot, absent.into());
             }
         }
         for event in &notification.events {
@@ -991,28 +1001,41 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_c
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
     let owner = service_worker_container_owner_scope(scope, args.this());
-    let state = context_host_ptr_from_global_bridge(scope)
-        .and_then(|host_ptr| {
-            unsafe { &*host_ptr }.service_worker_control_state_for_window_owner(owner)
+    let controller = if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
+        unsafe { &*host_ptr }
+            .published_service_worker_window_controller(owner)
+            .map(|version| {
+                let workers = service_worker_object_map(scope, args.this());
+                service_worker_object_for_version(
+                    scope,
+                    workers,
+                    version.version_id(),
+                    version.script_url().as_str(),
+                    version.state(),
+                )
+            })
+    } else {
+        crate::worker::worker_service_worker_control_state(scope).map(|state| {
+            let controller = if let Some(version_id) = state.active_version_id() {
+                let workers = service_worker_object_map(scope, args.this());
+                service_worker_object_for_version(
+                    scope,
+                    workers,
+                    version_id,
+                    state.script_url().as_str(),
+                    "activated",
+                )
+            } else {
+                build_service_worker_object(scope, state.script_url().as_str(), "activated")
+            };
+            service_worker_worker_set_state(scope, controller, "activated");
+            controller
         })
-        .or_else(|| crate::worker::worker_service_worker_control_state(scope));
-    let Some(state) = state else {
+    };
+    let Some(controller) = controller else {
         rv.set(v8::null(scope).into());
         return;
     };
-    let controller = if let Some(version_id) = state.active_version_id() {
-        let workers = service_worker_object_map(scope, args.this());
-        service_worker_object_for_version(
-            scope,
-            workers,
-            version_id,
-            state.script_url().as_str(),
-            "activated",
-        )
-    } else {
-        build_service_worker_object(scope, state.script_url().as_str(), "activated")
-    };
-    service_worker_worker_set_state(scope, controller, "activated");
     service_worker_worker_set_owner_scope(scope, controller, owner);
     rv.set(controller.into());
 }

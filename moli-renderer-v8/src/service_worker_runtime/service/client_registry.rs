@@ -378,16 +378,17 @@ impl ServiceWorkerRuntimeService {
                     focused: false,
                 },
             );
-            if !bypass_service_worker
-                && let Some(version_id) = select_controller_for_new_client_locked(
+            let controller = if bypass_service_worker {
+                None
+            } else {
+                select_window_controller_locked(
                     &mut state,
                     client_id,
                     &current_document_url,
                     &storage_key,
                 )
-            {
-                state.record_target_version_updated(version_id);
-            }
+            };
+            set_published_window_controller_locked(&mut state, client_id, controller);
         }
         true
     }
@@ -402,6 +403,7 @@ impl ServiceWorkerRuntimeService {
         let progress = {
             let mut state = self.inner.state.lock();
             state.live_clients.remove(&client_id);
+            state.published_window_controllers.remove(&client_id);
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
                 if registration.controlled_client_ids.remove(&client_id) {
@@ -487,17 +489,26 @@ impl ServiceWorkerRuntimeService {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
         let progress = {
             let mut state = self.inner.state.lock();
-            if !state.live_clients.contains_key(&client_id) {
+            let Some(client) = state.live_clients.get(&client_id) else {
                 return false;
-            }
-            let bypass_service_worker = state.live_clients.get(&client_id).is_some_and(|client| {
-                matches!(
-                    &client.endpoint,
-                    ServiceWorkerClientEndpoint::ReservedPage {
-                        bypass_service_worker: true
-                    }
+            };
+            let bypass_service_worker = matches!(
+                &client.endpoint,
+                ServiceWorkerClientEndpoint::ReservedPage {
+                    bypass_service_worker: true
+                }
+            );
+            // document.open() keeps the main Window and its existing Page
+            // route. Publish its refreshed controller after queued lookups.
+            let rebind_main_window = completion_tx.is_none()
+                && frame_type == ServiceWorkerClientFrameType::TopLevel
+                && matches!(
+                    document_owner,
+                    Some(crate::window_document_identity::WindowDocumentOwner::Frame(
+                        _
+                    ))
                 )
-            });
+                && client.document_owner != document_owner;
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
                 if registration.controlled_client_ids.remove(&client_id) {
@@ -527,15 +538,24 @@ impl ServiceWorkerRuntimeService {
                 &current_document_url,
                 &storage_key,
             );
-            if !bypass_service_worker
-                && let Some(version_id) = select_controller_for_new_client_locked(
+            let controller = if bypass_service_worker {
+                None
+            } else {
+                select_window_controller_locked(
                     &mut state,
                     client_id,
                     &current_document_url,
                     &storage_key,
                 )
-            {
-                state.record_target_version_updated(version_id);
+            };
+            if rebind_main_window {
+                if state.published_window_controllers.get(&client_id) != controller.as_ref()
+                    && let Some(client) = state.live_clients.get(&client_id)
+                {
+                    client.send_controller_change(controller);
+                }
+            } else {
+                set_published_window_controller_locked(&mut state, client_id, controller);
             }
             registration_ids
                 .into_iter()
@@ -562,6 +582,34 @@ impl ServiceWorkerRuntimeService {
             self.run_lifecycle_progress(progress);
         }
         true
+    }
+
+    pub(crate) fn published_window_controller(
+        &self,
+        client_id: ServiceWorkerClientId,
+    ) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
+        self.inner
+            .state
+            .lock()
+            .published_window_controllers
+            .get(&client_id)
+            .cloned()
+    }
+
+    pub(crate) fn publish_window_controller(
+        &self,
+        target: crate::types::ServiceWorkerWindowClientTarget,
+        controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+    ) {
+        let mut state = self.inner.state.lock();
+        if state
+            .live_clients
+            .get(&target.client_id)
+            .and_then(ServiceWorkerClient::window_completion_target)
+            == Some(target)
+        {
+            set_published_window_controller_locked(&mut state, target.client_id, controller);
+        }
     }
 
     #[cfg(any(test, feature = "devtools"))]
@@ -648,37 +696,64 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ClaimLiveClientsResult {
-    pub(super) changed_registration_ids: Vec<ServiceWorkerRegistrationId>,
-    pub(super) controller_change_deliveries: Vec<ServiceWorkerControllerChangeDelivery>,
+fn select_window_controller_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    client_id: ServiceWorkerClientId,
+    document_url: &Url,
+    storage_key: &str,
+) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
+    let version_id =
+        select_controller_for_new_client_locked(state, client_id, document_url, storage_key)?;
+    state.record_target_version_updated(version_id);
+    service_worker_version_snapshot(state.versions.get(&version_id)).map(Arc::new)
 }
 
-pub(super) fn controller_change_deliveries_for_controlled_clients_locked(
+fn set_published_window_controller_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    client_id: ServiceWorkerClientId,
+    controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+) {
+    if let Some(controller) = controller {
+        state
+            .published_window_controllers
+            .insert(client_id, controller);
+    } else {
+        state.published_window_controllers.remove(&client_id);
+    }
+}
+
+fn active_controller_snapshot_locked(
+    state: &ServiceWorkerRuntimeState,
+    registration: &ServiceWorkerRegistration,
+) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
+    let version = state.versions.get(&registration.active_version_id?);
+    service_worker_version_snapshot(version).map(Arc::new)
+}
+
+pub(super) fn publish_controller_change_for_controlled_clients_locked(
     state: &ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
-) -> Vec<ServiceWorkerControllerChangeDelivery> {
+) {
     let Some(registration) = state.registrations.get(&registration_id) else {
-        return Vec::new();
+        return;
     };
-    registration
+    let controller = active_controller_snapshot_locked(state, registration);
+    for client in registration
         .controlled_client_ids
         .iter()
-        .filter_map(|client_id| state.live_clients.get(client_id))
-        .map(|client| ServiceWorkerControllerChangeDelivery {
-            target: client.window_completion_target(),
-            endpoint: client.endpoint.clone(),
-        })
-        .collect()
+        .filter_map(|id| state.live_clients.get(id))
+    {
+        client.send_controller_change(controller.clone());
+    }
 }
 
 pub(super) fn claim_live_scope_clients_locked(
     state: &mut ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
-) -> ClaimLiveClientsResult {
-    if !state.registrations.contains_key(&registration_id) {
-        return ClaimLiveClientsResult::default();
-    }
+) -> Vec<ServiceWorkerRegistrationId> {
+    let Some(registration) = state.registrations.get(&registration_id) else {
+        return Vec::new();
+    };
     let claimed_client_ids = state
         .live_clients
         .values()
@@ -688,21 +763,12 @@ pub(super) fn claim_live_scope_clients_locked(
         .map(|client| client.id)
         .collect::<HashSet<_>>();
     if claimed_client_ids.is_empty() {
-        return ClaimLiveClientsResult::default();
+        return Vec::new();
     }
-    let previously_controlled_client_ids = state
-        .registrations
-        .get(&registration_id)
-        .map(|registration| registration.controlled_client_ids.clone())
-        .unwrap_or_default();
-    let controller_change_deliveries = claimed_client_ids
-        .iter()
-        .filter(|client_id| !previously_controlled_client_ids.contains(client_id))
-        .filter_map(|client_id| state.live_clients.get(client_id))
-        .map(|client| ServiceWorkerControllerChangeDelivery {
-            target: client.window_completion_target(),
-            endpoint: client.endpoint.clone(),
-        })
+    let controller = active_controller_snapshot_locked(state, registration);
+    let new_controllee_ids = claimed_client_ids
+        .difference(&registration.controlled_client_ids)
+        .copied()
         .collect::<Vec<_>>();
     let mut changed_registration_ids = HashSet::new();
     for registration in state.registrations.values_mut() {
@@ -720,10 +786,7 @@ pub(super) fn claim_live_scope_clients_locked(
         changed_registration_ids.iter().copied(),
     );
     let Some(registration) = state.registrations.get_mut(&registration_id) else {
-        return ClaimLiveClientsResult {
-            changed_registration_ids: changed_registration_ids.into_iter().collect(),
-            controller_change_deliveries,
-        };
+        return changed_registration_ids.into_iter().collect();
     };
     let target_active_version_id = registration.active_version_id;
     let mut target_controlled_changed = false;
@@ -734,10 +797,13 @@ pub(super) fn claim_live_scope_clients_locked(
     if target_controlled_changed && let Some(version_id) = target_active_version_id {
         state.record_target_version_updated(version_id);
     }
-    ClaimLiveClientsResult {
-        changed_registration_ids: changed_registration_ids.into_iter().collect(),
-        controller_change_deliveries,
+    for client in new_controllee_ids
+        .iter()
+        .filter_map(|id| state.live_clients.get(id))
+    {
+        client.send_controller_change(controller.clone());
     }
+    changed_registration_ids.into_iter().collect()
 }
 
 fn record_target_version_updates_for_registration_ids_locked(

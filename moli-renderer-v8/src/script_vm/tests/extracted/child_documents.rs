@@ -756,6 +756,7 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         .send_service_worker_controller_change(
             crate::types::ServiceWorkerControllerChangeCompletion {
                 target: child_target,
+                controller: None,
             },
         )
         .expect("child controllerchange should enter the typed Page source");
@@ -825,6 +826,7 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         .send_service_worker_controller_change(
             crate::types::ServiceWorkerControllerChangeCompletion {
                 target: child_target,
+                controller: None,
             },
         )
         .expect("stale child controllerchange should enter the typed Page source");
@@ -851,6 +853,7 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         .send_service_worker_controller_change(
             crate::types::ServiceWorkerControllerChangeCompletion {
                 target: replacement_target,
+                controller: None,
             },
         )
         .expect("current child controllerchange should enter the typed Page source");

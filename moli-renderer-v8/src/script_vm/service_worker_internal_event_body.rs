@@ -18,7 +18,7 @@ impl ScriptVm {
             Ok(
                 crate::context_bootstrap::dispatch_service_worker_lifecycle_notification(
                     scope,
-                    unsafe { &mut *host_ptr },
+                    host_ptr,
                     notification,
                 ),
             )
@@ -37,7 +37,7 @@ impl ScriptVm {
         let Some(owner) = self
             ._context_host
             .borrow()
-            .service_worker_window_client_completion_owner(completion.target)
+            .apply_service_worker_window_controller_change(completion)
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };

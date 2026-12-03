@@ -4,7 +4,7 @@ use crate::service_worker_request_ids::ServiceWorkerReadyRequestId;
 use std::sync::atomic::AtomicBool;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Weak, atomic::AtomicU64},
+    sync::{Arc, Weak, atomic::AtomicU64},
 };
 
 use parking_lot::Mutex;
@@ -60,7 +60,7 @@ use super::{
     run_owner::ServiceWorkerRunOwner,
     script_loading::{LoadedServiceWorkerScript, ServiceWorkerScriptUpdateCheckParams},
     service_lane::ServiceWorkerServiceLane,
-    snapshots::ServiceWorkerRegistrationSnapshot,
+    snapshots::{ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot},
     target_output_streams::ServiceWorkerTargetOutputStreams,
     version::{
         ServiceWorkerIdleTimeout, ServiceWorkerVersion, ServiceWorkerVersionLifecycleState,
@@ -199,6 +199,10 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) lifecycle_watchers: Vec<ServiceWorkerLifecycleWatcher>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
+    /// A Window reads this selection after its controllerchange task. Fetch
+    /// continues to use the service lane's current registry control state.
+    pub(super) published_window_controllers:
+        HashMap<ServiceWorkerClientId, Arc<ServiceWorkerVersionSnapshot>>,
     pub(super) notification_records: Vec<ServiceWorkerNotificationRecord>,
     pub(super) sync_registrations:
         HashMap<(ServiceWorkerRegistrationId, String), ServiceWorkerSyncRegistrationRecord>,
@@ -305,6 +309,7 @@ impl ServiceWorkerRuntimeState {
             pending_fetch_jobs: HashMap::new(),
             lifecycle_watchers: Vec::new(),
             live_clients: HashMap::new(),
+            published_window_controllers: HashMap::new(),
             notification_records: Vec::new(),
             sync_registrations: HashMap::new(),
             periodic_sync_registrations: HashMap::new(),
@@ -712,7 +717,6 @@ pub(super) enum LifecycleProgress {
             ServiceWorkerScriptUpdateCheckParams,
         )>,
     ),
-    NotifyControllerChange(ServiceWorkerControllerChangeDelivery),
 }
 
 pub(super) struct ServiceWorkerQueuedLaunch {
@@ -903,17 +907,6 @@ impl ServiceWorkerRuntimeState {
     }
 }
 
-pub(super) struct ServiceWorkerControllerChangeDelivery {
-    pub(super) target: Option<ServiceWorkerWindowClientTarget>,
-    pub(super) endpoint: ServiceWorkerClientEndpoint,
-}
-
-impl ServiceWorkerControllerChangeDelivery {
-    pub(super) fn send(self) {
-        let _ = self.endpoint.send_controller_change(self.target);
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(super) enum ServiceWorkerClientEndpoint {
     /// A Window client reserved before its PageVm owns a concrete scheduler
@@ -963,28 +956,6 @@ impl ServiceWorkerClientEndpoint {
             Self::Worker(sender) => sender.send(WorkerMessage::Post(payload)).is_ok(),
         }
     }
-
-    pub(super) fn send_controller_change(
-        &self,
-        target: Option<ServiceWorkerWindowClientTarget>,
-    ) -> bool {
-        match self {
-            Self::Page(sender) => {
-                let Some(target) = target else {
-                    return false;
-                };
-                sender
-                    .send_service_worker_controller_change(
-                        ServiceWorkerControllerChangeCompletion { target },
-                    )
-                    .is_ok()
-            }
-            Self::ReservedPage { .. } | Self::PendingWorker => false,
-            Self::Worker(sender) => sender
-                .send(WorkerMessage::ServiceWorkerControllerChange)
-                .is_ok(),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -1006,6 +977,29 @@ pub(super) struct ServiceWorkerClient {
 }
 
 impl ServiceWorkerClient {
+    pub(super) fn send_controller_change(
+        &self,
+        controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+    ) -> bool {
+        match &self.endpoint {
+            ServiceWorkerClientEndpoint::Page(sender) => {
+                let Some(target) = self.window_completion_target() else {
+                    return false;
+                };
+                sender
+                    .send_service_worker_controller_change(
+                        ServiceWorkerControllerChangeCompletion { target, controller },
+                    )
+                    .is_ok()
+            }
+            ServiceWorkerClientEndpoint::ReservedPage { .. }
+            | ServiceWorkerClientEndpoint::PendingWorker => false,
+            ServiceWorkerClientEndpoint::Worker(sender) => sender
+                .send(WorkerMessage::ServiceWorkerControllerChange)
+                .is_ok(),
+        }
+    }
+
     pub(super) fn window_completion_target(&self) -> Option<ServiceWorkerWindowClientTarget> {
         if self.client_type != ServiceWorkerClientType::Window {
             return None;

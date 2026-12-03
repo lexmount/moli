@@ -307,12 +307,10 @@ impl ServiceWorkerRuntimeService {
                         // The new active worker is observable in controllerchange.
                         // Keep the worker's statechange events after that event.
                         publish_registration_lifecycle_locked(&state, registration_id, Vec::new());
-                        for delivery in controller_change_deliveries_for_controlled_clients_locked(
+                        publish_controller_change_for_controlled_clients_locked(
                             &state,
                             registration_id,
-                        ) {
-                            delivery.send();
-                        }
+                        );
                     }
                     publish_registration_lifecycle_locked(
                         &state,
@@ -329,12 +327,9 @@ impl ServiceWorkerRuntimeService {
                     };
                     let snapshot = service_worker_registration_snapshot(&state, registration);
                     if should_claim_clients {
-                        let claim_result =
-                            claim_live_scope_clients_locked(&mut state, registration_id);
-                        for delivery in claim_result.controller_change_deliveries {
-                            delivery.send();
-                        }
-                        for changed_registration_id in claim_result.changed_registration_ids {
+                        for changed_registration_id in
+                            claim_live_scope_clients_locked(&mut state, registration_id)
+                        {
                             if state
                                 .registrations
                                 .get(&changed_registration_id)
@@ -416,9 +411,6 @@ impl ServiceWorkerRuntimeService {
             LifecycleProgress::FetchFailed(progress) => {
                 let (job, message) = *progress;
                 self.complete_fetch_with_failure(job, message);
-            }
-            LifecycleProgress::NotifyControllerChange(delivery) => {
-                delivery.send();
             }
             LifecycleProgress::StartWorker(launch) => {
                 self.start_queued_launch(*launch);
