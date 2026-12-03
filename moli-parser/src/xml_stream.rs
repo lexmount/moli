@@ -65,6 +65,7 @@ struct EmbedderPausingXmlTreeBuilder {
 struct XmlStreamDocumentSink {
     target: RefCell<XmlParserStreamTarget>,
     quirks_mode: Cell<XmlQuirksMode>,
+    fatal_error: Cell<bool>,
 }
 
 struct XmlParserStreamTarget {
@@ -341,6 +342,7 @@ impl XmlParserSession {
         let sink = XmlStreamDocumentSink {
             target: RefCell::new(target),
             quirks_mode: Cell::new(XmlQuirksMode::NoQuirks),
+            fatal_error: Cell::new(false),
         };
         let tree_builder = XmlTreeBuilder::new(sink, opts.tree_builder);
         let tokenizer = XmlTokenizer::new(
@@ -511,13 +513,20 @@ impl TokenSink for EmbedderPausingXmlTreeBuilder {
     type Handle = XmlStreamParseHandle;
 
     fn process_token(&self, token: Token) -> ProcessResult<Self::Handle> {
+        let sink = &self.inner.sink;
+        if sink.fatal_error.get() {
+            return ProcessResult::Continue;
+        }
         let result = self.inner.process_token(token);
+        // Keep the partial XML tree, but stop constructing nodes and handing
+        // scripts to the renderer after the first well-formedness error.
+        if sink.fatal_error.get() {
+            return ProcessResult::Continue;
+        }
         if !matches!(result, ProcessResult::Continue) {
             return result;
         }
-        let pending_stylesheet = self
-            .inner
-            .sink
+        let pending_stylesheet = sink
             .target
             .borrow()
             .common
@@ -592,6 +601,7 @@ impl TreeSink for XmlStreamDocumentSink {
     }
 
     fn parse_error(&self, error: Cow<'static, str>) {
+        self.fatal_error.set(true);
         self.target
             .borrow_mut()
             .common
@@ -900,6 +910,28 @@ mod tests {
         assert!(matches!(second.result, ParserPumpStep::InputDrained));
         let resumed = stream.snapshot_parser_stream_dom_host();
         assert!(resumed.element_handle_by_id("future").is_some());
+    }
+
+    #[test]
+    fn incremental_xml_stops_at_a_mismatched_closing_tag() {
+        let mut stream = XmlDocumentStream::new(test_url());
+        stream.append_to_end(
+            concat!(
+                "<html xmlns='http://www.w3.org/1999/xhtml'><body>",
+                "<div id='before'/></span>",
+                "<script>0;</script><div id='after'/></body></html>"
+            )
+            .to_owned(),
+        );
+        stream.declare_eof();
+        assert!(matches!(
+            stream.pump_next_parser_step(0).result,
+            ParserPumpStep::InputDrained
+        ));
+        let document = stream.finish();
+        assert!(!document.parse_errors().is_empty());
+        assert!(element_by_id(&document, "before").is_some());
+        assert!(element_by_id(&document, "after").is_none());
     }
 
     #[test]
