@@ -610,10 +610,6 @@ impl CoreStyle for LayoutStyleView<'_> {
         self.adjustments.overflow
     }
 
-    fn scrollbar_width(&self) -> f32 {
-        0.0
-    }
-
     fn contain(&self) -> Contain {
         self.css_or(CoreStyle::contain, |style| style.contain)
     }

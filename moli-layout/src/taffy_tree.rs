@@ -40,8 +40,7 @@ pub(crate) mod positioned_scope;
 pub(crate) use measurement::CompleteMeasureCache;
 use measurement::FullMeasurementTree;
 
-/// Prepared numeric relationships are indexed by the current construction
-/// boxes. Scrollbar feedback changes geometry without changing these links.
+/// Prepared numeric relationships indexed by the current construction boxes.
 #[derive(Debug)]
 pub(crate) struct NumericTree {
     box_count: usize,
@@ -479,7 +478,6 @@ fn scale_layout(layout: Layout, factor: f32) -> Layout {
         location: layout.location.map(|value| value * factor),
         size: layout.size.map(|value| value * factor),
         scrollable_overflow_rect: layout.scrollable_overflow_rect.map(|value| value * factor),
-        scrollbar_size: layout.scrollbar_size.map(|value| value * factor),
         border: layout.border.map(|value| value * factor),
         padding: layout.padding.map(|value| value * factor),
         margin: layout.margin.map(|value| value * factor),
@@ -1687,11 +1685,6 @@ where
                 .style
                 .writing_mode()
         }
-    }
-
-    #[inline]
-    fn get_scrollbar_insets(&self, _node_id: NodeId) -> taffy::Rect<f32> {
-        taffy::Rect::ZERO
     }
 
     fn get_parent_writing_mode(&self, node_id: NodeId) -> taffy::WritingMode {

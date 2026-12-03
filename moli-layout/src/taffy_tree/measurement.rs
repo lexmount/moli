@@ -49,10 +49,6 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for FullMeasurementTree<'_, 
         self.0.get_parent_writing_mode(node)
     }
 
-    fn get_scrollbar_insets(&self, node_id: NodeId) -> taffy::Rect<f32> {
-        self.0.get_scrollbar_insets(node_id)
-    }
-
     fn get_resolved_aspect_ratio(&self, node_id: NodeId) -> Option<taffy::ResolvedAspectRatio> {
         self.0.get_resolved_aspect_ratio(node_id)
     }

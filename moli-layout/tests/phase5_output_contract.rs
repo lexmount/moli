@@ -866,6 +866,32 @@ fn auto_overlay_scrollbar_does_not_create_perpendicular_overflow() {
 
 #[test]
 fn hidden_overlay_controls_preserve_geometry_and_scroll_ranges() {
+    struct NoFrames;
+    impl moli_layout::EmbeddedFrameRenderer<usize> for NoFrames {
+        fn render_embedded_frame(
+            &mut self,
+            _: usize,
+            _: LayoutViewport,
+            _: Option<moli_layout::EmbeddedFramePaintRequest>,
+        ) -> Result<Option<moli_layout::EmbeddedFrameSnapshot<usize>>, LayoutError> {
+            Ok(None)
+        }
+    }
+
+    struct StableStyles(Styles);
+    impl LayoutStyleResolver<usize> for StableStyles {
+        fn element_styles(
+            &mut self,
+            node: usize,
+        ) -> Result<Option<ResolvedLayoutElementStyles>, LayoutError> {
+            self.0.element_styles(node)
+        }
+
+        fn can_reuse_element_style(&mut self, _: usize, _: &ResolvedLayoutStyle) -> bool {
+            true
+        }
+    }
+
     let mut source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2]),
@@ -897,39 +923,54 @@ fn hidden_overlay_controls_preserve_geometry_and_scroll_ranges() {
         .0
         .insert(2, fixed_size(LayoutDisplay::Block, 200.0, 200.0));
 
-    let shown = build(&source, &mut styles);
-    assert_eq!(shown.metrics.numeric_layout_pass_count, 1);
-    let shown_box = shown.source_output(1).unwrap().principal_box.unwrap();
-    let shown_extent = shown.scroll_extent(shown_box).unwrap();
-    assert!(shown.scrollbar_controls(shown_box).is_some());
-
-    let hidden = build_with_request(
-        &source,
-        &mut styles,
+    let mut styles = StableStyles(styles);
+    let request =
         LayoutPassRequest::with_paint(LayoutViewport::new(320, 240, 1.0), LayoutFlushReason::Test)
-            .with_environment(LayoutEnvironment {
-                scrollbars_hidden: true,
-            }),
-    );
-    assert_eq!(hidden.metrics.numeric_layout_pass_count, 1);
-    let metrics = hidden.element_metrics_for_source(1).unwrap();
+            .with_retained_layout_world();
+    let mut services = DocumentLayoutServices::default();
+    let mut output = build_layout_pass(&source, &mut styles, &mut services, request).unwrap();
+    assert_eq!(output.metrics.numeric_layout_pass_count, 1);
+    let box_id = output.source_output(1).unwrap().principal_box.unwrap();
+    assert!(output.scrollbar_controls(box_id).is_some());
+    let shown = output.element_metrics_for_source(1).unwrap();
     assert_eq!(
-        metrics.client_size,
+        shown.client_size,
         moli_layout::LayoutSize::new(200.0, 100.0)
     );
     assert_eq!(
-        metrics.scroll_size,
+        shown.scroll_size,
         moli_layout::LayoutSize::new(200.0, 200.0)
     );
-    let box_id = hidden.source_output(1).unwrap().principal_box.unwrap();
-    let extent = hidden.scroll_extent(box_id).unwrap();
-    assert_eq!(extent.applied_offset, LayoutPoint::new(0.0, 60.0));
-    assert_eq!(extent.applied_offset, shown_extent.applied_offset);
-    assert_eq!(extent.maximum_offset, shown_extent.maximum_offset);
-    assert_eq!(extent.scrollport, shown_extent.scrollport);
-    assert_eq!(extent.maximum_offset, LayoutPoint::new(0.0, 100.0));
-    assert!(extent.allows_user_scroll_y);
-    assert!(hidden.scrollbar_controls(box_id).is_none());
+    assert_eq!(shown.scroll_offset, LayoutPoint::new(0.0, 60.0));
+    assert_eq!(shown.maximum_scroll_offset, LayoutPoint::new(0.0, 100.0));
+    assert!(shown.allows_user_scroll_y);
+
+    for scrollbars_hidden in [true, false] {
+        let prepared = moli_layout::prepare_layout_pass_reusing(
+            &source,
+            &mut styles,
+            request.with_environment(LayoutEnvironment { scrollbars_hidden }),
+            Some(output.take_retained_layout().unwrap()),
+            Some(&[]),
+        )
+        .unwrap();
+        output = moli_layout::finish_prepared_layout_pass(
+            prepared,
+            &source,
+            &mut services,
+            &mut NoFrames,
+        )
+        .unwrap();
+        assert_eq!(output.metrics.numeric_layout_pass_count, 1);
+        assert!(output.metrics.retained_box_count > 0);
+        assert!(output.metrics.retained_numeric_tree);
+        assert_eq!(output.element_metrics_for_source(1).unwrap(), shown);
+        let box_id = output.source_output(1).unwrap().principal_box.unwrap();
+        assert_eq!(
+            output.scrollbar_controls(box_id).is_some(),
+            !scrollbars_hidden
+        );
+    }
 }
 
 fn fixed_inline_font() -> (ResolvedLayoutStyle, DocumentLayoutServices) {

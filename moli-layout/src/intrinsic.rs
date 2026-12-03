@@ -311,10 +311,6 @@ impl<N: Copy + Debug + Eq + Hash> LayoutPartialTree for EmptyGrid<'_, N> {
         self.0.get_resolved_aspect_ratio(node)
     }
 
-    fn get_scrollbar_insets(&self, node: NodeId) -> taffy::Rect<f32> {
-        self.0.get_scrollbar_insets(node)
-    }
-
     fn resolve_calc_value(&self, value: *const (), basis: f32) -> f32 {
         resolve_stylo_calc_value(value, basis)
     }

@@ -419,8 +419,8 @@ pub(crate) fn form_control_context(
             },
         },
         LayoutFormControlKind::TextArea => Size {
-            // Blink reserves a narrow editing/scrollbar gutter even when
-            // author CSS removes the physical border and padding.
+            // Blink includes this allowance in the default textarea's
+            // intrinsic width, including when its scrollbars are hidden.
             width: text_width(usize::from(data.columns)) + 15.0,
             height: f32::from(data.rows) * line_height.max(font_size),
         },

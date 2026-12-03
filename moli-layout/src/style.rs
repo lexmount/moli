@@ -177,8 +177,7 @@ impl LayoutOverflowMode {
             taffy::Overflow::Visible => Self::Visible,
             taffy::Overflow::Clip => Self::Clip,
             taffy::Overflow::Hidden => Self::Hidden,
-            // Synthetic tests historically used Taffy's `Scroll` as CSS
-            // `auto`, because the adapter previously had zero-width bars.
+            // Synthetic styles use Taffy's `Scroll` for overflow-driven controls.
             taffy::Overflow::Scroll => Self::Auto,
         }
     }
@@ -199,8 +198,7 @@ impl LayoutOverflowMode {
         match self {
             Self::Visible => taffy::Overflow::Visible,
             Self::Clip => taffy::Overflow::Clip,
-            Self::Hidden | Self::Auto => taffy::Overflow::Hidden,
-            Self::Scroll => taffy::Overflow::Scroll,
+            Self::Hidden | Self::Auto | Self::Scroll => taffy::Overflow::Hidden,
         }
     }
 
