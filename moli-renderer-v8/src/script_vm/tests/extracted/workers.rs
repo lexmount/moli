@@ -615,11 +615,15 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: "wrong-partition".to_owned(),
-            registration_id: registration_snapshot.registration_id(),
-            attributes: Some(registration_snapshot.clone()),
-            cleared: false,
-            worker_states: Vec::new(),
-            events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+            update: crate::types::ServiceWorkerLifecycleUpdate::Registration(
+                crate::types::ServiceWorkerRegistrationChange {
+                    registration_id: registration_snapshot.registration_id(),
+                    attributes: Some(std::sync::Arc::new(registration_snapshot.clone())),
+                    cleared: false,
+                    worker_states: Vec::new(),
+                    events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+                },
+            ),
         })
         .expect("wrong-partition lifecycle completion should enter the typed Page source");
     run_page_service_worker_internal_task_for_test(
@@ -640,11 +644,15 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
             document_owner: binding_owner.window_document_owner(),
             storage_key: lifecycle_storage_key,
-            registration_id: registration_snapshot.registration_id(),
-            attributes: Some(registration_snapshot),
-            cleared: false,
-            worker_states: Vec::new(),
-            events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+            update: crate::types::ServiceWorkerLifecycleUpdate::Registration(
+                crate::types::ServiceWorkerRegistrationChange {
+                    registration_id: registration_snapshot.registration_id(),
+                    attributes: Some(std::sync::Arc::new(registration_snapshot)),
+                    cleared: false,
+                    worker_states: Vec::new(),
+                    events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+                },
+            ),
         })
         .expect("owner-bound lifecycle completion should enter the typed Page source");
     run_page_service_worker_internal_task_for_test(

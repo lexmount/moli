@@ -1,7 +1,10 @@
 use crate::service_worker_request_ids::{
     ServiceWorkerReadyRequestId, ServiceWorkerRegistrationRequestId,
 };
-use crate::types::{ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult};
+use crate::types::{
+    ServiceWorkerLifecycleNotification, ServiceWorkerLifecycleUpdate,
+    ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult,
+};
 use crate::window_document_identity::WindowDocumentOwner;
 
 use super::*;
@@ -174,6 +177,72 @@ impl ServiceWorkerRuntimeService {
                 document_owner,
                 result,
             });
+    }
+
+    pub(crate) fn resume_window_observations(
+        &self,
+        client_id: ServiceWorkerClientId,
+        document_owner: WindowDocumentOwner,
+        storage_key: String,
+        registrations: Vec<ServiceWorkerRegistrationId>,
+        workers: Vec<ServiceWorkerVersionId>,
+        completion_tx: RendererPageServiceWorkerTaskSender,
+    ) {
+        let mut state = self.inner.state.lock();
+        let Some(subscription) = state.document_subscription(client_id, &completion_tx) else {
+            return;
+        };
+        if state
+            .registration_subscriber(subscription)
+            .map(|(_, owner)| owner)
+            != Some(document_owner)
+        {
+            return;
+        }
+
+        // The retained realm may have missed publications addressed to its old
+        // Document. Capture the current values and subscribe at one queue position.
+        let registrations = registrations
+            .into_iter()
+            .map(|id| {
+                let attributes = state
+                    .registrations
+                    .get(&id)
+                    .filter(|registration| registration.storage_key == storage_key)
+                    .map(|registration| service_worker_registration_snapshot(&state, registration));
+                if attributes.is_some() {
+                    state.observe_registration_for_window_client(id, client_id);
+                }
+                (id, attributes)
+            })
+            .collect();
+        let worker_states = workers
+            .into_iter()
+            .map(|id| {
+                let version = state.versions.get(&id).and_then(|version| {
+                    let registration = state.registrations.get(&version.registration_id)?;
+                    (registration.storage_key == storage_key)
+                        .then_some((registration.id, version.lifecycle_state))
+                });
+                let lifecycle_state = if let Some((registration_id, lifecycle_state)) = version {
+                    if lifecycle_state != ServiceWorkerVersionLifecycleState::Redundant {
+                        state.observe_registration_for_window_client(registration_id, client_id);
+                    }
+                    lifecycle_state
+                } else {
+                    ServiceWorkerVersionLifecycleState::Redundant
+                };
+                (id, lifecycle_state.as_str())
+            })
+            .collect();
+        let _ = completion_tx.send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
+            document_owner,
+            storage_key,
+            update: ServiceWorkerLifecycleUpdate::RetainedWindow {
+                registrations,
+                worker_states,
+            },
+        });
     }
 
     pub(crate) fn navigation_preload_state_for_scope(

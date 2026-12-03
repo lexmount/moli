@@ -1,5 +1,8 @@
 use super::*;
-use crate::types::ServiceWorkerLifecycleNotification;
+use crate::types::{
+    ServiceWorkerLifecycleNotification, ServiceWorkerLifecycleUpdate,
+    ServiceWorkerRegistrationChange,
+};
 
 #[derive(Default)]
 pub(super) struct RegistrationLifecycleChange {
@@ -152,8 +155,8 @@ impl ServiceWorkerRuntimeState {
         ) else {
             return;
         };
-        let attributes =
-            attributes_changed.then(|| service_worker_registration_snapshot(self, registration));
+        let attributes = attributes_changed
+            .then(|| Arc::new(service_worker_registration_snapshot(self, registration)));
         for (sender, document_owner) in subscriptions
             .iter()
             .filter_map(|&subscription| self.registration_subscriber(subscription))
@@ -161,11 +164,15 @@ impl ServiceWorkerRuntimeState {
             let _ = sender.send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
                 document_owner,
                 storage_key: registration.storage_key.clone(),
-                registration_id,
-                attributes: attributes.clone(),
-                cleared,
-                worker_states: worker_states.to_vec(),
-                events: events.to_vec(),
+                update: ServiceWorkerLifecycleUpdate::Registration(
+                    ServiceWorkerRegistrationChange {
+                        registration_id,
+                        attributes: attributes.clone(),
+                        cleared,
+                        worker_states: worker_states.to_vec(),
+                        events: events.to_vec(),
+                    },
+                ),
             });
         }
     }

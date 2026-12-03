@@ -49,23 +49,28 @@ fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_sa
         else {
             panic!("the {name} Page should receive a lifecycle notification");
         };
-        assert_eq!(notification.registration_id, registration_id);
+        let crate::types::ServiceWorkerLifecycleUpdate::Registration(change) = notification.update
+        else {
+            panic!("expected registration lifecycle change");
+        };
+        assert_eq!(change.registration_id, registration_id);
         assert_eq!(notification.document_owner, owner);
         assert_eq!(notification.storage_key, storage_key);
         assert!(matches!(
-            notification.events.as_slice(),
+            change.events.as_slice(),
             [ServiceWorkerLifecycleClientEvent::UpdateFound]
         ));
         assert!(page.pop_internal().is_none());
     }
     assert!(unrelated_page.pop_internal().is_none());
 
+    let new_owner = crate::native_bridge::WindowDocumentOwner::for_test(10);
     assert!(service.update_client_document_with_storage_key(
         first_client,
         first_client_url,
-        storage_key,
+        storage_key.clone(),
         ServiceWorkerClientFrameType::TopLevel,
-        Some(crate::native_bridge::WindowDocumentOwner::for_test(10)),
+        Some(new_owner),
     ));
     service.inner.state.lock().publish_registration_lifecycle(
         registration_id,
@@ -78,6 +83,52 @@ fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_sa
     assert!(matches!(
         second_page.pop_internal(),
         Some(RendererServiceWorkerInternalTask::Lifecycle(_))
+    ));
+
+    let removed_registration = ServiceWorkerRegistrationId(2);
+    let removed_version = ServiceWorkerVersionId(2);
+    service.resume_window_observations(
+        first_client,
+        new_owner,
+        storage_key,
+        vec![registration_id, removed_registration],
+        vec![version_id, removed_version],
+        first_page.sender(),
+    );
+    service
+        .inner
+        .state
+        .lock()
+        .remove_registration(registration_id);
+    let Some(RendererServiceWorkerInternalTask::Lifecycle(notification)) =
+        first_page.pop_internal()
+    else {
+        panic!("resuming observations should enqueue a baseline before later lifecycle changes");
+    };
+    assert_eq!(notification.document_owner, new_owner);
+    let crate::types::ServiceWorkerLifecycleUpdate::RetainedWindow {
+        registrations,
+        worker_states,
+    } = notification.update
+    else {
+        panic!("expected the observation baseline for the retained Window");
+    };
+    assert_eq!(registrations[0].0, registration_id);
+    assert!(registrations[0].1.is_some());
+    assert_eq!(registrations[1], (removed_registration, None));
+    assert_eq!(
+        worker_states,
+        vec![(version_id, "activated"), (removed_version, "redundant")]
+    );
+    let Some(RendererServiceWorkerInternalTask::Lifecycle(notification)) =
+        first_page.pop_internal()
+    else {
+        panic!("the new Document should receive later lifecycle updates");
+    };
+    assert_eq!(notification.document_owner, new_owner);
+    assert!(matches!(
+        notification.update,
+        crate::types::ServiceWorkerLifecycleUpdate::Registration(change) if change.cleared
     ));
 }
 #[test]

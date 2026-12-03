@@ -2271,6 +2271,10 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     else {
         panic!("publish the active worker before controllerchange");
     };
+    let crate::types::ServiceWorkerLifecycleUpdate::Registration(lifecycle) = lifecycle.update
+    else {
+        panic!("expected registration lifecycle change");
+    };
     assert_eq!(
         lifecycle
             .attributes
@@ -2302,6 +2306,10 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
         client_queue.pop_internal()
     else {
         panic!("dispatch statechange after controllerchange");
+    };
+    let crate::types::ServiceWorkerLifecycleUpdate::Registration(lifecycle) = lifecycle.update
+    else {
+        panic!("expected registration lifecycle change");
     };
     assert_eq!(lifecycle.registration_id, registration_id);
     assert!(lifecycle.attributes.is_none());

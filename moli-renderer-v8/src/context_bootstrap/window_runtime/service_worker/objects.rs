@@ -1,4 +1,4 @@
-//! Published ServiceWorker objects for a single live Window Document.
+//! Published ServiceWorker objects for a Window environment.
 //!
 //! The Page's ordered tasks own the values. Each JS realm has its own weakly
 //! cached views of these records, including when a borrowed method returns a
@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     rc::Rc,
     sync::{Arc, Weak},
 };
@@ -25,6 +25,7 @@ const OBJECT_SLOT: &str = "__moliPublishedServiceWorkerObject";
 
 #[derive(Default)]
 pub(crate) struct WindowObjects {
+    storage_key: Option<String>,
     registrations: RefCell<HashMap<ServiceWorkerRegistrationId, Rc<Registration>>>,
     workers: RefCell<HashMap<ServiceWorkerVersionId, WorkerEntry>>,
     pub(super) controller: RefCell<Option<Rc<Worker>>>,
@@ -99,6 +100,44 @@ impl Worker {
 }
 
 impl WindowObjects {
+    pub(crate) fn for_storage_key(storage_key: String) -> Self {
+        Self {
+            storage_key: Some(storage_key),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn storage_key(&self) -> Option<&str> {
+        self.storage_key.as_deref()
+    }
+
+    pub(crate) fn observed_registrations(&self) -> Vec<ServiceWorkerRegistrationId> {
+        self.registrations.borrow().keys().copied().collect()
+    }
+
+    pub(crate) fn observed_workers(&self) -> Vec<ServiceWorkerVersionId> {
+        let mut observed = self
+            .workers
+            .borrow()
+            .iter()
+            .filter_map(|(&id, worker)| worker.views.has_live_view().then_some(id))
+            .collect::<HashSet<_>>();
+        for registration in self.registrations.borrow().values() {
+            let attributes = registration.attributes.borrow();
+            observed.extend(
+                [
+                    &attributes.installing,
+                    &attributes.waiting,
+                    &attributes.active,
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(|worker| worker.record.version_id()),
+            );
+        }
+        observed.into_iter().collect()
+    }
+
     pub(super) fn registration(&self, id: ServiceWorkerRegistrationId) -> Option<Rc<Registration>> {
         self.registrations.borrow().get(&id).cloned()
     }
@@ -135,6 +174,21 @@ impl WindowObjects {
             installing: snapshot.installing().map(worker),
             waiting: snapshot.waiting().map(worker),
             active: snapshot.active().map(worker),
+        }
+    }
+
+    pub(super) fn refresh_registration(
+        &self,
+        registration: &Registration,
+        snapshot: Option<&ServiceWorkerRegistrationSnapshot>,
+    ) {
+        let mut attributes = registration.attributes.borrow_mut();
+        if let Some(snapshot) = snapshot {
+            *attributes = self.registration_attributes(snapshot);
+        } else {
+            attributes.installing = None;
+            attributes.waiting = None;
+            attributes.active = None;
         }
     }
 
@@ -183,6 +237,10 @@ impl WindowObjects {
 pub(super) struct Views(RefCell<Vec<Rc<v8::Weak<v8::Object>>>>);
 
 impl Views {
+    fn has_live_view(&self) -> bool {
+        self.0.borrow().iter().any(|view| !view.is_empty())
+    }
+
     pub(super) fn in_realm<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
