@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 
-use super::ScriptVm;
+use super::{ScriptVm, ServiceWorkerInternalBodyEffect};
 use crate::{
     context_bootstrap::{
         ServiceWorkerClientMessageCallbackDispatchEffect, ServiceWorkerClientMessageDispatchEffect,
@@ -87,6 +87,36 @@ impl ScriptVm {
         self._context_host
             .borrow()
             .service_worker_window_client_completion_owner(target)
+    }
+
+    pub(crate) fn apply_service_worker_client_message_publication_body(
+        &mut self,
+        publication: crate::types::ServiceWorkerClientMessagePublication,
+    ) -> Result<ServiceWorkerInternalBodyEffect> {
+        let Some(owner) =
+            self.current_service_worker_client_message_owner(publication.message.target)
+        else {
+            return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
+        };
+        let message = publication.message;
+        if !self.with_default_context_scope(|scope, _| {
+            Ok(
+                crate::context_bootstrap::publish_service_worker_client_message_source(
+                    scope,
+                    owner.dispatch_scope(),
+                    &message,
+                    publication.source_state,
+                ),
+            )
+        })? {
+            return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
+        }
+        let _ = self
+            ._context_host
+            .borrow()
+            .service_worker_task_sender()
+            .send_service_worker_client_message(message);
+        Ok(ServiceWorkerInternalBodyEffect::InternalActionApplied)
     }
 
     pub(crate) fn apply_current_service_worker_client_message_body(

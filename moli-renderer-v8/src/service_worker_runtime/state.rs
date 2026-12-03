@@ -22,8 +22,8 @@ use crate::{
     },
     types::{
         AsyncSubresourceNetworkContext, ServiceWorkerClientMessageCompletion,
-        ServiceWorkerControllerChangeCompletion, ServiceWorkerReadyCompletion,
-        ServiceWorkerWindowClientTarget,
+        ServiceWorkerClientMessagePublication, ServiceWorkerControllerChangeCompletion,
+        ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
     },
     worker::WorkerMessage,
     worker_owner_wake::WorkerOwnerWakeRoutes,
@@ -880,6 +880,22 @@ pub(super) struct ServiceWorkerLifecycleWatcher {
 }
 
 impl ServiceWorkerRuntimeState {
+    pub(super) fn observe_registration_for_window_client(
+        &mut self,
+        registration_id: ServiceWorkerRegistrationId,
+        client_id: ServiceWorkerClientId,
+    ) {
+        let Some(client) = self.live_clients.get(&client_id) else {
+            return;
+        };
+        if let (Some(target), Some(sender)) = (
+            client.window_completion_target(),
+            client.endpoint.page_task_sender(),
+        ) {
+            self.add_lifecycle_watcher(registration_id, target.document_owner, sender);
+        }
+    }
+
     pub(super) fn add_lifecycle_watcher(
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
@@ -891,7 +907,7 @@ impl ServiceWorkerRuntimeState {
         };
         if self.lifecycle_watchers.iter().any(|existing| {
             existing.registration_id == registration_id
-                && existing.document_owner == document_owner
+                && existing.document_owner.same_window(document_owner)
                 && existing
                     .completion_tx
                     .same_internal_route_as(&completion_tx)
@@ -943,12 +959,14 @@ impl ServiceWorkerClientEndpoint {
                     return false;
                 };
                 sender
-                    .send_service_worker_client_message(ServiceWorkerClientMessageCompletion {
-                        target,
-                        source_version_id,
-                        source_script_url,
+                    .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
+                        message: ServiceWorkerClientMessageCompletion {
+                            target,
+                            source_version_id,
+                            source_script_url,
+                            payload,
+                        },
                         source_state,
-                        payload,
                     })
                     .is_ok()
             }

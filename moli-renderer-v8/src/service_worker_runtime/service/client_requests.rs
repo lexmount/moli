@@ -2,26 +2,25 @@ use super::*;
 
 impl ServiceWorkerRuntimeService {
     pub(super) fn finish_client_message(&self, message: ServiceWorkerClientMessage) {
-        let delivery = {
-            let state = self.inner.state.lock();
-            let Some(client) = state.live_clients.get(&message.target_client_id) else {
-                return;
-            };
-            let Some(version) = state.versions.get(&message.source_version_id) else {
-                return;
-            };
-            (
-                client.window_completion_target(),
-                client.endpoint.clone(),
-                version.script_url.clone(),
-                version.lifecycle_state.as_str(),
-            )
+        let mut state = self.inner.state.lock();
+        let Some(client) = state.live_clients.get(&message.target_client_id) else {
+            return;
         };
-        let (target, endpoint, source_script_url, source_state) = delivery;
+        let Some(version) = state.versions.get(&message.source_version_id) else {
+            return;
+        };
+        let registration_id = version.registration_id;
+        let script_url = version.script_url.clone();
+        let source_state = version.lifecycle_state.as_str();
+        let target = client.window_completion_target();
+        let endpoint = client.endpoint.clone();
+        state.observe_registration_for_window_client(registration_id, message.target_client_id);
+        // Publish the source on the same lane as registrations and state
+        // changes. The Page queues the user message after this publication.
         endpoint.send_client_message(
             target,
             message.source_version_id,
-            source_script_url,
+            script_url,
             source_state,
             message.payload,
         );

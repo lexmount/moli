@@ -644,8 +644,7 @@ pub(super) fn publish_registration_lifecycle_locked(
             crate::types::ServiceWorkerLifecycleNotification {
                 document_owner: watcher.document_owner,
                 storage_key: watcher.storage_key.clone(),
-                registration_id,
-                registration: Some(snapshot.clone()),
+                registration: snapshot.clone(),
                 events: events.clone(),
             },
         );

@@ -2266,5 +2266,17 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
         other => panic!("expected replacement controllerchange completion, got {other:?}"),
     };
     assert_eq!(completion.target.client_id, client_id);
+    let lifecycle = match client_queue.pop_internal() {
+        Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) => {
+            lifecycle
+        }
+        other => {
+            panic!("expected lifecycle publication for the replacement controller, got {other:?}")
+        }
+    };
+    assert_eq!(
+        lifecycle.registration.active().unwrap().version_id(),
+        waiting_version_id
+    );
     assert!(!client_queue.has_ready_task());
 }

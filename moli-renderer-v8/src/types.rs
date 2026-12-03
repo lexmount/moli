@@ -1018,8 +1018,13 @@ pub(super) struct ServiceWorkerClientMessageCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
     pub(super) source_version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
     pub(super) source_script_url: url::Url,
-    pub(super) source_state: &'static str,
     pub(super) payload: crate::structured_clone::V8StructuredClonePayload,
+}
+
+#[derive(Debug)]
+pub(super) struct ServiceWorkerClientMessagePublication {
+    pub(super) message: ServiceWorkerClientMessageCompletion,
+    pub(super) source_state: &'static str,
 }
 
 #[derive(Debug)]
@@ -1107,9 +1112,7 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
 pub(super) struct ServiceWorkerLifecycleNotification {
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) storage_key: String,
-    pub(super) registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
-    pub(super) registration:
-        Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
+    pub(super) registration: crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
     pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
 }
 

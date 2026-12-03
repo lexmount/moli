@@ -1,3 +1,5 @@
+use crate::window_document_identity::WindowDocumentOwner;
+
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -402,7 +404,12 @@ impl ServiceWorkerRuntimeService {
     pub(crate) fn unregister_client(&self, client_id: ServiceWorkerClientId) {
         let progress = {
             let mut state = self.inner.state.lock();
-            state.live_clients.remove(&client_id);
+            if let Some(client) = state.live_clients.remove(&client_id)
+                && let (Some(owner), Some(sender)) =
+                    (client.document_owner, client.endpoint.page_task_sender())
+            {
+                retire_unused_window_route_locked(&mut state, client_id, owner, &sender);
+            }
             state.published_window_controllers.remove(&client_id);
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
@@ -498,17 +505,15 @@ impl ServiceWorkerRuntimeService {
                     bypass_service_worker: true
                 }
             );
-            // document.open() keeps the main Window and its existing Page
-            // route. Publish its refreshed controller after queued lookups.
-            let rebind_main_window = completion_tx.is_none()
-                && frame_type == ServiceWorkerClientFrameType::TopLevel
-                && matches!(
-                    document_owner,
-                    Some(crate::window_document_identity::WindowDocumentOwner::Frame(
-                        _
-                    ))
-                )
-                && client.document_owner != document_owner;
+            let retired_route = client
+                .document_owner
+                .zip(client.endpoint.page_task_sender())
+                .filter(|(owner, sender)| {
+                    document_owner != Some(*owner)
+                        || completion_tx
+                            .as_ref()
+                            .is_some_and(|current| !sender.same_internal_route_as(current))
+                });
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
                 if registration.controlled_client_ids.remove(&client_id) {
@@ -533,6 +538,9 @@ impl ServiceWorkerRuntimeService {
                     client.endpoint = ServiceWorkerClientEndpoint::Page(completion_tx);
                 }
             }
+            if let Some((owner, sender)) = retired_route {
+                retire_unused_window_route_locked(&mut state, client_id, owner, &sender);
+            }
             self.restore_stored_registrations_for_document_url_locked(
                 &mut state,
                 &current_document_url,
@@ -548,15 +556,7 @@ impl ServiceWorkerRuntimeService {
                     &storage_key,
                 )
             };
-            if rebind_main_window {
-                if state.published_window_controllers.get(&client_id) != controller.as_ref()
-                    && let Some(client) = state.live_clients.get(&client_id)
-                {
-                    client.send_controller_change(controller);
-                }
-            } else {
-                set_published_window_controller_locked(&mut state, client_id, controller);
-            }
+            set_published_window_controller_locked(&mut state, client_id, controller);
             registration_ids
                 .into_iter()
                 .flat_map(|registration_id| {
@@ -581,6 +581,25 @@ impl ServiceWorkerRuntimeService {
         for progress in progress {
             self.run_lifecycle_progress(progress);
         }
+        true
+    }
+
+    pub(crate) fn rebind_window_client_document(
+        &self,
+        client_id: ServiceWorkerClientId,
+        previous: crate::window_document_identity::WindowDocumentOwner,
+        current: crate::window_document_identity::WindowDocumentOwner,
+        document_url: Url,
+    ) -> bool {
+        let mut state = self.inner.state.lock();
+        let Some(client) = state.live_clients.get_mut(&client_id) else {
+            return false;
+        };
+        if client.document_owner != Some(previous) || !previous.same_window(current) {
+            return false;
+        }
+        client.document_owner = Some(current);
+        client.document_url = service_worker_current_url_for_creation_url(&document_url);
         true
     }
 
@@ -696,6 +715,33 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
+fn retire_unused_window_route_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    client_id: ServiceWorkerClientId,
+    owner: WindowDocumentOwner,
+    sender: &RendererPageServiceWorkerTaskSender,
+) {
+    if state.live_clients.values().any(|client| {
+        client.id != client_id
+            && client
+                .document_owner
+                .is_some_and(|other| other.same_window(owner))
+            && client
+                .endpoint
+                .page_task_sender()
+                .is_some_and(|other| other.same_internal_route_as(sender))
+    }) {
+        return;
+    }
+    state.lifecycle_watchers.retain(|watcher| {
+        !watcher.document_owner.same_window(owner)
+            || !watcher.completion_tx.same_internal_route_as(sender)
+    });
+    state.pending_ready_jobs.retain(|job| {
+        !job.document_owner.same_window(owner) || !job.completion_tx.same_internal_route_as(sender)
+    });
+}
+
 fn select_window_controller_locked(
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
@@ -705,7 +751,11 @@ fn select_window_controller_locked(
     let version_id =
         select_controller_for_new_client_locked(state, client_id, document_url, storage_key)?;
     state.record_target_version_updated(version_id);
-    service_worker_version_snapshot(state.versions.get(&version_id)).map(Arc::new)
+    let version = state.versions.get(&version_id)?;
+    let registration_id = version.registration_id;
+    let snapshot = service_worker_version_snapshot(Some(version)).map(Arc::new);
+    state.observe_registration_for_window_client(registration_id, client_id);
+    snapshot
 }
 
 fn set_published_window_controller_locked(
@@ -731,19 +781,32 @@ fn active_controller_snapshot_locked(
 }
 
 pub(super) fn publish_controller_change_for_controlled_clients_locked(
-    state: &ServiceWorkerRuntimeState,
+    state: &mut ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
 ) {
     let Some(registration) = state.registrations.get(&registration_id) else {
         return;
     };
     let controller = active_controller_snapshot_locked(state, registration);
-    for client in registration
+    let client_ids = registration
         .controlled_client_ids
         .iter()
-        .filter_map(|id| state.live_clients.get(id))
-    {
-        client.send_controller_change(controller.clone());
+        .copied()
+        .collect::<Vec<_>>();
+    publish_controller_change_to_clients_locked(state, registration_id, client_ids, controller);
+}
+
+fn publish_controller_change_to_clients_locked(
+    state: &mut ServiceWorkerRuntimeState,
+    registration_id: ServiceWorkerRegistrationId,
+    client_ids: Vec<ServiceWorkerClientId>,
+    controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+) {
+    for id in client_ids {
+        state.observe_registration_for_window_client(registration_id, id);
+        if let Some(client) = state.live_clients.get(&id) {
+            client.send_controller_change(controller.clone());
+        }
     }
 }
 
@@ -797,12 +860,12 @@ pub(super) fn claim_live_scope_clients_locked(
     if target_controlled_changed && let Some(version_id) = target_active_version_id {
         state.record_target_version_updated(version_id);
     }
-    for client in new_controllee_ids
-        .iter()
-        .filter_map(|id| state.live_clients.get(id))
-    {
-        client.send_controller_change(controller.clone());
-    }
+    publish_controller_change_to_clients_locked(
+        state,
+        registration_id,
+        new_controllee_ids,
+        controller,
+    );
     changed_registration_ids.into_iter().collect()
 }
 

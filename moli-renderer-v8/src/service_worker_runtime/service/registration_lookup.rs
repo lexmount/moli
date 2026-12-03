@@ -1,10 +1,7 @@
 use crate::service_worker_request_ids::{
     ServiceWorkerReadyRequestId, ServiceWorkerRegistrationRequestId,
 };
-use crate::types::{
-    ServiceWorkerLifecycleNotification, ServiceWorkerRegistrationCompletion,
-    ServiceWorkerRegistrationResult,
-};
+use crate::types::{ServiceWorkerRegistrationCompletion, ServiceWorkerRegistrationResult};
 use crate::window_document_identity::WindowDocumentOwner;
 
 use super::*;
@@ -116,31 +113,6 @@ impl ServiceWorkerRuntimeService {
         true
     }
 
-    pub(crate) fn restore_registration_lifecycle(
-        &self,
-        registration_id: ServiceWorkerRegistrationId,
-        storage_key: String,
-        document_owner: WindowDocumentOwner,
-        completion_tx: RendererPageServiceWorkerTaskSender,
-    ) {
-        let mut state = self.inner.state.lock();
-        let registration = state
-            .registrations
-            .get(&registration_id)
-            .filter(|registration| registration.storage_key == storage_key)
-            .map(|registration| service_worker_registration_snapshot(&state, registration));
-        if registration.is_some() {
-            state.add_lifecycle_watcher(registration_id, document_owner, completion_tx.clone());
-        }
-        let _ = completion_tx.send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
-            document_owner,
-            storage_key,
-            registration_id,
-            registration,
-            events: Vec::new(),
-        });
-    }
-
     #[cfg(test)]
     pub(super) fn watch_registration_lifecycle(
         &self,
@@ -167,7 +139,7 @@ impl ServiceWorkerRuntimeService {
         request_id: ServiceWorkerRegistrationRequestId,
         document_owner: WindowDocumentOwner,
         completion_tx: RendererPageServiceWorkerTaskSender,
-    ) -> Vec<ServiceWorkerRegistrationId> {
+    ) {
         let current_url =
             service_worker_current_url_for_creation_url(client_url.unwrap_or(document_url));
         let mut state = self.inner.state.lock();
@@ -187,15 +159,13 @@ impl ServiceWorkerRuntimeService {
                 registration_snapshots_for_storage_key_locked(&state, storage_key),
             )
         };
-        let registration_ids = matching
-            .iter()
-            .chain(&all)
-            .map(|snapshot| {
-                let id = snapshot.registration_id();
-                state.add_lifecycle_watcher(id, document_owner, completion_tx.clone());
-                id
-            })
-            .collect();
+        for snapshot in matching.iter().chain(&all) {
+            state.add_lifecycle_watcher(
+                snapshot.registration_id(),
+                document_owner,
+                completion_tx.clone(),
+            );
+        }
         let result = if client_url.is_some() {
             ServiceWorkerRegistrationResult::Matching(matching)
         } else {
@@ -207,7 +177,6 @@ impl ServiceWorkerRuntimeService {
                 document_owner,
                 result,
             });
-        registration_ids
     }
 
     pub(crate) fn navigation_preload_state_for_scope(

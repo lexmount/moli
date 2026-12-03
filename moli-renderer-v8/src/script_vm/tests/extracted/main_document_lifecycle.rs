@@ -706,7 +706,7 @@ fn main_document_open_preserves_accepted_csp_report_but_rejects_stale_owner_reus
     );
 }
 #[tokio::test(flavor = "current_thread")]
-async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
+async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://service-worker-main-rebind.test/page.html",
@@ -769,79 +769,46 @@ async fn main_document_replacement_rebinds_service_worker_lifecycle_watcher() {
     )
     .expect("main lifecycle listener should install");
 
+    let (_, storage_key) = vm
+        .service_worker_container_observer_for_test(crate::native_bridge::OwnerDispatchScope::Top)
+        .expect("the Window should observe its registration");
+    vm.current_service_worker_task_sender_for_test()
+        .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
+            document_owner: register_owner.window_document_owner(),
+            storage_key,
+            registration: registration_snapshot,
+            events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+        })
+        .expect("queue a lifecycle notification before document.open()");
+
     vm.eval("document.open(); 'replaced'")
         .expect("main document replacement should commit");
     let current_owner = vm
         .current_main_document_task_owner()
-        .expect("replacement main document owner");
-    assert_ne!(current_owner, retired_owner);
-    let (rebound_owner, _, storage_key) = vm
-        ._context_host
-        .borrow()
-        .service_worker_registration_watchers_for_test()
-        .into_iter()
-        .find(|(owner, registration_id, _)| {
-            owner.document_owner() == Some(current_owner)
-                && *registration_id == registration_snapshot.registration_id()
-        })
-        .expect("same-Window registration watcher must rebind to the replacement document");
-
-    run_page_service_worker_internal_task_for_test(
-        &mut vm,
-        &loader,
-        "registration state for the replacement Document",
-    )
-    .await;
+        .expect("replacement Document");
+    assert_ne!(current_owner.document_id, retired_owner.document_id);
+    assert_eq!(current_owner.local_window_id, retired_owner.local_window_id);
     assert_eq!(
-        vm.eval("String(__mainServiceWorkerRegistration.active === null)")
-            .unwrap(),
-        "true",
-        "replacement must clear the old active phase",
+        vm.eval("globalThis.__mainServiceWorkerLifecycle").unwrap(),
+        "pending"
     );
-
-    vm.current_service_worker_task_sender_for_test()
-        .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
-            document_owner: register_owner.window_document_owner(),
-            storage_key: storage_key.clone(),
-            registration_id: registration_snapshot.registration_id(),
-            registration: Some(registration_snapshot.clone()),
-            events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
-        })
-        .expect("retired-generation lifecycle completion should enter the typed Page source");
     run_page_service_worker_internal_task_for_test(
         &mut vm,
         &loader,
-        "retired-generation lifecycle completion",
+        "queued lifecycle notification",
     )
     .await;
     assert_eq!(
-        vm.eval("globalThis.__mainServiceWorkerLifecycle")
-            .expect("main lifecycle state should evaluate"),
-        "pending",
-        "the old transport generation must not dispatch through the rebound watcher"
-    );
-
-    vm.current_service_worker_task_sender_for_test()
-        .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
-            document_owner: rebound_owner.window_document_owner(),
-            storage_key,
-            registration_id: registration_snapshot.registration_id(),
-            registration: Some(registration_snapshot),
-            events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
-        })
-        .expect("rebound lifecycle completion should enter the typed Page source");
-    run_page_service_worker_internal_task_for_test(
-        &mut vm,
-        &loader,
-        "rebound lifecycle completion",
-    )
-    .await;
-    assert_eq!(
-        vm.eval("globalThis.__mainServiceWorkerLifecycle")
-            .expect("main rebound lifecycle state should evaluate"),
+        vm.eval("globalThis.__mainServiceWorkerLifecycle").unwrap(),
         "updatefound"
     );
+    assert_eq!(
+        vm.eval("__mainServiceWorkerRegistration.active.state")
+            .unwrap(),
+        "activated"
+    );
 }
+
 #[test]
 fn main_connected_style_event_delays_complete_until_event_task_settles() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");

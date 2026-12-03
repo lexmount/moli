@@ -7,7 +7,7 @@ use crate::{
     },
     runtime::{IntoPageTaskCompletion, PageTaskCompletion},
     service_worker_runtime::ServiceWorkerVersionId,
-    types::ServiceWorkerClientMessageCompletion,
+    types::{ServiceWorkerClientMessageCompletion, ServiceWorkerClientMessagePublication},
 };
 
 fn service_worker_client_message(
@@ -19,9 +19,28 @@ fn service_worker_client_message(
         source_version_id: ServiceWorkerVersionId::from_u64_for_test(41),
         source_script_url: Url::parse("https://service-worker-client-message.test/worker.js")
             .expect("ServiceWorker test script URL"),
-        source_state: "activated",
         payload,
     }
+}
+
+fn publish_client_message(
+    page: &mut PageVm,
+    root: crate::runtime::RendererDocumentToken,
+    message: ServiceWorkerClientMessageCompletion,
+) -> anyhow::Result<()> {
+    page.service_worker_task_sender_for_root_for_test(root)
+        .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
+            message,
+            source_state: "activated",
+        })
+        .expect("message source publication should enter the internal task source");
+    let task = page
+        .take_service_worker_internal_body_task_for_test()
+        .expect("the message source publication should be ready");
+    let outcome = page.apply_selected_page_service_worker_internal_turn(task)?;
+    assert_eq!(outcome.action.target_effect,
+        crate::page_task_queue::PageServiceWorkerInternalTargetEffect::InternalActionAppliedAtCurrentRoot);
+    Ok(())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -58,10 +77,11 @@ navigator.serviceWorker.onmessage = event => {
             .vm_mut()
             .service_worker_client_message_payload_for_test("payload")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("current ServiceWorker client message should enter its typed source");
+        publish_client_message(
+            &mut page_vm,
+            current_root,
+            service_worker_client_message(target, payload),
+        )?;
 
         let task = page_vm
             .take_service_worker_client_message_body_task_for_test()
@@ -135,13 +155,14 @@ navigator.serviceWorker.onmessageerror = event => {
             crate::native_bridge::OwnerDispatchScope::Top,
         )?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(
+        publish_client_message(
+            &mut page_vm,
+            current_root,
+            service_worker_client_message(
                 target,
                 crate::structured_clone::V8StructuredClonePayload::default(),
-            ))
-            .expect("invalid structured clone should enter the typed source");
+            ),
+        )?;
 
         let task = page_vm
             .take_service_worker_client_message_body_task_for_test()
@@ -206,10 +227,11 @@ Object.defineProperty(navigator, "serviceWorker", {
             .vm_mut()
             .service_worker_client_message_payload_for_test("payload")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("current exact target should still enter the typed source");
+        publish_client_message(
+            &mut page_vm,
+            current_root,
+            service_worker_client_message(target, payload),
+        )?;
 
         let task = page_vm
             .take_service_worker_client_message_body_task_for_test()
@@ -263,10 +285,11 @@ async fn service_worker_client_message_without_listener_is_checkpoint_only() {
             .vm_mut()
             .service_worker_client_message_payload_for_test("payload")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("listener-free current target should enter the typed source");
+        publish_client_message(
+            &mut page_vm,
+            current_root,
+            service_worker_client_message(target, payload),
+        )?;
 
         let task = page_vm
             .take_service_worker_client_message_body_task_for_test()
@@ -334,10 +357,11 @@ navigator.serviceWorker.onmessage = () => {
             .vm_mut()
             .service_worker_client_message_payload_for_test("payload")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("current ServiceWorker message should enter the typed source");
+        publish_client_message(
+            &mut page_vm,
+            current_root,
+            service_worker_client_message(target, payload),
+        )?;
 
         assert!(
             page_vm
@@ -407,10 +431,11 @@ navigator.serviceWorker.onmessage = () => {
         let payload = page_vm
             .vm_mut()
             .service_worker_client_message_payload_for_test("payload")?;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(root_document)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("ServiceWorker message should enter the typed source");
+        publish_client_message(
+            &mut page_vm,
+            root_document,
+            service_worker_client_message(target, payload),
+        )?;
 
         assert!(
             page_vm
@@ -512,10 +537,7 @@ child.navigator.serviceWorker.onmessage = child.Function(
             .vm_mut()
             .service_worker_client_message_payload_for_test("child-payload")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(target, payload))
-            .expect("child message should enter the typed Page source");
+        publish_client_message(&mut page_vm, current_root, service_worker_client_message(target, payload))?;
 
         assert!(
             page_vm
@@ -582,13 +604,10 @@ document.body.appendChild(frame);
             .vm_mut()
             .service_worker_client_message_payload_for_test("retired")?;
         let current_root = page_vm.document_lifecycle.identity().document;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(
+        publish_client_message(&mut page_vm, current_root, service_worker_client_message(
                 retired_target,
                 retired_payload,
-            ))
-            .expect("retired child message should remain resident in the typed source");
+            ))?;
 
         page_vm.vm_mut().eval(
             r#"
@@ -636,13 +655,10 @@ replacementChild.navigator.serviceWorker.onmessage = replacementChild.Function(
         let current_payload = page_vm
             .vm_mut()
             .service_worker_client_message_payload_for_test("current")?;
-        page_vm
-            .service_worker_task_sender_for_root_for_test(current_root)
-            .send_service_worker_client_message(service_worker_client_message(
+        publish_client_message(&mut page_vm, current_root, service_worker_client_message(
                 current_target,
                 current_payload,
-            ))
-            .expect("current child message should follow the stale task");
+            ))?;
 
         let stale = page_vm
             .claim_exact_selected_page_task_for_test(
@@ -715,13 +731,10 @@ fn service_worker_client_message_rejects_a_real_root_document_replacement() {
                     let retired_payload = page_vm
                         .vm_mut()
                         .service_worker_client_message_payload_for_test("retired")?;
-                    page_vm
-                        .service_worker_task_sender_for_root_for_test(retired_root)
-                        .send_service_worker_client_message(service_worker_client_message(
+                    publish_client_message(&mut page_vm, retired_root, service_worker_client_message(
                             retired_target,
                             retired_payload,
-                        ))
-                        .expect("retired-root message should remain resident");
+                        ))?;
 
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm
@@ -769,13 +782,10 @@ navigator.serviceWorker.onmessage = event => {
                     let current_payload = page_vm
                         .vm_mut()
                         .service_worker_client_message_payload_for_test("current")?;
-                    page_vm
-                        .service_worker_task_sender_for_root_for_test(current_root)
-                        .send_service_worker_client_message(service_worker_client_message(
+                    publish_client_message(&mut page_vm, current_root, service_worker_client_message(
                             current_target,
                             current_payload,
-                        ))
-                        .expect("replacement-root message should follow the stale task");
+                        ))?;
 
                     let stale = page_vm
                         .claim_exact_selected_page_task_for_test(

@@ -222,9 +222,19 @@ impl ScriptVm {
             } else {
                 0
             };
-            self._context_host
-                .borrow_mut()
-                .retire_service_worker_document_owner(retired_owner);
+            {
+                use crate::native_bridge::WindowDocumentOwner;
+
+                let mut host = self._context_host.borrow_mut();
+                let previous = WindowDocumentOwner::Frame(retired_owner);
+                if transition.current_owner().is_some_and(|current| {
+                    host.same_service_worker_document(previous, WindowDocumentOwner::Frame(current))
+                }) {
+                    host.retire_web_mcp_document(previous);
+                } else {
+                    host.retire_service_worker_window_document_owner(previous);
+                }
+            }
             tracing::debug!(
                 ?retired_owner,
                 pending_import_count = dynamic_import_retirement.pending_import_count(),

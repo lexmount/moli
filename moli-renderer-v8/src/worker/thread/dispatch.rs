@@ -15,7 +15,7 @@ use moli_webapi_declare::WebApiObject;
 use crate::context_bootstrap::{
     EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT, EVENT_STOP_PROPAGATION_SLOT,
     MessagePortDeliveryRunResult, current_message_port_registry,
-    dispatch_one_message_port_event_for_port, dispatch_service_worker_controller_change,
+    dispatch_one_message_port_event_for_port, dispatch_worker_service_worker_controller_change,
     ensure_message_port_wrapper_for_id, mark_event_trusted,
     runtime_message_allowed_for_current_target, set_event_internal_flag,
     structured_deserialize_value_for_message_event,
@@ -823,10 +823,7 @@ pub(super) fn dispatch_service_worker_controller_change_event(
     context: &v8::Global<v8::Context>,
 ) {
     run_worker_task_in_context(isolate, context, |scope, _| {
-        dispatch_service_worker_controller_change(
-            scope,
-            crate::native_bridge::OwnerDispatchScope::Top,
-        );
+        dispatch_worker_service_worker_controller_change(scope);
         true
     });
 }

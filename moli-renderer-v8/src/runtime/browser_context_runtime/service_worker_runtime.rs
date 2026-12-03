@@ -271,6 +271,33 @@ impl LazyServiceWorkerRuntime {
         }
     }
 
+    pub(super) fn rebind_window_client_document(
+        &self,
+        client_id: ServiceWorkerClientId,
+        previous: WindowDocumentOwner,
+        current: WindowDocumentOwner,
+        document_url: Url,
+    ) -> bool {
+        let service = {
+            let mut state = self.state.lock();
+            match &mut *state {
+                LazyServiceWorkerRuntimeState::Deferred { window_clients, .. } => {
+                    let Some(client) = window_clients.get_mut(&client_id) else {
+                        return false;
+                    };
+                    if client.document_owner != Some(previous) || !previous.same_window(current) {
+                        return false;
+                    }
+                    client.document_owner = Some(current);
+                    client.document_url = document_url;
+                    return true;
+                }
+                LazyServiceWorkerRuntimeState::Live(service) => service.clone(),
+            }
+        };
+        service.rebind_window_client_document(client_id, previous, current, document_url)
+    }
+
     pub(super) fn unregister_client(&self, client_id: ServiceWorkerClientId) {
         let service = {
             let mut state = self.state.lock();

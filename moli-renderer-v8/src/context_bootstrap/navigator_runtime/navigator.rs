@@ -1,5 +1,5 @@
 use super::super::window_runtime::{
-    build_legacy_storage_quota_object, install_initial_service_worker_ready_promise,
+    build_legacy_storage_quota_object, initialize_service_worker_container,
     navigator_get_battery_callback, navigator_java_enabled_callback,
     navigator_permissions_query_callback, navigator_send_beacon_callback,
     navigator_service_worker_controller_getter_callback,
@@ -960,7 +960,7 @@ fn build_service_worker_container<'s>(
         .or_else(|| owner_popup.map(OwnerDispatchScope::LightweightPopup))
         .unwrap_or(OwnerDispatchScope::Top);
     service_worker_object_set_owner_scope(scope, service_worker, owner);
-    install_initial_service_worker_ready_promise(scope, service_worker);
+    initialize_service_worker_container(scope, service_worker);
     Ok(service_worker)
 }
 

@@ -870,6 +870,40 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         .expect("current replacement controllerchange count should evaluate"),
         "1"
     );
+
+    vm.current_service_worker_task_sender_for_test()
+        .send_service_worker_controller_change(
+            crate::types::ServiceWorkerControllerChangeCompletion {
+                target: replacement_target,
+                controller: None,
+            },
+        )
+        .expect("controllerchange should queue before document.open()");
+    vm.eval(
+        r#"
+        (() => {
+          const child = globalThis.__serviceWorkerClientOwnerFrame.contentWindow;
+          child.document.open();
+          child.document.close();
+        })();
+        "document-opened"
+        "#,
+    )
+    .expect("child document stream should reset");
+    run_page_service_worker_internal_task_for_test(
+        &mut vm,
+        &loader,
+        "controllerchange queued before child document.open()",
+    )
+    .await;
+    assert_eq!(
+        vm.eval(
+            "String(globalThis.__serviceWorkerClientOwnerFrame.contentWindow.__serviceWorkerReplacementControllerChangeCount)",
+        )
+        .unwrap(),
+        "2",
+        "document.open() must preserve deliveries queued for the same Window's controller"
+    );
 }
 #[tokio::test]
 async fn child_default_context_inventory_keeps_initial_empty_lazy_until_commit() {

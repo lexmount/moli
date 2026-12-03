@@ -1003,17 +1003,17 @@ pub(crate) struct PageScriptHost {
     service_worker_control: Option<ServiceWorkerControlState>,
     pending_service_worker_registrations: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerRegistrationRequestId,
-        service_workers::PendingServiceWorkerRegistration,
+        service_workers::ServiceWorkerPromiseResolver,
     >,
     pending_service_worker_unregisters: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerUnregisterRequestId,
-        service_workers::PendingServiceWorkerUnregister,
+        service_workers::ServiceWorkerPromiseResolver,
     >,
     pending_service_worker_ready: service_workers::ServiceWorkerWindowPending<
         crate::service_worker_request_ids::ServiceWorkerReadyRequestId,
         service_workers::PendingServiceWorkerReady,
     >,
-    service_worker_registration_watchers: Vec<service_workers::ServiceWorkerRegistrationWatcher>,
+    service_worker_container_observers: Vec<service_workers::ServiceWorkerContainerObserver>,
     service_worker_popup_clients: HashMap<u64, ServiceWorkerClientId>,
     pending_service_worker_clients_open_window_popups:
         HashMap<u64, service_workers::PendingServiceWorkerClientsOpenWindowPopup>,
