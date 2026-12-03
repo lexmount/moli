@@ -2079,6 +2079,26 @@ mod tests {
     }
 
     #[test]
+    fn shadow_slot_assignment_uses_null_namespace_names() {
+        let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
+        let shadow_host = host.create_element("div");
+        let shadow_root = host.attach_shadow_root(shadow_host, "open").unwrap();
+        let slot = host.create_element("slot");
+        let child = host.create_element("span");
+        let namespace = Some("urn:attribute-test");
+        assert!(host.set_attribute_ns(slot, namespace, None, "name", "named"));
+        assert!(host.set_attribute_ns(child, namespace, None, "slot", "other"));
+        assert!(host.append_child(shadow_root, slot));
+        assert!(host.append_child(shadow_host, child));
+
+        assert_eq!(host.assigned_slot_for_node(child), Some(slot));
+        assert!(host.set_attribute_ns(slot, None, None, "name", "named"));
+        assert_eq!(host.assigned_slot_for_node(child), None);
+        assert!(host.set_attribute_ns(child, None, None, "slot", "named"));
+        assert_eq!(host.assigned_slot_for_node(child), Some(slot));
+    }
+
+    #[test]
     fn host_child_slot_attribute_mutation_reports_slot_assignment_snapshots() {
         let mut host = DomHost::from_dom(NativeDom::new_html(test_url()));
         let shadow_host = host.create_element("section");
