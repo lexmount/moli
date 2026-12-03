@@ -380,10 +380,10 @@ fn fetch_initial_request_network_events(
     emit_redirect_extra_info: bool,
 ) -> Vec<BackgroundProtocolEvent> {
     let resource_type = output.resource_type().into();
-    // Child Document redirects publish their response metadata through navigation.
-    let redirect_with_extra_info = output
-        .redirect()
-        .filter(|redirect| output.child_document().is_none() && redirect.redirect_has_extra_info);
+    let redirect_with_extra_info = output.redirect().filter(|redirect| {
+        redirect.redirect_has_extra_info
+            && (output.child_document().is_none() || redirect.response_extra_info.is_some())
+    });
     let event = NetworkRequestEvent {
         target_id: DevToolsTargetId::from(output.frame_id()),
         frame_id: Some(DevToolsFrameId::from(output.frame_id())),
@@ -439,6 +439,19 @@ fn fetch_initial_request_network_events(
         auth_challenge: None,
     };
     let mut events = Vec::new();
+    if output.child_document().is_some()
+        && let Some(info) =
+            redirect_with_extra_info.and_then(|redirect| redirect.response_extra_info.as_ref())
+    {
+        emit_request_will_be_sent_extra_info(
+            &mut events,
+            session_id,
+            output.network_request_id(),
+            &info.request_extra_info.headers,
+            &info.request_extra_info.cookie_report,
+            output.timestamp(),
+        );
+    }
     // Chromium's pause-side requestWillBeSent omits the transport Cookie
     // header and does not synthesize requestWillBeSentExtraInfo from the cookie
     // lookup. The network stack owns the single ExtraInfo event for this hop.

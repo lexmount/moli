@@ -9,6 +9,40 @@
 
 use super::*;
 
+impl ChildFrameDocumentNetworkSnapshot {
+    #[doc(hidden)]
+    pub fn renderer_transport_charge_bytes(&self) -> usize {
+        [&self.request_url, &self.request_method, &self.final_url]
+            .into_iter()
+            .map(|value| string_charge(value))
+            .sum::<usize>()
+            .saturating_add(headers_charge(&self.request_headers))
+            .saturating_add(headers_charge(&self.response_headers))
+            .saturating_add(
+                self.response_body
+                    .as_ref()
+                    .map_or(0, |body| body.renderer_transport_retained_memory_bytes()),
+            )
+            .saturating_add(self.request_body.as_deref().map_or(0, string_charge))
+            .saturating_add(
+                self.redirect_chain
+                    .iter()
+                    .map(redirect_charge)
+                    .fold(0usize, usize::saturating_add),
+            )
+            .saturating_add(
+                self.network_response_extra_info
+                    .as_ref()
+                    .map_or(0, |response| {
+                        std::mem::size_of::<NetworkResponseExtraInfo>()
+                            .saturating_add(request_extra_info_charge(&response.request_extra_info))
+                            .saturating_add(headers_charge(&response.headers))
+                            .saturating_add(response.cookie_set_reports.len().saturating_mul(256))
+                    }),
+            )
+    }
+}
+
 impl DocumentNodeSnapshot {
     #[doc(hidden)]
     pub fn renderer_transport_charge_bytes(&self) -> usize {
@@ -176,14 +210,8 @@ impl PendingSubresourceFetchInfo {
 impl ChildDocumentFetchRequest {
     #[doc(hidden)]
     pub fn renderer_transport_charge_bytes(&self) -> usize {
-        string_charge(&self.loader_id).saturating_add(self.redirect.as_ref().map_or(
-            0,
-            |redirect| {
-                url_charge(&redirect.from_url)
-                    .saturating_add(url_charge(&redirect.to_url))
-                    .saturating_add(headers_charge(&redirect.headers))
-            },
-        ))
+        string_charge(&self.loader_id)
+            .saturating_add(self.redirect.as_ref().map_or(0, redirect_charge))
     }
 }
 

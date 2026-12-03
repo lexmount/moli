@@ -164,6 +164,27 @@ impl NavigationInterception {
         head: &ResponseHead,
         network_extra_info_available: bool,
     ) -> Result<Option<RedirectInfo>> {
+        self.follow_redirect_with_observation(head, network_extra_info_available, None)
+    }
+
+    pub fn follow_redirect_with_response_extra_info(
+        &mut self,
+        head: &ResponseHead,
+        response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
+    ) -> Result<Option<RedirectInfo>> {
+        self.follow_redirect_with_observation(
+            head,
+            response_extra_info.is_some(),
+            response_extra_info,
+        )
+    }
+
+    fn follow_redirect_with_observation(
+        &mut self,
+        head: &ResponseHead,
+        network_extra_info_available: bool,
+        response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
+    ) -> Result<Option<RedirectInfo>> {
         self.request.observe_redirect_requests(&head.redirect_chain);
         if !self.manual_redirects {
             return Ok(None);
@@ -181,11 +202,12 @@ impl NavigationInterception {
         if !matches!(next_url.scheme(), "http" | "https") {
             bail!("document redirect to unsupported URL {next_url}");
         }
-        let redirect = head.clone().into_redirect(
+        let mut redirect = head.clone().into_redirect(
             next_url.clone(),
             moli_fetch::RedirectSource::Network,
             network_extra_info_available,
         );
+        redirect.response_extra_info = response_extra_info;
         self.request.follow_redirect(redirect.clone())?;
         self.loader.restart_after_response()?;
         self.navigation_url = next_url;

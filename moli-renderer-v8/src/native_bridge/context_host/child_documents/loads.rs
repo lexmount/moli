@@ -227,6 +227,7 @@ impl PageScriptHost {
         };
         let fetch = ChildDocumentFetch {
             response_body: None,
+            initial_request: None,
             download_policy,
             target,
             network_attribution,
@@ -987,8 +988,10 @@ impl PageScriptHost {
                         .map_err(|error| error.to_string())?;
                     fetch.accept_response(
                         request,
-                        head,
-                        moli_fetch::ResponseBody::materialized_bytes(body),
+                        crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
+                            head,
+                            moli_fetch::ResponseBody::materialized_bytes(body),
+                        ),
                     )
                 }),
             None => Err(UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned()),
@@ -1065,6 +1068,7 @@ impl PageScriptHost {
 }
 
 pub(crate) struct ChildDocumentFetch {
+    initial_request: Option<std::sync::Arc<moli_fetch::DispatchedRequest>>,
     response_body: Option<crate::network::ResourceInterceptionBody>,
     download_policy: ChildNavigationDownloadPolicy,
     target: ChildDocumentNavigationFetchTarget,
@@ -1168,6 +1172,10 @@ impl ChildDocumentFetch {
         let runtime = self.browser_context_runtime.clone();
         let loader = self.resource_loader.clone();
         let completion_tx = self.completion_tx.clone();
+        let observed_redirect_start = self
+            .request
+            .as_ref()
+            .map_or(0, |request| request.request().redirect_chain().len());
         Box::pin(async move {
             use crate::types::AsyncSubresourceFetchResult;
             let result = async move {
@@ -1194,26 +1202,25 @@ impl ChildDocumentFetch {
                 // Curl-managed multi-round authentication requires its buffered
                 // transport, just as in controlled XHR. Preserve that contract.
                 if let Some(buffered) = buffered {
-                    let (response, observation) = buffered
+                    let (response, observations) = buffered
                         .await
                         .map_err(|error| error.to_string())?
-                        .into_parts();
+                        .into_parts_with_observation_journal();
                     let (head, body) = response.into_body();
                     return Ok(AsyncSubresourceFetchResult::Response(
-                        crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
-                            head, body,
-                        )
-                        .with_network_request_headers(
-                            observation.map(|observation| observation.into_headers()),
+                        child_document_navigation_response(
+                            head,
+                            body,
+                            &observations,
+                            observed_redirect_start,
                         ),
                     ));
                 }
                 let response = response.expect("a supported transfer was prepared above");
-                let (response, observation) = response
+                let (response, observations) = response
                     .await
                     .map_err(|error| error.to_string())?
-                    .into_parts();
-                let network_headers = observation.map(|observation| observation.into_headers());
+                    .into_parts_with_observation_journal();
                 let head = response.head();
                 // A caller-owned redirect advances on headers, not after an
                 // intermediate response body (which may never finish).
@@ -1225,11 +1232,12 @@ impl ChildDocumentFetch {
                 {
                     drop(response);
                     return Ok(AsyncSubresourceFetchResult::Response(
-                        crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
+                        child_document_navigation_response(
                             head,
                             moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
-                        )
-                        .with_network_request_headers(network_headers),
+                            &observations,
+                            observed_redirect_start,
+                        ),
                     ));
                 }
                 if !matches!(head.status, 204 | 205)
@@ -1241,12 +1249,12 @@ impl ChildDocumentFetch {
                     );
                     // This descriptor is never a Document body. The dedicated
                     // result keeps the transfer explicit through Fetch pauses.
-                    let response =
-                        crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
-                            head,
-                            moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
-                        )
-                        .with_network_request_headers(network_headers);
+                    let response = child_document_navigation_response(
+                        head,
+                        moli_fetch::ResponseBody::materialized_bytes(Vec::new()),
+                        &observations,
+                        observed_redirect_start,
+                    );
                     return Ok(AsyncSubresourceFetchResult::ChildDocumentResponse {
                         response,
                         body,
@@ -1258,10 +1266,12 @@ impl ChildDocumentFetch {
                     .map_err(|error| error.to_string())?;
                 let (head, body) = response.into_body();
                 Ok(AsyncSubresourceFetchResult::Response(
-                    crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
-                        head, body,
-                    )
-                    .with_network_request_headers(network_headers),
+                    child_document_navigation_response(
+                        head,
+                        body,
+                        &observations,
+                        observed_redirect_start,
+                    ),
                 ))
             }
             .await;
@@ -1326,6 +1336,12 @@ impl ChildDocumentFetch {
                         crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
                             response.head(),
                             moli_fetch::ResponseBody::materialized_bytes(bytes),
+                        )
+                        .with_network_request_extra_info(
+                            response.network_request_extra_info().cloned(),
+                        )
+                        .with_network_response_extra_info(
+                            response.network_response_extra_info().cloned(),
                         ),
                     )
                 }
@@ -1346,8 +1362,7 @@ impl ChildDocumentFetch {
                 .request
                 .take()
                 .ok_or_else(|| UNSUPPORTED_CHILD_DOCUMENT_BOOTSTRAP.to_owned())?;
-            let (head, body) = response.into_body();
-            self.accept_response(request, head, body)
+            self.accept_response(request, response)
         });
         self.complete_hop(result);
     }
@@ -1363,11 +1378,16 @@ impl ChildDocumentFetch {
     fn accept_response(
         &mut self,
         mut request: crate::network::navigation::NavigationInterception,
-        head: moli_fetch::ResponseHead,
-        body: moli_fetch::ResponseBody,
+        response: crate::protocol_types::NavigationResponse,
     ) -> Result<Option<ChildDocumentLoadOutcome>, String> {
+        self.initial_request.get_or_insert_with(|| {
+            let request = request.request();
+            request.capture_dispatched_request(request.request_headers.to_byte_strings())
+        });
+        let network_response_extra_info = response.network_response_extra_info().cloned();
+        let (mut head, body) = response.into_body();
         if let Some(redirect) = request
-            .follow_redirect(&head, false)
+            .follow_redirect_with_response_extra_info(&head, network_response_extra_info.clone())
             .map_err(|error| error.to_string())?
         {
             self.discard_response_body();
@@ -1377,6 +1397,13 @@ impl ChildDocumentFetch {
         }
         let navigation_url = request.navigation_url(&head);
         let request = request.request();
+        if head.redirect_chain.len() < request.redirect_chain().len() {
+            head.redirect_chain = request.redirect_chain().to_vec();
+        }
+        let initial_request = self
+            .initial_request
+            .as_ref()
+            .expect("initial request captured above");
         let resource_timing_status = if matches!(head.status, 204 | 205) {
             request.request_origin().and_then(|origin| {
                 let mut timing_head = head.clone();
@@ -1395,9 +1422,13 @@ impl ChildDocumentFetch {
             None
         };
         child_document_load_outcome_from_response(
-            request.url.as_str().to_owned(),
-            request.method.clone(),
-            request.request_headers.to_byte_strings(),
+            head.redirect_chain
+                .first()
+                .map_or(&request.url, |redirect| &redirect.from_url)
+                .as_str()
+                .to_owned(),
+            initial_request.method.clone(),
+            initial_request.headers.clone(),
             head,
             body,
             navigation_url,
@@ -1405,6 +1436,8 @@ impl ChildDocumentFetch {
             self.download_policy,
             self.response_body.take(),
             resource_timing_status,
+            initial_request.body_text().map(|body| body.into_owned()),
+            network_response_extra_info,
         )
         .map(Some)
     }
@@ -1460,6 +1493,57 @@ impl ChildDocumentFetch {
     }
 }
 
+fn child_document_navigation_response(
+    mut head: moli_fetch::ResponseHead,
+    body: moli_fetch::ResponseBody,
+    observations: &moli_fetch::NetworkObservationJournal,
+    observed_redirect_start: usize,
+) -> crate::protocol_types::NavigationResponse {
+    let observed_response = |hop, cookie_set_reports| {
+        if observations.truncated() || observations.terminal_response_is_failed_proxy_connect() {
+            return None;
+        }
+        let exchange = observations.exchanges_for_redirect_hop(hop).next_back()?;
+        let response = exchange.response()?;
+        Some(moli_fetch::NetworkResponseExtraInfo {
+            request_extra_info: moli_fetch::NetworkRequestExtraInfo {
+                headers: exchange.request().headers().to_vec(),
+                cookie_report: exchange
+                    .request()
+                    .cookie_report()
+                    .cloned()
+                    .unwrap_or_default(),
+            },
+            status: response.status(),
+            headers: response.headers().to_vec(),
+            cookie_set_reports,
+        })
+    };
+    // Earlier caller-owned hops already carry their own observations. One
+    // logical hop can contain several authentication exchanges or no network IO.
+    for (index, redirect) in head
+        .redirect_chain
+        .iter_mut()
+        .enumerate()
+        .skip(observed_redirect_start)
+    {
+        redirect.response_extra_info =
+            observed_response(index, redirect.cookie_set_reports.clone());
+        let has_extra_info = redirect.response_extra_info.is_some()
+            && redirect.source != moli_fetch::RedirectSource::Internal;
+        redirect.network_extra_info_available = has_extra_info;
+        redirect.redirect_has_extra_info = has_extra_info;
+    }
+    let extra_info = observed_response(head.redirect_chain.len(), head.cookie_set_reports.clone());
+    crate::protocol_types::NavigationResponse::from_head_and_materialized_body(head, body)
+        .with_network_request_extra_info(
+            extra_info
+                .as_ref()
+                .map(|info| info.request_extra_info.clone()),
+        )
+        .with_network_response_extra_info(extra_info)
+}
+
 fn child_document_load_outcome_from_response(
     request_url: String,
     request_method: String,
@@ -1471,6 +1555,8 @@ fn child_document_load_outcome_from_response(
     download_policy: ChildNavigationDownloadPolicy,
     download_body: Option<crate::network::ResourceInterceptionBody>,
     resource_timing_status: Option<u16>,
+    request_body: Option<String>,
+    network_response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
 ) -> Result<ChildDocumentLoadOutcome, String> {
     let bytes = body
         .try_into_materialized_bytes()
@@ -1486,6 +1572,15 @@ fn child_document_load_outcome_from_response(
         response_body: None,
         from_cache: head.from_cache,
         cache_state: head.cache_state,
+        request_body,
+        redirect_chain: head
+            .redirect_chain
+            .clone()
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        network_response_extra_info: network_response_extra_info.map(Box::new),
+        negotiated_http_version: head.negotiated_http_version,
     };
     let policy_container =
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &navigation_url);
@@ -1667,6 +1762,7 @@ mod tests {
                 );
             let fetch = ChildDocumentFetch {
                 response_body: None,
+                initial_request: None,
                 download_policy: ChildNavigationDownloadPolicy {
                     source_allows: true,
                     target_allows: true,
@@ -1743,6 +1839,8 @@ mod tests {
                 target_allows: true,
                 bypass_response_csp: false,
             },
+            None,
+            None,
             None,
             None,
         )
@@ -1864,6 +1962,8 @@ mod tests {
                 },
                 None,
                 None,
+                None,
+                None,
             )
             .unwrap();
             assert_eq!(
@@ -1908,6 +2008,8 @@ mod tests {
                     target_allows: true,
                     bypass_response_csp: false,
                 },
+                None,
+                None,
                 None,
                 None,
             )

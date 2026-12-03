@@ -7,11 +7,21 @@ const CHILD_BODY_EXPRESSION: &str =
 
 fn counted_html(hits: &Arc<AtomicUsize>, body: &'static str) -> axum::routing::MethodRouter {
     let hits = hits.clone();
-    any(move || {
+    any(move |request: axum::extract::Request| {
         let hits = hits.clone();
         async move {
             hits.fetch_add(1, Ordering::SeqCst);
-            ([(CONTENT_TYPE.as_str(), "text/html")], body)
+            let mut headers = axum::http::HeaderMap::new();
+            headers.insert(
+                CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/html"),
+            );
+            if request.uri().query() == Some("observed-ua")
+                && let Some(user_agent) = request.headers().get("user-agent")
+            {
+                headers.insert("x-fixture-observed-user-agent", user_agent.clone());
+            }
+            (headers, body)
         }
     })
 }
@@ -155,6 +165,98 @@ fn terminal_events<'a>(ctx: &'a TestContext, network_id: &str) -> Vec<&'a Value>
             ) && message["params"]["requestId"] == network_id
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_iframe_navigation_reports_transport_headers_for_both_origins() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (same, same_server) = serve_child_document_fixture("<!doctype html><body>", &hits).await;
+    let (cross, cross_server) = serve_child_document_fixture("<!doctype html><body>", &hits).await;
+    let mut ctx = TestContext::new();
+    with_loaded_http_document(&mut ctx, &format!("http://{same}/page"), "SID-1", "TID-1").await;
+    enable_runtime_async(&mut ctx, "SID-1", 71_000).await;
+    ctx.process_async(json!({"id":71_001,"sessionId":"SID-1","method":"Network.enable"}))
+        .await;
+    ctx.expect_result(71_001, json!({}), Some("SID-1"));
+    ctx.sent.clear();
+    let destinations = [
+        format!("http://{same}/child?observed-ua"),
+        format!("http://{cross}/child?observed-ua"),
+    ];
+    evaluate_script(&mut ctx, 71_002, &format!(
+        "for (const url of {}) {{ const frame = document.createElement('iframe'); frame.src = url; document.body.append(frame); }}",
+        serde_json::to_string(&destinations).unwrap(),
+    )).await;
+    for destination in destinations {
+        wait_until_message(&mut ctx, "SID-1", "ordinary iframe response", |message| {
+            message["method"] == "Network.responseReceived"
+                && message["params"]["response"]["url"] == destination
+        })
+        .await;
+        let response = ctx
+            .sent
+            .iter()
+            .find(|message| {
+                message["method"] == "Network.responseReceived"
+                    && message["params"]["response"]["url"] == destination
+            })
+            .unwrap()
+            .clone();
+        let request_id = response["params"]["requestId"].as_str().unwrap().to_owned();
+        wait_until_message(&mut ctx, "SID-1", "ordinary iframe finished", |message| {
+            message["method"] == "Network.loadingFinished"
+                && message["params"]["requestId"] == request_id
+        })
+        .await;
+        let request_extra = ctx
+            .sent
+            .iter()
+            .filter(|message| {
+                message["method"] == "Network.requestWillBeSentExtraInfo"
+                    && message["sessionId"] == "SID-1"
+                    && message["params"]["requestId"] == request_id
+            })
+            .collect::<Vec<_>>();
+        let response_extra = ctx
+            .sent
+            .iter()
+            .filter(|message| {
+                message["method"] == "Network.responseReceivedExtraInfo"
+                    && message["sessionId"] == "SID-1"
+                    && message["params"]["requestId"] == request_id
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            request_extra.len(),
+            1,
+            "one observed request pair for {destination}"
+        );
+        assert_eq!(
+            response_extra.len(),
+            1,
+            "one observed response pair for {destination}"
+        );
+        let observed = response["params"]["response"]["headers"]["x-fixture-observed-user-agent"]
+            .as_str()
+            .unwrap();
+        let reported = request_extra[0]["params"]["headers"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+            .and_then(|(_, value)| value.as_str());
+        assert_eq!(reported, Some(observed));
+        assert_eq!(response["params"]["hasExtraInfo"], true);
+        assert_eq!(response_extra[0]["params"]["statusCode"], 200);
+        assert_eq!(
+            response_extra[0]["params"]["headers"]["x-fixture-observed-user-agent"],
+            observed
+        );
+        assert_eq!(request_will_be_sent_count(&ctx, &request_id), 1);
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    same_server.abort();
+    cross_server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1410,4 +1512,163 @@ async fn removing_child_frame_aborts_its_paused_document_request() {
     assert_eq!(child_hits.load(Ordering::SeqCst), 0);
 
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn iframe_redirect_extra_info_tracks_each_exchange_with_and_without_fetch() {
+    for intercepted in [false, true] {
+        let observed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut router = Router::new().route(
+            "/page",
+            get(|| async {
+                (
+                    [(CONTENT_TYPE.as_str(), "text/html")],
+                    "<!doctype html><iframe></iframe>",
+                )
+            }),
+        );
+        for (path, redirect) in [("/redirect", true), ("/child", false)] {
+            let observed = observed.clone();
+            router = router.route(
+                path,
+                any(move |request: axum::extract::Request| {
+                    let observed = observed.clone();
+                    async move {
+                        let user_agent = request.headers().get("user-agent").unwrap().clone();
+                        observed
+                            .lock()
+                            .push((request.uri().path().to_owned(), user_agent.clone()));
+                        let mut headers = axum::http::HeaderMap::new();
+                        headers.insert(
+                            CONTENT_TYPE,
+                            axum::http::HeaderValue::from_static("text/html"),
+                        );
+                        headers.insert("x-fixture-observed-user-agent", user_agent);
+                        headers.insert("x-fixture-hop", axum::http::HeaderValue::from_static(path));
+                        let status = if redirect {
+                            headers
+                                .insert("location", axum::http::HeaderValue::from_static("/child"));
+                            axum::http::StatusCode::FOUND
+                        } else {
+                            axum::http::StatusCode::OK
+                        };
+                        (
+                            status,
+                            headers,
+                            "<!doctype html><body>observed child</body>",
+                        )
+                    }
+                }),
+            );
+        }
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut ctx = TestContext::new();
+        with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
+        enable_runtime_async(&mut ctx, "SID-1", 72_000).await;
+        ctx.process_async(json!({"id":72_001,"sessionId":"SID-1","method":"Network.enable"}))
+            .await;
+        ctx.expect_result(72_001, json!({}), Some("SID-1"));
+        if intercepted {
+            enable_fetch_patterns(
+                &mut ctx,
+                72_002,
+                json!([{"urlPattern":"*","resourceType":"Document"}]),
+            )
+            .await;
+        }
+        ctx.sent.clear();
+        let source = format!("http://{addr}/redirect");
+        let destination = format!("http://{addr}/child");
+        evaluate_script(
+            &mut ctx,
+            72_003,
+            "document.querySelector('iframe').src = '/redirect'",
+        )
+        .await;
+        if intercepted {
+            for (hop, url) in [&source, &destination].into_iter().enumerate() {
+                let (paused, _) =
+                    wait_for_child_document_pause(&mut ctx, url, "redirect exchange pause").await;
+                let id = 72_004 + hop as u64;
+                ctx.process_async(json!({
+                    "id":id,"sessionId":"SID-1","method":"Fetch.continueRequest",
+                    "params":{"requestId":paused["params"]["requestId"],"headers":[
+                        {"name":"User-Agent","value":format!("Moli-iframe-hop-{hop}")}
+                    ]}
+                }))
+                .await;
+                ctx.expect_result(id, json!({}), Some("SID-1"));
+            }
+        }
+        wait_until_message(&mut ctx, "SID-1", "redirect final response", |message| {
+            message["method"] == "Network.responseReceived"
+                && message["params"]["response"]["url"] == destination
+        })
+        .await;
+        let response = ctx
+            .sent
+            .iter()
+            .find(|message| {
+                message["method"] == "Network.responseReceived"
+                    && message["params"]["response"]["url"] == destination
+            })
+            .unwrap()
+            .clone();
+        let request_id = response["params"]["requestId"].as_str().unwrap().to_owned();
+        wait_until_message(&mut ctx, "SID-1", "redirect loading finished", |message| {
+            message["method"] == "Network.loadingFinished"
+                && message["params"]["requestId"] == request_id
+        })
+        .await;
+        let events = |method| {
+            ctx.sent
+                .iter()
+                .filter(|message| {
+                    message["sessionId"] == "SID-1"
+                        && message["method"] == method
+                        && message["params"]["requestId"] == request_id
+                })
+                .collect::<Vec<_>>()
+        };
+        let starts = events("Network.requestWillBeSent");
+        let requests = events("Network.requestWillBeSentExtraInfo");
+        let responses = events("Network.responseReceivedExtraInfo");
+        assert_eq!(
+            starts.len(),
+            2,
+            "one start per redirect hop, intercepted={intercepted}"
+        );
+        assert_eq!(starts[0]["params"]["request"]["url"], source);
+        assert_eq!(starts[1]["params"]["request"]["url"], destination);
+        assert_eq!(starts[1]["params"]["redirectHasExtraInfo"], true);
+        assert_eq!(response["params"]["hasExtraInfo"], true);
+        assert_eq!(requests.len(), 2, "one request ExtraInfo per exchange");
+        assert_eq!(responses.len(), 2, "one response ExtraInfo per exchange");
+        let observed = observed.lock();
+        assert_eq!(observed.len(), 2);
+        for (hop, (path, user_agent)) in observed.iter().enumerate() {
+            assert_eq!(
+                responses[hop]["params"]["headers"]["x-fixture-hop"],
+                path.as_str()
+            );
+            assert_eq!(
+                responses[hop]["params"]["statusCode"],
+                if hop == 0 { 302 } else { 200 }
+            );
+            let reported = requests[hop]["params"]["headers"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("user-agent"))
+                .and_then(|(_, value)| value.as_str());
+            assert_eq!(reported, Some(user_agent.to_str().unwrap()));
+            if intercepted {
+                assert_eq!(reported, Some(format!("Moli-iframe-hop-{hop}").as_str()));
+            }
+        }
+        assert_eq!(terminal_events(&ctx, &request_id).len(), 1);
+        server.abort();
+    }
 }
