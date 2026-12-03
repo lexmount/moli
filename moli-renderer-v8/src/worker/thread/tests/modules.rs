@@ -2037,18 +2037,12 @@ async fn worker_dynamic_import_root_join_waits_for_descendant_graph() {
 
 #[tokio::test]
 async fn worker_dynamic_import_root_failure_fans_out_to_joined_import() {
+    use source_phase::ModuleSourceServer;
+
     ensure_v8();
-    let (base_url, request_paths_rx, server) =
-        spawn_worker_dynamic_import_duplicate_root_server_with_response(
-            "HTTP/1.1 500 Internal Server Error",
-            "server-error",
-        )
-        .await;
-    let loader =
-        ResourceRequestClient::new(&FetchConfig::default()).expect("worker dynamic failure loader");
-    let mut handle = spawn_test_worker_with_options(
-        WorkerSpawnOptions::new(
-            r#"
+    let mut server = ModuleSourceServer::start().await;
+    let mut handle = server.worker(
+        r#"
         const events = [];
         const first = import("./dynamic.js").then(
           () => events.push("first:resolved"),
@@ -2063,25 +2057,44 @@ async fn worker_dynamic_import_root_failure_fans_out_to_joined_import() {
           close();
         });
         "#
-            .into(),
-            format!("{base_url}/worker/main.js"),
-        )
-        .with_request_client(loader),
+        .into(),
+        WorkerScriptKind::Classic,
     );
+
+    let response = server.request("/worker/dynamic.js").await;
+    // import() jobs run as separate Worker tasks. Keep the first fetch pending
+    // until both jobs have subscribed; otherwise a fast 500 may finish before
+    // the second job starts, making that import a valid independent retry.
+    timeout(TIMEOUT, async {
+        loop {
+            let diagnostics = handle.module_runtime_diagnostics().await;
+            if diagnostics.queued_imports == 0 {
+                assert!(
+                    diagnostics.pending,
+                    "both imports must await the held response"
+                );
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both imports should join the pending root fetch");
+    ModuleSourceServer::write(
+        response,
+        "500 Internal Server Error",
+        "text/javascript",
+        "server-error",
+    )
+    .await;
 
     let msg = timeout(TIMEOUT, handle.recv())
         .await
         .expect("timed out waiting for worker dynamic root failure result")
         .expect("channel closed");
     assert_eq!(expect_post_json(msg), r#""first:true|second:true""#);
-    let request_paths = request_paths_rx
-        .await
-        .expect("worker dynamic failure server should report paths");
-    assert_eq!(request_paths, ["/worker/dynamic.js"]);
     handle.terminate_and_join();
-    server
-        .await
-        .expect("worker dynamic failure server should finish");
+    server.assert_no_more_requests();
 }
 
 async fn spawn_worker_dynamic_import_duplicate_root_server_with_response(
