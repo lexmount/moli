@@ -265,16 +265,25 @@ fn print_truncates_deep_frames_without_publishing_partial_screen_layout() {
                     .unwrap();
                 assert_eq!(count, (depth + 1).to_string());
                 let strict_screen_exceeds_depth = policy.is_realtime() && depth == 32;
-                let screen_width = page.vm_mut().eval("document.body.offsetWidth");
+                assert!(
+                    page.vm_mut()
+                        .eval("document.body.offsetWidth")
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap()
+                        > 0
+                );
+                let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+                let screen = host.borrow().ensure_observable_layout();
                 if strict_screen_exceeds_depth {
                     assert!(
-                        screen_width
+                        screen
                             .unwrap_err()
                             .to_string()
                             .contains("embedded frame coverage")
                     );
                 } else {
-                    assert!(screen_width.unwrap().parse::<u32>().unwrap() > 0);
+                    screen.unwrap();
                 }
                 let publishes = page.vm().layout_snapshot_cache_observability_for_test().2;
 
@@ -303,8 +312,12 @@ fn print_truncates_deep_frames_without_publishing_partial_screen_layout() {
                     publishes
                 );
                 if strict_screen_exceeds_depth {
-                    let error = page.vm_mut().eval("document.body.offsetWidth").unwrap_err();
+                    let error = host.borrow().ensure_observable_layout().unwrap_err();
                     assert!(error.to_string().contains("embedded frame coverage"));
+                    assert_eq!(
+                        page.vm().layout_snapshot_cache_observability_for_test().2,
+                        publishes
+                    );
                 }
             }
         }

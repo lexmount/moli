@@ -100,16 +100,21 @@ impl CallbackRegistry {
         }
     }
 
-    pub(crate) fn did_publish_realtime_resize_observer_layout(&self) {
+    pub(crate) fn did_publish_realtime_resize_observer_layout(
+        &self,
+        mut source_was_published: impl FnMut(DomHandle) -> bool,
+    ) {
         let Some(samples) = self.realtime_resize_sampling() else {
             return;
         };
         if let Some(sources) = samples.borrow_mut().as_mut() {
-            // A successful canonical pass reestablishes the box sample for
-            // every participating source. Temporary capture never calls this.
-            sources
-                .values_mut()
-                .for_each(|discarded| *discarded = false);
+            // A synchronous pass can reestablish the boxes of only one
+            // Document while the same broadcast still samples its siblings.
+            for (&source, discarded) in sources.iter_mut() {
+                if *discarded && source_was_published(source) {
+                    *discarded = false;
+                }
+            }
         }
     }
 }

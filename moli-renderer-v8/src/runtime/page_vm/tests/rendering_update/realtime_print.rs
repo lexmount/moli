@@ -114,8 +114,13 @@ fn realtime_print_preserves_screen_observers_and_screencast_without_an_extra_fra
             else {
                 panic!("screen capture");
             };
-            // Settle the IO checks queued by screen publication before printing.
-            run_opportunity(&mut page, &loader).await.unwrap();
+            // Settle any screen work from the first capture before printing.
+            if page
+                .next_rendering_opportunity_deadline_for_test()
+                .is_some()
+            {
+                run_opportunity(&mut page, &loader).await.unwrap();
+            }
             first
         };
         assert_screen_state(&mut page);

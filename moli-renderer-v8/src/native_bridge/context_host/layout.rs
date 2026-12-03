@@ -4,7 +4,7 @@ use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
 use moli_layout::{
     FrozenLayoutTree, GeometryProvider, LayoutAnswers, LayoutError, LayoutPassRequest,
     LayoutPassResult, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect,
-    LayoutTransform2D, LayoutViewport, ScrollProjectionRefresh,
+    LayoutTransform2D, LayoutViewport,
 };
 use moli_page_types::LayoutPolicy;
 use moli_selector::QueryContainerSizes;
@@ -63,10 +63,12 @@ impl FrameLayoutPublication {
         let Some(frames) = frames_by_document.get(&document) else {
             return;
         };
-        let owner_boxes: HashMap<_, _> = if host.layout_policy().is_realtime() {
+        let realtime = host.layout_policy().is_realtime();
+        let owner_boxes: HashMap<_, _> = if realtime {
             tree.embedded_frames()
                 .filter_map(|placement| {
-                    Some((placement.source, tree.box_geometry(placement.parent_box())?))
+                    let geometry = tree.box_geometry(placement.parent_box())?;
+                    Some((placement.source, (geometry, Some(placement.viewport))))
                 })
                 .collect()
         } else {
@@ -76,12 +78,16 @@ impl FrameLayoutPublication {
                     let source = layout_box.principal_source?;
                     frames
                         .contains(&source)
-                        .then_some((source, &layout_box.geometry))
+                        .then_some((source, (&layout_box.geometry, None)))
                 })
                 .collect()
         };
         for &frame in frames {
-            let owner_box = owner_boxes.get(&frame);
+            let (owner_box, child_viewport) = owner_boxes
+                .get(&frame)
+                .map_or((None, None), |&(geometry, viewport)| {
+                    (Some(geometry), viewport)
+                });
             if let Some(content_boxes) = &mut self.content_boxes {
                 content_boxes.insert(frame, owner_box.map(|owner_box| owner_box.content_box));
             }
@@ -89,7 +95,10 @@ impl FrameLayoutPublication {
                 continue;
             };
             let child_tree = member(child_document)
-                .filter(|child| child.frame == Some(frame))
+                .filter(|child| {
+                    child.frame == Some(frame)
+                        && (!realtime || child_viewport == Some(child.tree.viewport))
+                })
                 .map(|child| child.tree.as_ref());
             if child_tree.is_some_and(|child| {
                 host.dom_host()
@@ -282,6 +291,23 @@ impl PageScriptHost {
         self.dom_host().owner_document_handle(source)
     }
 
+    pub(crate) fn layout_frame_for_document(&self, document: DomHandle) -> Option<DomHandle> {
+        if document == self.document_handle() {
+            return None;
+        }
+        // A warm read can use the layout slot's frame after verifying its live
+        // Document. During recursive paint the slot can be temporarily lent out.
+        self.document_layout_state
+            .try_borrow()
+            .ok()
+            .and_then(|state| state.latest_layout.member(document)?.frame)
+            .filter(|&frame| {
+                self.child_browsing_contexts.contains_key(&frame)
+                    && self.child_browsing_context_document_handle(frame) == Some(document)
+            })
+            .or_else(|| self.child_browsing_context_host_for_document_handle(document))
+    }
+
     pub(crate) fn layout_viewport_for_document(&self, document: DomHandle) -> LayoutViewport {
         let surface = self.viewport_surface().unwrap_or_default();
         if document == self.document_handle() {
@@ -289,7 +315,7 @@ impl PageScriptHost {
         }
 
         let child_viewport = self
-            .child_browsing_context_host_for_document_handle(document)
+            .layout_frame_for_document(document)
             .and_then(|frame| iframe_handle_viewport(self, frame));
         LayoutViewport::new(
             child_viewport
@@ -630,34 +656,30 @@ impl PageScriptHost {
         }
     }
 
-    pub(super) fn publish_layout_pass_for_document(
+    pub(super) fn publish_legacy_layout_pass(
         &self,
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
         embedded: HashMap<DomHandle, PublishedDocumentLayout>,
-        retain_paint: bool,
-        revisions: Option<crate::layout_renderer::DocumentLayoutRevisions>,
     ) {
-        if let Some(state) = &self.realtime_layout_state {
-            state.clear_publication();
-        }
         let metrics = pass.metrics;
         let viewport = pass.viewport;
         let work = pass.take_retained_layout();
-        self.document_layout_state
-            .borrow_mut()
-            .publish_latest_layout(
+        {
+            let mut state = self.document_layout_state.borrow_mut();
+            state.latest_layout.publish(
                 document,
                 PublishedDocumentLayout::new(
                     None,
                     self.current_main_document_task_owner(),
                     pass.into_tree(),
                     work,
-                    revisions,
+                    None,
                 ),
                 embedded,
-                retain_paint,
             );
+            state.discard_full_screen_paint();
+        }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);
     }
 
@@ -801,31 +823,27 @@ impl PageScriptHost {
         frames
     }
 
-    pub(super) fn refresh_published_scroll_projection(
-        &self,
-    ) -> Result<ScrollProjectionRefresh, LayoutError> {
+    #[cfg(feature = "devtools")]
+    pub(super) fn publish_scroll_frame_geometry(&self) {
         let document = self.document_handle();
+        let geometry = {
+            let state = self.document_layout_state.borrow();
+            let Some(tree) = state.latest_layout(document) else {
+                return;
+            };
+            self.collect_frame_layout_publication(
+                document,
+                tree,
+                |document| state.latest_layout.member(document),
+                &self.child_browsing_context_handles_in_document_order(),
+                false,
+            )
+            .geometry
+        };
         self.document_layout_state
             .borrow_mut()
-            .refresh_scroll_projection(
-                document,
-                |source| crate::layout_renderer::native_scroll_offset(self.dom_host(), source),
-                #[cfg(feature = "devtools")]
-                |layout| {
-                    let frames = self.child_browsing_context_handles_in_document_order();
-                    let tree = layout
-                        .get(document)
-                        .expect("scroll projection has a main Document");
-                    self.collect_frame_layout_publication(
-                        document,
-                        tree,
-                        |document| layout.member(document),
-                        &frames,
-                        false,
-                    )
-                    .geometry
-                },
-            )
+            .latest_layout
+            .set_frame_geometry(geometry);
     }
 
     #[cfg(feature = "devtools")]

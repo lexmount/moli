@@ -1,5 +1,6 @@
 use super::*;
 use crate::common_runtime::{CallbackRegistrationId, RealtimeResizeObserverSampling};
+use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
     WindowDocumentOwner, WindowDocumentTaskTarget, WindowExecutionContextOwner,
 };
@@ -129,6 +130,13 @@ pub(crate) fn discard_realtime_resize_observer_document_boxes(
     }
 }
 
-pub(crate) fn did_publish_realtime_resize_observer_layout(host: &PageScriptHost) {
-    registry(host).did_publish_realtime_resize_observer_layout();
+pub(crate) fn did_publish_realtime_resize_observer_layout(
+    host: &PageScriptHost,
+    mut document_was_published: impl FnMut(DomHandle) -> bool,
+) {
+    registry(host).did_publish_realtime_resize_observer_layout(|source| {
+        host.dom_host()
+            .owner_document_handle(source)
+            .is_some_and(&mut document_was_published)
+    });
 }

@@ -1,6 +1,9 @@
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
 
-use crate::{document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner};
+use crate::{
+    document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
+    style_engine::StyloStyleEnvironment,
+};
 
 #[derive(Default)]
 pub(crate) struct DocumentLayout {
@@ -48,6 +51,23 @@ impl PublishedDocumentLayout {
         }
         self.work.take()
     }
+
+    pub(crate) fn clear_inline_svg_geometry(&mut self) {
+        if self.tree.has_svg_viewports() {
+            self.tree.clear_inline_svg_geometry();
+            self.retention = self.tree.retention_metrics();
+        }
+        if let Some(work) = &mut self.work {
+            work.clear_inline_svg_images();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ScreenLayoutEnvironment {
+    pub(crate) revision: u64,
+    pub(crate) media: StyloStyleEnvironment,
+    pub(crate) scrollbars_hidden: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +75,7 @@ pub(crate) struct DocumentLayoutRevisions {
     pub(crate) dom: u64,
     pub(crate) stylesheets: u64,
     pub(crate) resources: u64,
+    pub(crate) environment: ScreenLayoutEnvironment,
 }
 
 impl DocumentLayoutRevisions {

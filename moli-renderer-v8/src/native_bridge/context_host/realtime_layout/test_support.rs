@@ -28,12 +28,39 @@ impl PageScriptHost {
             })
     }
 
+    pub(crate) fn last_checked_screen_documents_for_test(&self) -> Vec<DomHandle> {
+        self.realtime_layout_state
+            .as_ref()
+            .map_or_else(Vec::new, |state| {
+                state.last_checked_documents.borrow().clone()
+            })
+    }
+
     pub(crate) fn realtime_layout_input_snapshot_for_test(&self) -> Option<String> {
         let state = self.realtime_layout_state.as_ref()?;
+        let context = self.screen_layout_context(state);
+        let inputs = context
+            .as_ref()
+            .map(|context| self.screen_capture_inputs(context.environment));
+        let layout = self.document_layout_state.borrow();
+        let mut published = layout
+            .latest_layout
+            .members()
+            .map(|(document, member)| {
+                (
+                    document,
+                    member.frame,
+                    member.owner,
+                    member.tree.source_root(),
+                    member.tree.viewport,
+                    member.revisions,
+                )
+            })
+            .collect::<Vec<_>>();
+        published.sort_by_key(|(document, ..)| document.index_u32());
         Some(format!(
-            "inputs={:?}; published={:?}",
-            self.screen_layout_inputs(state),
-            state.published.borrow(),
+            "inputs={inputs:?}; complete={}; published={published:?}",
+            state.has_complete_publication.get(),
         ))
     }
 

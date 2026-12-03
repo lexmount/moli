@@ -55,7 +55,7 @@ fn install_child(vm: &mut StandaloneScriptVmHarness) -> DomHandle {
         "globalThis.frame=document.createElement('iframe');frame.id='frame';frame.style.cssText='width:200px;height:100px';\
          document.body.append(frame);globalThis.child=frame.contentWindow;child.document.open();\
          child.document.write('<!doctype html><body><div id=target style=width:80px>child text</div>');\
-         child.document.close();frame.offsetWidth",
+         child.document.close();child.document.getElementById('target').offsetWidth",
     ).unwrap();
     let frame = vm.document_runtime.get_element_by_id("frame").unwrap();
     let host = vm._context_host.borrow();
@@ -353,7 +353,7 @@ fn realtime_working_sets_retire_child_owners_and_only_keep_visited_documents() {
         1,
         "hidden child did not participate in this pass"
     );
-    vm.eval("frame.style.display='block';frame.offsetWidth")
+    vm.eval("frame.style.display='block';child.document.getElementById('target').offsetWidth")
         .unwrap();
     assert_eq!(count(&vm), 2);
     assert_eq!(
@@ -379,6 +379,16 @@ fn realtime_working_sets_retire_child_owners_and_only_keep_visited_documents() {
     );
 
     vm.eval("child.document.documentElement.remove();changing.offsetWidth")
+        .unwrap();
+    assert!(
+        vm._context_host
+            .borrow()
+            .with_latest_layout_tree_for_document(child, |_| ())
+            .is_none()
+    );
+    vm._context_host
+        .borrow()
+        .ensure_observable_layout()
         .unwrap();
     assert_eq!(
         count(&vm),
@@ -456,9 +466,10 @@ fn realtime_working_sets_lend_distinct_caches_through_nested_frames() {
     assert_eq!(solved(), HashSet::from([main]));
     assert_eq!(vm.eval(read).unwrap(), initial);
     vm.eval("frame.style.width='300px'").unwrap();
+    vm.eval("deep.offsetWidth").unwrap();
+    assert_eq!(solved(), HashSet::from([main, child, nested]));
     let updated = vm.eval(read).unwrap();
     assert_ne!(updated, initial);
-    assert_eq!(solved(), HashSet::from([main, child, nested]));
     assert_eq!(count(&vm), 3);
     vm.eval("let marker=child.document.getElementById('target');marker.style.width='92px';marker.offsetWidth")
         .unwrap();
@@ -508,13 +519,17 @@ fn realtime_geometry_solves_only_the_requested_frame_and_its_constraints() {
         .unwrap();
     let passes = || host.borrow().layout_pass_observability_for_test().1;
     let solved = || host.borrow().last_realtime_layout_documents_for_test();
+    let checked = || host.borrow().last_checked_screen_documents_for_test();
+    let main = host.borrow().document_handle();
     let before = passes();
     vm.eval("a.style.width='95px'; b.style.width='110px'; changing.offsetWidth")
         .unwrap();
     assert_eq!(passes(), before);
+    assert_eq!(checked(), [main]);
 
     assert_eq!(vm.eval("String(a.offsetWidth)").unwrap(), "95");
     assert_eq!(solved(), HashSet::from([child]));
+    assert_eq!(checked(), [main, child]);
     assert_eq!(passes(), before + 1);
     let old_b = host
         .borrow()
@@ -526,8 +541,66 @@ fn realtime_geometry_solves_only_the_requested_frame_and_its_constraints() {
 
     assert_eq!(vm.eval("String(b.offsetWidth)").unwrap(), "110");
     assert_eq!(solved(), HashSet::from([sibling]));
+    assert_eq!(checked(), [main, sibling]);
     assert_eq!(passes(), before + 2);
     assert!(host.borrow().realtime_screen_layout_is_current());
+}
+
+#[test]
+fn realtime_scoped_scroll_refresh_leaves_sibling_scroll_for_the_page_update() {
+    let mut vm = fixture();
+    let first = install_child(&mut vm);
+    vm.eval(
+        r#"
+        globalThis.sibling = document.createElement('iframe'); sibling.id = 'sibling';
+        document.body.append(sibling);
+        const second = sibling.contentDocument;
+        second.open(); second.write('<!doctype html><body>'); second.close();
+        function installScroller(doc) {
+            doc.body.style.margin = '0';
+            doc.body.innerHTML = '<div id=scroller style="height:40px;overflow:auto">' +
+                '<div id=marker style="height:240px"></div></div>';
+            return doc.getElementById('marker');
+        }
+        globalThis.a = installScroller(child.document);
+        globalThis.b = installScroller(second);
+        a.offsetHeight + b.offsetHeight;
+    "#,
+    )
+    .unwrap();
+    let frame = vm.document_runtime.get_element_by_id("sibling").unwrap();
+    let host = vm._context_host.clone();
+    let (main, second, marker) = {
+        let host = host.borrow();
+        let second = host.child_browsing_context_document_handle(frame).unwrap();
+        let marker = host
+            .dom_host()
+            .element_handle_by_id_in_subtree(second, "marker")
+            .unwrap();
+        (host.document_handle(), second, marker)
+    };
+    let published_second_top = || {
+        host.borrow()
+            .with_latest_layout_tree_for_document(second, |tree| {
+                tree.client_rects_for_source(marker)[0].bounding_rect().y
+            })
+    };
+    let builds = vm.layout_pass_observability_for_test().1;
+    vm.eval("a.parentElement.scrollTop = 40; b.parentElement.scrollTop = 70")
+        .unwrap();
+    assert_eq!(
+        vm.eval("String(a.getBoundingClientRect().top)").unwrap(),
+        "-40"
+    );
+    assert_eq!(
+        host.borrow().last_checked_screen_documents_for_test(),
+        [main, first]
+    );
+    assert_eq!(published_second_top(), Some(0.0));
+
+    host.borrow().ensure_observable_layout().unwrap();
+    assert_eq!(published_second_top(), Some(-70.0));
+    assert_eq!(vm.layout_pass_observability_for_test().1, builds);
 }
 
 #[test]
@@ -549,7 +622,7 @@ fn realtime_working_sets_retire_only_the_replaced_frame_subtree_before_layout() 
             vm.eval(
                 "globalThis.sibling=document.createElement('iframe');sibling.id='sibling';\
                  document.body.append(sibling);const doc=sibling.contentDocument;doc.open();\
-                 doc.write('<!doctype html><div>stable sibling</div>');doc.close();sibling.offsetWidth",
+                 doc.write('<!doctype html><div>stable sibling</div>');doc.close();doc.body.offsetWidth",
             )
             .unwrap();
             let outer = vm.document_runtime.get_element_by_id("frame").unwrap();
