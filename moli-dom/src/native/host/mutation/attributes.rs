@@ -140,20 +140,20 @@ impl DomHost {
         source: Box<CssomStyleAttribute>,
         text: Option<&str>,
     ) -> DomAttributeMutationOutcome {
-        let before = text.and_then(|_| self.qualified_attribute_before_mutation(handle, "style"));
+        let before = text.map(|_| AttributeBeforeMutation {
+            local_name: "style".to_owned(),
+            namespace: None,
+            prior_value: self
+                .dom
+                .get_attribute_ns(handle, None, "style")
+                .map(Arc::from),
+        });
         let Some(element) = self
             .node_mut(handle)
             .and_then(|node| node.data_mut().as_element_mut())
         else {
             return DomAttributeMutationOutcome::default();
         };
-        if text.is_none()
-            && element
-                .find_attribute("style")
-                .is_some_and(|attribute| !attribute.namespace().is_empty())
-        {
-            return DomAttributeMutationOutcome::default();
-        }
         let old_value = before
             .as_ref()
             .and_then(|attribute| attribute.prior_value.clone());

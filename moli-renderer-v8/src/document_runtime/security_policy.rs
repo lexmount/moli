@@ -352,7 +352,7 @@ impl DocumentRuntime {
                     if !checked_attributes.contains(&handle)
                         && unsafe { &*host_ptr }.element_inline_style_csp_state(handle)
                             == crate::style_engine::InlineStyleCspState::Unchecked
-                        && let Some(source) = self.dom_host.get_attribute(handle, "style")
+                        && let Some(source) = self.dom_host.get_attribute_ns(handle, None, "style")
                     {
                         checked_attributes.insert(handle);
                         self.apply_inline_style_attribute_csp_check(
