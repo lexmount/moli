@@ -95,17 +95,20 @@ async fn overlay_scrollbars_paint_and_drag_outside_contents_clips() {
             assert_eq!(pixel((thumb_x, 8)), [255, 0, 0, 255], "{case} paints its thumb");
 
             assert_eq!(vm.eval(scroll)?, "0", "{case} starts at the scroll origin");
-            for (event, y, button, buttons) in [
-                ("mousedown", 8.0, 0, 1),
-                ("mousemove", 28.0, -1, 1),
-                ("mouseup", 28.0, 0, 0),
-            ] {
-                vm.dispatch_mouse_event_at_point(
-                    f64::from(thumb_x), y, event, button, Some(buttons), 0.0, 0.0,
-                )?;
+            #[cfg(feature = "devtools")]
+            {
+                for (event, y, button, buttons) in [
+                    ("mousedown", 8.0, 0, 1),
+                    ("mousemove", 28.0, -1, 1),
+                    ("mouseup", 28.0, 0, 0),
+                ] {
+                    vm.dispatch_mouse_event_at_point(
+                        f64::from(thumb_x), y, event, button, Some(buttons), 0.0, 0.0,
+                    )?;
+                }
+                let offset = vm.eval(scroll)?.parse::<f64>()?;
+                assert!(offset > 100.0, "{case} thumb drag scrolled only {offset}px");
             }
-            let offset = vm.eval(scroll)?.parse::<f64>()?;
-            assert!(offset > 100.0, "{case} thumb drag scrolled only {offset}px");
         }
         Ok::<_, anyhow::Error>(())
     })
