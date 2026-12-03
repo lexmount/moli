@@ -226,7 +226,10 @@ struct DeclaredDecoration {
 
 impl DeclaredDecoration {
     fn read(runtime: &PageScriptHost, node: DomHandle) -> Option<Self> {
-        let attribute = runtime.dom_host().dom().find_attribute(node, "style")?;
+        let attribute = runtime
+            .dom_host()
+            .dom()
+            .find_attribute_ns(node, None, "style")?;
         let cssom = runtime.element_inline_style_declaration_state(node);
         let parsed;
         let declaration = if let Some(state) = &cssom {
@@ -695,7 +698,7 @@ impl<'a> InlineStyleChange<'a> {
                     runtime
                         .dom_host()
                         .dom()
-                        .find_attribute(node, "style")
+                        .find_attribute_ns(node, None, "style")
                         .is_some_and(|attribute| {
                             moli_css_parse::parse_declaration_block(attribute.value())
                                 .property_is_declared(property)
