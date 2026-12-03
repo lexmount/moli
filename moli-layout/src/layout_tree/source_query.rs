@@ -12,7 +12,7 @@ use super::{
     },
     query::{
         LayoutElementMetrics, LayoutNodeOutput, LayoutResizeObserverMetrics,
-        LayoutResizeObserverSize,
+        LayoutResizeObserverSize, LayoutScrollInput,
     },
     tree::{CssSizingBox, FrozenLayoutBox, FrozenLayoutTree},
 };
@@ -133,6 +133,31 @@ where
 
     pub fn element_metrics_for_source(&self, source: N) -> Option<LayoutElementMetrics<N>> {
         self.element_metrics_for_source_with_offset_parent_filter(source, |_| true)
+    }
+
+    pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
+        self.scroll_input_for_box(self.source_output(source)?.principal_box?)
+    }
+
+    pub(super) fn scroll_input_for_box(
+        &self,
+        id: LayoutOutputBoxId,
+    ) -> Option<LayoutScrollInput<N>> {
+        let layout_box = self.boxes.get(id.index())?;
+        let extent = &layout_box.scroll_extent;
+        let is_viewport = id == self.root_box;
+        if !is_viewport && !extent.is_scroll_container {
+            return None;
+        }
+        let unzoom = CssomAbsoluteZoom::new(layout_box.geometry.effective_zoom);
+        Some(LayoutScrollInput {
+            source: layout_box.geometry_source?,
+            minimum_offset: unzoom.point(extent.minimum_offset),
+            maximum_offset: unzoom.point(extent.maximum_offset),
+            allows_user_scroll: [extent.allows_user_scroll_x, extent.allows_user_scroll_y],
+            allows_scroll_chaining: extent.allows_scroll_chaining,
+            is_viewport,
+        })
     }
 
     /// ResizeObserver's CSS-box sizes, interpreted using only metadata and
@@ -949,6 +974,7 @@ mod tests {
             is_scroll_container: false,
             allows_user_scroll_x: false,
             allows_user_scroll_y: false,
+            allows_scroll_chaining: [true; 2],
             clips_overflow: false,
             scrollbar_controls: None,
         };

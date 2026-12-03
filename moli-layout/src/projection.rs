@@ -1000,6 +1000,7 @@ where
                 is_scroll_container,
                 allows_user_scroll_x: self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
                 allows_user_scroll_y: self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
+                allows_scroll_chaining: self.world.boxes[id].style.scroll_chaining_axes(),
                 clips_overflow: self.clips_overflow(id),
                 scrollbar_controls,
             });
@@ -1899,6 +1900,7 @@ mod dependency_tests {
                 is_scroll_container: index == 2,
                 allows_user_scroll_x: false,
                 allows_user_scroll_y: false,
+                allows_scroll_chaining: [true; 2],
                 clips_overflow: false,
                 scrollbar_controls: None,
             })
