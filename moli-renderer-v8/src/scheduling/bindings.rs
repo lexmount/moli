@@ -267,13 +267,11 @@ fn yield_task<'s>(
     let scheduler = moli_webapi_declare::web_api_object_target(scope, args.this())
         .expect("the Scheduler receiver was checked");
     let id = scheduler_id(scope, scheduler);
-    let (priority, signal) = scope
-        .get_slot::<RunningTask>()
-        .filter(|task| Some(task.state.scheduler) == id)
-        .map_or((TaskPriority::UserVisible, None), |task| {
-            (task.state.priority.priority(), task.signal.clone())
-        });
-    let signal = signal.as_ref().map(|signal| v8::Local::new(scope, signal));
+    let priority = scope
+        .get_slot::<SchedulingState>()
+        .filter(|state| Some(state.scheduler) == id)
+        .map_or(TaskPriority::UserVisible, |state| state.priority.priority());
+    let signal = id.and_then(|id| continuation::task_abort_signal(scope, id));
     if let Some(promise) = schedule(
         scope,
         scheduler,

@@ -1,12 +1,15 @@
 //! Web Scheduling API facade backed by the existing Window and Worker timers.
 //!
-//! Tasks carry priority metadata. Priority-based selection, continuation
-//! boosting, and inheritance across promise reactions are deferred.
+//! Tasks carry priority metadata. Abort signals propagate across promise
+//! reactions. Priority-based selection, continuation boosting, and priority
+//! inheritance across promise reactions are deferred.
 
 mod bindings;
+mod continuation;
 mod task_signal;
 
 pub(crate) use bindings::*;
+pub(crate) use continuation::{resource_data, with_resource_data};
 pub(crate) use moli_webapi::events::task_priority_change_event::TaskPriority;
 pub(crate) use task_signal::{task_controller_constructor, task_signal_template};
 
@@ -45,11 +48,6 @@ struct SchedulerId(u64);
 struct SchedulingState {
     scheduler: SchedulerId,
     priority: PrioritySource,
-}
-
-struct RunningTask {
-    state: SchedulingState,
-    signal: Option<v8::Global<v8::Object>>,
 }
 
 enum TaskBody {
@@ -137,23 +135,25 @@ impl ScheduledTask {
                 receiver,
                 &[],
                 |scope, function, receiver, arguments| {
-                    // A yield requested during this call inherits its task's
-                    // signal. Promise reactions run outside this scope.
-                    let previous = scope.remove_slot::<RunningTask>();
-                    scope.set_slot(RunningTask {
-                        state: self.state.clone(),
-                        signal: self.abort.as_ref().map(|abort| abort.signal.clone()),
-                    });
-                    v8::tc_scope!(let scope, scope);
-                    let result = crate::util::call_script_visible_function(
+                    let previous = scope.remove_slot::<SchedulingState>();
+                    scope.set_slot(self.state.clone());
+                    let result = continuation::with_task_abort_signal(
                         scope,
-                        function,
-                        receiver,
-                        arguments,
-                        "Scheduler callback",
-                    )
-                    .ok_or_else(|| scope.exception());
-                    scope.remove_slot::<RunningTask>();
+                        self.state.scheduler,
+                        abort.map(|(signal, ..)| signal),
+                        |scope| {
+                            v8::tc_scope!(let scope, scope);
+                            crate::util::call_script_visible_function(
+                                scope,
+                                function,
+                                receiver,
+                                arguments,
+                                "Scheduler callback",
+                            )
+                            .ok_or_else(|| scope.exception())
+                        },
+                    );
+                    scope.remove_slot::<SchedulingState>();
                     if let Some(previous) = previous {
                         scope.set_slot(previous);
                     }

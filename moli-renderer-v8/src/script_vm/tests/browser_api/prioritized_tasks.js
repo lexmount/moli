@@ -109,6 +109,44 @@ async function probeScheduler() {
   }, {signal: active.signal}).then(value => ({value}), reason => ({reason}));
   const cancelYield = { task: cancelYieldTask, continuation: await continuationResult.promise };
 
+  const inheritedAbort = {};
+  for (const [name, yieldFirst, abortBeforeYield] of [
+    ["afterAwait", false, false],
+    ["afterYield", true, false],
+    ["alreadyAborted", true, true],
+  ]) {
+    const controller = new AbortController();
+    const reason = {name};
+    const task = scheduler.postTask(async () => {
+      await Promise.resolve();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (yieldFirst) await scheduler.yield();
+      if (abortBeforeYield) controller.abort(reason);
+      const continuation = scheduler.yield();
+      if (!abortBeforeYield) controller.abort(reason);
+      return continuation;
+    }, {signal: controller.signal});
+    inheritedAbort[name] = await task.then(() => false, value => value === reason);
+  }
+
+  let foreignYield;
+  if (typeof document !== "undefined") {
+    const frame = document.createElement("iframe");
+    document.body.appendChild(frame);
+    try {
+      const childScheduler = frame.contentWindow.scheduler;
+      const controller = new AbortController();
+      foreignYield = await scheduler.postTask(async () => {
+        await Promise.resolve();
+        controller.abort("abort parent's task");
+        await childScheduler.yield();
+        return true;
+      }, {signal: controller.signal});
+    } finally {
+      frame.remove();
+    }
+  }
+
   const dependentSource = new TaskController({priority: "user-visible"});
   const stopDependent = new AbortController();
   const inferred = TaskSignal.any([stopDependent.signal], {priority: dependentSource.signal});
@@ -132,7 +170,7 @@ async function probeScheduler() {
   }
   return {
     exposed, orderedGlobals, schedulerDescriptor, shape, replaceable, eventInit, order, change, yieldOrder,
-    returned: await dynamic, canceled: await canceled, cancelYield, invalid,
+    returned: await dynamic, canceled: await canceled, cancelYield, inheritedAbort, foreignYield, invalid,
     composite: {priority: inferred.priority, changed: inferredChanges, aborted: inferred.aborted, reason: inferred.reason},
   };
 }

@@ -99,6 +99,7 @@ async fn scheduler_facade_runs_tasks_in_queue_order_and_yields_in_window_and_wor
             "task": {"reason": "stopped continuation"},
             "continuation": {"reason": "stopped continuation"},
         },
+        "inheritedAbort": {"afterAwait": true, "afterYield": true, "alreadyAborted": true},
         "invalid": {
             "badDelay": "reject:TypeError",
             "notCallable": "reject:TypeError",
@@ -118,6 +119,7 @@ async fn scheduler_facade_runs_tasks_in_queue_order_and_yields_in_window_and_wor
         ];
         if realm == "window" {
             interface_names.push("scheduler");
+            assert_eq!(observations["foreignYield"], true, "{realm}: {result}");
         }
         assert_eq!(
             observations["orderedGlobals"],
