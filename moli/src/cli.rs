@@ -638,13 +638,17 @@ pub struct CommonArgs {
     ///
     /// Without an override, top-level navigations retain the transport default
     /// and browser subresources use a 10-second connect timeout.
-    #[arg(long)]
+    #[arg(
+        long,
+        visible_alias = "http-connect-timeout-ms",
+        value_name = "MILLISECONDS"
+    )]
     pub http_connect_timeout: Option<u32>,
 
     /// Maximum time for an HTTP transfer in milliseconds. Defaults to 0.
     ///
     /// Zero disables the transfer deadline.
-    #[arg(long, value_name = "MILLISECONDS")]
+    #[arg(long, visible_alias = "http-timeout-ms", value_name = "MILLISECONDS")]
     pub http_timeout: Option<u32>,
 
     #[arg(long)]
