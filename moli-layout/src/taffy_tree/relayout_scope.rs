@@ -6,8 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::{fmt::Debug, hash::Hash, time::Instant};
 
 use taffy::{
-    AlignItemsKeyword, CoreStyle, ExpandedDimension, LayoutInput, LayoutOutput, LayoutPartialTree,
-    OofItemStyle, Point, SizingMode, SizingPurpose, round_layout_with_origin,
+    AlignItemsKeyword, CoreStyle, ExpandedDimension, Layout, LayoutInput, LayoutOutput,
+    LayoutPartialTree, OofItemStyle, Point, SizingMode, SizingPurpose, round_layout_with_origin,
 };
 
 use crate::{
@@ -135,6 +135,8 @@ impl ScopeAttempt {
     }
 }
 
+type PlaceholderLayouts = HashMap<(LayoutBoxId, LayoutBoxId), (Layout, Layout)>;
+
 #[derive(Debug)]
 pub(crate) struct RelayoutScope<N> {
     pub(crate) root: LayoutBoxId,
@@ -142,7 +144,7 @@ pub(crate) struct RelayoutScope<N> {
     snapshot: BoundarySnapshot<N>,
     parent: Option<LayoutBoxId>,
     containing_block: Option<LayoutBoxId>,
-    had_static_positions: bool,
+    placeholders: PlaceholderLayouts,
 }
 
 #[inline]
@@ -395,19 +397,26 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             validate_scope_member(&world.boxes[id])?;
         }
         validate_numeric_dependencies(world, root, &members)?;
-        if tree
-            .positioned_static_sources
-            .iter()
-            .any(|source| match *source {
+        // A structural refresh can retire the probes before numeric layout.
+        // Their child and container keep stable handles across a rebuild.
+        let mut placeholders = PlaceholderLayouts::new();
+        for &source in &tree.positioned_static_sources {
+            match source {
                 PositionedStaticSource::BlockPlaceholder {
-                    child, container, ..
+                    child,
+                    placeholder,
+                    container,
+                } if !members.contains(&child) && !members.contains(&container) => {
+                    let probe = &world.boxes[placeholder];
+                    placeholders.insert(
+                        (child, container),
+                        (probe.unrounded_layout, probe.final_layout),
+                    );
                 }
-                | PositionedStaticSource::FlexContainer { child, container } => {
-                    members.contains(&child) || members.contains(&container)
-                }
-            })
-        {
-            return Err(RelayoutRejection::OpenDependencies);
+                PositionedStaticSource::FlexContainer { child, container }
+                    if !members.contains(&child) && !members.contains(&container) => {}
+                _ => return Err(RelayoutRejection::OpenDependencies),
+            }
         }
         Ok(Self {
             root,
@@ -415,7 +424,7 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             snapshot: snapshot.clone(),
             parent: world.boxes[root].layout_parent,
             containing_block: world.boxes[root].positioned_containing_block,
-            had_static_positions: !tree.positioned_static_sources.is_empty(),
+            placeholders,
         })
     }
 
@@ -432,14 +441,14 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             .as_ref()
             .is_some_and(|tree| tree.covers(world.boxes.len()));
         if graph_rebuilt {
-            if self.had_static_positions {
-                return Ok(ScopeAttempt::retry_fresh(
-                    RelayoutRejection::IncompatibleStructure,
-                ));
-            }
             let tree = rebuild_numeric_tree(world, false)?;
-            let compatible =
-                tree.positioned_static_sources.is_empty() && tree.table_roots.is_empty();
+            let compatible = tree.table_roots.is_empty()
+                && restore_outside_static_positions(
+                    world,
+                    &tree.positioned_static_sources,
+                    members,
+                    self.placeholders,
+                );
             world.numeric_tree = Some(tree);
             if !compatible {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -540,6 +549,34 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
             graph_rebuilt,
         })
     }
+}
+
+fn restore_outside_static_positions<N: Copy + Debug + Eq + Hash>(
+    world: &mut LayoutWorld<N>,
+    sources: &[PositionedStaticSource],
+    members: &HashSet<LayoutBoxId>,
+    mut placeholders: PlaceholderLayouts,
+) -> bool {
+    for &source in sources {
+        match source {
+            PositionedStaticSource::BlockPlaceholder {
+                child,
+                placeholder,
+                container,
+            } if !members.contains(&child) && !members.contains(&container) => {
+                let Some((unrounded, rounded)) = placeholders.remove(&(child, container)) else {
+                    return false;
+                };
+                let probe = &mut world.boxes[placeholder];
+                probe.unrounded_layout = unrounded;
+                probe.final_layout = rounded;
+            }
+            PositionedStaticSource::FlexContainer { child, container }
+                if !members.contains(&child) && !members.contains(&container) => {}
+            _ => return false,
+        }
+    }
+    placeholders.is_empty()
 }
 
 fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: LayoutBoxId) {
