@@ -3,7 +3,7 @@ use crate::custom_elements;
 use crate::dom::native::Attribute;
 use crate::native_bridge::element::{
     remove_live_element_attribute_ns_appending_to_current_reaction_queue,
-    set_live_element_attribute_ns_appending_to_current_reaction_queue,
+    set_live_element_attribute_ns_with_prefix_mode,
 };
 use crate::native_bridge::node::node_runtime_and_handle_from_object_or_detached;
 use crate::native_bridge::node::reference::TreeNodeReference;
@@ -132,7 +132,7 @@ pub(in crate::native_bridge::document) fn live_set_attribute_node<'s>(
     attach_attr_node(scope, state, element, &metadata.value);
     cache_attached_attr_node(scope, element, state, &metadata);
     custom_elements::with_custom_element_reaction_scope(scope, runtime_ptr, |scope| {
-        set_live_attribute_node_native(scope, runtime_ptr, handle, &metadata);
+        let _ = set_live_attribute_node_native(scope, runtime_ptr, handle, &metadata);
     });
     Some(
         old.map(Into::into)
@@ -268,15 +268,11 @@ pub(in crate::native_bridge::document) fn detached_native_set_attribute_node<'s>
         metadata.namespace_uri.as_deref(),
         &metadata.local_name,
     );
-    let _ = write_detached_native_attribute_ns_appending_to_current_reaction_queue(
-        scope,
-        element,
-        metadata.namespace_uri.as_deref(),
-        metadata.prefix.as_deref(),
-        &metadata.name,
-        &metadata.local_name,
-        &metadata.value,
-    );
+    if let Some((runtime_ptr, handle)) = detached_native_element_runtime_and_handle(scope, element)
+        && set_live_attribute_node_native(scope, runtime_ptr, handle, &metadata)
+    {
+        detached_record_tree_mutation(scope, element);
+    }
     attach_attr_node(scope, state, element, &metadata.value);
     cache_attached_attr_node(scope, element, state, &metadata);
     match old {
@@ -527,10 +523,10 @@ fn set_live_attribute_node_native(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
     metadata: &DetachedNativeAttributeSnapshot,
-) {
+) -> bool {
     // Attr already carries its exact namespace/local-name identity, including
     // mixed-case names attached to an element in an HTML document.
-    let _ = set_live_element_attribute_ns_appending_to_current_reaction_queue(
+    set_live_element_attribute_ns_with_prefix_mode(
         scope,
         runtime_ptr,
         handle,
@@ -539,7 +535,8 @@ fn set_live_attribute_node_native(
         &metadata.local_name,
         &metadata.name,
         &metadata.value,
-    );
+        true,
+    )
 }
 
 fn remove_live_attribute_node_native(
