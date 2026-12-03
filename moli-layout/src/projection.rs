@@ -1276,8 +1276,8 @@ where
     }
 
     /// Overlay controls follow the content clipped to their scrollport. A
-    /// positioned child can paint later than its owner's outline, and a
-    /// higher stacking context outside that clip can cover the control.
+    /// positioned child can paint later than its owner's foreground. The
+    /// deferred outline pass can follow unrelated higher stacking contexts.
     fn place_scrollbar_events(&mut self) {
         let root = self.world.root;
         let root_owner = self.world.output_id(root);
@@ -1300,7 +1300,6 @@ where
                 PaintOrderEvent::BoxBackground(id)
                 | PaintOrderEvent::BoxOutsetShadow(id)
                 | PaintOrderEvent::TableCollapsedBorders(id)
-                | PaintOrderEvent::BoxOutline(id)
                 // A descendant's effects and clip scope end at its pop.
                 | PaintOrderEvent::PopStackingContext(id) => {
                     self.boxes[self.world.boxes.index_of(id)].clip_chain
@@ -1314,7 +1313,9 @@ where
                 | PaintOrderEvent::InlineSelection { owner, .. } => {
                     self.paint_metadata.boxes[self.world.boxes.index_of(owner)].content_clip
                 }
-                PaintOrderEvent::PushStackingContext(_) | PaintOrderEvent::Scrollbar(_) => None,
+                PaintOrderEvent::BoxOutline(_)
+                | PaintOrderEvent::PushStackingContext(_)
+                | PaintOrderEvent::Scrollbar(_) => None,
             };
             if let Some(clip) = clip {
                 last_event_in_clip[clip.index()] = Some(index);
