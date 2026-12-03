@@ -823,14 +823,28 @@ where
             .element_semantics
             .as_ref()
             .is_some_and(crate::LayoutElementSemantics::is_select_listbox);
-        let inline_padding = if listbox { 2.0 } else { 0.0 };
-        let content_width = (control_layout.size.width
-            - control_layout.border.left
+        let option_row = world.select_option_sources.contains_key(&content);
+        let scrollbar = if option_row {
+            world.get_scrollbar_insets(control.to_taffy())
+        } else {
+            taffy::Rect::ZERO
+        };
+        let content_left =
+            control_layout.border.left + control_layout.padding.left + scrollbar.left;
+        let row_width = (control_layout.size.width
+            - content_left
             - control_layout.border.right
-            - control_layout.padding.left
             - control_layout.padding.right
-            - 2.0 * inline_padding)
+            - scrollbar.right)
             .max(0.0);
+        let label_padding = if listbox { 2.0_f32 } else { 0.0 };
+        let inline_padding = if option_row {
+            // Even a row narrower than the usual insets keeps its allocated width.
+            label_padding.min(row_width * 0.5)
+        } else {
+            label_padding
+        };
+        let label_width = (row_width - 2.0 * inline_padding).max(0.0);
         let inputs = LayoutInput {
             known_dimensions: Size::NONE,
             known_dimensions_are_definite: Size {
@@ -838,12 +852,12 @@ where
                 height: true,
             },
             parent_size: Size {
-                width: Some(content_width),
+                width: Some(label_width),
                 height: None,
             },
             parent_writing_mode,
             available_space: Size {
-                width: AvailableSpace::Definite(content_width),
+                width: AvailableSpace::Definite(label_width),
                 height: AvailableSpace::MaxContent,
             },
             sizing_mode: SizingMode::InherentSize,
@@ -854,18 +868,21 @@ where
             vertical_margins_are_collapsible: Line::FALSE,
         };
         let mut output = world.compute_child_layout(content.to_taffy(), inputs);
-        let x = control_layout.border.left + control_layout.padding.left + inline_padding;
+        let x = content_left + if option_row { 0.0 } else { inline_padding };
         let y = if listbox {
             let style = &world.boxes[control].style;
             let row_height = crate::form::select_row_height(style.font_size(), style.line_height());
-            if world.select_option_sources.contains_key(&content) {
+            if option_row {
                 // The row occupies its slot even when its label does not shape any text.
                 output.size = Size {
-                    width: content_width,
+                    width: row_width,
                     height: row_height,
                 };
             }
-            control_layout.border.top + control_layout.padding.top + row as f32 * row_height
+            control_layout.border.top
+                + control_layout.padding.top
+                + scrollbar.top
+                + row as f32 * row_height
         } else {
             ((control_layout.size.height - output.size.height) * 0.5)
                 .max(control_layout.border.top + control_layout.padding.top)
@@ -875,8 +892,15 @@ where
             Point { x, y },
             &output,
             world.boxes.index_of(content),
-            Some(content_width),
+            Some(label_width),
         );
+        if option_row {
+            // Both the label's paint origin and the option's geometry come
+            // from this box. Applying the inset as padding keeps them aligned.
+            let padding = &mut world.boxes[content].unrounded_layout.padding;
+            padding.left = inline_padding;
+            padding.right = inline_padding;
+        }
     }
 }
 
