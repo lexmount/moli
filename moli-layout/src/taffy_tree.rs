@@ -2659,6 +2659,9 @@ where
                             && object.vertical_align.kind == crate::LayoutInlineAlignment::Baseline,
                         measured_sizes.as_deref_mut(),
                     );
+                    if let Some(sizes) = &mut measured_sizes {
+                        sizes.insert(object.box_id, child_output.size);
+                    }
                     inline_box.width =
                         (margins.left + margins.right + child_output.size.width).max(0.0);
                     inline_box.height =
@@ -3169,6 +3172,9 @@ where
                         clear,
                         false,
                     );
+                    if let Some(sizes) = &mut measured_sizes {
+                        sizes.insert(child, output.size);
+                    }
                     floats.push(InlineFloatPlacement {
                         child,
                         location: Point {

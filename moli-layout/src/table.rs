@@ -1028,6 +1028,9 @@ where
             inputs,
             measured_sizes.as_deref_mut(),
         );
+        if let Some(sizes) = &mut measured_sizes {
+            sizes.insert(caption, output.size);
+        }
         if run_mode == RunMode::PerformLayout {
             set_box_layout(
                 world,

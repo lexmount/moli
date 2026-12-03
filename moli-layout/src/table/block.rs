@@ -36,6 +36,13 @@ fn block_sum(mode: WritingMode, rect: Rect<f32>) -> f32 {
 }
 
 impl TableContext {
+    fn cell_inline_size(&self, cell: TableCell) -> f32 {
+        self.column_sizes[cell.column..cell.column + cell.column_span]
+            .iter()
+            .sum::<f32>()
+            + self.inline_border_spacing * cell.column_span.saturating_sub(1) as f32
+    }
+
     pub(super) fn align_row_baselines<N>(
         &self,
         world: &mut LayoutWorld<N>,
@@ -210,10 +217,7 @@ impl TableContext {
                 LayoutInlineAlignment::Baseline
             ) && authored_style.align_content().keyword()
                 == taffy::AlignContentKeyword::Normal;
-            let inline = self.column_sizes[cell.column..cell.column + cell.column_span]
-                .iter()
-                .sum::<f32>()
-                + self.inline_border_spacing * cell.column_span.saturating_sub(1) as f32;
+            let inline = self.cell_inline_size(cell);
             let measure_inputs = LayoutInput {
                 known_dimensions: mode.to_physical(LogicalSize {
                     inline_size: Some(inline),
@@ -377,6 +381,17 @@ impl TableContext {
         for index in 0..self.structure.cells.len() {
             let cell = self.structure.cells[index];
             let layout = self.cell_layouts[index].block_layout.unwrap();
+            if let Some(sizes) = &mut measured_sizes {
+                // The solved tracks give the cell's used size during a probe,
+                // before Grid would normally place the cell.
+                sizes.insert(
+                    cell.id,
+                    mode.to_physical(LogicalSize {
+                        inline_size: self.cell_inline_size(cell),
+                        block_size: layout.size,
+                    }),
+                );
+            }
             let Some(baseline) = layout.baseline else {
                 continue;
             };
@@ -385,10 +400,7 @@ impl TableContext {
                 *ascent = Some(ascent.unwrap_or(0.0).max(baseline));
                 continue;
             }
-            let inline = self.column_sizes[cell.column..cell.column + cell.column_span]
-                .iter()
-                .sum::<f32>()
-                + self.inline_border_spacing * cell.column_span.saturating_sub(1) as f32;
+            let inline = self.cell_inline_size(cell);
             let measure_inputs = LayoutInput {
                 known_dimensions: Size {
                     width: Some(inline),

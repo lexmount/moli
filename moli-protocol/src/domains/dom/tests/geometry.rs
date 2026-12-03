@@ -1458,6 +1458,62 @@ async fn listbox_options_size_the_control_at_the_used_inline_size() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn listbox_options_contribute_used_sizes_in_inline_and_table_layout() {
+    let mut ctx = TestContext::new_with_layout_policy(LayoutPolicy::Realtime);
+    load_bc(&mut ctx, "BID-A");
+    navigate_to_data_html_async(
+        &mut ctx,
+        1,
+        r#"<!doctype html><style>
+        select { display:block; width:200px; padding:0; border:0; font:16px/20px sans-serif }
+        option { width:40px; height:60px; min-height:0; padding:0 }
+        </style>"#,
+    )
+    .await;
+    let sample = ctx
+        .evaluate_fixture_expression(
+            r#"(() => {
+                const cases = {
+                    'inline-block': 'display:inline-block',
+                    'float': 'float:left',
+                    'table-cell': 'display:table-cell',
+                    'table-caption': 'display:table-caption',
+                    'stretched-cell': 'display:table-cell;height:20px',
+                };
+                return Object.fromEntries(Object.entries(cases).map(([name, style]) => {
+                    const select = document.createElement('select');
+                    select.size = 2;
+                    const option = new Option('Tall');
+                    option.style.cssText = style;
+                    select.append(option);
+                    if (name === 'stretched-cell') {
+                        const sibling = document.createElement('div');
+                        sibling.style.cssText = 'display:table-cell;height:60px';
+                        select.append(sibling);
+                    }
+                    document.body.append(select);
+                    return [name, [option.getBoundingClientRect().height,
+                                   select.getBoundingClientRect().height]];
+                }));
+            })()"#,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sample["value"],
+        json!({
+            "inline-block": [60, 120],
+            "float": [60, 40],
+            "table-cell": [60, 120],
+            "table-caption": [60, 120],
+            "stretched-cell": [60, 120],
+        }),
+        "{sample}",
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn get_content_quads_returns_single_quad_for_element() {
     let mut ctx = TestContext::new();
     load_bc(&mut ctx, "BID-A");
