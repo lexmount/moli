@@ -1462,6 +1462,14 @@ fn principal_kind(
 ) -> LayoutBoxKind {
     match semantics.category {
         LayoutElementCategory::LineBreak => return LayoutBoxKind::LineBreak,
+        // The table solver groups boxes by kind. The element category still
+        // identifies the option or group for native label and sizing rules.
+        LayoutElementCategory::FormControl(
+            LayoutFormControlKind::Option | LayoutFormControlKind::OptionGroup,
+        ) if matches!(
+            style.display(),
+            LayoutDisplay::TableCell | LayoutDisplay::TableCaption
+        ) => {}
         LayoutElementCategory::FormControl(_) => return LayoutBoxKind::FormControl,
         LayoutElementCategory::Generic
         | LayoutElementCategory::Table(_)
