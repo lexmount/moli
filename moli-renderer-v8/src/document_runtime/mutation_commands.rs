@@ -1247,6 +1247,7 @@ impl DocumentRuntime {
             value,
             None,
             AttributeChangedReactionPolicy::DispatchNow,
+            false,
         )
     }
 
@@ -1272,6 +1273,7 @@ impl DocumentRuntime {
             value,
             None,
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            false,
         )
     }
 
@@ -1286,6 +1288,7 @@ impl DocumentRuntime {
         qualified_name: &str,
         value: &str,
         units: Vec<u16>,
+        replace_existing_prefix: bool,
     ) -> bool {
         self.set_attribute_ns_with_reaction_policy(
             scope,
@@ -1298,6 +1301,7 @@ impl DocumentRuntime {
             value,
             Some(units),
             AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+            replace_existing_prefix,
         )
     }
 
@@ -1313,6 +1317,7 @@ impl DocumentRuntime {
         value: &str,
         units: Option<Vec<u16>>,
         reaction_policy: AttributeChangedReactionPolicy,
+        replace_existing_prefix: bool,
     ) -> bool {
         let started = dom_binding_timing_started();
         unsafe { &mut *host_ptr }.break_on_dom_debugger_will_modify_dom_attribute(handle);
@@ -1333,13 +1338,18 @@ impl DocumentRuntime {
         let derived_old_style_states = self.retained_derived_old_style_states_for_attribute_impact(
             host_ptr, handle, namespace, local_name, state,
         );
-        let outcome = if let Some(units) = units {
-            self.dom_host.set_attribute_ns_utf16_units_mutation_outcome(
+        let outcome = match units {
+            Some(units) if replace_existing_prefix => {
+                self.dom_host.set_attribute_node_mutation_outcome(
+                    handle, namespace, prefix, local_name, value, units,
+                )
+            }
+            Some(units) => self.dom_host.set_attribute_ns_utf16_units_mutation_outcome(
                 handle, namespace, prefix, local_name, value, units,
-            )
-        } else {
-            self.dom_host
-                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value)
+            ),
+            None => self
+                .dom_host
+                .set_attribute_ns_mutation_outcome(handle, namespace, prefix, local_name, value),
         };
         let (effects, old_value, new_value) = outcome.into_parts();
         self.set_attribute_source_location(handle, namespace, local_name, None);
@@ -1454,6 +1464,7 @@ impl DocumentRuntime {
                 attribute.value(),
                 None,
                 AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+                false,
             )
         }
     }
@@ -1522,6 +1533,7 @@ impl DocumentRuntime {
                 "",
                 None,
                 reaction_policy,
+                false,
             )
         } else {
             self.remove_attribute_ns_with_reaction_policy(
