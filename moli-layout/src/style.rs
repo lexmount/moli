@@ -1736,14 +1736,6 @@ impl ResolvedLayoutStyle {
         );
     }
 
-    pub(crate) fn establishes_scroll_container(&self) -> bool {
-        // `overflow: clip` clips paint but deliberately does not create the
-        // scrolling mechanism that selects a sticky scrollport.
-        [self.overflow_x, self.overflow_y]
-            .into_iter()
-            .any(LayoutOverflowMode::creates_scroll_container)
-    }
-
     pub(crate) fn allows_user_scroll_x(&self) -> bool {
         self.overflow_x.allows_user_scroll()
     }

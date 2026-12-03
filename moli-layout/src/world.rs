@@ -847,6 +847,21 @@ where
         self.viewport_scroll_policy.defining_body() == Some(id)
     }
 
+    pub(crate) fn establishes_scroll_container(&self, id: LayoutBoxId) -> bool {
+        if id == self.root {
+            return self.viewport_scroll_policy.establishes_scroll_container();
+        }
+        let layout_box = &self.boxes[id];
+        // A non-atomic inline has no independent scrollport.
+        !self.is_viewport_defining_body(id)
+            && layout_box.is_css_box()
+            && layout_box
+                .style
+                .overflow_modes()
+                .into_iter()
+                .any(LayoutOverflowMode::creates_scroll_container)
+    }
+
     pub(crate) fn inline_content_origin(&self, id: LayoutBoxId) -> LayoutPoint {
         let layout_box = &self.boxes[id];
         let layout = layout_box.final_layout;

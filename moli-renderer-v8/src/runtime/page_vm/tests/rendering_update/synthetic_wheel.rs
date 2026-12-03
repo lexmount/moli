@@ -157,6 +157,56 @@ fn iframe_wheel_scroll_chains_without_redispatching_the_event() {
 }
 
 #[test]
+fn wheel_respects_containment_only_on_scroll_containers() {
+    run_page_vm_large_stack_async_test("wheel-scroll-container-containment", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for direct in [true, false] {
+            for (display, overflow, expected_scroll) in [
+                ("inline", "hidden", 120),
+                ("block", "hidden", 0),
+                ("block", "auto", 0),
+                ("inline-block", "auto", 0),
+            ] {
+                let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+                    &loader,
+                    Url::parse("https://example.com/wheel-containment").unwrap(),
+                );
+                page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+                page.set_viewport_surface(Some(surface(600))).unwrap();
+                page.vm_mut().eval(&format!(r#"
+                    document.body.style.cssText = 'margin:24px;height:2400px;font:20px/32px sans-serif';
+                    document.body.innerHTML = '<span id="boundary" style="display:{display};width:160px;height:80px;padding:10px;background:coral;overflow:{overflow};overscroll-behavior:contain">wheel target</span>';
+                    window.targetWheels = 0;
+                    boundary.addEventListener('wheel', () => targetWheels++);
+                "#)).unwrap();
+
+                if direct {
+                    page.vm_mut()
+                        .dispatch_mouse_event_at_point(40.0, 40.0, "wheel", -1, Some(0), 0.0, 120.0)
+                        .unwrap();
+                } else {
+                    wheel(
+                        &mut page,
+                        &RendererSyntheticWheelGesture::default(),
+                        40.0,
+                        0.0,
+                        120.0,
+                    )
+                    .unwrap();
+                }
+                assert_eq!(
+                    page.vm_mut()
+                        .eval("JSON.stringify([scrollY,boundary.scrollTop,targetWheels])")
+                        .unwrap(),
+                    format!("[{expected_scroll},0,1]"),
+                    "direct={direct}, display={display}, overflow={overflow}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
 fn synthetic_wheel_removed_scroller_stays_invalid_after_reinsertion() {
     run_page_vm_large_stack_async_test("synthetic-wheel-reinsert", || async move {
         for (setup, detach, reinsert, gap) in [

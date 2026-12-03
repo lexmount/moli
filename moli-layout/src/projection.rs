@@ -714,23 +714,9 @@ where
                 .places_vertical_scrollbar_on_left()
     }
 
-    fn establishes_scroll_container(&self, id: LayoutBoxId) -> bool {
-        if id == self.world.root {
-            self.world
-                .viewport_scroll_policy
-                .establishes_scroll_container()
-        } else if self.world.is_viewport_defining_body(id) {
-            false
-        } else {
-            self.world.boxes[id].style.establishes_scroll_container()
-        }
-    }
-
     fn allows_user_scroll(&self, id: LayoutBoxId, axis: LayoutScrollbarAxis) -> bool {
         if id == self.world.root {
             self.world.viewport_scroll_policy.allows_user_scroll(axis)
-        } else if self.world.is_viewport_defining_body(id) {
-            false
         } else {
             match axis {
                 LayoutScrollbarAxis::Horizontal => {
@@ -759,8 +745,6 @@ where
             self.world
                 .viewport_scroll_policy
                 .has_scrollbar(axis, overflowing)
-        } else if self.world.is_viewport_defining_body(id) {
-            false
         } else {
             self.world.boxes[id].style.has_scrollbar(axis, overflowing)
         }
@@ -880,7 +864,7 @@ where
             }
             let horizontal_range = (scroll_size.width - scrollport.width).max(0.0);
             let vertical_range = (scroll_size.height - scrollport.height).max(0.0);
-            let is_scroll_container = self.establishes_scroll_container(id);
+            let is_scroll_container = self.world.establishes_scroll_container(id);
             let requested = self.world.boxes[index].scroll_offset;
             let (minimum_offset, maximum_offset) = if is_scroll_container {
                 // A reversed axis can still pan toward the far edge of the
@@ -909,16 +893,18 @@ where
             } else {
                 LayoutPoint::ZERO
             };
-            let show_horizontal = self.has_scrollbar(
-                id,
-                LayoutScrollbarAxis::Horizontal,
-                horizontal_range > f32::EPSILON,
-            );
-            let show_vertical = self.has_scrollbar(
-                id,
-                LayoutScrollbarAxis::Vertical,
-                vertical_range > f32::EPSILON,
-            );
+            let show_horizontal = is_scroll_container
+                && self.has_scrollbar(
+                    id,
+                    LayoutScrollbarAxis::Horizontal,
+                    horizontal_range > f32::EPSILON,
+                );
+            let show_vertical = is_scroll_container
+                && self.has_scrollbar(
+                    id,
+                    LayoutScrollbarAxis::Vertical,
+                    vertical_range > f32::EPSILON,
+                );
             let horizontal_height = if show_horizontal {
                 scrollbar_thickness.min(scrollport.height)
             } else {
@@ -996,8 +982,10 @@ where
                 minimum_offset,
                 maximum_offset,
                 is_scroll_container,
-                allows_user_scroll_x: self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
-                allows_user_scroll_y: self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
+                allows_user_scroll_x: is_scroll_container
+                    && self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
+                allows_user_scroll_y: is_scroll_container
+                    && self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
                 allows_scroll_chaining: self.world.boxes[id].style.scroll_chaining_axes(),
                 clips_overflow: self.clips_overflow(id),
                 scrollbar_controls,
