@@ -855,16 +855,6 @@ where
             }
             self.scrollable_overflow[index] = scrollable_overflow;
             let source = match layout_box.anonymous_reason {
-                Some(LayoutAnonymousReason::FormControlContent) => {
-                    let option = self
-                        .world
-                        .select_option_sources
-                        .get(&self.world.boxes.id_at(index))
-                        .copied();
-                    // The generated row supplies the option's element metrics.
-                    self.principal_sources[index] = option;
-                    option
-                }
                 Some(LayoutAnonymousReason::InlineSplitContinuation) => layout_box.owner,
                 _ => layout_box.source,
             };

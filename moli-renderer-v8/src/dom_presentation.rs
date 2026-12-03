@@ -190,33 +190,47 @@ pub(crate) fn select_control_data(
     node: DomHandle,
     element: &Element,
 ) -> LayoutFormControlData {
+    let mut data = form_control_data(host, node, element);
+    if data.select_rows() > 1 {
+        // The listbox derives its size and labels from its internal layout tree.
+        return data;
+    }
     let option_text = |option| {
         host.node(option)
             .and_then(Node::as_element)
-            .map(|element| element.option_label(host.dom(), option))
+            .map(|element| listbox_item_label(host, option, element))
             .unwrap_or_default()
     };
-    let option_labels = host
+    let maximum = host
         .select_option_elements(node)
         .into_iter()
-        .map(|option| option_text(option).into())
-        .collect::<Vec<std::sync::Arc<str>>>();
-    let maximum = option_labels
-        .iter()
-        .map(|label| label.chars().count())
+        .map(|option| option_text(option).chars().count())
         .max()
         .unwrap_or_default();
-    let selected = host
+    data.value = host
         .select_selected_option_elements(node)
         .first()
         .copied()
         .map(option_text)
-        .unwrap_or_default();
-    LayoutFormControlData {
-        value: selected.into(),
-        option_labels,
-        maximum_option_characters: u16::try_from(maximum).unwrap_or(u16::MAX),
-        ..form_control_data(host, node, element)
+        .unwrap_or_default()
+        .into();
+    data.maximum_option_characters = u16::try_from(maximum).unwrap_or(u16::MAX);
+    data
+}
+
+/// Native labels used by layout and font discovery. The DOM `label` getter
+/// preserves an explicitly empty attribute, while the displayed option falls
+/// back to its normalized text.
+pub(crate) fn listbox_item_label(host: &DomHost, node: DomHandle, element: &Element) -> String {
+    let label = element.attribute_ns("", "label").unwrap_or("");
+    if element.is_html_option() {
+        if label.is_empty() {
+            element.option_text(host.dom(), node)
+        } else {
+            label.to_owned()
+        }
+    } else {
+        label.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
     }
 }
 

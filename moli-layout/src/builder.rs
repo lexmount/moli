@@ -24,6 +24,7 @@ use crate::{
     world::{ViewportDefiningBox, ViewportScrollPolicy},
 };
 
+mod listbox;
 mod retained;
 pub(crate) use retained::{
     can_retain_root, refresh_positioned_scope, select_positioned_scope, update_layout_world,
@@ -160,10 +161,11 @@ where
         if !matches!(
             root_style.display(),
             LayoutDisplay::None | LayoutDisplay::Contents
-        ) && root_semantics
-            .category
-            .child_box_policy(root_semantics.is_replaced(), root_style.display())
-            != ChildBoxPolicy::None
+        ) && (root_semantics.is_select_listbox()
+            || root_semantics
+                .category
+                .child_box_policy(root_semantics.is_replaced(), root_style.display())
+                != ChildBoxPolicy::None)
         {
             self.populate_root(
                 &mut world,
@@ -212,6 +214,13 @@ where
     ) -> Result<(), LayoutError> {
         self.enter_source(source_node)?;
         let result = (|| {
+            if world.boxes[root_box]
+                .element_semantics
+                .as_ref()
+                .is_some_and(LayoutElementSemantics::is_select_listbox)
+            {
+                return self.build_listbox(world, root_box, source_node, style);
+            }
             let children =
                 self.build_element_child_stream(world, source_node, style, before, after)?;
             let _ = self.attach_children(world, root_box, source_node, style, children, false)?;
@@ -255,7 +264,9 @@ where
                 world.map_source(source_node, id);
                 Ok(vec![id])
             }
-            LayoutSourceKind::Element => self.build_element(world, source_node, may_replace_leaf),
+            LayoutSourceKind::Element => {
+                self.build_element(world, source_node, may_replace_leaf, None)
+            }
         }
     }
 
@@ -289,12 +300,22 @@ where
         world: &mut LayoutWorld<S::NodeId>,
         source_node: S::NodeId,
         may_replace_leaf: bool,
+        listbox_group: Option<bool>,
     ) -> Result<Vec<LayoutBoxId>, LayoutError> {
         self.enter_source(source_node)?;
 
         let result = (|| {
             let semantics =
                 self.validated_element_semantics(source_node, self.source.node_kind(source_node))?;
+            if listbox_group.is_some_and(|in_optgroup| {
+                !semantics.category.is_listbox_child(
+                    &semantics.namespace,
+                    &semantics.local_name,
+                    in_optgroup,
+                )
+            }) {
+                return Ok(Vec::new());
+            }
             let Some(styles) = self.styles.element_styles(source_node)? else {
                 return Ok(Vec::new());
             };
@@ -302,6 +323,22 @@ where
             self.record_viewport_body_candidate(source_node, &semantics, &style);
             let metrics = self.source.replaced_metrics(source_node);
             style.apply_principal_box_semantics(&semantics);
+            if listbox_group.is_some()
+                && matches!(
+                    semantics.category,
+                    LayoutElementCategory::Generic
+                        | LayoutElementCategory::FormControl(
+                            crate::LayoutFormControlKind::OptionGroup
+                        )
+                )
+                && matches!(
+                    style.display(),
+                    LayoutDisplay::Block | LayoutDisplay::FlowRoot
+                )
+                && !style.uses_horizontal_writing_mode()
+            {
+                style.set_vertical_listbox_column(false);
+            }
 
             if semantics.is_hidden_input()
                 || (style.display() == LayoutDisplay::Contents
@@ -313,8 +350,17 @@ where
             match style.display() {
                 LayoutDisplay::None => Ok(Vec::new()),
                 LayoutDisplay::Contents => {
-                    let children =
-                        self.build_element_child_stream(world, source_node, &style, before, after)?;
+                    let children = if let Some(in_optgroup) = listbox_group {
+                        self.build_listbox_item_children(
+                            world,
+                            source_node,
+                            &style,
+                            semantics.category,
+                            in_optgroup,
+                        )?
+                    } else {
+                        self.build_element_child_stream(world, source_node, &style, before, after)?
+                    };
                     world.map_display_contents_source(source_node, &children);
                     Ok(children)
                 }
@@ -342,6 +388,10 @@ where
                     }
                     world.map_source(source_node, id);
 
+                    if semantics.is_select_listbox() {
+                        self.build_listbox(world, id, source_node, &style)?;
+                        return Ok(vec![id]);
+                    }
                     if semantics
                         .category
                         .child_box_policy(semantics.is_replaced(), style.display())
@@ -350,8 +400,17 @@ where
                         return Ok(vec![id]);
                     }
 
-                    let children =
-                        self.build_element_child_stream(world, source_node, &style, before, after)?;
+                    let children = if let Some(in_optgroup) = listbox_group {
+                        self.build_listbox_item_children(
+                            world,
+                            source_node,
+                            &style,
+                            semantics.category,
+                            in_optgroup,
+                        )?
+                    } else {
+                        self.build_element_child_stream(world, source_node, &style, before, after)?
+                    };
                     self.attach_children(world, id, source_node, &style, children, true)
                 }
             }
@@ -431,9 +490,12 @@ where
         source_label: String,
         semantics: LayoutElementSemantics,
         kind: LayoutBoxKind,
-        style: ResolvedLayoutStyle,
+        mut style: ResolvedLayoutStyle,
         metrics: Option<crate::ReplacedMetrics>,
     ) -> crate::LayoutBox<S::NodeId> {
+        if semantics.is_select_listbox() {
+            style.set_listbox_scrollport();
+        }
         let replaced_context = build_replaced_context(&semantics, metrics, &style);
         let mut layout_box = LayoutWorld::new_box(
             Some(source_node),
@@ -1358,7 +1420,8 @@ fn build_replaced_context(
     metrics: Option<crate::ReplacedMetrics>,
     style: &ResolvedLayoutStyle,
 ) -> Option<ReplacedContext> {
-    if !semantics.is_replaced() {
+    // Listbox natural dimensions are measured from its internal layout tree.
+    if !semantics.is_replaced() || semantics.is_select_listbox() {
         return None;
     }
     if matches!(
