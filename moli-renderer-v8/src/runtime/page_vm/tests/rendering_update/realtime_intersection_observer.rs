@@ -218,6 +218,33 @@ fn realtime_io_clips_a_skewed_iframe_before_mapping_the_intersection_back() {
 }
 
 #[test]
+fn realtime_io_uses_css_pixels_across_a_fractional_iframe() {
+    run_page_vm_large_stack_async_test("realtime-io-fractional-frame", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        install_clipped_frame(
+            &mut page,
+            "width:23.625px;height:21.625px;transform:scale(2)",
+        );
+        page.vm_mut().eval(r#"
+            frame.parentElement.style.width='32px';
+            frame.contentDocument.body.innerHTML='<div id=partial style="position:absolute;left:14px;top:7px;width:4px;height:4px"></div>';
+        "#).unwrap();
+        observe_frame_targets(&mut page, "frame.contentDocument");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        // The parent clips at child x=16. The viewport rounds to 24px,
+        // while the visible two CSS pixels still cover half the target.
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([frame.contentWindow.innerWidth,entries.partial])")
+                .unwrap(),
+            "[24,[true,0.5,[14,7,4,4],[14,7,2,4]]]"
+        );
+    });
+}
+
+#[test]
 fn realtime_io_clips_at_both_transformed_frame_boundaries_and_tracks_scroll() {
     run_page_vm_large_stack_async_test("realtime-io-nested-frame-clip", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
