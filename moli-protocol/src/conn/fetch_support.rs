@@ -852,10 +852,13 @@ impl PausedDocumentTransfer {
                 .map(|previous_headers| InterceptedResponseKind::Continue { previous_headers }),
         );
         Ok(
-            crate::domains::fetch::PreparedFetchNavigationResponse::Captured(Box::new(
-                response.map(|response| {
-                    response.with_service_worker_client(self.reserved_service_worker_client.take())
-                }),
+            crate::domains::fetch::PreparedFetchNavigationResponse::Captured(response.map(
+                |response| {
+                    Box::new(
+                        response
+                            .with_service_worker_client(self.reserved_service_worker_client.take()),
+                    )
+                },
             )),
         )
     }

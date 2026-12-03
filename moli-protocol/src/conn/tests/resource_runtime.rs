@@ -130,18 +130,23 @@ async fn buffered_navigation_for_inactive_session_retains_its_target_engine() {
         source_document_security: Default::default(),
     };
 
-    let outcome = conn
-        .prepare_synthetic_navigation_response(
+    let (load_inputs, head) = conn
+        .prepare_synthetic_navigation_head(
             Some(&token),
             &navigation,
             requested_url,
             200,
             vec![("content-type".to_owned(), b"text/html".to_vec())],
-            crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
             None,
-            crate::domains::network::MainDocumentBodyProgressSource::default(),
         )
-        .expect("buffered target navigation should prepare")
+        .expect("buffered target navigation should prepare");
+    let outcome = conn
+        .prepare_synthetic_navigation_response(
+            &navigation,
+            load_inputs,
+            head,
+            crate::conn::CapturedBody::from_string("<main>target</main>".to_owned()),
+        )
         .run()
         .await
         .expect("buffered target navigation should load");

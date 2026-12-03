@@ -45,7 +45,7 @@ pub(crate) enum FetchNavigationResponse {
 }
 
 pub(crate) enum PreparedFetchNavigationResponse {
-    Captured(Box<Result<PreparedCapturedNavigationResponse>>),
+    Captured(Result<Box<PreparedCapturedNavigationResponse>>),
     Streaming(Box<Result<crate::conn::PreparedStreamingNavigationResponse>>),
     Result(Result<NavigationLoadOutcome>),
     Transferred(CommandOutputPlan),
@@ -312,7 +312,7 @@ pub(crate) fn accept_navigation_response(
                 );
                 let (response, journal) = response.into_parts_with_observation_journal();
                 let (head, body) = response.into_body();
-                return PreparedFetchNavigationResponse::Captured(Box::new(
+                return PreparedFetchNavigationResponse::Captured(
                     conn.prepare_captured_navigation_response(
                         Some(&token),
                         &pending.navigation,
@@ -326,11 +326,11 @@ pub(crate) fn accept_navigation_response(
                         None,
                     )
                     .map(|response| {
-                        response.with_service_worker_client(
+                        Box::new(response.with_service_worker_client(
                             pending.reserved_service_worker_client.take(),
-                        )
+                        ))
                     }),
-                ));
+                );
             }
         }
         FetchNavigationResponse::Streaming(response) => {
@@ -433,13 +433,19 @@ fn prepare_request_executor(
     )
 }
 
-pub(super) fn prepare_fulfilled_redirect(
+pub(super) enum PreparedFulfilledNavigation {
+    Redirect(RedirectNavigation),
+    Response(Box<PreparedCapturedNavigationResponse>),
+}
+
+pub(super) fn prepare_fulfilled_navigation(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
-) -> Result<RedirectNavigation> {
-    let (_, head) = conn.prepare_synthetic_navigation_head(
+    body: Option<moli_core::page::RendererSyntheticResponseBody>,
+) -> Result<PreparedFulfilledNavigation> {
+    let (load_inputs, head) = conn.prepare_synthetic_navigation_head(
         pending.document_navigation_token.as_ref(),
         &pending.navigation,
         pending.navigation.requested_url.clone(),
@@ -447,17 +453,26 @@ pub(super) fn prepare_fulfilled_redirect(
         headers,
         pending.request_cookie_report.clone(),
     )?;
+    let destination = if matches!(head.final_url.scheme(), "http" | "https") {
+        NavigationInterception::redirect_destination(&head, head.url_list().redirect_count())?
+    } else {
+        None
+    };
+    let Some(destination) = destination else {
+        let response = conn
+            .prepare_synthetic_navigation_response(
+                &pending.navigation,
+                load_inputs,
+                head,
+                crate::conn::CapturedBody::from_optional_renderer_synthetic_response_body(body),
+            )
+            .with_service_worker_client(pending.reserved_service_worker_client);
+        return Ok(PreparedFulfilledNavigation::Response(Box::new(response)));
+    };
     let mut request = prepare_request_executor(conn, &mut pending, None)?;
-    request.set_manual_redirects(true);
-    anyhow::ensure!(
-        request.follow_external_redirect(&head)?.is_some(),
-        "a fulfilled navigation redirect must have a destination"
-    );
-    Ok(prepare_navigation_redirect(
-        conn,
-        pending,
-        request,
-        NetworkObservationJournal::default(),
+    request.follow_external_redirect(head, destination)?;
+    Ok(PreparedFulfilledNavigation::Redirect(
+        prepare_navigation_redirect(conn, pending, request, NetworkObservationJournal::default()),
     ))
 }
 
