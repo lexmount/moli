@@ -352,6 +352,8 @@ impl PageScriptHost {
         }
         {
             let layout = self.document_layout_state.borrow();
+            let main = self.document_handle();
+            let main_was_solved = feedback.documents.contains_key(&main);
             #[cfg(test)]
             {
                 *state.last_solved_documents.borrow_mut() =
@@ -372,18 +374,13 @@ impl PageScriptHost {
                         .publish_screen_styles(document, Default::default());
                 }
             }
-            self.dom_host().track_layout_changes(
-                layout
-                    .latest_layout
-                    .members()
-                    .any(|(_, member)| {
-                        member
-                            .work
-                            .as_ref()
-                            .is_some_and(|work| work.can_reuse_layout())
-                    })
-                    .then(|| self.document_handle()),
-            );
+            let retain_main = layout.has_reusable_layout();
+            // A child publication may refresh the main tree's scroll
+            // projection while its retained world still has pending changes.
+            if main_was_solved || !retain_main {
+                self.dom_host()
+                    .track_layout_changes(retain_main.then_some(main));
+            }
         }
         // Verify all publications before admitting observers and deferred work.
         state.scroll_projection_dirty.set(false);
@@ -571,6 +568,7 @@ impl PageScriptHost {
                 .borrow_mut()
                 .latest_layout
                 .clear_work();
+            self.dom_host().track_layout_changes(None);
             #[cfg(test)]
             _state.working_set_metrics.borrow_mut().clear();
         }
@@ -581,10 +579,11 @@ impl PageScriptHost {
         document: DomHandle,
         owner: crate::frame_owner_model::FrameDocumentTaskOwner,
     ) {
-        self.document_layout_state
-            .borrow_mut()
-            .latest_layout
-            .retire_owner(document, owner);
+        let mut layout = self.document_layout_state.borrow_mut();
+        layout.latest_layout.retire_owner(document, owner);
+        if document == self.document_handle() && !layout.has_reusable_layout() {
+            self.dom_host().track_layout_changes(None);
+        }
         #[cfg(test)]
         if let Some(state) = &self.realtime_layout_state {
             state.working_set_metrics.borrow_mut().remove(&document);
