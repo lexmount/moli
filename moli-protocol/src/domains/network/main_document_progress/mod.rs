@@ -1429,12 +1429,13 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         return;
     };
     // A Fetch pause already published this navigation's initial request.
-    let announced_by_fetch_pause = conn
+    let (announced_by_fetch_pause, announced_redirects) = conn
         .runtime_session_owner_slot_mut_for_owner(owner)
-        .is_some_and(|runtime_slot| {
+        .map_or((false, 0), |runtime_slot| {
             let announced = runtime_slot.request_was_announced_by_fetch_pause(request_id);
+            let redirects = runtime_slot.fetch_pause_announced_redirects(request_id);
             runtime_slot.clear_fetch_pause_announced_request_id(request_id);
-            announced
+            (announced, redirects)
         });
     let session_ids = conn.network_event_session_ids_for_owner(owner);
     if session_ids.is_empty() {
@@ -1453,7 +1454,7 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
             target: target.clone(),
             url: request_url,
             method: network.request_method.clone(),
-            request_body: None,
+            request_body: network.request_body.clone(),
             request_headers: network.request_headers.clone(),
             request_initiator_type: SubresourceRequestInitiatorType::Parser,
             redirect_response: Box::new(None),
@@ -1461,20 +1462,76 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
             cookie_access_report: None,
         });
     }
+    for redirect in network.redirect_chain.iter().skip(announced_redirects) {
+        if let Some(info) = redirect.response_extra_info.as_ref() {
+            output.emit_event(request_extra_info_event(
+                target.clone(),
+                info.request_extra_info.headers.clone(),
+                Some(info.request_extra_info.cookie_report.clone()),
+            ));
+            output.emit_event(
+                MainDocumentNavigationProgressEvent::ResponseReceivedExtraInfo {
+                    target: target.clone(),
+                    headers: info.headers.clone(),
+                    status: info.status,
+                    cookie_set_reports: info.cookie_set_reports.clone(),
+                },
+            );
+        }
+        if let Some(request) = redirect.dispatched_request.as_ref() {
+            output.emit_event(MainDocumentNavigationProgressEvent::RequestWillBeSent {
+                target: target.clone(),
+                url: redirect.to_url.clone(),
+                method: request.method.clone(),
+                request_body: request.body_text().map(|body| body.into_owned()),
+                request_headers: request.headers.clone(),
+                request_initiator_type: SubresourceRequestInitiatorType::Other,
+                redirect_response: Box::new(Some(MainDocumentRedirectResponse {
+                    url: redirect.from_url.clone(),
+                    status: redirect.status,
+                    status_text: critical_client_hint_internal_redirect_status_text(
+                        &redirect.from_url,
+                        &redirect.to_url,
+                        redirect.status,
+                        redirect.redirect_has_extra_info,
+                        redirect.response_extra_info.is_some(),
+                    ),
+                    headers: redirect.headers.clone(),
+                    from_cache: redirect.from_cache,
+                    negotiated_http_version: redirect.negotiated_http_version,
+                })),
+                redirect_has_extra_info: redirect.redirect_has_extra_info
+                    && redirect.response_extra_info.is_some(),
+                cookie_access_report: redirect.request_cookie_report.clone(),
+            });
+        }
+    }
+    let extra_info = network.network_response_extra_info.as_ref();
+    if let Some(info) = extra_info {
+        output.emit_event(request_extra_info_event(
+            target.clone(),
+            info.request_extra_info.headers.clone(),
+            Some(info.request_extra_info.cookie_report.clone()),
+        ));
+    }
     output.emit_event(MainDocumentNavigationProgressEvent::ResponseReceived {
         target: target.clone(),
         final_url,
         status: network.status,
         headers: network.response_headers.clone(),
-        cookie_set_reports: Vec::new(),
-        extra_info_status: network.status,
-        extra_info_headers: network.response_headers.clone(),
-        network_extra_info_available: false,
-        emit_extra_info: false,
+        cookie_set_reports: extra_info
+            .map_or_else(Vec::new, |info| info.cookie_set_reports.clone()),
+        extra_info_status: extra_info.map_or(network.status, |info| info.status),
+        extra_info_headers: extra_info.map_or_else(
+            || network.response_headers.clone(),
+            |info| info.headers.clone(),
+        ),
+        network_extra_info_available: extra_info.is_some(),
+        emit_extra_info: extra_info.is_some(),
         encoded_data_length: 0,
         from_cache: network.from_cache,
-        negotiated_http_version: None,
-        has_extra_info: false,
+        negotiated_http_version: network.negotiated_http_version,
+        has_extra_info: extra_info.is_some(),
     });
     if !matches!(network.status, 204 | 205)
         && moli_web_mime::response_headers_indicate_attachment_download(&network.response_headers)

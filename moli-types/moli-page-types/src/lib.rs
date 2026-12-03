@@ -3666,6 +3666,14 @@ pub struct ChildFrameDocumentNetworkSnapshot {
     pub from_cache: bool,
     #[serde(default)]
     pub cache_state: moli_fetch::ResponseCacheState,
+    #[serde(skip)]
+    pub request_body: Option<String>,
+    #[serde(skip)]
+    pub redirect_chain: Vec<NavigationRedirect>,
+    #[serde(skip)]
+    pub network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
+    #[serde(skip)]
+    pub negotiated_http_version: Option<NegotiatedHttpVersion>,
 }
 
 /// A completed child main-resource request whose Network facts remain
@@ -4378,6 +4386,57 @@ mod tests {
             report.websocket_lifecycle_events(),
             std::slice::from_ref(&lifecycle_event)
         );
+    }
+
+    #[test]
+    fn child_navigation_transport_charge_includes_observed_redirect_and_response() {
+        let extra = NetworkResponseExtraInfo {
+            request_extra_info: NetworkRequestExtraInfo {
+                headers: vec![("User-Agent".into(), "a".repeat(4096))],
+                cookie_report: Default::default(),
+            },
+            status: 302,
+            headers: vec![("x-wire".into(), vec![b'b'; 4096])],
+            cookie_set_reports: Vec::new(),
+        };
+        let response =
+            NavigationResponse::from_text_body(test_url("/first"), 302, Vec::new(), String::new());
+        let redirect: NavigationRedirect = response
+            .head()
+            .into_redirect(
+                test_url("/child"),
+                moli_fetch::RedirectSource::Network,
+                true,
+            )
+            .into();
+        let mut request = ChildDocumentFetchRequest {
+            loader_id: "child".into(),
+            redirect: Some(redirect),
+        };
+        let before = request.renderer_transport_charge_bytes();
+        request.redirect.as_mut().unwrap().response_extra_info = Some(extra.clone());
+        assert!(request.renderer_transport_charge_bytes() >= before + 8192);
+
+        let mut snapshot = ChildFrameDocumentNetworkSnapshot {
+            request_url: test_url("/first").to_string(),
+            request_method: "GET".into(),
+            request_headers: Vec::new(),
+            final_url: test_url("/child").to_string(),
+            status: 200,
+            response_headers: Vec::new(),
+            encoded_data_length: 0,
+            response_body: None,
+            from_cache: false,
+            cache_state: Default::default(),
+            request_body: None,
+            redirect_chain: Vec::new(),
+            network_response_extra_info: None,
+            negotiated_http_version: None,
+        };
+        let before = snapshot.renderer_transport_charge_bytes();
+        snapshot.redirect_chain.push(request.redirect.unwrap());
+        snapshot.network_response_extra_info = Some(Box::new(extra));
+        assert!(snapshot.renderer_transport_charge_bytes() >= before + 16384);
     }
 
     #[test]
