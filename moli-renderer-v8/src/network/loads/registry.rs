@@ -400,22 +400,24 @@ struct ResourceLoadRegistration {
 
 impl ResourceLoadRegistration {
     fn cancel(&self) {
-        if self.finished.load(Ordering::Acquire) || self.cancelled.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let (cancel_handle, consumer_cancel, network, detached_keepalive, registry) = {
+        let (cancel_handle, consumer_cancel, detached_keepalive, registry) = {
             let mut lifecycle = self.lifecycle.lock();
+            // Even repeated cancellation must wait for a claimed terminal to
+            // enter the output port before retirement can close that port.
+            if self.finished.load(Ordering::Acquire) || self.cancelled.swap(true, Ordering::AcqRel)
+            {
+                return;
+            }
+            if let Some(network) = lifecycle.network.take() {
+                network.finish(Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()), None);
+            }
             (
                 lifecycle.cancel_handle.take(),
                 lifecycle.consumer_cancel.take(),
-                lifecycle.network.take(),
                 lifecycle.detached_keepalive,
                 lifecycle.registry.clone(),
             )
         };
-        if let Some(network) = network {
-            network.finish(Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned()), None);
-        }
         if let Some(cancel_handle) = cancel_handle {
             cancel_handle.cancel();
         }
@@ -587,8 +589,10 @@ impl ResourceLoadLease {
         result: Result<&moli_fetch::Response, String>,
         body: Option<crate::types::SubresourceResponseBody>,
     ) {
-        let network = self.registration.lifecycle.lock().network.take();
-        if let Some(network) = network {
+        // Retirement synchronizes on this lock. Keep it until both response
+        // and terminal facts are enqueued, not just until publication is claimed.
+        let mut lifecycle = self.registration.lifecycle.lock();
+        if let Some(network) = lifecycle.network.take() {
             network.finish(
                 if self.is_cancelled() {
                     Err(moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned())
@@ -828,6 +832,188 @@ mod tests {
         assert_eq!(end.handle(), handle);
         assert_eq!(start.document_url(), &document_url);
         assert_eq!(start.frame_id(), Some("child-frame"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn claimed_network_terminal_reaches_document_output_before_retirement_closes_it() {
+        use crate::{
+            network::interception_output::{InterceptionOutput, ResourceInterceptionContext},
+            page_task_queue::{
+                RendererOwnerWakeSender, RendererPageNetworkingSource,
+                RendererResourceCompletionSender,
+            },
+            runtime::{
+                RendererDocumentLifecycleIdentity, RendererDocumentToken, RendererFrameToken,
+                RendererLifecycleEpoch, RendererOutputItem, RendererOutputStreamIdentity,
+                RendererPageToken, RendererProtocolObservation, RendererTurnOutputJournal,
+            },
+            types::{
+                ScriptNetworkOutputItem, SubresourceBodyFinishedResult,
+                SubresourceRequestInitiatorType,
+            },
+        };
+
+        for operation in ["success", "failure", "cancel"] {
+            let registry = registry();
+            let page_id = crate::PageId::new_for_testing(7);
+            let source_document = RendererDocumentLifecycleIdentity {
+                frame: RendererFrameToken { page_id },
+                document: RendererDocumentToken::new_for_testing(page_id, 1),
+                epoch: RendererLifecycleEpoch(1),
+            };
+            let journal = RendererTurnOutputJournal::new(
+                RendererOutputStreamIdentity::new_page_for_protocol_test(page_id),
+            );
+            let (wake_tx, _wake_rx) = tokio::sync::mpsc::unbounded_channel();
+            let queue = RendererPageNetworkingSource::new_owner_attached(
+                Default::default(),
+                RendererOwnerWakeSender::new(wake_tx, RendererPageToken::new_for_testing(page_id)),
+            );
+            let port = InterceptionOutput::new(
+                journal.clone(),
+                RendererResourceCompletionSender::for_page_resource_test(
+                    queue.sender(),
+                    source_document.document,
+                ),
+            );
+            let mut output = crate::network::ResourceNetworkOutput::default();
+            output.set_protocol(Some(ResourceInterceptionContext::Document {
+                source_document,
+                output: port.clone(),
+            }));
+            let load = registry
+                .register(
+                    ResourceLoadKind::Script,
+                    ResourceLoadDisposition::Document,
+                    registry.request_client_owner.handle(),
+                    None,
+                )
+                .unwrap();
+            let url = url::Url::parse("https://child.test/script.js").unwrap();
+            let handle = load
+                .begin_network_request(
+                    output,
+                    Some("child-frame".into()),
+                    url.clone(),
+                    &moli_fetch::Request::get(url.as_str()).unwrap(),
+                    SubresourceResourceType::Script,
+                    SubresourceRequestInitiatorType::Parser,
+                )
+                .unwrap();
+            let (claimed_tx, claimed_rx) = std::sync::mpsc::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            load.registration
+                .lifecycle
+                .lock()
+                .network
+                .as_mut()
+                .unwrap()
+                .before_finish_for_test(move || {
+                    claimed_tx.send(()).unwrap();
+                    resume_rx
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                });
+            let completing = load.clone();
+            let completion = std::thread::spawn(move || {
+                if operation == "cancel" {
+                    completing.cancel();
+                } else {
+                    let response = moli_fetch::Response::from_head_and_text_body(
+                        moli_fetch::ResponseHead {
+                            final_url: url,
+                            status: 200,
+                            status_text: None,
+                            headers: Vec::new(),
+                            request_cookie_report: None,
+                            cookie_set_reports: Vec::new(),
+                            redirected: false,
+                            redirect_chain: Vec::new(),
+                            from_cache: false,
+                            cache_state: Default::default(),
+                            negotiated_http_version: None,
+                        },
+                        "source".into(),
+                    );
+                    completing.finish_network(
+                        if operation == "success" {
+                            Ok(&response)
+                        } else {
+                            Err("transport failed".into())
+                        },
+                        None,
+                    );
+                    completing.finish();
+                }
+            });
+            claimed_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+
+            // Force retirement into any gap left after the terminal was claimed.
+            // If publication retains the lifecycle lock, retirement instead runs
+            // concurrently and must wait for that publication to finish.
+            let publication_is_protected = load.registration.lifecycle.try_lock().is_none();
+            let retiring = registry.registry.clone();
+            let closing = port.clone();
+            let retire = move || {
+                retiring.begin_detach();
+                closing.close();
+            };
+            let retirement = if publication_is_protected {
+                Some(std::thread::spawn(retire))
+            } else {
+                retire();
+                None
+            };
+            resume_tx.send(()).unwrap();
+            completion.join().unwrap();
+            if let Some(retirement) = retirement {
+                retirement.join().unwrap();
+            }
+            assert!(port.is_closed());
+            load.cancel();
+            load.finish_network(Err("late result".into()), None);
+            let publication = journal
+                .settle()
+                .expect("Document output must retain the request");
+            let mut starts = 0;
+            let mut terminals = 0;
+            for record in publication.records() {
+                let RendererOutputItem::Observation(RendererProtocolObservation::Network {
+                    source_document: source,
+                    item,
+                }) = record.item()
+                else {
+                    panic!("unexpected Document output: {record:?}");
+                };
+                assert_eq!(*source, source_document);
+                match item {
+                    ScriptNetworkOutputItem::SubresourceRequestStarted(start) => {
+                        assert_eq!(start.handle(), handle);
+                        assert_eq!(start.frame_id(), Some("child-frame"));
+                        starts += 1;
+                    }
+                    ScriptNetworkOutputItem::SubresourceResponseStarted(response) => {
+                        assert_eq!(response.handle(), handle);
+                    }
+                    ScriptNetworkOutputItem::SubresourceBodyFinished(body) => {
+                        assert_eq!(body.handle(), handle);
+                        assert_eq!(
+                            matches!(body.result(), SubresourceBodyFinishedResult::Ready(_)),
+                            operation == "success"
+                        );
+                        terminals += 1;
+                    }
+                    other => panic!("unexpected Network fact: {other:?}"),
+                }
+            }
+            assert_eq!(starts, 1, "{operation}");
+            assert_eq!(
+                terminals, 1,
+                "a claimed {operation} terminal must enter Document output before close"
+            );
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

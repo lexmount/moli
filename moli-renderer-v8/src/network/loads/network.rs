@@ -17,6 +17,8 @@ pub(super) struct ResourceLoadNetwork {
     resource_type: SubresourceResourceType,
     frame_id: Option<String>,
     document_url: url::Url,
+    #[cfg(test)]
+    before_finish: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl ResourceLoadNetwork {
@@ -37,11 +39,18 @@ impl ResourceLoadNetwork {
             resource_type,
             frame_id,
             document_url,
+            #[cfg(test)]
+            before_finish: None,
         }
     }
 
     pub(super) fn handle(&self) -> SubresourceNetworkRequestHandle {
         self.handle
+    }
+
+    #[cfg(test)]
+    pub(super) fn before_finish_for_test(&mut self, hook: impl FnOnce() + Send + 'static) {
+        self.before_finish = Some(Box::new(hook));
     }
 
     pub(super) fn interception_context(
@@ -68,6 +77,10 @@ impl ResourceLoadNetwork {
         body: Option<SubresourceResponseBody>,
     ) {
         let handle = self.handle();
+        #[cfg(test)]
+        if let Some(hook) = self.before_finish {
+            hook();
+        }
         let terminal = match result {
             Ok(response) => {
                 self.output
