@@ -155,7 +155,7 @@ fn is_html_table_row_part(local_name: &str) -> bool {
 }
 
 fn has_html_embedded_dimensions(local_name: &str) -> bool {
-    matches!(local_name, "object" | "iframe")
+    matches!(local_name, "img" | "object" | "iframe")
 }
 
 fn is_outermost_svg(host: &DomHost, handle: NodeId, element: &Element) -> bool {

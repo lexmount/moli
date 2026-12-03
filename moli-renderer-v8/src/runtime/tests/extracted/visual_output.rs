@@ -484,6 +484,71 @@ async fn capture_screenshot_paints_downloaded_raster_image_pixels() {
         [0, 255, 0, 255]
     );
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn percentage_image_dimensions_keep_cover_inside_positioned_box() {
+    use base64::Engine as _;
+
+    let runtime = initialize_layout_test_runtime();
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    loader.set_image_fetch_enabled(true);
+    let pixels = moli_image::RgbaImage::try_new(240, 160, [255, 0, 0, 255].repeat(240 * 160))
+        .expect("valid cover pixels");
+    let cover = moli_image::encode_png(&pixels).expect("cover PNG should encode");
+    let image = base64::engine::general_purpose::STANDARD.encode(cover.bytes);
+    let page = create_test_html_page_at_document_commit(
+        &runtime,
+        &loader,
+        url::Url::parse("https://example.test/positioned-percentage-image").unwrap(),
+        &format!(
+            r#"<!doctype html>
+            <style>
+                body {{ margin: 0; background: white }}
+                main {{ width: 160px }}
+                .frame {{ position: relative; height: 0; padding-bottom: 50% }}
+                .positioned {{ position: absolute; top: 0; left: 0; width: 100%; height: 100% }}
+                img {{ object-fit: cover; vertical-align: top }}
+                header {{ height: 30px; background: blue }}
+            </style>
+            <main>
+                <div class="frame"><div class="positioned">
+                    <img width="100%" height="100%" src="data:image/png;base64,{image}">
+                </div></div>
+                <header>Article title</header>
+            </main>"#
+        ),
+    )
+    .await;
+    page.run_async_command(RendererPageCommand::WaitForScriptTruthy {
+        expression: "document.querySelector('img')?.naturalWidth === 240".to_owned(),
+        timeout_ms: 2_000,
+        loader: loader.clone(),
+    })
+    .await
+    .expect("cover should finish decoding");
+
+    let screenshot = capture_screenshot_for_renderer_page(&page).await;
+    assert_eq!(
+        decoded_png_pixel(&screenshot.bytes, 145, 40),
+        [255, 0, 0, 255]
+    );
+    assert_eq!(decoded_png_pixel(&screenshot.bytes, 170, 40), [255; 4]);
+    assert_eq!(
+        decoded_png_pixel(&screenshot.bytes, 145, 95),
+        [0, 0, 255, 255]
+    );
+
+    page.run_async_command(RendererPageCommand::EvaluateExpression {
+        expression: "const image = document.querySelector('img'); image.setAttribute('width', '50%'); image.style.height = '40px'".to_owned(),
+        await_promise: false,
+    })
+    .await
+    .expect("attribute mutation and author height should update the cover");
+    let resized = capture_screenshot_for_renderer_page(&page).await;
+    assert_eq!(decoded_png_pixel(&resized.bytes, 40, 20), [255, 0, 0, 255]);
+    assert_eq!(decoded_png_pixel(&resized.bytes, 90, 20), [255; 4]);
+    assert_eq!(decoded_png_pixel(&resized.bytes, 40, 50), [255; 4]);
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "multi_thread")]
 async fn screenshot_and_screencast_paint_downloaded_svg_vectors() {
