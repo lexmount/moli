@@ -1871,24 +1871,33 @@ fn app_config_explicit_http_cache_dir_overrides_profile_default() {
 }
 
 #[test]
-fn app_config_defaults_fetch_http_timeout_to_30_seconds() {
-    let config = AppConfig::default();
-    assert_eq!(config.browser.fetch().request_timeout_ms(), 30_000);
+fn app_config_from_cli_defaults_http_transfer_timeout_to_zero() {
+    for args in [
+        vec!["moli", "fetch", "https://example.com"],
+        vec!["moli", "serve"],
+    ] {
+        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let config = AppConfig::from_cli(&cli).unwrap();
+        assert_eq!(config.browser.fetch().request_timeout_ms(), 0);
+    }
 }
 
 #[test]
-fn app_config_from_cli_applies_fetch_http_timeout_override() {
-    let cli = Cli::try_parse_from(normalize_args_for_compat([
-        "moli",
-        "fetch",
-        "--http-timeout",
-        "1200",
-        "https://example.com",
-    ]))
-    .unwrap();
-
-    let config = AppConfig::from_cli(&cli).unwrap();
-    assert_eq!(config.browser.fetch().request_timeout_ms(), 1200);
+fn app_config_from_cli_applies_explicit_http_transfer_timeout() {
+    for args in [
+        vec![
+            "moli",
+            "fetch",
+            "--http-timeout",
+            "1200",
+            "https://example.com",
+        ],
+        vec!["moli", "serve", "--http-timeout", "1200"],
+    ] {
+        let cli = Cli::try_parse_from(normalize_args_for_compat(args)).unwrap();
+        let config = AppConfig::from_cli(&cli).unwrap();
+        assert_eq!(config.browser.fetch().request_timeout_ms(), 1200);
+    }
 }
 
 #[test]

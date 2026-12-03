@@ -215,6 +215,7 @@ impl FetchConfig {
         self.request_timeout_ms
     }
 
+    /// Set the total HTTP transfer timeout in milliseconds. Zero disables the deadline.
     pub fn set_request_timeout_ms(&mut self, request_timeout_ms: u64) {
         self.request_timeout_ms = request_timeout_ms;
     }
@@ -465,7 +466,7 @@ impl Default for FetchConfig {
             browser_identity: BrowserIdentityProfile::default(),
             default_request_headers: Vec::new(),
             additional_cookies: None,
-            request_timeout_ms: 30_000,
+            request_timeout_ms: 0,
             http_connect_timeout_ms: None,
             obey_robots: false,
             web_security_disabled: false,

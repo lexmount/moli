@@ -522,6 +522,8 @@ async fn rust_cdp_chromium_target_create_target_unknown_context_errors() {
 // third_party/blink/web_tests/http/tests/inspector-protocol/target/tab-target.js
 #[tokio::test(flavor = "multi_thread")]
 async fn rust_cdp_chromium_target_create_target_created_event_has_page_fields() {
+    let fixture = SmokeFixtureServer::start().await;
+    let page_url = fixture.url("/plain");
     let mut ctx = TestContext::new_with_target_discovery(false);
     let browser_context_id = create_browser_context(&mut ctx, 260_010).await;
     ctx.process_async(json!({
@@ -537,7 +539,7 @@ async fn rust_cdp_chromium_target_create_target_created_event_has_page_fields() 
         "method": "Target.createTarget",
         "params": {
             "browserContextId": browser_context_id,
-            "url": "https://example.com/page"
+            "url": page_url
         }
     }))
     .await;
@@ -545,7 +547,7 @@ async fn rust_cdp_chromium_target_create_target_created_event_has_page_fields() 
     let messages = ctx.take_all();
     let target_info = &event(&messages, "Target.targetCreated")["params"]["targetInfo"];
     assert_eq!(target_info["type"], "page");
-    assert_eq!(target_info["url"], "https://example.com/page");
+    assert_eq!(target_info["url"], page_url);
     assert_eq!(target_info["attached"], false);
     assert_eq!(target_info["canAccessOpener"], false);
     assert_eq!(target_info["browserContextId"], browser_context_id);

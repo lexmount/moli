@@ -641,7 +641,10 @@ pub struct CommonArgs {
     #[arg(long)]
     pub http_connect_timeout: Option<u32>,
 
-    #[arg(long)]
+    /// Maximum time for an HTTP transfer in milliseconds. Defaults to 0.
+    ///
+    /// Zero disables the transfer deadline.
+    #[arg(long, value_name = "MILLISECONDS")]
     pub http_timeout: Option<u32>,
 
     #[arg(long)]
