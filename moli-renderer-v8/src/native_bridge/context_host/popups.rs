@@ -2111,7 +2111,7 @@ impl PageScriptHost {
             self.clear_custom_element_registry_associations_for_document(retired_document_handle);
         }
         if let Some(retired_owner) = transition.retired_owner {
-            self.retire_lightweight_popup_document_owner(retired_owner);
+            self.retire_lightweight_popup_document_owner(scope, retired_owner);
         }
         if changed_document {
             let resource_authority = match commit.navigation_loader {
@@ -2150,7 +2150,11 @@ impl PageScriptHost {
         true
     }
 
-    fn retire_lightweight_popup_document_owner(&mut self, owner: LightweightPopupDocumentOwner) {
+    fn retire_lightweight_popup_document_owner(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        owner: LightweightPopupDocumentOwner,
+    ) {
         #[cfg(feature = "devtools")]
         self.retire_wheel_scroll_targets(super::WindowDocumentOwner::LightweightPopup(owner));
         self.retire_realtime_rendering_document(super::WindowDocumentOwner::LightweightPopup(
@@ -2159,6 +2163,10 @@ impl PageScriptHost {
         let _ = self
             .retire_document_resource_loader(super::WindowDocumentOwner::LightweightPopup(owner));
         self.finish_service_worker_clients_open_window_popup_with_null_for_owner(owner);
+        self.clear_service_worker_controllers_for_window(
+            scope,
+            super::WindowDocumentOwner::LightweightPopup(owner),
+        );
         self.retire_service_worker_window_document_owner(
             super::WindowDocumentOwner::LightweightPopup(owner),
         );
@@ -4662,7 +4670,7 @@ fn lightweight_popup_close_callback<'s>(
         host.retire_lightweight_popup_document_handle(popup_id, document_handle);
         host.clear_custom_element_registry_associations_for_document(document_handle);
     }
-    host.retire_lightweight_popup_document_owner(transition.retired_owner);
+    host.retire_lightweight_popup_document_owner(scope, transition.retired_owner);
     host.retire_lightweight_popup_local_window(popup_id, transition.retired_local_window_id);
 }
 

@@ -43,8 +43,8 @@ pub(crate) use service_worker::{
     ServiceWorkerInternalEventCallbackDispatchEffect, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
     dispatch_worker_service_worker_controller_change, publish_service_worker_client_message_source,
-    settle_service_worker_ready_completion, settle_service_worker_registration_completion,
-    settle_service_worker_unregister_completion,
+    set_service_worker_container_controller, settle_service_worker_ready_completion,
+    settle_service_worker_registration_completion, settle_service_worker_unregister_completion,
 };
 pub(super) use service_worker::{
     initialize_service_worker_container, navigator_service_worker_controller_getter_callback,

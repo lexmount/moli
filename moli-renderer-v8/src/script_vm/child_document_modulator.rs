@@ -73,6 +73,21 @@ impl ScriptVm {
             | FrameLocalWindowOwnerTransition::Preserved { .. } => None,
         };
         if let Some(retired_owner) = transition.retired_owner() {
+            use crate::native_bridge::WindowDocumentOwner;
+
+            let previous = WindowDocumentOwner::Frame(retired_owner);
+            let document_preserved = transition.current_owner().is_some_and(|current| {
+                self._context_host
+                    .borrow()
+                    .same_service_worker_document(previous, WindowDocumentOwner::Frame(current))
+            });
+            if !document_preserved {
+                let _ = self.with_default_context_scope(|scope, host_ptr| {
+                    unsafe { &*host_ptr }
+                        .clear_service_worker_controllers_for_window(scope, previous);
+                    Ok(())
+                });
+            }
             let prepared_context_transition =
                 self.prepare_document_context_transition(transition.context_transition());
             let execution_context_owner = crate::native_bridge::WindowExecutionContextOwner::Frame(
@@ -223,13 +238,8 @@ impl ScriptVm {
                 0
             };
             {
-                use crate::native_bridge::WindowDocumentOwner;
-
                 let mut host = self._context_host.borrow_mut();
-                let previous = WindowDocumentOwner::Frame(retired_owner);
-                if transition.current_owner().is_some_and(|current| {
-                    host.same_service_worker_document(previous, WindowDocumentOwner::Frame(current))
-                }) {
+                if document_preserved {
                     host.retire_web_mcp_document(previous);
                 } else {
                     host.retire_service_worker_window_document_owner(previous);

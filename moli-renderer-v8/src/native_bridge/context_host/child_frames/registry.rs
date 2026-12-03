@@ -757,17 +757,22 @@ impl PageScriptHost {
                 }
                 entry.retiring = true;
                 let frame_id = entry.frame_id.clone();
+                let owner = host.current_child_document_task_owner(handle);
                 let retirement = ChildWindowRetirement {
                     handle,
                     frame_id,
-                    local_window: host
-                        .current_child_document_task_owner(handle)
-                        .map(|owner| owner.local_window_id),
+                    local_window: owner.map(|owner| owner.local_window_id),
                 };
                 if let Some(document) = host.child_browsing_context_document_handle(handle) {
                     disablers.push(host.disable_subframe_loading_for_document_subtree(document));
                 }
                 host.prepare_child_window_retirement(handle);
+                if let Some(owner) = owner {
+                    host.clear_service_worker_controllers_for_window(
+                        scope,
+                        crate::native_bridge::WindowDocumentOwner::Frame(owner),
+                    );
+                }
                 let window = host.child_window_proxy_records.live_window(scope, handle);
                 retirements.push((retirement, window));
             }

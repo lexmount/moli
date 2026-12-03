@@ -871,11 +871,19 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         "1"
     );
 
+    let active_registration =
+        crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
+            url::Url::parse("https://service-worker-client-owner.test/").unwrap(),
+            url::Url::parse("https://service-worker-client-owner.test/worker.js").unwrap(),
+        );
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_controller_change(
             crate::types::ServiceWorkerControllerChangeCompletion {
                 target: replacement_target,
-                controller: None,
+                controller: active_registration
+                    .active()
+                    .cloned()
+                    .map(std::sync::Arc::new),
             },
         )
         .expect("controllerchange should queue before document.open()");
@@ -903,6 +911,22 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         .unwrap(),
         "2",
         "document.open() must preserve deliveries queued for the same Window's controller"
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            (() => {
+              const frame = globalThis.__serviceWorkerClientOwnerFrame;
+              const container = frame.contentWindow.navigator.serviceWorker;
+              const wasControlled = container.controller instanceof frame.contentWindow.ServiceWorker;
+              frame.remove();
+              return [wasControlled, container.controller === null].join('|');
+            })()
+            "#,
+        )
+        .unwrap(),
+        "true|true",
+        "a retained container must lose its controller synchronously when the frame is detached"
     );
 }
 #[tokio::test]
