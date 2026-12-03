@@ -480,6 +480,7 @@ impl LayoutScrollExtent {
 pub struct LayoutScrollbarControls {
     pub(crate) owner: LayoutOutputBoxId,
     pub(crate) paint_order: Option<u32>,
+    /// Clip for the overlay control's paint and hit testing.
     pub(crate) clip_chain: Option<LayoutClipChainId>,
     pub horizontal_scrollbar: Option<crate::LayoutScrollbarGeometry>,
     pub vertical_scrollbar: Option<crate::LayoutScrollbarGeometry>,
