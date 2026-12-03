@@ -612,7 +612,6 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
                 fakeToJSONError = error.name;
               }
               const expectedJsonKeys = [
-                "id",
                 "name",
                 "entryType",
                 "startTime",
@@ -661,6 +660,8 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
                 jsonOwnKeys: expectedJsonKeys.every(key =>
                   Object.prototype.hasOwnProperty.call(json, key)),
                 jsonMatchesEntry: expectedJsonKeys.every(key => json[key] === entry[key]),
+                jsonOmitsInternalFields:
+                  !Object.hasOwn(json, "id") && !Object.hasOwn(json, "initiatorUrl"),
                 toJSONDescriptor: [
                   toJSONDescriptor.value.name,
                   toJSONDescriptor.value.length,
@@ -677,7 +678,7 @@ fn parser_script_network_results_populate_buffered_resource_timing_snapshots() {
 
     assert_eq!(
         result,
-        r#"{"length":1,"name":"https://resource-timing-script.test/app.js","entryType":"resource","initiatorType":"script","instance":true,"responseStatus":200,"contentType":"text/javascript","renderBlockingStatusValid":true,"transferSizePositive":true,"encodedBodySize":7,"decodedBodySize":7,"identity":true,"jsonOwnKeys":true,"jsonMatchesEntry":true,"toJSONDescriptor":"toJSON:0:true:true:true","fakeToJSONError":"TypeError"}"#
+        r#"{"length":1,"name":"https://resource-timing-script.test/app.js","entryType":"resource","initiatorType":"script","instance":true,"responseStatus":200,"contentType":"text/javascript","renderBlockingStatusValid":true,"transferSizePositive":true,"encodedBodySize":7,"decodedBodySize":7,"identity":true,"jsonOwnKeys":true,"jsonMatchesEntry":true,"jsonOmitsInternalFields":true,"toJSONDescriptor":"toJSON:0:true:true:true","fakeToJSONError":"TypeError"}"#
     );
 }
 
