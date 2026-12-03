@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use moli_layout::{
-    PaintColor, PaintFragment, PaintGlyph, PaintGlyphRun, PaintPoint, PaintRect, PaintShape,
-    PaintSnapshot, PaintTextSemantics, PaintTransform2D, PaintViewport,
+    PaintBorderColors, PaintColor, PaintEdgeSizes, PaintFragment, PaintGlyph, PaintGlyphRun,
+    PaintPoint, PaintRect, PaintShape, PaintSnapshot, PaintTextSemantics, PaintTransform2D,
+    PaintViewport,
 };
 use skrifa::MetadataProvider;
 use skrifa::raw::TableProvider;
@@ -92,6 +93,32 @@ fn embeds_fonts_and_unicode_instead_of_a_page_image() {
             == Some(b"Image")))
     );
 }
+#[test]
+fn each_page_emits_only_borders_touching_its_band() {
+    let mut snapshot = snapshot();
+    for y in [20.0, 295.0, 320.0] {
+        snapshot.push_fragment(PaintFragment::Border {
+            rect: PaintRect::new(0.0, 0.0, 100.0, 10.0),
+            widths: PaintEdgeSizes::new(1.0, 1.0, 1.0, 1.0),
+            colors: PaintBorderColors::all(PaintColor::BLACK),
+            styles: Default::default(),
+            radii: Default::default(),
+            transform: PaintTransform2D::new([1.0, 0.0, 0.0, 1.0, 10.0, y]),
+        });
+    }
+
+    let doc = document(&snapshot, &options());
+    for page in doc.get_pages().into_values() {
+        let content = lopdf::content::Content::decode(&doc.get_page_content(page)).unwrap();
+        let strokes = content
+            .operations
+            .iter()
+            .filter(|op| op.operator == "S")
+            .count();
+        assert_eq!(strokes, 2, "one local border and one spanning two pages");
+    }
+}
+
 #[test]
 fn pagination_and_ranges_do_not_duplicate_or_leak_text() {
     let mut snapshot = snapshot();
