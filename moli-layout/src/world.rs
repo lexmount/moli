@@ -166,6 +166,8 @@ pub enum LayoutAnonymousReason {
     MissingTableRow,
     MissingTableCell,
     FormControlContent,
+    ListboxContent,
+    OptgroupLabel,
 }
 
 impl LayoutAnonymousReason {
@@ -180,6 +182,8 @@ impl LayoutAnonymousReason {
             Self::MissingTableRow => "missing-table-row",
             Self::MissingTableCell => "missing-table-cell",
             Self::FormControlContent => "form-control-content",
+            Self::ListboxContent => "listbox-content",
+            Self::OptgroupLabel => "optgroup-label",
         }
     }
 }
@@ -517,6 +521,12 @@ impl<N> LayoutBox<N> {
             .is_some_and(LayoutElementSemantics::is_replaced)
     }
 
+    pub(crate) fn is_select_listbox(&self) -> bool {
+        self.element_semantics
+            .as_ref()
+            .is_some_and(LayoutElementSemantics::is_select_listbox)
+    }
+
     /// Resolve the used ratio at the layout-node boundary, after both authored
     /// style and natural replaced-element sizing are available.
     pub(crate) fn resolved_aspect_ratio(&self) -> Option<taffy::ResolvedAspectRatio> {
@@ -551,8 +561,6 @@ where
     /// Native track positions and names read by Taffy's out-of-flow pass.
     pub(crate) native_grid_details: HashMap<LayoutBoxId, DetailedLayoutInfo<Atom>>,
     pub(crate) source_mapping: HashMap<N, LayoutBoxId>,
-    /// DOM identities of the generated rows that supply native option geometry.
-    pub(crate) select_option_sources: HashMap<LayoutBoxId, N>,
     pub(crate) display_contents_mapping: HashMap<N, Vec<LayoutBoxId>>,
     pub(crate) root: LayoutBoxId,
     /// The root is the document element only for a complete document source.
@@ -606,7 +614,6 @@ where
             grid_layout_outputs: HashMap::new(),
             native_grid_details: HashMap::new(),
             source_mapping: HashMap::new(),
-            select_option_sources: HashMap::new(),
             display_contents_mapping: HashMap::new(),
             root,
             root_is_document_element,
@@ -1064,8 +1071,6 @@ where
             });
         }
         self.source_mapping.retain(|_, id| live.contains_key(*id));
-        self.select_option_sources
-            .retain(|id, _| live.contains_key(*id));
         self.display_contents_mapping.retain(|_, ids| {
             ids.retain(|id| live.contains_key(*id));
             !ids.is_empty()

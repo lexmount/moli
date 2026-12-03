@@ -14,7 +14,7 @@ use crate::{
     dom::native::{DomHost, Node},
     dom_presentation::{
         flat_children, flat_parent, form_control_data, layout_element_classification, list_data,
-        optional_positive_u16_attribute, select_control_data,
+        listbox_item_label, optional_positive_u16_attribute, select_control_data,
     },
     native_bridge::{CssImagePaintSnapshot, PageScriptHost, element::StyleObservation},
 };
@@ -241,8 +241,13 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         self.host().node(node).and_then(Node::data_value)
     }
 
-    fn select_options(&self, select: DomHandle) -> Vec<DomHandle> {
-        self.host().select_option_elements(select)
+    fn listbox_item_label(&self, node: DomHandle) -> std::sync::Arc<str> {
+        self.host()
+            .node(node)
+            .and_then(Node::as_element)
+            .map(|element| listbox_item_label(self.host(), node, element))
+            .unwrap_or_default()
+            .into()
     }
 
     fn label(&self, node: Self::NodeId) -> String {
@@ -281,11 +286,8 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
     fn replaced_metrics(&self, node: Self::NodeId) -> Option<ReplacedMetrics> {
         let native_node = self.host().node(node)?;
         let element = native_node.as_element()?;
-        let semantics = layout_element_semantics_for_source(self.host(), node, element);
-        if !semantics.is_replaced() {
-            return None;
-        }
-        if semantics.replaced == Some(LayoutReplacedKind::Svg) {
+        let kind = layout_element_classification(element).1?;
+        if kind == LayoutReplacedKind::Svg {
             return Some(super::inline_svg::replaced_metrics(element));
         }
         let attribute_width = numeric_dimension_attribute(self.host(), node, "width");
@@ -319,12 +321,12 @@ impl LayoutSource for NativeLayoutSourceView<'_> {
         if !self.paint_resources {
             return None;
         }
-        let semantics = self
-            .host()
-            .node(node)
-            .and_then(Node::as_element)
-            .map(|element| layout_element_semantics_for_source(self.host(), node, element))?;
-        native_replaced_image(self.runtime, node, semantics.replaced?)
+        let element = self.host().node(node).and_then(Node::as_element)?;
+        native_replaced_image(
+            self.runtime,
+            node,
+            layout_element_classification(element).1?,
+        )
     }
 
     fn css_image_state(&self, resolved_url: &str) -> LayoutCssImageState {

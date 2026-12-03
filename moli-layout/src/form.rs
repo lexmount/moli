@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, fmt::Debug, hash::Hash, sync::Arc};
 
 use taffy::Size;
 use unicode_segmentation::UnicodeSegmentation;
@@ -8,18 +8,17 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     LayoutAnonymousReason, LayoutAnonymousStyleContext, LayoutBoxKind, LayoutDisplay,
     LayoutElementCategory, LayoutElementSemantics, LayoutError, LayoutFormControlKind,
-    LayoutInputControlKind, LayoutSource, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
+    LayoutInputControlKind, LayoutStyleResolver, LayoutTextSelection, LayoutWorld,
     ResolvedLayoutStyle, TextTransform, TextTransformState, replaced::ReplacedContext,
 };
 
-pub(crate) fn prepare_form_controls<S, R>(
-    world: &mut LayoutWorld<S::NodeId>,
-    source: &S,
+pub(crate) fn prepare_form_controls<N, R>(
+    world: &mut LayoutWorld<N>,
     styles: &mut R,
 ) -> Result<(), LayoutError>
 where
-    S: LayoutSource,
-    R: LayoutStyleResolver<S::NodeId>,
+    N: Copy + Debug + Eq + Hash,
+    R: LayoutStyleResolver<N>,
 {
     let controls = (0..world.boxes.len())
         .map(|index| world.boxes.id_at(index))
@@ -37,16 +36,6 @@ where
     for (control, mut texts, placeholder, selection) in controls {
         let Some(owner) = world.boxes[control].source else {
             continue;
-        };
-        let options = if world.boxes[control]
-            .element_semantics
-            .as_ref()
-            .is_some_and(LayoutElementSemantics::is_select_listbox)
-        {
-            world.boxes[control].style.clip_form_control_contents();
-            source.select_options(owner)
-        } else {
-            Vec::new()
         };
         let owner_label = world.boxes[control].source_label.clone();
         let placeholder_style = if placeholder {
@@ -97,11 +86,6 @@ where
             wrapper.inline_formatting_context = true;
             wrapper.text_selection = selection;
             let wrapper_id = world.allocate(wrapper);
-            if let Some(option) = options.get(row).copied()
-                && option_has_box(source, styles, option, owner)?
-            {
-                world.select_option_sources.insert(wrapper_id, option);
-            }
             let text_id = world.allocate(LayoutWorld::new_box(
                 None,
                 Some(owner),
@@ -122,35 +106,6 @@ where
     Ok(())
 }
 
-fn option_has_box<S, R>(
-    source: &S,
-    styles: &mut R,
-    option: S::NodeId,
-    select: S::NodeId,
-) -> Result<bool, LayoutError>
-where
-    S: LayoutSource,
-    R: LayoutStyleResolver<S::NodeId>,
-{
-    let mut node = option;
-    while node != select {
-        let Some(style) = styles.element_styles(node)? else {
-            return Ok(false);
-        };
-        let (primary, ..) = style.into_parts();
-        let display = primary.display();
-        if display == LayoutDisplay::None || (node == option && display == LayoutDisplay::Contents)
-        {
-            return Ok(false);
-        }
-        let Some(parent) = source.flat_parent(node) else {
-            return Ok(false);
-        };
-        node = parent;
-    }
-    Ok(true)
-}
-
 fn form_control_texts(
     semantics: &Option<LayoutElementSemantics>,
     text_transform: TextTransform,
@@ -160,7 +115,7 @@ fn form_control_texts(
     let LayoutElementCategory::FormControl(kind) = semantics.category else {
         return None;
     };
-    if !semantics.is_replaced() {
+    if !semantics.is_replaced() || semantics.is_select_listbox() {
         return None;
     }
     let data = semantics
@@ -169,9 +124,6 @@ fn form_control_texts(
         .as_ref()
         .cloned()
         .unwrap_or_default();
-    if kind == LayoutFormControlKind::Select {
-        return Some((select_control_texts(&data), false, selection));
-    }
     let (text, placeholder, selection) = form_control_text_with_selection(
         kind,
         &data.value,
@@ -188,25 +140,6 @@ fn form_control_texts(
         placeholder,
         selection,
     ))
-}
-
-/// Text rows actually displayed by a select, independently of option DOM text.
-pub fn select_control_texts(data: &crate::LayoutFormControlData) -> Vec<Arc<str>> {
-    if data.select_rows() > 1 {
-        data.option_labels.clone()
-    } else {
-        let (text, _) = form_control_text(
-            LayoutFormControlKind::Select,
-            &data.value,
-            &data.placeholder,
-            TextTransform::None,
-        );
-        if text.is_empty() {
-            Vec::new()
-        } else {
-            vec![text.into()]
-        }
-    }
 }
 
 /// Visible text and placeholder selection shared by resource discovery and
@@ -375,10 +308,6 @@ fn transform_password(
     )
 }
 
-pub(crate) fn select_row_height(font_size: f32, line_height: f32) -> f32 {
-    line_height.max(font_size) + 5.0
-}
-
 pub(crate) fn form_control_context(
     semantics: &LayoutElementSemantics,
     font_size: f32,
@@ -463,20 +392,13 @@ pub(crate) fn form_control_context(
             height: f32::from(data.rows) * line_height.max(font_size),
         },
         LayoutFormControlKind::Select => {
-            let rows = data.select_rows();
-            let listbox = rows > 1;
             let characters = data
                 .maximum_option_characters
                 .max(u16::try_from(data.value.chars().count()).unwrap_or(u16::MAX))
                 .max(1);
             Size {
-                width: text_width(usize::from(characters)) + if listbox { 4.0 } else { 18.0 },
-                height: f32::from(rows)
-                    * if listbox {
-                        select_row_height(font_size, line_height)
-                    } else {
-                        single_line_height
-                    },
+                width: text_width(usize::from(characters)) + 18.0,
+                height: single_line_height,
             }
         }
         LayoutFormControlKind::Progress | LayoutFormControlKind::Meter => Size {
