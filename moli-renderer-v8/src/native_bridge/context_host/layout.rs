@@ -631,14 +631,12 @@ impl PageScriptHost {
                 numeric_first_pass_us = metrics.numeric_first_pass_elapsed.as_micros(),
                 numeric_followup_passes_us = metrics.numeric_followup_passes_elapsed.as_micros(),
                 overflow_detection_us = metrics.overflow_detection_elapsed.as_micros(),
-                scrollbar_feedback_us = metrics.scrollbar_feedback_elapsed.as_micros(),
+
                 embedded_frame_us = metrics.embedded_frame_elapsed.as_micros(),
                 projection_us = metrics.projection_elapsed.as_micros(),
                 numeric_layout_pass_count = metrics.numeric_layout_pass_count,
-                numeric_feedback_invalidated_node_count = metrics
-                    .numeric_feedback_invalidated_node_count,
-                numeric_feedback_overflow_recomputed_node_count = metrics
-                    .numeric_feedback_overflow_recomputed_node_count,
+
+
                 box_count = metrics.box_count,
                 retained_box_count = metrics.retained_box_count,
                 pruned_source_count = metrics.pruned_source_count,

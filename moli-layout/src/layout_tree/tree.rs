@@ -634,7 +634,7 @@ where
             .map(|layout_box| &layout_box.scroll_extent)
     }
 
-    /// Returns the published control geometry and colors for a box with a scrollbar or corner.
+    /// Returns the published control geometry and colors for a box with overlay scrollbars.
     pub fn scrollbar_controls(&self, id: LayoutOutputBoxId) -> Option<&LayoutScrollbarControls> {
         let index = self.scroll_extent(id)?.scrollbar_controls_index()?;
         self.scrollbar_controls.get(index)

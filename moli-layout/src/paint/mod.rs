@@ -673,7 +673,7 @@ where
                 );
                 project_collapsed_table_borders(projection, id, &mut snapshot);
             }
-            PaintOrderEvent::BoxOutline(id) => {
+            PaintOrderEvent::Scrollbar(id) => {
                 let index = projection.world.boxes.index_of(id);
                 let geometry = projection.geometry(index);
                 let is_root = id == projection.world.root;
@@ -681,8 +681,7 @@ where
                     && let Some(controls) = projection.scrollbar_controls(index)
                     && projection.world.boxes[index].style.is_visible()
                 {
-                    let scrollbar_clip = if is_root { None } else { geometry.clip_chain };
-                    active_clips.transition_to(projection, scrollbar_clip, &mut snapshot);
+                    active_clips.transition_to(projection, controls.clip_chain, &mut snapshot);
                     let space = if is_root {
                         PaintSpace::ROOT
                     } else {
@@ -694,6 +693,9 @@ where
                         &mut snapshot,
                     );
                 }
+            }
+            PaintOrderEvent::BoxOutline(id) => {
+                let geometry = projection.geometry(projection.world.boxes.index_of(id));
                 active_clips.transition_to(projection, geometry.clip_chain, &mut snapshot);
                 project_box_outline(projection, id, &mut snapshot);
             }

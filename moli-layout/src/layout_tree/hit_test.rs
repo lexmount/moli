@@ -15,14 +15,14 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LayoutPaintedSurfaceHit<N> {
     Dom(LayoutHit<N>),
-    Control(crate::LayoutControlSurfaceHit<N>),
+    Control(crate::LayoutScrollbarHit<N>),
 }
 
 impl<N: Copy> LayoutPaintedSurfaceHit<N> {
     pub fn paint_order(self) -> u32 {
         match self {
             Self::Dom(hit) => hit.paint_order.unwrap_or(0),
-            Self::Control(hit) => hit.paint_order(),
+            Self::Control(hit) => hit.paint_order,
         }
     }
 }
@@ -155,39 +155,21 @@ where
         hits
     }
 
-    /// Returns the topmost painted UA control without comparing it to DOM
-    /// fragments. Input dispatch should normally use [`Self::painted_surface_hits`].
-    pub fn control_surface_hit_test(
-        &self,
-        viewport_point: LayoutPoint,
-    ) -> Option<crate::LayoutControlSurfaceHit<N>> {
-        self.control_surface_hits(viewport_point)
-            .into_iter()
-            .max_by_key(|hit| hit.paint_order())
-    }
-
-    /// Compatibility query for the topmost scrollbar among UA controls only.
-    ///
-    /// This does not resolve DOM occlusion. Input dispatch must use
-    /// [`Self::painted_surface_hits`] so a later-painted DOM fragment can win
-    /// over a scrollbar.
+    /// Returns the topmost scrollbar among controls. Mouse dispatch uses
+    /// [`Self::painted_surface_hits`] to account for occluding DOM fragments.
     pub fn scrollbar_hit_test(
         &self,
         viewport_point: LayoutPoint,
     ) -> Option<crate::LayoutScrollbarHit<N>> {
         self.control_surface_hits(viewport_point)
             .into_iter()
-            .filter_map(|hit| match hit {
-                crate::LayoutControlSurfaceHit::Scrollbar(hit) => Some(hit),
-                crate::LayoutControlSurfaceHit::ScrollbarCorner(_) => None,
-            })
             .max_by_key(|hit| hit.paint_order)
     }
 
     fn control_surface_hits(
         &self,
         viewport_point: LayoutPoint,
-    ) -> Vec<crate::LayoutControlSurfaceHit<N>> {
+    ) -> Vec<crate::LayoutScrollbarHit<N>> {
         let mut hits = Vec::new();
         for controls in &self.scrollbar_controls {
             let Some(paint_order) = controls.paint_order else {
@@ -201,7 +183,7 @@ where
                 continue;
             };
             let is_root = layout_box.id == self.root_box;
-            if !is_root && !self.point_passes_clip_chain(viewport_point, layout_box.clip_chain) {
+            if !self.point_passes_clip_chain(viewport_point, controls.clip_chain) {
                 continue;
             }
             let local_to_viewport = if is_root {
@@ -217,38 +199,22 @@ where
                 continue;
             };
             let local_point = viewport_to_local.map_point(viewport_point);
-            if let Some(rect) = controls.scrollbar_corner
-                && rect.contains(local_point)
-            {
-                hits.push(crate::LayoutControlSurfaceHit::ScrollbarCorner(
-                    crate::LayoutScrollbarCornerHit {
-                        source,
-                        rect,
-                        local_point,
-                        viewport_to_local,
-                        paint_order,
-                    },
-                ));
-                continue;
-            }
             for scrollbar in controls
                 .vertical_scrollbar
                 .iter()
                 .chain(controls.horizontal_scrollbar.as_ref())
             {
-                let Some(part) = scrollbar.part_at(local_point) else {
+                let Some(part) = scrollbar.part_at(local_point, controls.scrollbar_colors) else {
                     continue;
                 };
-                hits.push(crate::LayoutControlSurfaceHit::Scrollbar(
-                    crate::LayoutScrollbarHit {
-                        source,
-                        scrollbar: *scrollbar,
-                        part,
-                        local_point,
-                        viewport_to_local,
-                        paint_order,
-                    },
-                ));
+                hits.push(crate::LayoutScrollbarHit {
+                    source,
+                    scrollbar: *scrollbar,
+                    part,
+                    local_point,
+                    viewport_to_local,
+                    paint_order,
+                });
                 break;
             }
         }

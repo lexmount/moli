@@ -276,7 +276,7 @@ impl PositionedScope {
         }
         world.begin_numeric_layout_tracking();
         for &id in members {
-            world.boxes[id].style.prepare_scrollbar_layout(false, true);
+            world.boxes[id].style.prepare_element_overflow();
             if id != self.root {
                 world.boxes[id].inline_static_position = None;
             }

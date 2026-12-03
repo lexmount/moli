@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
 use moli_layout::{
-    DocumentLayoutServices, LayoutClipKind, LayoutControlSurfaceHit, LayoutDisplay,
-    LayoutElementCategory, LayoutElementSemantics, LayoutEnvironment, LayoutError,
-    LayoutFlushReason, LayoutFragmentKind, LayoutNamespace, LayoutPaintedSurfaceHit,
-    LayoutPassRequest, LayoutPassResult, LayoutPoint, LayoutPosition, LayoutQuery,
-    LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutScrollbarColors, LayoutScrollbarGutter,
-    LayoutScrollbarPart, LayoutScrollbarWidth, LayoutSource, LayoutSourceKind, LayoutStyleResolver,
-    LayoutTransform2D, LayoutViewport, PaintBrush, PaintCaptureRequest, PaintColor, PaintFragment,
-    PaintShape, ResolvedLayoutElementStyles, ResolvedLayoutStyle, build_layout_pass,
+    DocumentLayoutServices, LayoutClipKind, LayoutDisplay, LayoutElementCategory,
+    LayoutElementSemantics, LayoutEnvironment, LayoutError, LayoutFlushReason, LayoutFragmentKind,
+    LayoutNamespace, LayoutPaintedSurfaceHit, LayoutPassRequest, LayoutPassResult, LayoutPoint,
+    LayoutPosition, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect,
+    LayoutScrollbarColors, LayoutScrollbarPart, LayoutScrollbarWidth, LayoutSource,
+    LayoutSourceKind, LayoutStyleResolver, LayoutTransform2D, LayoutViewport, PaintBrush,
+    PaintCaptureRequest, PaintColor, PaintFragment, PaintShape, ResolvedLayoutElementStyles,
+    ResolvedLayoutStyle, build_layout_pass,
 };
 use style::Atom;
 use taffy::{
@@ -383,7 +383,7 @@ fn innermost_active_clip_at(
 }
 
 #[test]
-fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
+fn overlay_scrollbars_share_layout_paint_and_hit_test_geometry() {
     let source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2]),
@@ -409,7 +409,6 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
     let track = PaintColor::new(0.0, 0.0, 1.0, 1.0);
     scroller.set_scrollbar_style(
         LayoutScrollbarWidth::Auto,
-        moli_layout::LayoutScrollbarGutter::Auto,
         Some(LayoutScrollbarColors::new(thumb, track)),
     );
     styles.0.insert(1, scroller);
@@ -425,7 +424,7 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
     let metrics = output.element_metrics_for_source(1).unwrap();
     assert_eq!(
         metrics.client_size,
-        moli_layout::LayoutSize::new(185.0, 85.0)
+        moli_layout::LayoutSize::new(200.0, 100.0)
     );
     assert_eq!(
         metrics.scroll_size,
@@ -433,54 +432,29 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
     );
     assert_eq!(
         metrics.maximum_scroll_offset,
-        LayoutPoint::new(215.0, 215.0)
+        LayoutPoint::new(200.0, 200.0)
     );
 
     let box_id = output.source_output(1).unwrap().principal_box.unwrap();
     let controls = output.scrollbar_controls(box_id).unwrap();
     let horizontal = controls.horizontal_scrollbar.expect("horizontal control");
     let vertical = controls.vertical_scrollbar.expect("vertical control");
-    assert_rect(horizontal.frame, LayoutRect::new(0.0, 85.0, 185.0, 15.0));
-    assert_rect(vertical.frame, LayoutRect::new(185.0, 0.0, 15.0, 85.0));
-    assert_rect(horizontal.track, LayoutRect::new(18.0, 85.0, 149.0, 15.0));
-    assert_rect(horizontal.thumb, LayoutRect::new(18.0, 85.0, 69.0, 15.0));
-    assert_rect(
-        horizontal.painted_thumb,
-        LayoutRect::new(18.0, 88.0, 69.0, 9.0),
-    );
-    assert_rect(vertical.track, LayoutRect::new(185.0, 18.0, 15.0, 49.0));
-    assert_rect(vertical.thumb, LayoutRect::new(185.0, 18.0, 15.0, 17.0));
-    assert_rect(
-        vertical.painted_thumb,
-        LayoutRect::new(188.0, 18.0, 9.0, 17.0),
-    );
-    assert_rect(
-        controls.scrollbar_corner.expect("two-axis corner"),
-        LayoutRect::new(185.0, 85.0, 15.0, 15.0),
-    );
+    assert_rect(horizontal.frame, LayoutRect::new(0.0, 92.0, 192.0, 8.0));
+    assert_rect(vertical.frame, LayoutRect::new(192.0, 0.0, 8.0, 92.0));
+    assert_rect(horizontal.thumb, LayoutRect::new(0.0, 92.0, 96.0, 8.0));
+    assert_rect(vertical.thumb, LayoutRect::new(192.0, 0.0, 8.0, 92.0 / 3.0));
     let hit = output
-        .scrollbar_hit_test(LayoutPoint::new(190.0, 30.0))
+        .scrollbar_hit_test(LayoutPoint::new(196.0, 20.0))
         .expect("thumb should use the frozen paint geometry");
     assert_eq!(hit.source, 1);
     assert_eq!(hit.part, LayoutScrollbarPart::Thumb);
-    let corner = output
-        .control_surface_hit_test(LayoutPoint::new(190.0, 90.0))
-        .expect("painted corner must consume UA-control input");
-    assert!(matches!(
-        corner,
-        LayoutControlSurfaceHit::ScrollbarCorner(hit)
-            if hit.source == 1 && hit.rect == LayoutRect::new(185.0, 85.0, 15.0, 15.0)
-    ));
+    assert!(
+        output
+            .scrollbar_hit_test(LayoutPoint::new(196.0, 96.0))
+            .is_none()
+    );
 
     let snapshot = output.paint_snapshot().expect("paint request");
-    assert!(snapshot.fragments.iter().any(|fragment| matches!(
-        fragment,
-        PaintFragment::Fill {
-            shape: PaintShape::RoundedRect { .. },
-            brush: PaintBrush::Solid(color),
-            ..
-        } if *color == thumb
-    )));
     assert_eq!(
         snapshot
             .fragments
@@ -488,14 +462,13 @@ fn classic_scrollbars_share_layout_paint_and_hit_test_geometry() {
             .filter(|fragment| matches!(
                 fragment,
                 PaintFragment::Fill {
-                    shape: PaintShape::Path(_),
+                    shape: PaintShape::RoundedRect { .. },
                     brush: PaintBrush::Solid(color),
                     ..
                 } if *color == thumb
             ))
             .count(),
-        4,
-        "each axis paints Chromium's back and forward arrow glyphs"
+        2
     );
     assert!(snapshot.fragments.iter().any(|fragment| matches!(
         fragment,
@@ -543,11 +516,7 @@ fn painted_surface_order_keeps_an_overlay_above_a_scrollbar() {
         },
     )
     .with_position(moli_layout::LayoutPosition::Absolute);
-    scroller.set_scrollbar_style(
-        LayoutScrollbarWidth::Auto,
-        LayoutScrollbarGutter::Auto,
-        None,
-    );
+    scroller.set_scrollbar_style(LayoutScrollbarWidth::Auto, None);
     styles.0.insert(1, scroller);
     styles
         .0
@@ -560,10 +529,10 @@ fn painted_surface_order_keeps_an_overlay_above_a_scrollbar() {
     );
 
     let output = build(&source, &mut styles);
-    let point = LayoutPoint::new(210.0, 30.0);
+    let point = LayoutPoint::new(216.0, 30.0);
     assert!(matches!(
-        output.control_surface_hit_test(point),
-        Some(LayoutControlSurfaceHit::Scrollbar(hit)) if hit.source == 1
+        output.scrollbar_hit_test(point),
+        Some(hit) if hit.source == 1
     ));
     let surfaces = output.painted_surface_hits(point, false);
     assert!(matches!(
@@ -575,11 +544,7 @@ fn painted_surface_order_keeps_an_overlay_above_a_scrollbar() {
         .iter()
         .copied()
         .find_map(|surface| match surface {
-            LayoutPaintedSurfaceHit::Control(LayoutControlSurfaceHit::Scrollbar(hit))
-                if hit.source == 1 =>
-            {
-                Some(hit.paint_order)
-            }
+            LayoutPaintedSurfaceHit::Control(hit) if hit.source == 1 => Some(hit.paint_order),
             _ => None,
         })
         .expect("covered scrollbar remains in the sampled paint stack");
@@ -598,7 +563,6 @@ fn non_viewport_captures_omit_only_the_root_scrollbars() {
     let track = PaintColor::new(0.0, 0.0, 1.0, 1.0);
     root.set_scrollbar_style(
         LayoutScrollbarWidth::Auto,
-        LayoutScrollbarGutter::Auto,
         Some(LayoutScrollbarColors::new(thumb, track)),
     );
     styles.0.insert(0, root);
@@ -856,7 +820,7 @@ fn viewport_paint_skips_final_inline_lines_outside_the_capture() {
 }
 
 #[test]
-fn auto_scrollbar_feedback_reveals_the_perpendicular_axis() {
+fn auto_overlay_scrollbar_does_not_create_perpendicular_overflow() {
     let source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2]),
@@ -884,15 +848,11 @@ fn auto_scrollbar_feedback_reveals_the_perpendicular_axis() {
         .insert(2, fixed_size(LayoutDisplay::Block, 200.0, 200.0));
 
     let output = build(&source, &mut styles);
-    assert_eq!(output.metrics.numeric_layout_pass_count, 3);
-    assert_eq!(
-        output.metrics.numeric_feedback_invalidated_node_count, 4,
-        "each newly revealed axis invalidates only the scroller-to-root path"
-    );
+    assert_eq!(output.metrics.numeric_layout_pass_count, 1);
     let metrics = output.element_metrics_for_source(1).unwrap();
     assert_eq!(
         metrics.client_size,
-        moli_layout::LayoutSize::new(185.0, 85.0)
+        moli_layout::LayoutSize::new(200.0, 100.0)
     );
     assert_eq!(
         metrics.scroll_size,
@@ -900,12 +860,12 @@ fn auto_scrollbar_feedback_reveals_the_perpendicular_axis() {
     );
     let box_id = output.source_output(1).unwrap().principal_box.unwrap();
     let controls = output.scrollbar_controls(box_id).unwrap();
-    assert!(controls.horizontal_scrollbar.is_some());
+    assert!(controls.horizontal_scrollbar.is_none());
     assert!(controls.vertical_scrollbar.is_some());
 }
 
 #[test]
-fn hidden_scrollbar_environment_skips_feedback_and_preserves_scroll_ranges() {
+fn hidden_overlay_controls_preserve_geometry_and_scroll_ranges() {
     let mut source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2]),
@@ -937,14 +897,11 @@ fn hidden_scrollbar_environment_skips_feedback_and_preserves_scroll_ranges() {
         .0
         .insert(2, fixed_size(LayoutDisplay::Block, 200.0, 200.0));
 
-    // The same authored styles need three iterations with classic controls:
-    // vertical overflow reveals a gutter, which then causes horizontal overflow.
-    let classic = build(&source, &mut styles);
-    assert_eq!(classic.metrics.numeric_layout_pass_count, 3);
-    assert_eq!(
-        classic.element_metrics_for_source(1).unwrap().client_size,
-        moli_layout::LayoutSize::new(185.0, 85.0)
-    );
+    let shown = build(&source, &mut styles);
+    assert_eq!(shown.metrics.numeric_layout_pass_count, 1);
+    let shown_box = shown.source_output(1).unwrap().principal_box.unwrap();
+    let shown_extent = shown.scroll_extent(shown_box).unwrap();
+    assert!(shown.scrollbar_controls(shown_box).is_some());
 
     let hidden = build_with_request(
         &source,
@@ -955,13 +912,6 @@ fn hidden_scrollbar_environment_skips_feedback_and_preserves_scroll_ranges() {
             }),
     );
     assert_eq!(hidden.metrics.numeric_layout_pass_count, 1);
-    assert_eq!(hidden.metrics.numeric_feedback_invalidated_node_count, 0);
-    assert_eq!(
-        hidden
-            .metrics
-            .numeric_feedback_overflow_recomputed_node_count,
-        0
-    );
     let metrics = hidden.element_metrics_for_source(1).unwrap();
     assert_eq!(
         metrics.client_size,
@@ -974,6 +924,9 @@ fn hidden_scrollbar_environment_skips_feedback_and_preserves_scroll_ranges() {
     let box_id = hidden.source_output(1).unwrap().principal_box.unwrap();
     let extent = hidden.scroll_extent(box_id).unwrap();
     assert_eq!(extent.applied_offset, LayoutPoint::new(0.0, 60.0));
+    assert_eq!(extent.applied_offset, shown_extent.applied_offset);
+    assert_eq!(extent.maximum_offset, shown_extent.maximum_offset);
+    assert_eq!(extent.scrollport, shown_extent.scrollport);
     assert_eq!(extent.maximum_offset, LayoutPoint::new(0.0, 100.0));
     assert!(extent.allows_user_scroll_y);
     assert!(hidden.scrollbar_controls(box_id).is_none());
@@ -1012,7 +965,7 @@ fn fixed_inline_font() -> (ResolvedLayoutStyle, DocumentLayoutServices) {
 }
 
 #[test]
-fn scrollbar_feedback_rebreaks_the_reused_inline_layout_at_its_final_width() {
+fn overlay_scrollbars_preserve_inline_wrapping_when_hidden() {
     const TEXT: &str = concat!(
         "alpha beta gamma delta epsilon zeta eta theta iota kappa ",
         "supercalifragilisticexpialidocious",
@@ -1037,9 +990,6 @@ fn scrollbar_feedback_rebreaks_the_reused_inline_layout_at_its_final_width() {
                     height: length(40.0),
                 },
                 overflow: Point {
-                    // Only the vertical scrollbar narrows the text. Keep the
-                    // long word's horizontal overflow without showing a
-                    // horizontal scrollbar.
                     x: Overflow::Hidden,
                     y: Overflow::Scroll,
                 },
@@ -1052,71 +1002,58 @@ fn scrollbar_feedback_rebreaks_the_reused_inline_layout_at_its_final_width() {
     // hanging-space overflow on Linux. Bind shaping to the same test face.
     let (font_style, mut fixed_services) = fixed_inline_font();
     styles.0.insert(2, font_style);
-    let feedback = build_layout_pass(
+    let shown = build_layout_pass(
         &source,
         &mut styles,
         &mut fixed_services,
         LayoutPassRequest::new(LayoutViewport::new(320, 240, 1.0), LayoutFlushReason::Test),
     )
     .unwrap();
-    assert_eq!(feedback.metrics.numeric_layout_pass_count, 2);
+    assert_eq!(shown.metrics.numeric_layout_pass_count, 1);
     assert_eq!(
-        feedback.element_metrics_for_source(1).unwrap().client_size,
-        moli_layout::LayoutSize::new(85.0, 40.0),
+        shown.element_metrics_for_source(1).unwrap().client_size,
+        moli_layout::LayoutSize::new(100.0, 40.0),
     );
-    let scroller_box = feedback.source_output(1).unwrap().principal_box.unwrap();
-    let controls = feedback.scrollbar_controls(scroller_box).unwrap();
+    let scroller_box = shown.source_output(1).unwrap().principal_box.unwrap();
+    let controls = shown.scrollbar_controls(scroller_box).unwrap();
     assert!(controls.vertical_scrollbar.is_some());
     assert!(controls.horizontal_scrollbar.is_none());
     assert!(
-        !feedback
+        !shown
             .scroll_extent(scroller_box)
             .unwrap()
             .allows_user_scroll_x
     );
-    let feedback_text = feedback.text_range_rects(3, 0..TEXT.encode_utf16().count());
+    let shown_text = shown.text_range_rects(3, 0..TEXT.encode_utf16().count());
     assert!(
-        !feedback_text.is_empty(),
+        !shown_text.is_empty(),
         "compare real text fragments, not element-only client rects"
     );
 
-    // Lay out the same paragraph directly at the converged 85px content
-    // width. Its line fragments must match the scrollbar-corrected result;
-    // otherwise paint retained the first pass's 100px Parley lines.
-    styles.0.insert(
-        1,
-        resolved(
-            LayoutDisplay::Block,
-            Style {
-                size: Size {
-                    width: length(85.0),
-                    height: Dimension::auto(),
-                },
-                ..Style::default()
-            },
-        ),
-    );
-    let direct = build_layout_pass(
+    let hidden = build_layout_pass(
         &source,
         &mut styles,
         &mut fixed_services,
-        LayoutPassRequest::new(LayoutViewport::new(320, 240, 1.0), LayoutFlushReason::Test),
+        LayoutPassRequest::new(LayoutViewport::new(320, 240, 1.0), LayoutFlushReason::Test)
+            .with_environment(LayoutEnvironment {
+                scrollbars_hidden: true,
+            }),
     )
     .unwrap();
     assert_eq!(
-        feedback_text,
-        direct.text_range_rects(3, 0..TEXT.encode_utf16().count())
+        shown_text,
+        hidden.text_range_rects(3, 0..TEXT.encode_utf16().count())
     );
     assert!(
-        feedback_text
+        shown_text
             .iter()
-            .any(|quad| quad.points.iter().any(|point| point.x > 85.0)),
+            .any(|quad| quad.points.iter().any(|point| point.x > 100.0)),
         "the unbreakable final word should retain horizontal overflow"
     );
 }
 
 #[test]
-fn scrollbar_feedback_prepares_static_position_placeholders_once() {
+fn overlay_scrollbars_prepare_static_position_placeholders_once() {
     let source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2, 3]),
@@ -1163,7 +1100,7 @@ fn scrollbar_feedback_prepares_static_position_placeholders_once() {
     );
 
     let output = build(&source, &mut styles);
-    assert_eq!(output.metrics.numeric_layout_pass_count, 3);
+    assert_eq!(output.metrics.numeric_layout_pass_count, 1);
     assert_eq!(
         output.metrics.box_count, 5,
         "four source boxes plus one stable static-position placeholder"
@@ -1172,7 +1109,7 @@ fn scrollbar_feedback_prepares_static_position_placeholders_once() {
 }
 
 #[test]
-fn nested_auto_scrollbar_feedback_reprojects_each_affected_path_linearly() {
+fn nested_overlay_scrollbars_keep_full_scrollports_in_one_pass() {
     for depth in [8usize, 64] {
         let leaf = depth + 1;
         let mut nodes = Vec::with_capacity(leaf + 1);
@@ -1213,98 +1150,35 @@ fn nested_auto_scrollbar_feedback_reprojects_each_affected_path_linearly() {
             .insert(leaf, fixed_size(LayoutDisplay::Block, 200.0, 200.0));
 
         let output = build(&source, &mut styles);
-        assert_eq!(output.metrics.numeric_layout_pass_count, 3);
+        assert_eq!(output.metrics.numeric_layout_pass_count, 1);
         assert_eq!(output.metrics.box_count, depth + 2);
-        assert_eq!(
-            output
-                .metrics
-                .numeric_feedback_overflow_recomputed_node_count,
-            2 * (depth + 2),
-            "each perpendicular-axis turn should visit the one affected chain once"
-        );
+        for index in 1..=depth {
+            assert_eq!(
+                output
+                    .element_metrics_for_source(index)
+                    .unwrap()
+                    .client_size,
+                moli_layout::LayoutSize::new(200.0, 100.0),
+            );
+        }
+        let inner = output.source_output(depth).unwrap().principal_box.unwrap();
+        let controls = output.scrollbar_controls(inner).unwrap();
+        assert!(controls.vertical_scrollbar.is_some());
+        assert!(controls.horizontal_scrollbar.is_none());
     }
 }
 
 #[test]
-fn scrollbar_feedback_worklist_skips_unaffected_wide_branches() {
-    const UNRELATED_FIXED_BOXES: usize = 128;
-    let mut root_children = vec![1];
-    root_children.extend(3..3 + UNRELATED_FIXED_BOXES);
-    let mut nodes = vec![
-        Node::element("root", root_children),
-        Node::element("scroller", vec![2]),
-        Node::element("oversized-content", Vec::new()),
-    ];
-    nodes.extend((0..UNRELATED_FIXED_BOXES).map(|_| Node::element("unrelated-fixed", Vec::new())));
-    let source = Source(nodes);
-    let mut styles = Styles::default();
-    styles
-        .0
-        .insert(0, fixed_size(LayoutDisplay::Block, 320.0, 240.0));
-    styles.0.insert(
-        1,
-        resolved(
-            LayoutDisplay::Block,
-            Style {
-                size: Size {
-                    width: length(200.0),
-                    height: length(100.0),
-                },
-                overflow: Point {
-                    x: Overflow::Scroll,
-                    y: Overflow::Scroll,
-                },
-                ..Style::default()
-            },
-        ),
-    );
-    styles
-        .0
-        .insert(2, fixed_size(LayoutDisplay::Block, 200.0, 200.0));
-    for index in 3..3 + UNRELATED_FIXED_BOXES {
-        styles.0.insert(
-            index,
-            resolved(
-                LayoutDisplay::Block,
-                Style {
-                    position: Position::Absolute,
-                    size: Size {
-                        width: length(10.0),
-                        height: length(10.0),
-                    },
-                    ..Style::default()
-                },
-            )
-            .with_position(LayoutPosition::Fixed),
-        );
-    }
-
-    let output = build(&source, &mut styles);
-    assert_eq!(output.metrics.numeric_layout_pass_count, 3);
-    assert!(output.metrics.box_count > UNRELATED_FIXED_BOXES);
-    assert!(
-        output
-            .metrics
-            .numeric_feedback_overflow_recomputed_node_count
-            < 16,
-        "unrelated viewport-fixed branches must stay out of the overflow worklist: {:?}",
-        output
-            .metrics
-            .numeric_feedback_overflow_recomputed_node_count
-    );
-}
-
-#[test]
-fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
+fn overlay_width_changes_controls_and_preserves_client_geometry() {
     let source = Source(vec![
         Node::element("root", vec![1]),
         Node::element("scroller", vec![2]),
         Node::element("content", Vec::new()),
     ]);
-    for (width, expected_client, has_controls) in [
-        (LayoutScrollbarWidth::Auto, (185.0, 85.0), true),
-        (LayoutScrollbarWidth::Thin, (190.0, 90.0), true),
-        (LayoutScrollbarWidth::None, (200.0, 100.0), false),
+    for (width, thickness) in [
+        (LayoutScrollbarWidth::Auto, 8.0),
+        (LayoutScrollbarWidth::Thin, 4.0),
+        (LayoutScrollbarWidth::None, 0.0),
     ] {
         let mut styles = Styles::default();
         styles
@@ -1326,7 +1200,7 @@ fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
             PaintColor::new(1.0, 0.0, 0.0, 1.0),
             PaintColor::new(0.0, 0.0, 1.0, 1.0),
         );
-        style.set_scrollbar_style(width, LayoutScrollbarGutter::Auto, Some(colors));
+        style.set_scrollbar_style(width, Some(colors));
         styles.0.insert(1, style);
         styles
             .0
@@ -1336,21 +1210,24 @@ fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
         let metrics = output.element_metrics_for_source(1).unwrap();
         assert_eq!(
             metrics.client_size,
-            moli_layout::LayoutSize::new(expected_client.0, expected_client.1)
+            moli_layout::LayoutSize::new(200.0, 100.0)
         );
         let box_id = output.source_output(1).unwrap().principal_box.unwrap();
         let controls = output.scrollbar_controls(box_id);
-        assert_eq!(controls.is_some(), has_controls);
+        assert_eq!(controls.is_some(), thickness > 0.0);
         if let Some(controls) = controls {
-            assert!(controls.horizontal_scrollbar.is_some());
-            assert!(controls.vertical_scrollbar.is_some());
-            assert_eq!(controls.scrollbar_colors, Some(colors));
-        } else {
-            styles.0.get_mut(&1).unwrap().set_scrollbar_style(
-                width,
-                LayoutScrollbarGutter::Auto,
-                None,
+            assert_eq!(
+                controls.horizontal_scrollbar.unwrap().frame.height,
+                thickness
             );
+            assert_eq!(controls.vertical_scrollbar.unwrap().frame.width, thickness);
+            assert_eq!(controls.scrollbar_colors, colors);
+        } else {
+            styles
+                .0
+                .get_mut(&1)
+                .unwrap()
+                .set_scrollbar_style(width, None);
             let default_colors = build(&source, &mut styles);
             assert_eq!(
                 output.retention_metrics().estimated_geometry_bytes,
@@ -1362,135 +1239,7 @@ fn thin_and_hidden_scrollbars_match_chromium_client_geometry() {
 }
 
 #[test]
-fn hidden_scrollbar_policy_preserves_explicit_stable_gutters_without_controls() {
-    let source = Source(vec![
-        Node::element("root", vec![1]),
-        Node::element("scroller", vec![2]),
-        Node::element("content", Vec::new()),
-    ]);
-    // Chromium --hide-scrollbars removes automatic gutters, but stable gutters
-    // still use the authored auto/thin width even though no UI is painted.
-    for (width, thickness) in [
-        (LayoutScrollbarWidth::Auto, 15.0),
-        (LayoutScrollbarWidth::Thin, 10.0),
-        (LayoutScrollbarWidth::None, 0.0),
-    ] {
-        for (gutter, edges) in [
-            (LayoutScrollbarGutter::Auto, 0.0),
-            (LayoutScrollbarGutter::Stable, 1.0),
-            (LayoutScrollbarGutter::StableBothEdges, 2.0),
-        ] {
-            let mut styles = Styles::default();
-            styles
-                .0
-                .insert(0, fixed_size(LayoutDisplay::Block, 320.0, 240.0));
-            let mut scroller = resolved(
-                LayoutDisplay::Block,
-                Style {
-                    size: Size {
-                        width: length(200.0),
-                        height: length(100.0),
-                    },
-                    overflow: Point {
-                        x: Overflow::Scroll,
-                        y: Overflow::Scroll,
-                    },
-                    ..Style::default()
-                },
-            );
-            scroller.set_scrollbar_style(width, gutter, None);
-            styles.0.insert(1, scroller);
-            styles
-                .0
-                .insert(2, fixed_size(LayoutDisplay::Block, 400.0, 300.0));
-            let output = build_with_request(
-                &source,
-                &mut styles,
-                LayoutPassRequest::with_paint(
-                    LayoutViewport::new(320, 240, 1.0),
-                    LayoutFlushReason::Test,
-                )
-                .with_environment(LayoutEnvironment {
-                    scrollbars_hidden: true,
-                }),
-            );
-            let metrics = output.element_metrics_for_source(1).unwrap();
-            assert_eq!(
-                metrics.client_size,
-                moli_layout::LayoutSize::new(200.0 - edges * thickness, 100.0)
-            );
-            assert_eq!(
-                metrics.client_border.x,
-                if edges == 2.0 { thickness } else { 0.0 }
-            );
-            assert_eq!(
-                metrics.scroll_size,
-                moli_layout::LayoutSize::new(400.0, 300.0)
-            );
-            let box_id = output.source_output(1).unwrap().principal_box.unwrap();
-            assert!(output.scrollbar_controls(box_id).is_none());
-            assert!(
-                output
-                    .scrollbar_hit_test(LayoutPoint::new(190.0, 30.0))
-                    .is_none()
-            );
-        }
-    }
-}
-
-#[test]
-fn stable_both_edges_reserves_and_offsets_both_chromium_gutters() {
-    let source = Source(vec![
-        Node::element("root", vec![1]),
-        Node::element("scroller", vec![2]),
-        Node::element("auto-width-child", Vec::new()),
-    ]);
-    let mut styles = Styles::default();
-    styles
-        .0
-        .insert(0, fixed_size(LayoutDisplay::Block, 320.0, 240.0));
-    let scroller = Style {
-        size: Size {
-            width: length(200.0),
-            height: length(100.0),
-        },
-        overflow: Point {
-            x: Overflow::Visible,
-            y: Overflow::Scroll,
-        },
-        ..Style::default()
-    };
-    let mut scroller = resolved(LayoutDisplay::Block, scroller);
-    scroller.set_scrollbar_style(
-        LayoutScrollbarWidth::Auto,
-        LayoutScrollbarGutter::StableBothEdges,
-        None,
-    );
-    styles.0.insert(1, scroller);
-    let mut child = Style::default();
-    child.size.height = length(200.0);
-    styles.0.insert(2, resolved(LayoutDisplay::Block, child));
-
-    let output = build(&source, &mut styles);
-    let metrics = output.element_metrics_for_source(1).unwrap();
-    assert_eq!(metrics.client_size.width, 170.0);
-    assert_eq!(metrics.client_border.x, 15.0);
-    let child_id = output.source_output(2).unwrap().principal_box.unwrap();
-    let child_geometry = output.box_geometry(child_id).unwrap();
-    assert_eq!(child_geometry.border_box.width, 170.0);
-    assert_eq!(child_geometry.layout_origin_in_document.x, 15.0);
-
-    let scroller_id = output.source_output(1).unwrap().principal_box.unwrap();
-    let vertical = output
-        .scrollbar_controls(scroller_id)
-        .unwrap()
-        .vertical_scrollbar
-        .expect("overflowing content keeps the end-edge control");
-    assert_rect(vertical.frame, LayoutRect::new(185.0, 0.0, 15.0, 100.0));
-}
-
-#[test]
-fn stable_both_edges_reserves_horizontal_space_during_numeric_layout() {
+fn overlay_scrollbars_preserve_percentage_sizes_in_block_flex_and_grid() {
     for display in [
         LayoutDisplay::Block,
         LayoutDisplay::Flex,
@@ -1525,11 +1274,7 @@ fn stable_both_edges_reserves_horizontal_space_during_numeric_layout() {
                 ..Style::default()
             },
         );
-        scroller.set_scrollbar_style(
-            LayoutScrollbarWidth::Auto,
-            LayoutScrollbarGutter::StableBothEdges,
-            None,
-        );
+        scroller.set_scrollbar_style(LayoutScrollbarWidth::Auto, None);
         styles.0.insert(1, scroller);
         styles.0.insert(
             2,
@@ -1553,13 +1298,13 @@ fn stable_both_edges_reserves_horizontal_space_during_numeric_layout() {
         let scroller_metrics = output.element_metrics_for_source(1).unwrap();
         assert_eq!(
             scroller_metrics.client_size,
-            moli_layout::LayoutSize::new(170.0, 85.0),
+            moli_layout::LayoutSize::new(200.0, 100.0),
             "{display:?} scrollport"
         );
         let child_id = output.source_output(2).unwrap().principal_box.unwrap();
         let child = output.box_geometry(child_id).unwrap();
-        assert_eq!(child.border_box.height, 85.0, "{display:?} child height");
-        assert_eq!(child.layout_origin_in_document.x, 15.0);
+        assert_eq!(child.border_box.height, 100.0, "{display:?} child height");
+        assert_eq!(child.layout_origin_in_document.x, 0.0);
     }
 }
 
@@ -1691,30 +1436,8 @@ fn display_contents_body_cannot_define_viewport_overflow() {
 }
 
 #[test]
-fn default_visible_root_reserves_stable_viewport_gutters() {
-    for (gutter, expected_x, expected_width) in [
-        (LayoutScrollbarGutter::Stable, 0.0, 305.0),
-        (LayoutScrollbarGutter::StableBothEdges, 15.0, 290.0),
-    ] {
-        let source = Source(vec![Node::html_element("html", "html", Vec::new())]);
-        let mut styles = Styles::default();
-        let mut root = resolved(LayoutDisplay::Block, Style::default());
-        root.set_scrollbar_style(LayoutScrollbarWidth::Auto, gutter, None);
-        styles.0.insert(0, root);
-
-        let output = build(&source, &mut styles);
-        let metrics = output.element_metrics_for_source(0).unwrap();
-        assert_eq!(metrics.client_size.width, 320.0);
-        let root_id = output.source_output(0).unwrap().principal_box.unwrap();
-        let geometry = output.box_geometry(root_id).unwrap();
-        assert_eq!(geometry.layout_origin_in_document.x, expected_x);
-        assert_eq!(geometry.border_box.width, expected_width);
-    }
-}
-
-#[test]
-fn root_stable_gutters_are_reserved_by_the_initial_containing_block_once() {
-    for (content_height, expected_client_width) in [(20.0, 320.0), (480.0, 305.0)] {
+fn viewport_overlay_preserves_initial_containing_block_and_client_size() {
+    for content_height in [20.0, 480.0] {
         let source = Source(vec![
             Node::element("root", vec![1]),
             Node::element("auto-width-child", Vec::new()),
@@ -1730,11 +1453,7 @@ fn root_stable_gutters_are_reserved_by_the_initial_containing_block_once() {
         };
         root.size.height = length(240.0);
         let mut root = resolved(LayoutDisplay::Block, root);
-        root.set_scrollbar_style(
-            LayoutScrollbarWidth::Auto,
-            LayoutScrollbarGutter::StableBothEdges,
-            None,
-        );
+        root.set_scrollbar_style(LayoutScrollbarWidth::Auto, None);
         styles.0.insert(0, root);
         let mut child = Style::default();
         child.size.height = length(content_height);
@@ -1742,19 +1461,23 @@ fn root_stable_gutters_are_reserved_by_the_initial_containing_block_once() {
 
         let output = build(&source, &mut styles);
         let root_metrics = output.element_metrics_for_source(0).unwrap();
-        assert_eq!(root_metrics.client_size.width, expected_client_width);
-        assert_eq!(root_metrics.scroll_size.width, 290.0);
+        assert_eq!(root_metrics.client_size.width, 320.0);
+        assert_eq!(root_metrics.scroll_size.width, 320.0);
         let root_id = output.source_output(0).unwrap().principal_box.unwrap();
+        assert_eq!(
+            output.scrollbar_controls(root_id).is_some(),
+            content_height > 240.0
+        );
         let root_geometry = output.box_geometry(root_id).unwrap();
         assert_rect(
             root_geometry.border_box,
-            LayoutRect::new(0.0, 0.0, 290.0, 240.0),
+            LayoutRect::new(0.0, 0.0, 320.0, 240.0),
         );
-        assert_eq!(root_geometry.layout_origin_in_document.x, 15.0);
+        assert_eq!(root_geometry.layout_origin_in_document.x, 0.0);
         let child_id = output.source_output(1).unwrap().principal_box.unwrap();
         let child_geometry = output.box_geometry(child_id).unwrap();
-        assert_eq!(child_geometry.border_box.width, 290.0);
-        assert_eq!(child_geometry.layout_origin_in_document.x, 15.0);
+        assert_eq!(child_geometry.border_box.width, 320.0);
+        assert_eq!(child_geometry.layout_origin_in_document.x, 0.0);
     }
 }
 
@@ -1806,7 +1529,7 @@ fn scrollbar_hit_test_honors_the_same_ancestor_clip_as_paint() {
             .is_some_and(|controls| controls.vertical_scrollbar.is_some())
     );
     assert_eq!(
-        output.scrollbar_hit_test(LayoutPoint::new(190.0, 30.0)),
+        output.scrollbar_hit_test(LayoutPoint::new(196.0, 20.0)),
         None,
         "a control clipped out of paint must not intercept input"
     );
@@ -2363,7 +2086,7 @@ fn non_invertible_descendant_does_not_hide_a_valid_root_scrollbar_hit() {
 
     let output = build(&source, &mut styles);
     let hit = output
-        .scrollbar_hit_test(LayoutPoint::new(310.0, 100.0))
+        .scrollbar_hit_test(LayoutPoint::new(316.0, 60.0))
         .expect("root scrollbar remains hittable past a singular candidate");
     assert_eq!(hit.source, 0);
 }
@@ -2763,11 +2486,11 @@ fn initial_containing_block_absolute_box_expands_root_scrollable_overflow() {
     assert_eq!(root_metrics.scroll_size.height, 450.0);
     assert_rect(
         root_metrics.scrollport.bounding_rect(),
-        LayoutRect::new(0.0, 0.0, 305.0, 225.0),
+        LayoutRect::new(0.0, 0.0, 320.0, 240.0),
     );
     assert_eq!(
         root_metrics.maximum_scroll_offset,
-        LayoutPoint::new(245.0, 225.0)
+        LayoutPoint::new(230.0, 210.0)
     );
 }
 

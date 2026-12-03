@@ -26,7 +26,7 @@ from .groups.agent_episode import run_agent_episode_group
 from .groups.browser_semantics import run_browser_semantics_group
 from .groups.cdp_ordering import run_cdp_ordering_group
 from .groups.protocol_progress import run_protocol_progress_group
-from .groups.classic_scrollbar import run_classic_scrollbar_group
+from .groups.scrollbar_layout import run_scrollbar_layout_group
 from .groups.cdp_use import run_cdp_use_group
 from .groups.chrome_remote_interface import run_chrome_remote_interface_group
 from .groups.chromium_cdp import run_chromium_cdp_group, run_computed_style_group
@@ -270,10 +270,10 @@ PAGE_GROUPS: tuple[SmokeGroup, ...] = (
         run_iframe_input_group,
     ),
     SmokeGroup(
-        "classic-scrollbar",
-        "Cross-engine classic scrollbar layout, viewport overflow policy, paint-ordered controls, and raw CDP input.",
+        "scrollbar-layout",
+        "Scrollbar layout, viewport overflow policy, painted stacking order, and raw CDP input.",
         "page",
-        run_classic_scrollbar_group,
+        run_scrollbar_layout_group,
     ),
     SmokeGroup(
         "xhr-sync-semantics",
@@ -834,7 +834,7 @@ async def _run_worker(args: argparse.Namespace) -> int:
                 extra_args=web_security_browser_args(fixture.url, False)
                 if selected_group.name in ("web-security", "web-security-upstream")
                 else ("--scrollbars",)
-                if args.browser != "chromium" and selected_group.name in {"classic-scrollbar", "iframe-input"}
+                if args.browser != "chromium" and selected_group.name in {"scrollbar-layout", "iframe-input"}
                 else (),
             )
             endpoint = await wait_for_browser_endpoint(serve)

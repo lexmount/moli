@@ -602,11 +602,10 @@ async def _run_nested_iframe_input_workflow(state: SmokeState) -> None:
                 }"""
             )
         )
-        # Nested client point (52, 50) is the vertical scrollbar's forward
-        # control. Moli routes UA scrollbar input through the same two frame
-        # maps while keeping it outside DOM mouse dispatch.
-        await mouse("mousePressed", 148.875, 120.625, button="left", buttons=1)
-        await mouse("mouseReleased", 148.875, 120.625, button="left", buttons=0)
+        # Drag from nested client (56, 40) to (56, 44), through both frame transforms.
+        await mouse("mousePressed", 150.375, 116.875, button="left", buttons=1)
+        await mouse("mouseMoved", 150.375, 118.375, buttons=1)
+        await mouse("mouseReleased", 150.375, 118.375, button="left", buttons=0)
 
         await capture_layout(page)
         scrollbar_probe = await page.evaluate(

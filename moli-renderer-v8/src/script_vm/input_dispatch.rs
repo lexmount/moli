@@ -1571,17 +1571,7 @@ impl ScriptVm {
             if event_name == "mouseup" && button == 0 {
                 self.finish_active_drag(DragFinishReason::Rejected, modifiers)?;
             }
-            return match control {
-                moli_layout::LayoutControlSurfaceHit::Scrollbar(scrollbar) => {
-                    self.dispatch_native_scrollbar_hit(scrollbar, event_name, button)
-                }
-                moli_layout::LayoutControlSurfaceHit::ScrollbarCorner(_) => {
-                    // The painted corner is user-agent chrome. It owns no
-                    // scroll action, but must consume input rather than leak
-                    // pointer/mouse events into the DOM underneath it.
-                    Ok(input_dispatch_outcome(true))
-                }
-            };
+            return self.dispatch_native_scrollbar_hit(control, event_name, button);
         }
         let initial_target = {
             let mut runtime = self._context_host.borrow_mut();
@@ -2373,12 +2363,6 @@ impl ScriptVm {
                 }
                 part => {
                     let target = match part {
-                        moli_layout::LayoutScrollbarPart::BackButton => {
-                            hit.scrollbar.line_target(false)
-                        }
-                        moli_layout::LayoutScrollbarPart::ForwardButton => {
-                            hit.scrollbar.line_target(true)
-                        }
                         moli_layout::LayoutScrollbarPart::BackTrack => {
                             hit.scrollbar.page_target(false)
                         }

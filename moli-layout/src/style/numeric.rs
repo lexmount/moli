@@ -63,7 +63,6 @@ pub(super) struct BoxAdjustments {
 
 impl BoxAdjustments {
     const CLEAR_INSETS: u8 = 1 << 0;
-    const NO_SCROLLBAR_WIDTH: u8 = 1 << 1;
     const TABLE: u8 = 1 << 2;
     const REPLACED: u8 = 1 << 3;
     const COMPRESSIBLE_REPLACED: u8 = 1 << 4;
@@ -402,16 +401,8 @@ impl NumericStyle {
     }
 
     pub(super) fn set_numeric_overflow(&mut self, overflow: Point<Overflow>) {
-        let source = self.source();
-        let current = source.box_style().adjustments;
-        let has_scrollbar_width = !current.has(BoxAdjustments::NO_SCROLLBAR_WIDTH)
-            && matches!(source, StyleSource::Explicit(style, _) if style.scrollbar_width.to_bits() != 0);
-        if current.overflow != overflow || has_scrollbar_width {
-            let adjustments = self.adjustments_mut();
-            adjustments.overflow = overflow;
-            if has_scrollbar_width {
-                adjustments.set(BoxAdjustments::NO_SCROLLBAR_WIDTH, true);
-            }
+        if self.source().box_style().adjustments.overflow != overflow {
+            self.adjustments_mut().overflow = overflow;
         }
     }
 
@@ -538,7 +529,6 @@ impl<'a> LayoutStyleView<'a> {
             && left.direction() == right.direction()
             && left.box_sizing() == right.box_sizing()
             && left.overflow() == right.overflow()
-            && left.scrollbar_width() == right.scrollbar_width()
             && left.contain() == right.contain()
             && left.is_table() == right.is_table()
             && left.is_replaced() == right.is_replaced()
@@ -621,11 +611,7 @@ impl CoreStyle for LayoutStyleView<'_> {
     }
 
     fn scrollbar_width(&self) -> f32 {
-        if self.adjustments.has(BoxAdjustments::NO_SCROLLBAR_WIDTH) {
-            0.0
-        } else {
-            fallback!(self, scrollbar_width)
-        }
+        0.0
     }
 
     fn contain(&self) -> Contain {

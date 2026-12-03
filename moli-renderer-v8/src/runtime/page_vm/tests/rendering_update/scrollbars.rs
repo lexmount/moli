@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
-async fn scrollbar_feedback_keeps_inline_positioned_descendant_geometry() {
+async fn overlay_scrollbars_keep_inline_positioned_descendant_geometry() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
         let mut page = test_page_vm_with_loader_and_document_url(
@@ -27,14 +27,14 @@ document.body.innerHTML = `<div class="host">X<span class="absolute"><span class
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(400, 350, 1.0))?
             .expect("scrollbar fixture layout");
         let metrics = vm.layout_pass_observability_for_test().3.expect("layout metrics");
-        assert_eq!(metrics.numeric_layout_pass_count, 2);
+        assert_eq!(metrics.numeric_layout_pass_count, 1);
         let image = moli_paint::raster_snapshot(&snapshot)?;
         let offset = ((12 * image.width + 12) * 4) as usize;
         assert_eq!(&image.rgba[offset..offset + 4], &[255, 0, 0, 255]);
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("scrollbar feedback relayout fixture");
+    .expect("overlay scrollbar fixture");
 }
 
 #[cfg(feature = "devtools")]
@@ -63,9 +63,9 @@ childDoc.body.innerHTML='<div style="width:100vw;height:2000px"></div>';
             page.capture_screencast_frame(viewport_screencast_request(None))?
         else { panic!("initial screencast frame"); };
         let metrics = "JSON.stringify([document.documentElement.clientWidth,scroller.clientWidth,scroller.clientHeight,document.getElementById('child').contentDocument.documentElement.clientWidth])";
-        assert_eq!(page.vm_mut().eval(metrics)?,"[785,185,85,285]");
+        assert_eq!(page.vm_mut().eval(metrics)?,"[800,200,100,300]");
         let initial_pixels = moli_image::decode_png(&initial.image.bytes)?;
-        let edge = ((300 * initial_pixels.width + 795) * 4) as usize;
+        let edge = ((100 * initial_pixels.width + 795) * 4) as usize;
         assert_ne!(&initial_pixels.rgba[edge..edge+4],[0,255,0,255]);
 
         page.set_scrollbars_hidden(true)?;
@@ -77,8 +77,8 @@ childDoc.body.innerHTML='<div style="width:100vw;height:2000px"></div>';
         assert_eq!(&pixels.rgba[edge..edge+4],[0,255,0,255]);
         let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
         assert!(host.borrow().with_latest_layout_tree_for_document(host.borrow().document_handle(),|tree| {
-            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(795.0,300.0)).is_none());
-            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(190.0,30.0)).is_none());
+            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(795.0,100.0)).is_none());
+            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(196.0,20.0)).is_none());
         }).is_some());
         page.set_scrollbars_hidden(true)?;
         assert_eq!(
@@ -86,7 +86,7 @@ childDoc.body.innerHTML='<div style="width:100vw;height:2000px"></div>';
             crate::runtime::RendererCaptureScreencastFrameReply::Unchanged,
         );
         page.set_scrollbars_hidden(false)?;
-        assert_eq!(page.vm_mut().eval(metrics)?,"[785,185,85,285]");
+        assert_eq!(page.vm_mut().eval(metrics)?,"[800,200,100,300]");
         let crate::runtime::RendererCaptureScreencastFrameReply::Captured(restored) =
             page.capture_screencast_frame(viewport_screencast_request(Some(hidden.visual_state.clone())))?
         else { panic!("restoring scrollbars must capture a fresh frame"); };
@@ -94,7 +94,7 @@ childDoc.body.innerHTML='<div style="width:100vw;height:2000px"></div>';
         let pixels = moli_image::decode_png(&restored.image.bytes)?;
         assert_ne!(&pixels.rgba[edge..edge+4],[0,255,0,255]);
         assert!(host.borrow().with_latest_layout_tree_for_document(host.borrow().document_handle(),|tree| {
-            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(795.0,300.0)).is_some());
+            assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(795.0,100.0)).is_some());
         }).is_some());
         Ok::<_,anyhow::Error>(())
     }).await.expect("scrollbar emulation updates all visual surfaces");
@@ -159,7 +159,7 @@ nested.body.innerHTML = `<div style='width:100vw;height:2000px'></div>`;
             let host = page.vm().context_host_weak_for_test().upgrade().expect("context host");
             let host = host.borrow();
             assert!(host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
-                for (x, y) in [(190.0, 30.0), (1270.0, 30.0), (1070.0, 30.0)] {
+                for (x, y) in [(196.0, 30.0), (1276.0, 30.0), (1076.0, 30.0)] {
                     assert!(tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(x, y)).is_none());
                 }
             }).is_some());
@@ -169,9 +169,9 @@ nested.body.innerHTML = `<div style='width:100vw;height:2000px'></div>`;
             let offset = ((y * image.width + x) * 4) as usize;
             <[u8; 4]>::try_from(&image.rgba[offset..offset + 4]).unwrap()
         };
-        assert_eq!(pixel(1270, 500), [0, 255, 0, 255], "viewport has no scrollbar paint");
-        assert_eq!(pixel(190, 70), [255, 0, 0, 255], "element has no scrollbar paint");
-        assert_eq!(pixel(1070, 70), [255, 0, 0, 255], "pseudo has no scrollbar paint");
+        assert_eq!(pixel(1276, 200), [0, 255, 0, 255], "viewport has no scrollbar paint");
+        assert_eq!(pixel(196, 70), [255, 0, 0, 255], "element has no scrollbar paint");
+        assert_eq!(pixel(1076, 70), [255, 0, 0, 255], "pseudo has no scrollbar paint");
 
         let metrics: serde_json::Value = serde_json::from_str(&page.vm_mut().eval(r#"JSON.stringify({
   root: [innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth],
@@ -210,9 +210,15 @@ JSON.stringify([scroller.scrollLeft,scroller.scrollTop,scrollY])
         assert_eq!(scroll, "[20,40,100]");
         page.vm_mut().eval("document.documentElement.style.scrollbarGutter = 'stable both-edges'")?;
         page.vm_mut().publish_layout_for_test()?;
-        // Root clientWidth excludes only painted scrollbar UI, while stable
-        // gutters continue to reduce the root's layout box.
-        assert_eq!(page.vm_mut().eval("JSON.stringify([document.documentElement.clientWidth,document.documentElement.getBoundingClientRect().width])")?, "[1280,1250]", "explicit viewport gutters remain reserved");
+        assert_eq!(
+            page.vm_mut().eval(r#"JSON.stringify([
+                document.documentElement.clientWidth,
+                document.documentElement.getBoundingClientRect().width,
+                getComputedStyle(document.documentElement).scrollbarGutter
+            ])"#)?,
+            r#"[1280,1280,"stable both-edges"]"#,
+            "stable gutters retain their computed value with overlay geometry"
+        );
         page.vm_mut().eval("document.documentElement.style.scrollbarGutter = 'auto'")?;
         page.vm_mut().eval("document.getElementById('viewport').style.width = '1400px'")?;
         page.vm_mut().publish_layout_for_test()?;

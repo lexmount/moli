@@ -51,7 +51,7 @@ where
         let context = LeafLayoutContext::new(
             style.writing_mode(),
             layout_box.resolved_aspect_ratio(),
-            self.get_scrollbar_insets(child.to_taffy()),
+            taffy::Rect::ZERO,
         );
         let measure_leaf = || {
             compute_leaf_layout_with_context(

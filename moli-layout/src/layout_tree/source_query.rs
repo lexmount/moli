@@ -146,10 +146,7 @@ where
             .boxes
             .iter()
             .find(|layout_box| layout_box.principal_source == Some(source))?;
-        layout_box.resize_observer_metrics(
-            f64::from(self.viewport.device_pixel_ratio),
-            layout_box.id == self.root_box,
-        )
+        layout_box.resize_observer_metrics(f64::from(self.viewport.device_pixel_ratio))
     }
 
     /// Physical and logical CSSOM sizes from this snapshot's sizing box,
@@ -250,20 +247,11 @@ where
         let unzoom = CssomAbsoluteZoom::new(geometry.effective_zoom);
         let scrollport_size = LayoutSize::new(extent.scrollport.width, extent.scrollport.height);
         let (client_size, scrollport_size) = if is_root {
-            // CSSOM defines root client dimensions from the viewport and only
-            // subtracts an actually-present viewport scrollbar. Stable empty
-            // gutters still reduce root layout/scrollWidth, but not
-            // documentElement.clientWidth/clientHeight.
-            let controls = self.scrollbar_controls(box_id);
-            let scrollbar_width = controls
-                .and_then(|controls| controls.vertical_scrollbar.as_ref())
-                .map_or(0.0, |scrollbar| scrollbar.frame.width);
-            let scrollbar_height = controls
-                .and_then(|controls| controls.horizontal_scrollbar.as_ref())
-                .map_or(0.0, |scrollbar| scrollbar.frame.height);
+            // The CSS viewport owns the root client size even when the
+            // mobile frame shows a smaller part of the layout.
             let client_size = LayoutSize::new(
-                (self.viewport.css_width as f32 - scrollbar_width).max(0.0),
-                (self.viewport.css_height as f32 - scrollbar_height).max(0.0),
+                self.viewport.css_width as f32,
+                self.viewport.css_height as f32,
             );
             (client_size, scrollport_size)
         } else {
@@ -610,7 +598,6 @@ impl<N> FrozenLayoutBox<N> {
     fn resize_observer_metrics(
         &self,
         device_pixel_ratio: f64,
-        is_root: bool,
     ) -> Option<LayoutResizeObserverMetrics> {
         let sizing = self.css_sizing?;
         let unzoom = CssomAbsoluteZoom::new(self.effective_zoom);
@@ -622,16 +609,9 @@ impl<N> FrozenLayoutBox<N> {
             self.border_box.width,
             self.border_box.height,
         ));
-        // The non-root scrollport starts after leading scrollbar gutters.
-        // At the root it describes the viewport, so use the CSS padding box.
-        let padding_origin = if is_root {
-            self.padding_box
-        } else {
-            self.scroll_extent.scrollport
-        };
         let content_rect = LayoutRect::new(
-            unzoom.scalar(self.content_box.x - padding_origin.x),
-            unzoom.scalar(self.content_box.y - padding_origin.y),
+            unzoom.scalar(self.content_box.x - self.padding_box.x),
+            unzoom.scalar(self.content_box.y - self.padding_box.y),
             content_size.width,
             content_size.height,
         );
@@ -1270,12 +1250,11 @@ mod tests {
             numeric_first_pass_elapsed: std::time::Duration::ZERO,
             numeric_followup_passes_elapsed: std::time::Duration::ZERO,
             overflow_detection_elapsed: std::time::Duration::ZERO,
-            scrollbar_feedback_elapsed: std::time::Duration::ZERO,
+
             embedded_frame_elapsed: std::time::Duration::ZERO,
             projection_elapsed: std::time::Duration::ZERO,
             numeric_layout_pass_count: 0,
-            numeric_feedback_invalidated_node_count: 0,
-            numeric_feedback_overflow_recomputed_node_count: 0,
+
             box_count: 0,
             retained_box_count: 0,
             pruned_source_count: 0,

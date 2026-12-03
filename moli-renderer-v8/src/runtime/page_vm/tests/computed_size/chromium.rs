@@ -16,8 +16,8 @@ async fn chromium_mixed_direction_overflow_keeps_physical_edges() {
         for display in ["block", "flex", "grid"] {
             for (outer, inner, width) in [
                 ("ltr", "ltr", 277),
-                ("ltr", "rtl", 133),
-                ("rtl", "ltr", 133),
+                ("ltr", "rtl", 148),
+                ("rtl", "ltr", 148),
                 ("rtl", "rtl", 271),
             ] {
                 let mut page = page_with_size_fixture(&format!(
@@ -34,7 +34,7 @@ direction:{inner};overflow:visible}}#descendant{{width:260px;height:180px}}
                 assert_eq!(
                     read_without_layout(&mut page,
                         "[scroller.scrollWidth,scroller.scrollHeight,scroller.clientLeft,scroller.clientWidth]")?,
-                    json!([width, 183, if outer == "rtl" { 34 } else { 19 }, 133]),
+                    json!([width, 183, 19, 148]),
                     "{display}, {outer} outer / {inner} inner"
                 );
             }
@@ -49,7 +49,7 @@ direction:{inner};overflow:visible}}#descendant{{width:260px;height:180px}}
 async fn chromium_clip_visible_overflow_preserves_the_unclipped_physical_axis() {
     run_page_vm_async_test(async move {
         for direction in ["ltr", "rtl"] {
-            for (clip, expected) in [("x", [85, 180]), ("y", [260, 65])] {
+            for (clip, expected) in [("x", [100, 180]), ("y", [260, 80])] {
                 let mut page = page_with_size_fixture(&format!(
                     r#"<style>
 #scroller{{width:100px;height:80px;overflow:auto;direction:{direction}}}
@@ -110,7 +110,7 @@ overflow:auto;direction:{direction};display:{display}}}
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_empty_placeholder_does_not_expand_viewport_overflow() {
     run_page_vm_async_test(async move {
-        for (height, width) in [(0, 305), (1, 380)] {
+        for (height, width) in [(0, 320), (1, 380)] {
             let mut page = page_with_size_fixture(&format!(
                 r#"<main style="padding-inline:60px;min-height:400px">
 <div id=placeholder style="width:100vw;height:{height}px"></div>
@@ -122,7 +122,7 @@ async fn chromium_empty_placeholder_does_not_expand_viewport_overflow() {
                     &mut page,
                     "[document.documentElement.clientWidth,document.documentElement.scrollWidth,placeholder.offsetWidth,placeholder.offsetHeight]",
                 )?,
-                json!([305, width, 320, height]),
+                json!([320, width, 320, height]),
             );
         }
         Ok::<_, anyhow::Error>(())
@@ -190,15 +190,15 @@ async fn chromium_float_overflow_keeps_untransformed_margin_bounds() {
 #[tokio::test(flavor = "current_thread")]
 async fn chromium_reversed_flex_flow_keeps_physical_scroll_origins() {
     run_page_vm_async_test(async move {
-        // Native-scrollbar geometry recorded by the live Chromium differential.
+        // Zero-gutter geometry recorded by the live Chromium differential.
         for (mode, direction, flex, wrap, minimum, maximum) in [
             (
                 "horizontal-tb",
                 "ltr",
                 "row-reverse",
                 "nowrap",
-                [-155, 0],
-                [0, 105],
+                [-140, 0],
+                [0, 90],
             ),
             (
                 "horizontal-tb",
@@ -206,23 +206,23 @@ async fn chromium_reversed_flex_flow_keeps_physical_scroll_origins() {
                 "row-reverse",
                 "nowrap",
                 [0, 0],
-                [155, 105],
+                [140, 90],
             ),
             (
                 "horizontal-tb",
                 "ltr",
                 "column-reverse",
                 "nowrap",
-                [0, -105],
-                [155, 0],
+                [0, -90],
+                [140, 0],
             ),
             (
                 "horizontal-tb",
                 "rtl",
                 "column-reverse",
                 "wrap-reverse",
-                [0, -105],
-                [155, 0],
+                [0, -90],
+                [140, 0],
             ),
             (
                 "vertical-rl",
@@ -230,14 +230,14 @@ async fn chromium_reversed_flex_flow_keeps_physical_scroll_origins() {
                 "row-reverse",
                 "wrap-reverse",
                 [0, 0],
-                [155, 105],
+                [140, 90],
             ),
             (
                 "vertical-lr",
                 "ltr",
                 "column-reverse",
                 "wrap-reverse",
-                [-155, -105],
+                [-140, -90],
                 [0, 0],
             ),
         ] {
@@ -497,28 +497,24 @@ async fn computed_size_chromium_ancestor_zoom_matrix() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn computed_size_chromium_scrollbar_roundtrip_requires_resampling() {
-    // external/wpt/css/cssom/getComputedStyle-width-scroll.tentative.html and
-    // its Chromium expected.txt: the tentative round-trip assertion FAILS in
-    // Chromium (100 -> 85 -> 70 with classic scrollbars). Do not label stale
-    // snapshot equality as WPT conformance, or change the geometry to satisfy it.
+async fn computed_size_overlay_scrollbar_roundtrip_keeps_the_content_size() {
     run_page_vm_async_test(async move {
         let mut page = page_with_size_fixture(
             r#"<div id=target style="width:100px;height:100px;overflow:scroll;scrollbar-width:auto"></div>"#,
         )?;
         publish_size_layout(&mut page)?;
-        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["85px","85px"]}));
+        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["100px","100px"]}));
         page.vm_mut().eval(
             "const target=document.getElementById('target');const held=getComputedStyle(target);\
              target.style.width=held.width;target.style.height=held.height;'copied'"
         )?;
-        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["85px","85px"]}));
+        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["100px","100px"]}));
         publish_size_layout(&mut page)?;
-        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["70px","70px"]}));
+        assert_eq!(read_sizes(&mut page, &["target"])?, json!({"target":["100px","100px"]}));
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .expect("a stale snapshot must not disguise Chromium's scrollbar sizing behavior");
+    .expect("round-trip used sizes must stay stable after layout");
 }
 
 #[tokio::test(flavor = "current_thread")]

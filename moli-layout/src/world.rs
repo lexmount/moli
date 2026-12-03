@@ -6,8 +6,8 @@ use taffy::{Cache, DetailedLayoutInfo, Layout, Point, Size, Style};
 use crate::{
     LayoutCssImageReference, LayoutElementSemantics, LayoutError, LayoutOutputBoxId, LayoutPoint,
     LayoutPseudo, LayoutResolvedGridTracks, LayoutScrollbarAxis, LayoutScrollbarColors,
-    LayoutScrollbarGutter, LayoutScrollbarWidth, ResolvedLayoutStyle,
-    inline::InlineFormattingContext, replaced::ReplacedContext, style::LayoutOverflowMode,
+    LayoutScrollbarWidth, ResolvedLayoutStyle, inline::InlineFormattingContext,
+    replaced::ReplacedContext, style::LayoutOverflowMode,
 };
 
 mod storage;
@@ -318,22 +318,9 @@ pub(crate) enum ViewportDefiningBox {
 pub(crate) struct ViewportScrollPolicy {
     pub(crate) defining_box: ViewportDefiningBox,
     pub(crate) effective_overflow: [LayoutOverflowMode; 2],
-    scrollbar_style: ViewportScrollbarStyle,
+    scrollbar_width: LayoutScrollbarWidth,
+    scrollbar_colors: Option<LayoutScrollbarColors>,
     embedder_allows_user_scroll: bool,
-    embedder_allows_scrollbar_controls: bool,
-    revealed_scrollbar_x: bool,
-    revealed_scrollbar_y: bool,
-}
-
-/// Authored scrollbar geometry remains available even when the embedder
-/// suppresses the viewport controls. Stable gutters use this hypothetical
-/// thickness independently of the actual control state.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ViewportScrollbarStyle {
-    width: LayoutScrollbarWidth,
-    gutter: LayoutScrollbarGutter,
-    colors: Option<LayoutScrollbarColors>,
-    horizontal_writing_mode: bool,
 }
 
 impl Default for ViewportScrollPolicy {
@@ -342,9 +329,7 @@ impl Default for ViewportScrollPolicy {
             ViewportDefiningBox::Root,
             [LayoutOverflowMode::Auto; 2],
             LayoutScrollbarWidth::Auto,
-            LayoutScrollbarGutter::Auto,
             None,
-            true,
             false,
         )
     }
@@ -359,24 +344,15 @@ impl ViewportScrollPolicy {
         defining_box: ViewportDefiningBox,
         effective_overflow: [LayoutOverflowMode; 2],
         scrollbar_width: LayoutScrollbarWidth,
-        scrollbar_gutter: LayoutScrollbarGutter,
         scrollbar_colors: Option<LayoutScrollbarColors>,
-        horizontal_writing_mode: bool,
         user_scrolling_disabled: bool,
     ) -> Self {
         Self {
             defining_box,
             effective_overflow,
-            scrollbar_style: ViewportScrollbarStyle {
-                width: scrollbar_width,
-                gutter: scrollbar_gutter,
-                colors: scrollbar_colors,
-                horizontal_writing_mode,
-            },
+            scrollbar_width,
+            scrollbar_colors,
             embedder_allows_user_scroll: !user_scrolling_disabled,
-            embedder_allows_scrollbar_controls: !user_scrolling_disabled,
-            revealed_scrollbar_x: false,
-            revealed_scrollbar_y: false,
         }
     }
 
@@ -385,40 +361,6 @@ impl ViewportScrollPolicy {
             ViewportDefiningBox::Root => None,
             ViewportDefiningBox::Body(body) => Some(body),
         }
-    }
-
-    pub(crate) fn suppress_classic_scrollbars(&mut self) {
-        self.scrollbar_style.width = LayoutScrollbarWidth::None;
-    }
-
-    pub(crate) fn prepare_scrollbar_layout(&mut self, scrollbars_hidden: bool) {
-        let allowed = !scrollbars_hidden && self.allows_scrollbar_controls();
-        self.revealed_scrollbar_x =
-            allowed && self.effective_overflow[0] == LayoutOverflowMode::Scroll;
-        self.revealed_scrollbar_y =
-            allowed && self.effective_overflow[1] == LayoutOverflowMode::Scroll;
-    }
-
-    pub(crate) fn reveal_auto_scrollbar(
-        &mut self,
-        axis: LayoutScrollbarAxis,
-        overflowing: bool,
-    ) -> bool {
-        if !overflowing
-            || !self.allows_scrollbar_controls()
-            || self.overflow_mode(axis) != LayoutOverflowMode::Auto
-        {
-            return false;
-        }
-        let revealed = match axis {
-            LayoutScrollbarAxis::Horizontal => &mut self.revealed_scrollbar_x,
-            LayoutScrollbarAxis::Vertical => &mut self.revealed_scrollbar_y,
-        };
-        if *revealed {
-            return false;
-        }
-        *revealed = true;
-        true
     }
 
     pub(crate) const fn overflow_mode(self, axis: LayoutScrollbarAxis) -> LayoutOverflowMode {
@@ -445,113 +387,20 @@ impl ViewportScrollPolicy {
     }
 
     pub(crate) fn has_scrollbar(self, axis: LayoutScrollbarAxis, overflowing: bool) -> bool {
-        if !self.allows_scrollbar_controls() {
-            return false;
-        }
-        match self.overflow_mode(axis) {
-            LayoutOverflowMode::Scroll => true,
-            LayoutOverflowMode::Auto => overflowing || self.auto_scrollbar_revealed(axis),
-            LayoutOverflowMode::Visible | LayoutOverflowMode::Clip | LayoutOverflowMode::Hidden => {
-                false
-            }
-        }
-    }
-
-    pub(crate) fn auto_scrollbar_revealed(self, axis: LayoutScrollbarAxis) -> bool {
-        self.overflow_mode(axis) == LayoutOverflowMode::Auto
-            && match axis {
-                LayoutScrollbarAxis::Horizontal => self.revealed_scrollbar_x,
-                LayoutScrollbarAxis::Vertical => self.revealed_scrollbar_y,
-            }
+        self.scrollbar_control_thickness() > 0.0
+            && self.overflow_mode(axis).shows_scrollbar(overflowing)
     }
 
     pub(crate) const fn scrollbar_control_thickness(self) -> f32 {
-        if self.allows_scrollbar_controls() {
-            self.scrollbar_style.width.thickness()
+        if self.embedder_allows_user_scroll {
+            self.scrollbar_width.thickness()
         } else {
             0.0
         }
     }
 
     pub(crate) const fn scrollbar_colors(self) -> Option<LayoutScrollbarColors> {
-        self.scrollbar_style.colors
-    }
-
-    const fn allows_scrollbar_controls(self) -> bool {
-        self.embedder_allows_scrollbar_controls
-            && !matches!(self.scrollbar_style.width, LayoutScrollbarWidth::None)
-    }
-
-    pub(crate) fn scrollbar_gutter_thickness(self, axis: LayoutScrollbarAxis) -> f32 {
-        let insets = self.scrollbar_layout_insets();
-        match axis {
-            LayoutScrollbarAxis::Horizontal => insets.top + insets.bottom,
-            LayoutScrollbarAxis::Vertical => insets.left + insets.right,
-        }
-    }
-
-    pub(crate) fn scrollbar_leading_gutter_thickness(self, axis: LayoutScrollbarAxis) -> f32 {
-        let insets = self.scrollbar_layout_insets();
-        match axis {
-            LayoutScrollbarAxis::Horizontal => insets.top,
-            LayoutScrollbarAxis::Vertical => insets.left,
-        }
-    }
-
-    pub(crate) fn scrollbar_layout_insets(self) -> taffy::Rect<f32> {
-        let actual = self.actual_scrollbar_insets();
-        let reserved = self.stable_gutter_insets();
-        taffy::Rect {
-            left: actual.left.max(reserved.left),
-            right: actual.right.max(reserved.right),
-            top: actual.top.max(reserved.top),
-            bottom: actual.bottom.max(reserved.bottom),
-        }
-    }
-
-    fn actual_scrollbar_insets(self) -> taffy::Rect<f32> {
-        let thickness = self.scrollbar_control_thickness();
-        taffy::Rect {
-            left: 0.0,
-            // Chromium keeps the viewport's vertical control on the physical
-            // right, including RTL and vertical writing modes.
-            right: if self.revealed_scrollbar_y {
-                thickness
-            } else {
-                0.0
-            },
-            top: 0.0,
-            bottom: if self.revealed_scrollbar_x {
-                thickness
-            } else {
-                0.0
-            },
-        }
-    }
-
-    fn stable_gutter_insets(self) -> taffy::Rect<f32> {
-        let mut insets = taffy::Rect::ZERO;
-        if self.scrollbar_style.gutter == LayoutScrollbarGutter::Auto {
-            return insets;
-        }
-        let thickness = self.scrollbar_style.width.thickness();
-        let both_edges = self.scrollbar_style.gutter == LayoutScrollbarGutter::StableBothEdges;
-        if self.scrollbar_style.horizontal_writing_mode
-            && self.effective_overflow[1].creates_scroll_container()
-        {
-            insets.right = thickness;
-            if both_edges {
-                insets.left = thickness;
-            }
-        } else if !self.scrollbar_style.horizontal_writing_mode
-            && self.effective_overflow[0].creates_scroll_container()
-        {
-            insets.bottom = thickness;
-            if both_edges {
-                insets.top = thickness;
-            }
-        }
-        insets
+        self.scrollbar_colors
     }
 }
 
@@ -731,7 +580,6 @@ where
     numeric_layout_tracking: bool,
     numeric_layout_touched: Vec<LayoutBoxId>,
     numeric_layout_touched_marks: Vec<bool>,
-    pub(crate) post_layout_cache_stores: Option<Vec<LayoutBoxId>>,
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
@@ -777,7 +625,6 @@ where
             numeric_layout_tracking: false,
             numeric_layout_touched: Vec::new(),
             numeric_layout_touched_marks: vec![false],
-            post_layout_cache_stores: None,
             retained_cache_reads: None,
         }
     }
@@ -987,22 +834,9 @@ where
     pub(crate) fn inline_content_origin(&self, id: LayoutBoxId) -> LayoutPoint {
         let layout_box = &self.boxes[id];
         let layout = layout_box.final_layout;
-        let leading_gutter = |axis| {
-            if id == self.root || self.is_viewport_defining_body(id) {
-                0.0
-            } else {
-                layout_box
-                    .style
-                    .scrollbar_leading_gutter_thickness(axis, false)
-            }
-        };
         LayoutPoint::new(
-            layout.border.left
-                + layout.padding.left
-                + leading_gutter(crate::LayoutScrollbarAxis::Vertical),
-            layout.border.top
-                + layout.padding.top
-                + leading_gutter(crate::LayoutScrollbarAxis::Horizontal),
+            layout.border.left + layout.padding.left,
+            layout.border.top + layout.padding.top,
         )
     }
 

@@ -475,17 +475,15 @@ impl LayoutScrollExtent {
     }
 }
 
-/// The classic scrollbar geometry and colors for one box with controls.
+/// The overlay scrollbar geometry shared by paint and input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LayoutScrollbarControls {
     pub(crate) owner: LayoutOutputBoxId,
     pub(crate) paint_order: Option<u32>,
-    /// Classic scrollbar controls. Geometry is canonical and consumed by both
-    /// paint and input hit testing.
+    pub(crate) clip_chain: Option<LayoutClipChainId>,
     pub horizontal_scrollbar: Option<crate::LayoutScrollbarGeometry>,
     pub vertical_scrollbar: Option<crate::LayoutScrollbarGeometry>,
-    pub scrollbar_corner: Option<LayoutRect>,
-    pub scrollbar_colors: Option<crate::LayoutScrollbarColors>,
+    pub scrollbar_colors: crate::LayoutScrollbarColors,
 }
 
 /// Geometry retained for one tree-local box.
