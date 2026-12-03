@@ -1,6 +1,6 @@
 use super::*;
 use crate::{LayoutAnonymousReason, LayoutElementCategory, LayoutFormControlKind};
-use taffy::{RequestedAxis, geometry::LogicalSize};
+use taffy::{Baselines, CollapsibleMarginSet, RequestedAxis, geometry::LogicalSize};
 
 impl<N> LayoutWorld<N>
 where
@@ -18,28 +18,32 @@ where
         } else {
             self.measure_listbox_size(id, inputs)
         };
-        let mut output = LayoutOutput::from_sizes(size, size);
-        if inputs.run_mode == RunMode::PerformLayout {
-            // The parent sizes <select> as a replaced control. Inside that
-            // border box, a block formatting context lays out its scrollable
-            // contents during the same numeric pass as the surrounding tree.
-            let contents = compute_block_layout(
-                self,
-                id.to_taffy(),
-                LayoutInput {
-                    known_dimensions: size.map(Some),
-                    known_dimensions_are_definite: Size {
-                        width: true,
-                        height: true,
-                    },
-                    ..inputs
-                },
-                None,
-            );
-            output.scrollable_overflow_rect = contents.scrollable_overflow_rect;
-            output.oof_candidates = contents.oof_candidates;
-            output.oof_positioning_area = contents.oof_positioning_area;
+        if inputs.run_mode != RunMode::PerformLayout {
+            return LayoutOutput::from_sizes(size, size);
         }
+        let mut output = compute_block_layout(
+            self,
+            id.to_taffy(),
+            LayoutInput {
+                known_dimensions: size.map(Some),
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
+                ..inputs
+            },
+            None,
+        );
+        // The parent sees a replaced control with a synthesized baseline and
+        // no collapsing descendant margins. Everything inside its scrollport
+        // uses the block layout result.
+        output.size = size;
+        output.baselines = Baselines::NONE;
+        output.horizontal_baselines = Baselines::NONE;
+        output.block_content_end = None;
+        output.top_margin = CollapsibleMarginSet::ZERO;
+        output.bottom_margin = CollapsibleMarginSet::ZERO;
+        output.margins_can_collapse_through = false;
         output
     }
 
@@ -119,46 +123,25 @@ where
             },
             ..inputs
         };
-        let Some(row_size) = self.measure_listbox_rows(id, probe_inputs, block_axis) else {
+        let row_size = measurement::measure_block_subtree(self, id, probe_inputs)
+            .into_iter()
+            .filter_map(|(id, size)| {
+                let child = &self.boxes[id];
+                let is_option = child.element_semantics.as_ref().is_some_and(|semantics| {
+                    semantics.category
+                        == LayoutElementCategory::FormControl(LayoutFormControlKind::Option)
+                });
+                ((is_option
+                    || child.anonymous_reason == Some(LayoutAnonymousReason::OptgroupLabel))
+                    && !child.style.is_out_of_flow())
+                .then(|| size.get_abs(block_axis))
+            })
+            .reduce(f32::max);
+        let Some(row_size) = row_size else {
             return size;
         };
         natural_size.block_size = row_size * f32::from(rows);
         let context = ReplacedContext::form_control(writing_mode.to_physical(natural_size));
         self.compute_replaced_size(id, inputs, context)
-    }
-
-    fn measure_listbox_rows(
-        &mut self,
-        id: LayoutBoxId,
-        inputs: LayoutInput,
-        block_axis: AbsoluteAxis,
-    ) -> Option<f32> {
-        let outer_rows = self.measured_listbox_rows.replace(Default::default());
-        // Cached complete measurements contain a box's size, but do not
-        // replay the measurement writes of its descendants.
-        let outer_measurements = self.complete_measurements.take();
-        compute_block_layout(&mut FullMeasurementTree(self), id.to_taffy(), inputs, None);
-        self.complete_measurements = outer_measurements;
-        std::mem::replace(&mut self.measured_listbox_rows, outer_rows)
-            .expect("listbox row measurement scope")
-            .into_values()
-            .map(|size| size.get_abs(block_axis))
-            .reduce(f32::max)
-    }
-
-    pub(super) fn record_measured_listbox_row(&mut self, node: NodeId, size: Size<f32>) {
-        let Some(rows) = &mut self.measured_listbox_rows else {
-            return;
-        };
-        let id = LayoutBoxId::from_taffy(node);
-        let child = &self.boxes[id];
-        let is_option = child.element_semantics.as_ref().is_some_and(|semantics| {
-            semantics.category == LayoutElementCategory::FormControl(LayoutFormControlKind::Option)
-        });
-        if (is_option || child.anonymous_reason == Some(LayoutAnonymousReason::OptgroupLabel))
-            && !child.style.is_out_of_flow()
-        {
-            rows.insert(id, size);
-        }
     }
 }

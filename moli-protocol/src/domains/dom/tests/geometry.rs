@@ -1412,6 +1412,18 @@ async fn listbox_options_size_the_control_at_the_used_inline_size() {
                 const wrapped = document.getElementById('wrapped');
                 const overflowingRow = rect(overflowing.options[0]);
                 const wrappedRow = rect(wrapped.options[0]);
+                const nestedRows = ['contents', 'inline-flex', 'table-cell'].map(display => {
+                    const select = document.createElement('select');
+                    select.size = 2;
+                    const wrapper = document.createElement('div');
+                    wrapper.style.display = display;
+                    const option = new Option('Tall');
+                    option.style.cssText = 'height:60px;min-height:0;padding:0';
+                    wrapper.append(option);
+                    select.append(wrapper);
+                    document.body.append(select);
+                    return [rect(select).height, rect(option).height];
+                });
                 return {
                     paddedHeight: rect(padded).height,
                     paddedRowHeight: rect(padded.options[0]).height,
@@ -1421,6 +1433,7 @@ async fn listbox_options_size_the_control_at_the_used_inline_size() {
                     wrappedRowWidth: wrappedRow.width,
                     wraps: wrappedRow.height > 21,
                     wrappedFitsTwoRows: Math.abs(rect(wrapped).height - 2 * wrappedRow.height) < 0.04,
+                    nestedRows,
                 };
             })()"#,
             false,
@@ -1438,6 +1451,7 @@ async fn listbox_options_size_the_control_at_the_used_inline_size() {
             "wrappedRowWidth": 70,
             "wraps": true,
             "wrappedFitsTwoRows": true,
+            "nestedRows": [[120, 60], [120, 60], [120, 60]],
         }),
         "{sample}",
     );

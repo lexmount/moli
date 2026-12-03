@@ -1,5 +1,4 @@
 use super::*;
-use crate::{LayoutFormControlKind, LayoutListboxScope};
 
 impl<S, R> BoxBuilder<'_, S, R>
 where
@@ -26,44 +25,28 @@ where
             LayoutAnonymousReason::ListboxContent,
             style.clone(),
         );
-        let items = self.build_listbox_items(world, select, LayoutListboxScope::Select)?;
+        let items = self.build_element_child_stream(
+            world,
+            select,
+            &style,
+            None,
+            None,
+            Some((
+                LayoutListboxScope::Select,
+                LayoutElementCategory::FormControl(LayoutFormControlKind::Select),
+            )),
+        )?;
         self.attach_children(world, contents, select, &style, items, false)?;
         world.record_structural_children(select_box, &[contents])?;
         world.replace_children(select_box, vec![contents])
     }
 
-    fn build_listbox_items(
-        &mut self,
-        world: &mut LayoutWorld<S::NodeId>,
-        parent: S::NodeId,
-        scope: LayoutListboxScope,
-    ) -> Result<Vec<LayoutBoxId>, LayoutError> {
-        let mut items = Vec::new();
-        for node in self.checked_flat_children(parent)? {
-            if self.source.node_kind(node) == LayoutSourceKind::Element {
-                items.extend(self.build_element(world, node, false, Some(scope))?);
-            }
-        }
-        Ok(items)
-    }
-
-    pub(super) fn build_listbox_item_children(
+    pub(super) fn build_optgroup_heading(
         &mut self,
         world: &mut LayoutWorld<S::NodeId>,
         node: S::NodeId,
         style: &ResolvedLayoutStyle,
-        category: LayoutElementCategory,
-        scope: LayoutListboxScope,
-    ) -> Result<Vec<LayoutBoxId>, LayoutError> {
-        if category == LayoutElementCategory::FormControl(LayoutFormControlKind::Option) {
-            // The label replaces the option's raw DOM child stream. The
-            // option itself was allocated through the ordinary principal path.
-            return Ok(self.build_listbox_text(world, node, style));
-        }
-        if category != LayoutElementCategory::FormControl(LayoutFormControlKind::OptionGroup) {
-            return self.build_listbox_items(world, node, scope.descendants(category));
-        }
-
+    ) -> Result<LayoutBoxId, LayoutError> {
         let mut heading_style = self.styles.anonymous_style(
             LayoutAnonymousStyleContext::new(node, style),
             LayoutDisplay::Block,
@@ -77,9 +60,7 @@ where
         );
         let text = self.build_listbox_text(world, node, &heading_style);
         self.attach_children(world, heading, node, &heading_style, text, false)?;
-        let mut children = vec![heading];
-        children.extend(self.build_listbox_items(world, node, scope.descendants(category))?);
-        Ok(children)
+        Ok(heading)
     }
 
     fn allocate_listbox_box(
@@ -104,7 +85,7 @@ where
         ))
     }
 
-    fn build_listbox_text(
+    pub(super) fn build_listbox_text(
         &self,
         world: &mut LayoutWorld<S::NodeId>,
         owner: S::NodeId,

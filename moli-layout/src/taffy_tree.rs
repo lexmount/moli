@@ -38,8 +38,8 @@ use crate::{
 mod listbox;
 mod measurement;
 pub(crate) mod relayout_scope;
-pub(crate) use measurement::CompleteMeasureCache;
 use measurement::FullMeasurementTree;
+pub(crate) use measurement::{CompleteMeasureCache, MeasuredSizes};
 
 /// Prepared numeric relationships indexed by the current construction boxes.
 #[derive(Debug)]
@@ -1660,6 +1660,31 @@ where
     }
 
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        self.compute_child_layout_with_measurements(node_id, inputs, None)
+    }
+
+    fn compute_child_size(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+    ) -> taffy::IntrinsicSizeResult {
+        // Intrinsic requests consume size and provenance even when called
+        // from a layout that needs a baseline.
+        self.with_baseline_measurement(false, |world| {
+            world
+                .compute_child_layout(node_id, inputs)
+                .into_intrinsic_size_result()
+        })
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
+    pub(crate) fn compute_child_layout_with_measurements(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+        measured_sizes: Option<&mut MeasuredSizes>,
+    ) -> LayoutOutput {
         // Float parents own horizontal margin subtraction in both the Taffy
         // block path and Moli's Parley IFC path. The generic intrinsic
         // resolver follows Taffy's ordinary child-input contract and subtracts
@@ -1708,6 +1733,10 @@ where
         if self.should_hide(node_id, inputs) {
             return compute_hidden_layout(self, node_id);
         }
+        if measured_sizes.is_some() {
+            // A cached result cannot replay the writes of its descendants.
+            return self.compute_child_layout_uncached(node_id, inputs, None, measured_sizes);
+        }
         let id = LayoutBoxId::from_taffy(node_id);
         let layout_box = &self.boxes[id];
         if inputs.run_mode == RunMode::ComputeSize
@@ -1726,7 +1755,7 @@ where
             {
                 return output;
             }
-            let output = self.compute_child_layout_uncached(node_id, inputs, None);
+            let output = self.compute_child_layout_uncached(node_id, inputs, None, None);
             self.boxes[id]
                 .table_measure_cache
                 .get_or_insert_with(Default::default)
@@ -1737,21 +1766,7 @@ where
             return self.compute_cached_complete_measurement(id, inputs);
         }
         compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
-            world.compute_child_layout_uncached(node_id, inputs, None)
-        })
-    }
-
-    fn compute_child_size(
-        &mut self,
-        node_id: NodeId,
-        inputs: LayoutInput,
-    ) -> taffy::IntrinsicSizeResult {
-        // Intrinsic requests consume size and provenance even when called
-        // from a layout that needs a baseline.
-        self.with_baseline_measurement(false, |world| {
-            world
-                .compute_child_layout(node_id, inputs)
-                .into_intrinsic_size_result()
+            world.compute_child_layout_uncached(node_id, inputs, None, None)
         })
     }
 }
@@ -1849,6 +1864,18 @@ where
         inputs: LayoutInput,
         block_context: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
+        self.compute_block_child_layout_with_measurements(node_id, inputs, block_context, None)
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> LayoutWorld<N> {
+    fn compute_block_child_layout_with_measurements(
+        &mut self,
+        node_id: NodeId,
+        inputs: LayoutInput,
+        block_context: Option<&mut BlockContext<'_>>,
+        measured_sizes: Option<&mut MeasuredSizes>,
+    ) -> LayoutOutput {
         if self.should_hide(node_id, inputs) {
             return compute_hidden_layout(self, node_id);
         }
@@ -1860,10 +1887,15 @@ where
         // uncached until block sizing uses the dedicated size protocol end to
         // end; final layout remains cached below.
         if inputs.run_mode == RunMode::ComputeSize {
-            return self.compute_child_layout_uncached(node_id, inputs, block_context);
+            return self.compute_child_layout_uncached(
+                node_id,
+                inputs,
+                block_context,
+                measured_sizes,
+            );
         }
         compute_cached_layout(self, node_id, inputs, |world, node_id, inputs| {
-            world.compute_child_layout_uncached(node_id, inputs, block_context)
+            world.compute_child_layout_uncached(node_id, inputs, block_context, None)
         })
     }
 }
@@ -1985,12 +2017,16 @@ where
         &mut self,
         node_id: NodeId,
         inputs: LayoutInput,
+        measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         debug_assert_eq!(inputs.run_mode, RunMode::ComputeSize);
-        let outermost = self.complete_measurements.is_none();
-        self.complete_measurements.get_or_insert_default();
-        let output = self
-            .with_baseline_measurement(true, |world| world.compute_child_layout(node_id, inputs));
+        let outermost = measured_sizes.is_none() && self.complete_measurements.is_none();
+        if outermost {
+            self.complete_measurements = Some(Default::default());
+        }
+        let output = self.with_baseline_measurement(true, |world| {
+            world.compute_child_layout_with_measurements(node_id, inputs, measured_sizes)
+        });
         if outermost {
             self.complete_measurements = None;
         }
@@ -2003,7 +2039,7 @@ where
         inputs: LayoutInput,
     ) -> LayoutOutput {
         let Some(measurements) = &mut self.complete_measurements else {
-            return self.compute_child_layout_uncached(id.to_taffy(), inputs, None);
+            return self.compute_child_layout_uncached(id.to_taffy(), inputs, None, None);
         };
         if let Some(output) = measurements
             .get_mut(&id)
@@ -2012,7 +2048,7 @@ where
             return output;
         }
         // Calls with a live block context use compute_block_child_layout.
-        let output = self.compute_child_layout_uncached(id.to_taffy(), inputs, None);
+        let output = self.compute_child_layout_uncached(id.to_taffy(), inputs, None, None);
         self.complete_measurements
             .as_mut()
             .expect("complete measurement scope restored")
@@ -2047,12 +2083,14 @@ where
         node_id: NodeId,
         inputs: LayoutInput,
         block_context: Option<&mut BlockContext<'_>>,
+        measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         #[cfg(test)]
         {
             self.uncached_layout_calls += 1;
         }
-        let mut output = self.compute_child_layout_for_box(node_id, inputs, block_context);
+        let mut output =
+            self.compute_child_layout_for_box(node_id, inputs, block_context, measured_sizes);
         if inputs.run_mode == RunMode::PerformLayout {
             taffy::compute_oof_layout(self, node_id, &mut output);
         }
@@ -2064,6 +2102,7 @@ where
         node_id: NodeId,
         inputs: LayoutInput,
         block_context: Option<&mut BlockContext<'_>>,
+        measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         let id = LayoutBoxId::from_taffy(node_id);
         let layout_box = &self.boxes[id];
@@ -2095,14 +2134,19 @@ where
         };
 
         if inline_formatting_context {
-            return self.compute_inline_formatting_context(id, inputs, block_context);
+            return self.compute_inline_formatting_context(
+                id,
+                inputs,
+                block_context,
+                measured_sizes,
+            );
         }
 
         if self.measure_baselines
             && inputs.run_mode == RunMode::ComputeSize
             && !kind.is_table_wrapper()
         {
-            let mut tree = FullMeasurementTree(self);
+            let mut tree = FullMeasurementTree::new(self, measured_sizes);
             let full_inputs = LayoutInput {
                 run_mode: RunMode::PerformLayout,
                 ..inputs
@@ -2129,7 +2173,7 @@ where
         if kind.is_table_wrapper() {
             // Isolate temporary cell styles and percentage height bases.
             let outer_measurements = self.complete_measurements.take();
-            let output = compute_table_layout(self, id, inputs);
+            let output = compute_table_layout(self, id, inputs, measured_sizes);
             self.complete_measurements = outer_measurements;
             return output;
         }
@@ -2277,6 +2321,7 @@ where
         id: LayoutBoxId,
         inputs: LayoutInput,
         block_context: Option<&mut BlockContext<'_>>,
+        measured_sizes: Option<&mut MeasuredSizes>,
     ) -> LayoutOutput {
         let writing_mode = self.boxes[id].style.writing_mode();
         let resolved_aspect_ratio = self.boxes[id].resolved_aspect_ratio();
@@ -2409,6 +2454,7 @@ where
                     &mut content_widths,
                     is_floated,
                     block_context,
+                    measured_sizes,
                 );
                 let size = result.size;
                 measurement = Some(result);
@@ -2534,6 +2580,7 @@ where
         content_widths_memo: &mut InlineContentWidthsMemo,
         is_floated: bool,
         block_context: Option<&mut BlockContext<'_>>,
+        mut measured_sizes: Option<&mut MeasuredSizes>,
     ) -> InlineMeasurement {
         // A previous probe may have justified its accepted lines, which
         // changes whitespace cluster advances in place. Start the next probe
@@ -2610,6 +2657,7 @@ where
                         margins.left + margins.right,
                         baseline.is_some()
                             && object.vertical_align.kind == crate::LayoutInlineAlignment::Baseline,
+                        measured_sizes.as_deref_mut(),
                     );
                     inline_box.width =
                         (margins.left + margins.right + child_output.size.width).max(0.0);
@@ -2880,6 +2928,7 @@ where
                         y: padding_border.top,
                     },
                     &mut floats,
+                    measured_sizes.as_deref_mut(),
                 );
                 alignment_float_height = content_context.floated_content_height_contribution();
                 if contains_floats {
@@ -2904,6 +2953,7 @@ where
                         y: padding_border.top,
                     },
                     &mut floats,
+                    measured_sizes,
                 );
                 alignment_float_height = content_context.floated_content_height_contribution();
                 float_height = Some(alignment_float_height);
@@ -2997,6 +3047,7 @@ where
         block_context: &mut BlockContext<'_>,
         content_offset: Point<f32>,
         floats: &mut Vec<InlineFloatPlacement>,
+        mut measured_sizes: Option<&mut MeasuredSizes>,
     ) -> Vec<f32> {
         let wraps = self.boxes[context.root_style]
             .style
@@ -3103,7 +3154,11 @@ where
                     };
                     // Floats affect line exclusions without supplying a baseline to the line.
                     let output = self.with_baseline_measurement(false, |world| {
-                        world.compute_child_layout(child.to_taffy(), layout_inputs)
+                        world.compute_child_layout_with_measurements(
+                            child.to_taffy(),
+                            layout_inputs,
+                            measured_sizes.as_deref_mut(),
+                        )
                     });
                     let state = breaker.state_mut();
                     let position = block_context.place_floated_box(
@@ -3721,7 +3776,7 @@ mod tests {
             },
             vertical_margins_are_collapsible: Line::FALSE,
         };
-        let first = world.compute_inline_formatting_context(owner, inputs, None);
+        let first = world.compute_inline_formatting_context(owner, inputs, None, None);
         let accepted = output_signature(&world);
         assert!(
             !accepted.4.is_empty(),
@@ -3749,7 +3804,7 @@ mod tests {
             },
             ..inputs
         };
-        world.compute_inline_formatting_context(owner, probe, None);
+        world.compute_inline_formatting_context(owner, probe, None, None);
         assert_eq!(output_signature(&world), accepted);
         assert!(
             world.boxes[0]
@@ -3761,7 +3816,7 @@ mod tests {
         );
         assert_eq!(world.inline_numeric_reuse.as_ref().unwrap().hits(), 0);
 
-        let warm = world.compute_inline_formatting_context(owner, inputs, None);
+        let warm = world.compute_inline_formatting_context(owner, inputs, None, None);
         assert_eq!(warm, first);
         assert_eq!(output_signature(&world), accepted);
         assert_eq!(world.inline_numeric_reuse.as_ref().unwrap().hits(), 1);
@@ -3779,9 +3834,9 @@ mod tests {
             },
             ..inputs
         };
-        let updated = world.compute_inline_formatting_context(owner, changed, None);
+        let updated = world.compute_inline_formatting_context(owner, changed, None, None);
         let mut cold = text_world();
-        let cold_output = cold.compute_inline_formatting_context(owner, changed, None);
+        let cold_output = cold.compute_inline_formatting_context(owner, changed, None, None);
         assert_eq!(updated, cold_output);
         assert_eq!(output_signature(&world), output_signature(&cold));
         assert_eq!(updated.size.width, 180.0);
@@ -3814,14 +3869,15 @@ mod tests {
             &computed,
             world.boxes[0].style.stylo_computed_values().unwrap(),
         ));
-        let overridden = world.compute_inline_formatting_context(owner, changed, None);
+        let overridden = world.compute_inline_formatting_context(owner, changed, None, None);
         assert_ne!(overridden, updated);
         assert_eq!(world.inline_numeric_reuse.as_ref().unwrap().hits(), 0);
 
         let mut cold_override = text_world();
         cold_override.inline_numeric_reuse = None;
         cold_override.boxes[0].style = world.boxes[0].style.clone();
-        let cold_overridden = cold_override.compute_inline_formatting_context(owner, changed, None);
+        let cold_overridden =
+            cold_override.compute_inline_formatting_context(owner, changed, None, None);
         assert_eq!(overridden, cold_overridden);
         assert_eq!(output_signature(&world), output_signature(&cold_override));
 
@@ -3840,7 +3896,7 @@ mod tests {
             },
             ..changed
         };
-        let fixed_output = fixed.compute_inline_formatting_context(owner, raw_narrow, None);
+        let fixed_output = fixed.compute_inline_formatting_context(owner, raw_narrow, None, None);
         let fixed_signature = output_signature(&fixed);
         assert_eq!(fixed_output.size.width, 180.0);
         fixed.boxes[0]
@@ -3863,14 +3919,15 @@ mod tests {
             },
             ..raw_narrow
         };
-        let reused = fixed.compute_inline_formatting_context(owner, raw_wide, None);
+        let reused = fixed.compute_inline_formatting_context(owner, raw_wide, None, None);
         assert_eq!(fixed.inline_numeric_reuse.as_ref().unwrap().hits(), 1);
         assert_eq!(reused, fixed_output);
         assert_eq!(output_signature(&fixed), fixed_signature);
 
         let mut cold_fixed = text_world();
         cold_fixed.inline_numeric_reuse = None;
-        let cold_recomputed = cold_fixed.compute_inline_formatting_context(owner, raw_wide, None);
+        let cold_recomputed =
+            cold_fixed.compute_inline_formatting_context(owner, raw_wide, None, None);
         assert_eq!(reused, cold_recomputed);
         assert_eq!(output_signature(&fixed), output_signature(&cold_fixed));
     }
