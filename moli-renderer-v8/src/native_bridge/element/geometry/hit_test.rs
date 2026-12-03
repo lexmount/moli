@@ -1,6 +1,6 @@
 use moli_layout::{
-    FrozenLayoutTree, LayoutControlSurfaceHit, LayoutError, LayoutHit, LayoutPaintedSurfaceHit,
-    LayoutPoint, LayoutTransform2D,
+    FramePlacement, FrozenLayoutTree, LayoutControlSurfaceHit, LayoutError, LayoutHit,
+    LayoutPaintedSurfaceHit, LayoutPoint, LayoutTransform2D,
 };
 
 #[cfg(test)]
@@ -256,7 +256,10 @@ fn input_surface_hit_test_in_tree(
     let Some(child_document) = runtime.child_browsing_context_document_handle(target) else {
         return Ok(target_hit);
     };
-    let Some(frame_to_child) = layout_hit.embedded_viewport_hit_transform() else {
+    let Some(frame_to_child) = tree
+        .frame_placement_for_hit(target, layout_hit)
+        .and_then(FramePlacement::parent_to_child)
+    else {
         return Ok(target_hit);
     };
     let child_root = runtime

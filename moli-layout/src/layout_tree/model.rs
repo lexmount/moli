@@ -28,6 +28,22 @@ impl LayoutViewport {
         }
     }
 
+    /// Layout constraints for an embedded Document from its used content size.
+    pub fn for_embedded_content(size: LayoutSize, device_pixel_ratio: f32) -> Self {
+        let dimension = |value: f32| {
+            if value.is_finite() {
+                value.round().clamp(0.0, u32::MAX as f32) as u32
+            } else {
+                0
+            }
+        };
+        Self::new(
+            dimension(size.width),
+            dimension(size.height),
+            device_pixel_ratio,
+        )
+    }
+
     /// Gives the mobile root scrollport the frame dimensions in CSS pixels.
     pub const fn with_mobile_frame_size(mut self, width: u32, height: u32) -> Self {
         self.mobile_frame_size = Some((width, height));
@@ -297,6 +313,37 @@ impl LayoutTransform2D {
 
     pub fn is_finite(self) -> bool {
         self.coefficients.into_iter().all(f64::is_finite)
+    }
+}
+
+/// A sampled mapping between the viewports of a child and its parent Document.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FramePlacement {
+    child_to_parent: LayoutTransform2D,
+}
+
+impl FramePlacement {
+    /// The child CSS origin is the parent's local content-box origin.
+    /// Rounded viewport extents constrain layout and do not rescale CSS pixels.
+    pub fn from_content_origin(
+        origin: LayoutPoint,
+        local_to_parent: LayoutTransform2D,
+    ) -> Option<Self> {
+        let child_to_parent =
+            local_to_parent.concatenate(LayoutTransform2D::translation(origin.x, origin.y));
+        child_to_parent
+            .is_finite()
+            .then_some(Self { child_to_parent })
+    }
+
+    pub const fn child_to_parent(self) -> LayoutTransform2D {
+        self.child_to_parent
+    }
+
+    pub fn parent_to_child(self) -> Option<LayoutTransform2D> {
+        self.child_to_parent
+            .inverse()
+            .filter(|transform| transform.is_finite())
     }
 }
 

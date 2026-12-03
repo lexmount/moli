@@ -1,6 +1,6 @@
 use crate::document_runtime::DomHandle;
 use moli_browser_profile::DEFAULT_WINDOW_SURFACE_PROFILE;
-use moli_layout::LayoutPoint;
+use moli_layout::{FramePlacement, LayoutPoint, LayoutTransform2D};
 use std::time::Instant;
 
 use super::super::super::super::PageScriptHost;
@@ -688,11 +688,17 @@ fn mock_hit_test_handle_with_child_frames(
         if eligible
             && depth < HIT_TEST_CHILD_FRAME_DEPTH_LIMIT
             && let Some(child_document) = runtime.child_browsing_context_document_handle(element)
+            && let Some(point) = FramePlacement::from_content_origin(
+                LayoutPoint::new(rect.left as f32, rect.top as f32),
+                LayoutTransform2D::IDENTITY,
+            )
+            .and_then(FramePlacement::parent_to_child)
+            .map(|transform| transform.map_point(LayoutPoint::new(x as f32, y as f32)))
             && let Some(child_hit) = mock_hit_test_handle_with_child_frames(
                 runtime,
                 child_document,
-                x - rect.left,
-                y - rect.top,
+                f64::from(point.x),
+                f64::from(point.y),
                 options,
                 depth + 1,
             )

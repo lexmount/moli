@@ -54,7 +54,7 @@ pub use environment::LayoutEnvironment;
 pub use error::LayoutError;
 pub use form::{form_control_text, select_control_texts};
 pub use layout_tree::{
-    FrozenCoordinateSpace, FrozenEmbeddedFrame, FrozenLayoutBox, FrozenLayoutTree,
+    FramePlacement, FrozenCoordinateSpace, FrozenEmbeddedFrame, FrozenLayoutBox, FrozenLayoutTree,
     GeometryProvider, LayoutAnswers, LayoutBoxGeometry, LayoutBoxModel, LayoutCaretPosition,
     LayoutClipChainId, LayoutClipKind, LayoutClipNode, LayoutCoordinateSpaceId,
     LayoutCssImagePurpose, LayoutCssImageReference, LayoutDocumentMetrics, LayoutElementMetrics,
