@@ -1,6 +1,8 @@
 use moli_encoding::DocumentStreamingDecoder;
 use moli_encoding_detector::detect_legacy_html_encoding;
-use moli_web_mime::{is_json_mime, is_text_document_mime, is_xml_document_mime};
+use moli_web_mime::{
+    is_binary_document_mime_type, is_json_mime, is_text_document_mime, is_xml_document_mime,
+};
 use url::Url;
 
 pub(crate) fn new_document_response_decoder(
@@ -37,6 +39,13 @@ pub(crate) fn decode_document_response(
     final_url: &Url,
     inherited_encoding: Option<&str>,
 ) -> (String, &'static str) {
+    if content_type
+        .is_some_and(|mime| is_binary_document_mime_type(mime) && !is_xml_document_mime(mime))
+    {
+        // Binary navigation bodies stay in the response. A child document must
+        // never feed these bytes to the markup parser.
+        return (String::new(), "UTF-8");
+    }
     let mut decoder =
         new_document_response_decoder(headers, content_type, final_url, inherited_encoding);
     let mut text = decoder.push(bytes).concat();
@@ -49,6 +58,15 @@ pub(crate) fn decode_document_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_navigation_responses_have_no_markup_source() {
+        let url = Url::parse("https://example.test/document").unwrap();
+        for mime in ["image/png", "audio/wav", "video/webm"] {
+            let (decoded, _) = decode_document_response(b"raw bytes", &[], Some(mime), &url, None);
+            assert!(decoded.is_empty(), "{mime}");
+        }
+    }
 
     #[test]
     fn xml_responses_ignore_html_meta_encoding_declarations() {
