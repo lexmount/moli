@@ -844,6 +844,109 @@ async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
 }
 
 #[tokio::test]
+async fn service_worker_retained_window_keeps_objects_and_subscriptions_after_navigation() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/worker.js", "text/javascript", "self.worker = 'app';"),
+        (
+            "/other/worker.js",
+            "text/javascript",
+            "self.worker = 'other';",
+        ),
+        (
+            "/next.html",
+            "text/html",
+            "<!doctype html><title>replacement</title>",
+        ),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/observer.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        const topContainer = navigator.serviceWorker;
+        const registrations = [];
+        (async () => {
+          for (const scope of ['/app/', '/other/']) {
+            registrations.push(await topContainer.register(scope + 'worker.js'));
+          }
+        })();
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "registrations.length === 2 && registrations.every(r => r.active?.state === 'activated')",
+        "true",
+    )
+    .await;
+    vm.eval(
+        r#"
+        let result = 'pending';
+        (async () => {
+          const frame = document.createElement('iframe');
+          (document.body || document.documentElement || document).appendChild(frame);
+          const child = frame.contentWindow;
+          const originalObject = child.Object;
+          const originalDocument = frame.contentDocument;
+          const container = child.navigator.serviceWorker;
+          const retained = [];
+          for (const path of ['/app/page.html', '/other/page.html']) {
+            const registration = await container.getRegistration(path);
+            const worker = registration.active;
+            const states = [];
+            worker.addEventListener('statechange', () => states.push(worker.state));
+            retained.push({registration, worker, states});
+          }
+
+          const url = new URL('/next.html', location.href).href;
+          const loaded = new Promise(resolve => {
+            frame.onload = () => { if (frame.contentDocument.URL === url) resolve(); };
+          });
+          frame.src = url;
+          await loaded;
+          const after = await container.getRegistration('/app/page.html');
+          const identity = [
+            child.Object === originalObject,
+            frame.contentDocument !== originalDocument,
+            child.navigator.serviceWorker === container,
+            after === retained[0].registration,
+            after.active === retained[0].worker,
+          ];
+
+          // The second registration has no new lookup to restore its subscription.
+          const removed = await Promise.all(registrations.map(r => r.unregister()));
+          await container.getRegistrations();
+          result = [
+            ...identity,
+            removed.every(Boolean),
+            ...retained.map(({registration, worker, states}) =>
+              [registration.active === null, worker.state, ...states].join(':')),
+          ].join('|');
+        })().catch(error => { result = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "result === 'pending'",
+        "false",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("result").unwrap(),
+        "true|true|true|true|true|true|true:redundant:redundant|true:redundant:redundant"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn service_worker_registration_lifecycle_reaches_each_world() {
     let (base_url, server) =
         spawn_service_worker_script_server(vec!["/app/one.js", "/app/two.js"]).await;

@@ -127,7 +127,6 @@ pub(crate) struct PendingServiceWorkerReady {
 pub(crate) struct ServiceWorkerContainerObserver {
     owner: ServiceWorkerWindowOwner,
     realm: WindowExecutionContextIdentity,
-    storage_key: String,
     container: v8::Weak<v8::Object>,
     objects: Rc<ServiceWorkerWindowObjects>,
 }
@@ -743,7 +742,12 @@ impl PageScriptHost {
     ) -> Vec<(ServiceWorkerWindowOwner, String)> {
         self.service_worker_container_observers
             .iter()
-            .map(|observer| (observer.owner, observer.storage_key.clone()))
+            .map(|observer| {
+                (
+                    observer.owner,
+                    observer.objects.storage_key().unwrap().to_owned(),
+                )
+            })
             .collect()
     }
 
@@ -988,6 +992,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         container: v8::Local<'_, v8::Object>,
         context: &ServiceWorkerWindowRequestContext,
+        retained_objects: Option<Rc<ServiceWorkerWindowObjects>>,
     ) -> Option<Rc<ServiceWorkerWindowObjects>> {
         let owner = context.owner();
         let realm = self.current_runtime_window_execution_context_identity_for_dispatch_scope(
@@ -1010,19 +1015,41 @@ impl PageScriptHost {
             .service_worker_container_observers
             .iter()
             .find(|observer| {
-                observer.storage_key == storage_key
+                observer.objects.storage_key() == Some(storage_key.as_str())
                     && self.same_service_worker_document(
                         observer.owner.window_document_owner(),
                         owner.window_document_owner(),
                     )
             })
             .map(|observer| observer.objects.clone())
-            .unwrap_or_default();
+            .or_else(|| {
+                let objects = retained_objects
+                    .filter(|objects| objects.storage_key() == Some(storage_key.as_str()))?;
+                let registrations = objects.observed_registrations();
+                let workers = objects.observed_workers();
+                if (!registrations.is_empty() || !workers.is_empty())
+                    && let Some(runtime) = self
+                        .browser_context_runtime
+                        .service_worker_runtime_if_initialized()
+                    && let Some(client_id) =
+                        self.service_worker_client_id_for_window_owner(owner.dispatch_scope())
+                {
+                    runtime.resume_window_observations(
+                        client_id,
+                        owner.window_document_owner(),
+                        storage_key.clone(),
+                        registrations,
+                        workers,
+                        self.service_worker_task_sender(),
+                    );
+                }
+                Some(objects)
+            })
+            .unwrap_or_else(|| Rc::new(ServiceWorkerWindowObjects::for_storage_key(storage_key)));
         self.service_worker_container_observers
             .push(ServiceWorkerContainerObserver {
                 owner,
                 realm,
-                storage_key,
                 container: v8::Weak::new(scope, container),
                 objects: objects.clone(),
             });
@@ -1060,7 +1087,7 @@ impl PageScriptHost {
             .iter()
             .filter(|observer| {
                 self.same_service_worker_document(observer.owner.window_document_owner(), window)
-                    && storage_key.is_none_or(|key| observer.storage_key == key)
+                    && storage_key.is_none_or(|key| observer.objects.storage_key() == Some(key))
             })
             .filter_map(|observer| {
                 observer

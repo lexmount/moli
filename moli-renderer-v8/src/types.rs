@@ -1113,8 +1113,29 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
 pub(super) struct ServiceWorkerLifecycleNotification {
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
     pub(super) storage_key: String,
+    pub(super) update: ServiceWorkerLifecycleUpdate,
+}
+
+#[derive(Debug)]
+pub(super) enum ServiceWorkerLifecycleUpdate {
+    Registration(ServiceWorkerRegistrationChange),
+    RetainedWindow {
+        registrations: Vec<(
+            crate::service_worker_runtime::ServiceWorkerRegistrationId,
+            Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
+        )>,
+        worker_states: Vec<(
+            crate::service_worker_runtime::ServiceWorkerVersionId,
+            &'static str,
+        )>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) struct ServiceWorkerRegistrationChange {
     pub(super) registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
-    pub(super) attributes: Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>,
+    pub(super) attributes:
+        Option<std::sync::Arc<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>>,
     pub(super) cleared: bool,
     pub(super) worker_states: Vec<(
         crate::service_worker_runtime::ServiceWorkerVersionId,

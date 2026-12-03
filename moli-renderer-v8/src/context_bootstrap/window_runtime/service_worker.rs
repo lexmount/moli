@@ -528,7 +528,7 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
     host_ptr: *mut crate::native_bridge::PageScriptHost,
     notification: crate::types::ServiceWorkerLifecycleNotification,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
-    use crate::types::ServiceWorkerLifecycleClientEvent;
+    use crate::types::{ServiceWorkerLifecycleClientEvent, ServiceWorkerLifecycleUpdate};
 
     let mut callback_effect =
         ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
@@ -543,11 +543,51 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
     else {
         return callback_effect;
     };
-    let registration = objects.registration(notification.registration_id);
-    if let (Some(registration), Some(snapshot)) = (&registration, &notification.attributes) {
-        *registration.attributes.borrow_mut() = objects.registration_attributes(snapshot);
-    }
-    for &(version_id, state) in &notification.worker_states {
+    let restoring = matches!(
+        &notification.update,
+        ServiceWorkerLifecycleUpdate::RetainedWindow { .. }
+    );
+    let (registration, cleared, worker_states, events) = match notification.update {
+        ServiceWorkerLifecycleUpdate::Registration(change) => {
+            let registration = objects.registration(change.registration_id);
+            if let Some(registration) = &registration
+                && (change.attributes.is_some() || change.cleared)
+            {
+                objects.refresh_registration(registration, change.attributes.as_deref());
+            }
+            let cleared = change
+                .cleared
+                .then_some(change.registration_id)
+                .into_iter()
+                .collect::<Vec<_>>();
+            (registration, cleared, change.worker_states, change.events)
+        }
+        ServiceWorkerLifecycleUpdate::RetainedWindow {
+            registrations,
+            worker_states,
+        } => {
+            let mut cleared = Vec::new();
+            for (id, attributes) in registrations {
+                if let Some(registration) = objects.registration(id) {
+                    objects.refresh_registration(&registration, attributes.as_ref());
+                    if attributes.is_none() {
+                        cleared.push(id);
+                    }
+                }
+            }
+            let events = worker_states
+                .iter()
+                .filter_map(|&(version_id, state)| {
+                    let worker = objects.worker(version_id)?;
+                    (worker.record.state() != state).then_some(
+                        ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id },
+                    )
+                })
+                .collect();
+            (None, cleared, worker_states, events)
+        }
+    };
+    for &(version_id, state) in &worker_states {
         if let Some(worker) = objects.worker(version_id) {
             worker.record.set_state(state);
         }
@@ -565,7 +605,7 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
         let owner = owner.dispatch_scope();
         let previous_owner_context = owner.enter(scope);
         let retained_views = retained_service_worker_views(scope, container);
-        for event in &notification.events {
+        for event in &events {
             let (target, event_type, terminal) = match event {
                 ServiceWorkerLifecycleClientEvent::UpdateFound => (
                     registration
@@ -594,18 +634,31 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
                 }
             }
         }
-        if notification.cleared
-            && let Some(views) = retained_views
-            && let Some(target) = registration
-                .as_ref()
-                .and_then(|registration| registration.views.in_realm(scope, context))
-        {
-            let _ = views.delete(scope, target.into());
+        if let Some(views) = retained_views {
+            for id in &cleared {
+                if let Some(target) = objects
+                    .registration(*id)
+                    .and_then(|registration| registration.views.in_realm(scope, context))
+                {
+                    let _ = views.delete(scope, target.into());
+                }
+            }
+            if restoring {
+                for &(id, state) in &worker_states {
+                    if state == "redundant"
+                        && let Some(target) = objects
+                            .worker(id)
+                            .and_then(|worker| worker.views.in_realm(scope, context))
+                    {
+                        let _ = views.delete(scope, target.into());
+                    }
+                }
+            }
         }
         owner.restore(scope, previous_owner_context);
     }
-    if notification.cleared {
-        objects.forget_registration(notification.registration_id);
+    for id in cleared {
+        objects.forget_registration(id);
     }
     objects.forget_unused_workers();
     callback_effect
@@ -2482,7 +2535,9 @@ pub(crate) fn initialize_service_worker_container<'s>(
     let observation = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
         let host = unsafe { &mut *host_ptr };
         let context = host.service_worker_window_request_context(owner)?;
-        let objects = host.track_service_worker_container(scope, service_worker, &context)?;
+        let retained = objects::container_objects(scope, service_worker);
+        let objects =
+            host.track_service_worker_container(scope, service_worker, &context, retained)?;
         Some((host_ptr, context, objects))
     });
     if observation.is_none() && initialized {
