@@ -214,27 +214,14 @@ impl CdpConnection {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_synthetic_navigation_response(
         &mut self,
-        token: Option<&DocumentNavigationToken>,
         navigation: &NavigationDispatchState,
-        final_url: Url,
-        response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
+        load_inputs: TargetNavigationLoadInputs,
+        head: ResponseHead,
         response_body: CapturedBody,
-        initial_request_cookie_report: Option<StoredCookieQueryReport>,
-        body_progress_source: MainDocumentBodyProgressSource,
-    ) -> Result<PreparedCapturedNavigationResponse> {
-        let (load_inputs, head) = self.prepare_synthetic_navigation_head(
-            token,
-            navigation,
-            final_url,
-            response_status,
-            response_headers,
-            initial_request_cookie_report,
-        )?;
-        Ok(self.prepare_captured_navigation_response_with_load_inputs(
+    ) -> PreparedCapturedNavigationResponse {
+        self.prepare_captured_navigation_response_with_load_inputs(
             &navigation.owner,
             load_inputs,
             navigation.requested_url.clone(),
@@ -243,8 +230,8 @@ impl CdpConnection {
             head,
             response_body,
             NetworkObservationJournal::default(),
-            body_progress_source,
-        ))
+            MainDocumentBodyProgressSource::default(),
+        )
     }
 
     pub(crate) fn prepare_synthetic_navigation_head(

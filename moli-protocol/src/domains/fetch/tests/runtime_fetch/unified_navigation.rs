@@ -101,6 +101,58 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_main_navigation_without_location_commits_response() {
+    let mut ctx = TestContext::new();
+    let url = "http://example.test/without-location";
+    let paused = pause_main_fetch_navigation(&mut ctx, url).await;
+    ctx.process_async(json!({
+        "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+        "params": {
+            "requestId": paused["params"]["requestId"],
+            "responseCode": 302,
+            "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+            "body": STANDARD.encode("<!doctype html><title>final response</title>"),
+        },
+    }))
+    .await;
+    ctx.expect_result(4, json!({}), Some("SID-1"));
+    wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+    ctx.process_async(json!({
+        "id": 5, "method": "Runtime.evaluate", "sessionId": "SID-1",
+        "params": {"expression": "[location.href, document.title]", "returnByValue": true},
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 5)["result"]["result"]["value"],
+        json!([url, "final response"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_main_navigation_with_invalid_location_reports_redirect_error() {
+    let mut ctx = TestContext::new();
+    let paused = pause_main_fetch_navigation(&mut ctx, "http://example.test/invalid").await;
+    ctx.process_async(json!({
+        "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+        "params": {
+            "requestId": paused["params"]["requestId"],
+            "responseCode": 302,
+            "responseHeaders": [{"name": "Location", "value": "http://["}],
+        },
+    }))
+    .await;
+    let network_id = &paused["params"]["networkId"];
+    wait_until_scheduler_message(&mut ctx, "invalid redirect failure", |event| {
+        event["method"] == "Network.loadingFailed"
+            && event["params"]["requestId"] == *network_id
+            && event["params"]["errorText"]
+                .as_str()
+                .is_some_and(|text| text.contains("failed to resolve redirect location"))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn main_navigation_redirects_emit_extra_info_even_if_destination_is_aborted() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

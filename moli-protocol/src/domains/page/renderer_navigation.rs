@@ -377,7 +377,7 @@ impl PreparedRendererNavigation {
                     .source
                     .expect("request retains its original navigation");
                 let response = match request.prepare(driver).await {
-                    PreparedFetchNavigationResponse::Captured(response) => match *response {
+                    PreparedFetchNavigationResponse::Captured(response) => match response {
                         Ok(response) => response.run().await,
                         Err(error) => Err(error),
                     },
@@ -619,7 +619,7 @@ impl PreparedPageNavigationCompletion {
         let response = match self.response {
             PageNavigationResponse::Result(response) => response,
             PageNavigationResponse::Request(request) => match request.prepare(driver).await {
-                PreparedFetchNavigationResponse::Captured(response) => match *response {
+                PreparedFetchNavigationResponse::Captured(response) => match response {
                     Ok(response) => response.run().await,
                     Err(error) => Err(error),
                 },

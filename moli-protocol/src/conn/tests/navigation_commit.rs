@@ -87,18 +87,23 @@ async fn prepare_commit_fixture(
         .unwrap()
     } else {
         ctx.with_fixture(|conn| {
+            let (load_inputs, head) = conn
+                .prepare_synthetic_navigation_head(
+                    Some(&token),
+                    &navigation,
+                    navigation.requested_url.clone(),
+                    200,
+                    vec![("Content-Type".into(), b"text/html".to_vec())],
+                    None,
+                )
+                .unwrap();
             conn.prepare_synthetic_navigation_response(
-                Some(&token),
                 &navigation,
-                navigation.requested_url.clone(),
-                200,
-                vec![("Content-Type".into(), b"text/html".to_vec())],
+                load_inputs,
+                head,
                 CapturedBody::from_string("<title>prepared</title><p>first</p>".into()),
-                None,
-                Default::default(),
             )
         })
-        .unwrap()
         .run()
         .await
         .unwrap()
