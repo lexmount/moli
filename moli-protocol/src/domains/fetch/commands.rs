@@ -375,32 +375,22 @@ fn start_devtools_continue_intercepted_request_command(
             pending.response_stage_url_match_policy =
                 crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched;
         }
-        if let Some(parsed) = parsed_url {
-            pending.navigation.requested_url = parsed;
-        }
-        if let Some(method) = command.method.clone() {
-            pending.navigation.request_method = method;
-        }
-        if let Some(body) = command.post_data.clone() {
-            pending.navigation.set_request_body_bytes(body);
-        }
-        if let Some(headers) = command.headers.clone() {
-            if command.context.protocol == FrontendProtocol::Cdp {
-                pending
-                    .navigation
-                    .redirect_headers
-                    .get_or_insert_with(|| pending.navigation.request_headers.clone());
-            } else {
-                pending.navigation.redirect_headers = None;
-            }
-            pending.navigation.request_headers = headers;
-        }
-        pending.request_cookie_report = page::navigation_cookie_access_report(
-            conn,
-            command_session_id,
-            &pending.navigation.requested_url,
-            &pending.navigation.request_method,
+        pending.apply_request_overrides(
+            parsed_url,
+            command.method.clone(),
+            command.post_data.clone(),
+            command.headers.clone(),
+            command.context.protocol == FrontendProtocol::Cdp,
         );
+        pending.request_cookie_report = match pending.interception.as_ref() {
+            Some(executor) => super::document_request::observe_navigation_request_cookies(executor),
+            None => page::navigation_cookie_access_report(
+                conn,
+                command_session_id,
+                &pending.navigation.requested_url,
+                &pending.navigation.request_method,
+            ),
+        };
         if super::navigation_interception::advance_navigation_request_stage(conn, &mut pending) {
             let event = super::request_paused_background_event(
                 pending.interception_session_id.as_deref(),
