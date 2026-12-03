@@ -32,8 +32,8 @@ use crate::{
 pub(crate) enum LayoutInputChange {
     /// Media and viewport changes invalidate computed styles through Stylo.
     StyleEnvironment,
-    /// Scrollbar policy and interactions change future geometry/paint output.
-    UsedGeometry,
+    /// A native UI or interaction change requires a fresh screen projection.
+    Projection,
 }
 
 /// Selects the layout input that a geometry consumer may sample.
@@ -225,7 +225,7 @@ impl PageScriptHost {
         let changed = self.scrollbars_hidden != hidden;
         if changed {
             self.scrollbars_hidden = hidden;
-            self.invalidate_layout_inputs(LayoutInputChange::UsedGeometry);
+            self.invalidate_layout_inputs(LayoutInputChange::Projection);
         }
         changed
     }
@@ -236,7 +236,7 @@ impl PageScriptHost {
             LayoutInputChange::StyleEnvironment => self
                 .style_engine
                 .bump_target_context_epoch_for_document(self.document_handle()),
-            LayoutInputChange::UsedGeometry => self.invalidate_layout_projection(),
+            LayoutInputChange::Projection => self.invalidate_layout_projection(),
         }
     }
 
@@ -1139,7 +1139,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn invalidate_layout_after_interaction_state_change(&self) {
-        self.invalidate_layout_inputs(LayoutInputChange::UsedGeometry);
+        self.invalidate_layout_inputs(LayoutInputChange::Projection);
     }
 
     pub(crate) fn document_web_font_resources_are_current(

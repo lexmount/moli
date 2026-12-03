@@ -864,10 +864,10 @@ Covered well:
   until a screenshot or new screencast frame refreshes it. The tall-page fixture
   checks the first full-page image's height and bottom pixels, then repeats the
   full-page capture. It sets `scrollbar-width: none` explicitly to match
-  Playwright's Chromium `--hide-scrollbars` launch default. With visible native
-  scrollbars, both Chromium and Moli produce a 305px-wide full-page capture for
-  this narrow-content, 320px-viewport fixture. Empty clips remain invalid
-  regardless of layout state.
+  Playwright's Chromium `--hide-scrollbars` launch default. With scrollbars
+  enabled, this narrow-content fixture uses a 320px-wide full-page capture in
+  Moli and a 305px-wide capture in the Linux Chromium reference with classic
+  scrollbars. Empty clips remain invalid regardless of layout state.
   CLI `moli fetch --layout --dump screenshot_full` directly requests full-document
   output and works on the first capture without a DOM-size preflight.
   The four first-capture modes were checked with the same test against
