@@ -394,10 +394,18 @@ fn realtime_working_sets_retire_child_owners_and_only_keep_visited_documents() {
 #[test]
 fn realtime_working_sets_clear_on_main_replacement_missing_root_and_reset() {
     let mut vm = fixture();
+    let tracks_main = |vm: &StandaloneScriptVmHarness| {
+        let host = vm._context_host.borrow();
+        host.dom_host()
+            .tracked_layout_targets(host.document_handle())
+            .is_some()
+    };
     install_child(&mut vm);
     assert_eq!(count(&vm), 2);
+    assert!(tracks_main(&vm));
     vm.eval("document.open()").unwrap();
     assert_eq!(count(&vm), 0);
+    assert!(!tracks_main(&vm));
     vm.eval("document.write('<!doctype html><div id=next style=width:123px>next</div>');document.close();next.offsetWidth").unwrap();
     assert_eq!(count(&vm), 1);
     assert_eq!(main_metrics(&vm).unwrap().retained_box_count, 0);
@@ -412,13 +420,16 @@ fn realtime_working_sets_clear_on_main_replacement_missing_root_and_reset() {
         .unwrap();
     assert_eq!(result, None);
     assert_eq!(count(&vm), 0);
+    assert!(!tracks_main(&vm));
 
     vm.eval("document.open();document.write('<!doctype html><div id=last style=width:70px>last</div>');document.close();last.offsetWidth").unwrap();
     assert_eq!(count(&vm), 1);
     vm._context_host.borrow().reset_document_layout_state();
     assert_eq!(count(&vm), 0);
+    assert!(!tracks_main(&vm));
     assert_eq!(vm.eval("String(last.offsetWidth)").unwrap(), "70");
     assert_eq!(main_metrics(&vm).unwrap().retained_box_count, 0);
+    assert!(tracks_main(&vm));
 }
 
 #[test]

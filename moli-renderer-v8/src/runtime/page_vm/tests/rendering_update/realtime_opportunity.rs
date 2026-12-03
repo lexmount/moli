@@ -21,6 +21,92 @@ pub(super) async fn run_opportunity(
     Ok(())
 }
 
+#[test]
+fn realtime_child_publication_preserves_the_main_retained_scroll_update() {
+    run_page_vm_large_stack_async_test("realtime-child-publication-scroll", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for synchronous in [true, false] {
+            let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+                &loader,
+                Url::parse("https://example.com/retained-scroll").unwrap(),
+            );
+            page.layout_configuration.policy = LayoutPolicy::Realtime;
+            page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+            page.vm_mut().eval(r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `
+                    <div id=scroller style="width:120px;height:60px;overflow:auto">
+                        <div id=marker style="height:240px"></div>
+                    </div>
+                    <iframe id=frame style="display:block;width:160px;height:50px;border:0"></iframe>
+                    <div id=other style="width:100px;height:10px"></div>`;
+            "#).unwrap();
+            materialize_child_realm_through_page_turn_for_test(&mut page, "frame").unwrap();
+            page.vm_mut()
+                .eval(
+                    r#"
+                frame.contentDocument.body.innerHTML =
+                    '<div id=target style="width:80px;height:20px">child</div>';
+                window.childTarget = frame.contentDocument.getElementById('target');
+            "#,
+                )
+                .unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+            let (main, child) = {
+                let host = host.borrow();
+                let frame = host.dom_host().element_handle_by_id("frame").unwrap();
+                (
+                    host.document_handle(),
+                    host.child_browsing_context_document_handle(frame).unwrap(),
+                )
+            };
+            let read =
+                "JSON.stringify([childTarget.offsetWidth,marker.getBoundingClientRect().top])";
+            assert_eq!(page.vm_mut().eval(read).unwrap(), "[80,0]");
+
+            page.vm_mut()
+                .eval("scroller.scrollTop = 50; childTarget.style.width = '95px'")
+                .unwrap();
+            if !synchronous {
+                run_opportunity(&mut page, &loader).await.unwrap();
+            }
+            assert_eq!(page.vm_mut().eval(read).unwrap(), "[95,-50]");
+            assert_eq!(
+                host.borrow().last_realtime_layout_documents_for_test(),
+                std::collections::HashSet::from([child]),
+                "publication should solve only the dirty child"
+            );
+
+            page.vm_mut().eval("other.style.width = '200px'").unwrap();
+            if !synchronous {
+                run_opportunity(&mut page, &loader).await.unwrap();
+            }
+            let builds = page.vm().layout_pass_observability_for_test().1;
+            assert_eq!(
+                page.vm_mut()
+                    .eval("JSON.stringify([marker.getBoundingClientRect().top,scroller.scrollTop,other.offsetWidth])")
+                    .unwrap(),
+                "[-50,50,200]",
+                "synchronous={synchronous}"
+            );
+            if !synchronous {
+                assert_eq!(page.vm().layout_pass_observability_for_test().1, builds);
+            }
+            let host = host.borrow();
+            assert_eq!(
+                host.last_realtime_layout_documents_for_test(),
+                std::collections::HashSet::from([main])
+            );
+            let metrics = host
+                .realtime_layout_working_set_metrics_for_test(main)
+                .unwrap();
+            assert!(metrics.retained_box_count > 0, "{metrics:?}");
+            assert_eq!(host.dom_host().tracked_layout_targets(main), Some(vec![]));
+        }
+    });
+}
+
 #[cfg(feature = "molio")]
 #[test]
 fn realtime_viewport_requests_display_ticks_until_it_is_idle() {

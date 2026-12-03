@@ -195,6 +195,7 @@ impl PageScriptHost {
             .borrow_mut()
             .clear_latest_layout();
         if let Some(realtime) = &self.realtime_layout_state {
+            self.dom_host().track_layout_changes(None);
             realtime.clear_publication();
         }
         self.layout_rect_cache.take();
@@ -1106,6 +1107,7 @@ impl PageScriptHost {
     pub(crate) fn reset_document_layout_state(&self) {
         *self.document_layout_state.borrow_mut() = Default::default();
         if let Some(state) = &self.realtime_layout_state {
+            self.dom_host().track_layout_changes(None);
             state.reset();
         }
         self.prune_realtime_animation_frames();
