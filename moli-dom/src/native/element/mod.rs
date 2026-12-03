@@ -1784,7 +1784,7 @@ impl Element {
         prefix: Option<String>,
         value: String,
     ) -> bool {
-        self.set_attribute_ns_with_utf16_units(local_name, namespace, prefix, value, None)
+        self.set_attribute_ns_with_utf16_units(local_name, namespace, prefix, value, None, false)
     }
 
     pub fn set_attribute_ns_utf16_units(
@@ -1795,19 +1795,28 @@ impl Element {
         value: String,
         units: Vec<u16>,
     ) -> bool {
-        let units =
-            utf16_units_contain_unpaired_surrogate(&units).then(|| units.into_boxed_slice());
-        self.set_attribute_ns_with_utf16_units(local_name, namespace, prefix, value, units)
+        self.set_attribute_ns_with_utf16_units(
+            local_name,
+            namespace,
+            prefix,
+            value,
+            Some(units),
+            false,
+        )
     }
 
-    fn set_attribute_ns_with_utf16_units(
+    pub(super) fn set_attribute_ns_with_utf16_units(
         &mut self,
         local_name: String,
         namespace: String,
         prefix: Option<String>,
         value: String,
-        units: Option<Box<[u16]>>,
+        units: Option<Vec<u16>>,
+        replace_existing_prefix: bool,
     ) -> bool {
+        let units = units
+            .filter(|units| utf16_units_contain_unpaired_surrogate(units))
+            .map(Vec::into_boxed_slice);
         let previous_input_type = self.input_type();
         self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
@@ -1816,13 +1825,19 @@ impl Element {
         }) {
             self.rare_data
                 .set_attribute_source_location(&self.attributes[index], None);
-            if self.attributes[index].value() == value
+            let prefix_changed =
+                replace_existing_prefix && self.attributes[index].prefix() != prefix.as_deref();
+            if !prefix_changed
+                && self.attributes[index].value() == value
                 && self
                     .rare_data
                     .attribute_utf16_units(&self.attributes[index])
                     == units.as_deref()
             {
                 return false;
+            }
+            if prefix_changed {
+                self.attributes[index].prefix = prefix.map(Into::into);
             }
             self.attributes[index].set_value(value);
             self.rare_data
