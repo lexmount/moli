@@ -206,15 +206,12 @@ document.body.innerHTML = `
             r#"JSON.stringify(Object.fromEntries(['plain','zoomed','zoomed-content','nested'].map(id=>{const e=document.getElementById(id);return [id,[e.clientWidth,e.clientHeight,e.scrollWidth,e.scrollHeight]]})))"#,
         )?;
         let initial: serde_json::Value = serde_json::from_str(&initial)?;
-        // Chromium keeps the classic scrollbar at 15 layout pixels instead
-        // of scaling it with CSS zoom. Removing each container's effective
-        // zoom therefore exposes 85px, 96.25px, and 92.5px client widths,
-        // rounded by the CSSOM integer API to 85, 96, and 93 respectively.
+        // Scrollbar thickness does not affect the zoom-adjusted client size.
         for (id, expected) in [
-            ("plain", [85.0, 85.0, 250.0, 250.0]),
-            ("zoomed", [96.0, 96.0, 250.0, 250.0]),
-            ("zoomed-content", [85.0, 85.0, 500.0, 500.0]),
-            ("nested", [93.0, 93.0, 250.0, 250.0]),
+            ("plain", [100.0, 100.0, 250.0, 250.0]),
+            ("zoomed", [100.0, 100.0, 250.0, 250.0]),
+            ("zoomed-content", [100.0, 100.0, 500.0, 500.0]),
+            ("nested", [100.0, 100.0, 250.0, 250.0]),
         ] {
             for (index, expected) in expected.into_iter().enumerate() {
                 assert_eq!(numeric(&initial[id][index], id), expected, "{initial}");

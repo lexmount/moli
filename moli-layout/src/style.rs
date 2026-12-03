@@ -48,10 +48,9 @@ use taffy::{
 };
 
 use crate::{
-    LayoutPoint, LayoutRect, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarGutter,
-    LayoutScrollbarWidth, LayoutTransform2D, PaintBlendMode, PaintBorderColors, PaintBorderStyle,
-    PaintBorderStyles, PaintBoxShadow, PaintColor, PaintCornerRadii, PaintCornerRadius,
-    PaintEdgeSizes, PaintFragment,
+    LayoutPoint, LayoutRect, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarWidth,
+    LayoutTransform2D, PaintBlendMode, PaintBorderColors, PaintBorderStyle, PaintBorderStyles,
+    PaintBoxShadow, PaintColor, PaintCornerRadii, PaintCornerRadius, PaintEdgeSizes, PaintFragment,
 };
 
 /// Marker families implemented by the Phase 4 list formatter.
@@ -190,6 +189,19 @@ impl LayoutOverflowMode {
 
     pub(crate) const fn allows_user_scroll(self) -> bool {
         matches!(self, Self::Auto | Self::Scroll)
+    }
+
+    pub(crate) const fn shows_scrollbar(self, overflowing: bool) -> bool {
+        matches!(self, Self::Scroll) || matches!(self, Self::Auto) && overflowing
+    }
+
+    const fn numeric_overflow(self) -> taffy::Overflow {
+        match self {
+            Self::Visible => taffy::Overflow::Visible,
+            Self::Clip => taffy::Overflow::Clip,
+            Self::Hidden | Self::Auto => taffy::Overflow::Hidden,
+            Self::Scroll => taffy::Overflow::Scroll,
+        }
     }
 
     /// Overflow values propagated to a viewport use a different used-value
@@ -476,10 +488,7 @@ pub struct ResolvedLayoutStyle {
     overflow_x: LayoutOverflowMode,
     overflow_y: LayoutOverflowMode,
     scrollbar_width: LayoutScrollbarWidth,
-    scrollbar_gutter: LayoutScrollbarGutter,
     scrollbar_colors: Option<LayoutScrollbarColors>,
-    revealed_scrollbar_x: bool,
-    revealed_scrollbar_y: bool,
     out_of_flow: bool,
     position: LayoutPosition,
     sticky_inset: taffy::Rect<taffy::LengthPercentageAuto>,
@@ -627,15 +636,6 @@ impl ResolvedLayoutStyle {
             StyloScrollbarWidth::Thin => LayoutScrollbarWidth::Thin,
             StyloScrollbarWidth::None => LayoutScrollbarWidth::None,
         };
-        let computed_gutter = computed.clone_scrollbar_gutter();
-        let scrollbar_gutter =
-            if computed_gutter.contains(style::values::computed::ScrollbarGutter::BOTH_EDGES) {
-                LayoutScrollbarGutter::StableBothEdges
-            } else if computed_gutter.contains(style::values::computed::ScrollbarGutter::STABLE) {
-                LayoutScrollbarGutter::Stable
-            } else {
-                LayoutScrollbarGutter::Auto
-            };
         let scrollbar_colors = match computed.clone_scrollbar_color() {
             GenericScrollbarColor::Auto => None,
             GenericScrollbarColor::Colors { thumb, track } => {
@@ -820,10 +820,7 @@ impl ResolvedLayoutStyle {
             overflow_x,
             overflow_y,
             scrollbar_width,
-            scrollbar_gutter,
             scrollbar_colors,
-            revealed_scrollbar_x: false,
-            revealed_scrollbar_y: false,
             out_of_flow,
             position,
             sticky_inset,
@@ -898,10 +895,7 @@ impl ResolvedLayoutStyle {
             overflow_x,
             overflow_y,
             scrollbar_width: LayoutScrollbarWidth::Auto,
-            scrollbar_gutter: LayoutScrollbarGutter::Auto,
             scrollbar_colors: None,
-            revealed_scrollbar_x: false,
-            revealed_scrollbar_y: false,
             out_of_flow,
             position,
             sticky_inset,
@@ -962,16 +956,13 @@ impl ResolvedLayoutStyle {
         self
     }
 
-    /// Supplies the CSS scrollbar properties not yet exposed through Stylo's
-    /// typed standalone embedding API.
+    /// Sets the overlay controls' thickness and colors for a synthetic style.
     pub fn set_scrollbar_style(
         &mut self,
         width: LayoutScrollbarWidth,
-        gutter: LayoutScrollbarGutter,
         colors: Option<LayoutScrollbarColors>,
     ) {
         self.scrollbar_width = width;
-        self.scrollbar_gutter = gutter;
         self.scrollbar_colors = colors;
     }
 
@@ -1603,7 +1594,6 @@ impl ResolvedLayoutStyle {
             && self.visible == next.visible
             && self.pointer_events == next.pointer_events
             && self.scrollbar_width == next.scrollbar_width
-            && self.scrollbar_gutter == next.scrollbar_gutter
             && self.scrollbar_colors == next.scrollbar_colors
             && self.generated_content == next.generated_content
             && old.background_image_equals(new)
@@ -1729,18 +1719,12 @@ impl ResolvedLayoutStyle {
         self.scrollbar_width
     }
 
-    pub(crate) const fn viewport_scrollbar_gutter(&self) -> LayoutScrollbarGutter {
-        self.scrollbar_gutter
-    }
-
     /// Keeps the document element's numeric root formatting context while its
     /// scrollbar policy is represented by the synthetic viewport. Using
     /// `Visible` here would let the body's block margins collapse through the
     /// root even though the root box establishes an independent formatting
     /// context.
     pub(crate) fn prepare_viewport_root_layout(&mut self) {
-        self.revealed_scrollbar_x = false;
-        self.revealed_scrollbar_y = false;
         self.numeric.set_numeric_overflow(taffy::Point {
             x: taffy::Overflow::Hidden,
             y: taffy::Overflow::Hidden,
@@ -1750,126 +1734,22 @@ impl ResolvedLayoutStyle {
     /// Removes the numeric effect of overflow transferred from the defining
     /// body to the viewport without changing that body's authored style.
     pub(crate) fn prepare_viewport_defining_body_layout(&mut self) {
-        self.revealed_scrollbar_x = false;
-        self.revealed_scrollbar_y = false;
         self.numeric.set_numeric_overflow(taffy::Point {
             x: taffy::Overflow::Visible,
             y: taffy::Overflow::Visible,
         });
     }
 
-    pub(crate) fn prepare_scrollbar_layout(&mut self, is_root: bool, scrollbars_hidden: bool) {
-        self.revealed_scrollbar_x =
-            !scrollbars_hidden && self.overflow_x == LayoutOverflowMode::Scroll;
-        self.revealed_scrollbar_y =
-            !scrollbars_hidden && self.overflow_y == LayoutOverflowMode::Scroll;
-        // Moli resolves CSS scrollbar policy to physical edge insets through
-        // `LayoutPartialTree::get_scrollbar_insets`. Keep Taffy's legacy
-        // scalar disabled so no algorithm reserves the same gutter twice.
-        let mut overflow = taffy::Point {
-            x: self.initial_taffy_overflow(LayoutScrollbarAxis::Horizontal, is_root),
-            y: self.initial_taffy_overflow(LayoutScrollbarAxis::Vertical, is_root),
-        };
-        if !is_root
-            && self.scrollbar_gutter != LayoutScrollbarGutter::Auto
-            && self.scrollbar_width != LayoutScrollbarWidth::None
-        {
-            if self.uses_horizontal_writing_mode() && self.overflow_y.creates_scroll_container() {
-                overflow.y = taffy::Overflow::Scroll;
-            } else if !self.uses_horizontal_writing_mode()
-                && self.overflow_x.creates_scroll_container()
-            {
-                overflow.x = taffy::Overflow::Scroll;
-            }
-        }
-        self.numeric.set_numeric_overflow(overflow);
+    pub(crate) fn prepare_element_overflow(&mut self) {
+        self.numeric.set_numeric_overflow(taffy::Point {
+            x: self.overflow_x.numeric_overflow(),
+            y: self.overflow_y.numeric_overflow(),
+        });
     }
 
-    fn initial_taffy_overflow(&self, axis: LayoutScrollbarAxis, is_root: bool) -> taffy::Overflow {
-        let mode = self.overflow_mode(axis);
-        // The root scrollbar belongs to the initial containing block. Its
-        // gutter is reserved on Moli's synthetic viewport node so percentage
-        // sizing and fixed positioning see the reduced layout viewport without
-        // making the root element reserve the same gutter a second time.
-        if is_root {
-            return match mode {
-                LayoutOverflowMode::Clip => taffy::Overflow::Clip,
-                LayoutOverflowMode::Visible
-                | LayoutOverflowMode::Hidden
-                | LayoutOverflowMode::Auto
-                | LayoutOverflowMode::Scroll => taffy::Overflow::Hidden,
-            };
-        }
-        match mode {
-            LayoutOverflowMode::Visible => taffy::Overflow::Visible,
-            LayoutOverflowMode::Clip => taffy::Overflow::Clip,
-            LayoutOverflowMode::Hidden | LayoutOverflowMode::Auto => taffy::Overflow::Hidden,
-            LayoutOverflowMode::Scroll => taffy::Overflow::Scroll,
-        }
-    }
-
-    pub(crate) fn reveal_auto_scrollbar(
-        &mut self,
-        axis: LayoutScrollbarAxis,
-        is_root: bool,
-        overflowing: bool,
-    ) -> bool {
-        if !overflowing || self.scrollbar_width == LayoutScrollbarWidth::None {
-            return false;
-        }
-        let mode = self.overflow_mode(axis);
-        if !(matches!(mode, LayoutOverflowMode::Auto)
-            || is_root && matches!(mode, LayoutOverflowMode::Visible))
-        {
-            return false;
-        }
-        let revealed = match axis {
-            LayoutScrollbarAxis::Horizontal => &mut self.revealed_scrollbar_x,
-            LayoutScrollbarAxis::Vertical => &mut self.revealed_scrollbar_y,
-        };
-        if *revealed {
-            return false;
-        }
-        *revealed = true;
-        if !is_root {
-            let overflow = &mut self.numeric.adjustments_mut().overflow;
-            match axis {
-                LayoutScrollbarAxis::Horizontal => {
-                    overflow.x = taffy::Overflow::Scroll;
-                }
-                LayoutScrollbarAxis::Vertical => {
-                    overflow.y = taffy::Overflow::Scroll;
-                }
-            }
-        }
-        true
-    }
-
-    pub(crate) fn has_scrollbar(
-        &self,
-        axis: LayoutScrollbarAxis,
-        is_root: bool,
-        overflowing: bool,
-    ) -> bool {
-        if self.scrollbar_width == LayoutScrollbarWidth::None {
-            return false;
-        }
-        match self.overflow_mode(axis) {
-            LayoutOverflowMode::Scroll => true,
-            LayoutOverflowMode::Auto => overflowing || self.auto_scrollbar_revealed(axis),
-            LayoutOverflowMode::Visible if is_root => overflowing,
-            LayoutOverflowMode::Visible | LayoutOverflowMode::Clip | LayoutOverflowMode::Hidden => {
-                false
-            }
-        }
-    }
-
-    pub(crate) fn auto_scrollbar_revealed(&self, axis: LayoutScrollbarAxis) -> bool {
-        self.overflow_mode(axis) == LayoutOverflowMode::Auto
-            && match axis {
-                LayoutScrollbarAxis::Horizontal => self.revealed_scrollbar_x,
-                LayoutScrollbarAxis::Vertical => self.revealed_scrollbar_y,
-            }
+    pub(crate) fn has_scrollbar(&self, axis: LayoutScrollbarAxis, overflowing: bool) -> bool {
+        self.scrollbar_width != LayoutScrollbarWidth::None
+            && self.overflow_mode(axis).shows_scrollbar(overflowing)
     }
 
     pub(crate) fn overflow_mode(&self, axis: LayoutScrollbarAxis) -> LayoutOverflowMode {
@@ -1887,78 +1767,8 @@ impl ResolvedLayoutStyle {
         self.scrollbar_width.thickness()
     }
 
-    pub(crate) fn scrollbar_gutter_thickness(&self, axis: LayoutScrollbarAxis) -> f32 {
-        let insets = self.scrollbar_layout_insets(false);
-        match axis {
-            LayoutScrollbarAxis::Horizontal => insets.top + insets.bottom,
-            LayoutScrollbarAxis::Vertical => insets.left + insets.right,
-        }
-    }
-
-    /// Physical gutter before the scrollport. Classic vertical scrollbars are
-    /// on the left in RTL, while `both-edges` adds the matching left gutter in
-    /// LTR as well.
-    pub(crate) fn scrollbar_leading_gutter_thickness(
-        &self,
-        axis: LayoutScrollbarAxis,
-        is_root: bool,
-    ) -> f32 {
-        let insets = self.scrollbar_layout_insets(is_root);
-        match axis {
-            LayoutScrollbarAxis::Horizontal => insets.top,
-            LayoutScrollbarAxis::Vertical => insets.left,
-        }
-    }
-
-    /// Physical gutter contract consumed by Taffy's numeric algorithms.
-    ///
-    /// CSS relation, writing mode, direction and dynamic scrollbar feedback
-    /// are resolved here once; Taffy deliberately sees only four edge sizes.
-    pub(crate) fn scrollbar_layout_insets(&self, is_root: bool) -> taffy::Rect<f32> {
-        if self.scrollbar_width == LayoutScrollbarWidth::None {
-            return taffy::Rect::ZERO;
-        }
-        let thickness = self.scrollbar_width.thickness();
-        let mut insets = taffy::Rect::ZERO;
-
-        if self.revealed_scrollbar_x {
-            insets.bottom = thickness;
-        }
-        if self.revealed_scrollbar_y {
-            if self.places_vertical_scrollbar_on_left(is_root) {
-                insets.left = thickness;
-            } else {
-                insets.right = thickness;
-            }
-        }
-
-        if self.scrollbar_gutter != LayoutScrollbarGutter::Auto {
-            if self.uses_horizontal_writing_mode() && self.overflow_y.creates_scroll_container() {
-                if self.places_vertical_scrollbar_on_left(is_root) {
-                    insets.left = thickness;
-                    if self.scrollbar_gutter == LayoutScrollbarGutter::StableBothEdges {
-                        insets.right = thickness;
-                    }
-                } else {
-                    insets.right = thickness;
-                    if self.scrollbar_gutter == LayoutScrollbarGutter::StableBothEdges {
-                        insets.left = thickness;
-                    }
-                }
-            } else if !self.uses_horizontal_writing_mode()
-                && self.overflow_x.creates_scroll_container()
-            {
-                insets.bottom = thickness;
-                if self.scrollbar_gutter == LayoutScrollbarGutter::StableBothEdges {
-                    insets.top = thickness;
-                }
-            }
-        }
-        insets
-    }
-
-    pub(crate) fn places_vertical_scrollbar_on_left(&self, is_root: bool) -> bool {
-        !is_root && self.uses_horizontal_writing_mode() && self.direction == InlineDirection::Rtl
+    pub(crate) fn places_vertical_scrollbar_on_left(&self) -> bool {
+        self.uses_horizontal_writing_mode() && self.direction == InlineDirection::Rtl
     }
 
     pub(crate) const fn uses_horizontal_writing_mode(&self) -> bool {
@@ -2033,10 +1843,7 @@ impl ResolvedLayoutStyle {
             overflow_x: LayoutOverflowMode::Visible,
             overflow_y: LayoutOverflowMode::Visible,
             scrollbar_width: parent.scrollbar_width,
-            scrollbar_gutter: LayoutScrollbarGutter::Auto,
             scrollbar_colors: parent.scrollbar_colors,
-            revealed_scrollbar_x: false,
-            revealed_scrollbar_y: false,
             out_of_flow: false,
             position: LayoutPosition::Static,
             sticky_inset: taffy::Rect {
@@ -2100,10 +1907,7 @@ impl ResolvedLayoutStyle {
             overflow_x: LayoutOverflowMode::Visible,
             overflow_y: LayoutOverflowMode::Visible,
             scrollbar_width: parent.scrollbar_width,
-            scrollbar_gutter: LayoutScrollbarGutter::Auto,
             scrollbar_colors: parent.scrollbar_colors,
-            revealed_scrollbar_x: false,
-            revealed_scrollbar_y: false,
             out_of_flow: false,
             position: LayoutPosition::Static,
             sticky_inset: taffy::Rect {

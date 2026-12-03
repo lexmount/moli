@@ -39,12 +39,11 @@ pub(crate) fn answer_queries(
             numeric_first_pass_elapsed: Duration::ZERO,
             numeric_followup_passes_elapsed: Duration::ZERO,
             overflow_detection_elapsed: Duration::ZERO,
-            scrollbar_feedback_elapsed: Duration::ZERO,
+
             embedded_frame_elapsed: Duration::ZERO,
             projection_elapsed: Duration::ZERO,
             numeric_layout_pass_count: 1,
-            numeric_feedback_invalidated_node_count: 0,
-            numeric_feedback_overflow_recomputed_node_count: 0,
+
             box_count: 0,
             retained_box_count: 0,
             pruned_source_count: 0,

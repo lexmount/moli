@@ -447,7 +447,7 @@ fn eval_with_layout_publishes_static_geometry() -> Result<()> {
 }
 
 #[test]
-fn eval_scrollbars_are_hidden_by_default_and_can_be_enabled() -> Result<()> {
+fn eval_scrollbar_visibility_preserves_geometry_and_css() -> Result<()> {
     let url = "data:text/html,<!doctype html><body style='margin:0'><div style='width:100vw;height:2000px'><div id=scroller style='width:200px;height:100px;overflow:scroll;scrollbar-width:auto!important;scrollbar-gutter:stable both-edges'><div style='width:400px;height:300px'></div></div></div>";
     let script = r#"(() => {
       const scroller = document.getElementById('scroller');
@@ -473,16 +473,9 @@ fn eval_scrollbars_are_hidden_by_default_and_can_be_enabled() -> Result<()> {
         assert!(output.status.success(), "{}", clean_output(&output.stderr));
         let value: serde_json::Value = serde_json::from_slice(&output.stdout)?;
         let inner = value["inner"].as_u64().expect("viewport width");
-        assert_eq!(value["client"], inner - if visible { 15 } else { 0 });
+        assert_eq!(value["client"], inner);
         assert_eq!(value["scrollWidth"], inner);
-        assert_eq!(
-            value["elementClient"],
-            serde_json::json!(if visible {
-                [170, 85, 15]
-            } else {
-                [170, 100, 15]
-            })
-        );
+        assert_eq!(value["elementClient"], serde_json::json!([200, 100, 0]));
         assert_eq!(value["elementScroll"], serde_json::json!([400, 300]));
         assert_eq!(value["offsets"], serde_json::json!([20, 40, 100]));
         assert_eq!(

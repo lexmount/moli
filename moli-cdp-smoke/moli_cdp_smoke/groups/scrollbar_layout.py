@@ -14,13 +14,13 @@ def _checkpoint(label: str) -> None:
     # Flush before every potentially blocking browser operation so the final
     # line in the artifact identifies the exact operation that never returned.
     print(
-        f"[moli-cdp-smoke] CHECKPOINT classic-scrollbar/{label}",
+        f"[moli-cdp-smoke] CHECKPOINT scrollbar-layout/{label}",
         file=sys.stderr,
         flush=True,
     )
 
 
-async def run_classic_scrollbar_group(state: SmokeState) -> None:
+async def run_scrollbar_layout_group(state: SmokeState) -> None:
     page = state.page
     cdp = state.cdp
     _checkpoint("initial/discover-browser")
@@ -47,6 +47,7 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
           .gutter-probe { width: 200px; height: 100px; overflow: auto; }
           .gutter-probe > div { height: 20px; }
           #stable { scrollbar-gutter: stable; }
+          #feedback { background: linear-gradient(white 20px, black 20px, black 40px, white 40px); }
           #both-edges { scrollbar-gutter: stable both-edges; }
           #rtl { direction: rtl; scrollbar-color: rgb(255, 0, 0) rgb(0, 0, 255); }
         </style>
@@ -94,11 +95,15 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
     assert_equal(
         metrics,
         [
+            200, 100, 200, 100, 200, 100, 400, 300,
+            200, 0, 200, 0, 200, 0, 200, 0,
+            200, 100, 200, 0, 400, 0,
+        ] if is_moli else [
             185, 85, 190, 90, 200, 100, 400, 300,
             185, 0, 185, 0, 170, 15, 170, 15,
             185, 85, 185, 15, 400, 0,
         ],
-        "Chromium classic scrollbar client and scroll geometry",
+        "scrollbar client and scroll geometry",
     )
 
     _checkpoint("initial/capture-screenshot")
@@ -106,15 +111,28 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
     assert_equal(
         (image.width, image.height),
         (800, 700),
-        "classic scrollbar smoke owns its screenshot viewport",
+        "scrollbar smoke owns its screenshot viewport",
     )
-    assert_equal(image.pixel(192, 8), (255, 0, 0, 255), "custom up-arrow paint")
-    assert_equal(image.pixel(190, 30), (255, 0, 0, 255), "custom vertical thumb paint")
-    assert_equal(image.pixel(190, 60), (0, 0, 255, 255), "custom vertical track paint")
-    assert_equal(image.pixel(190, 90), (0, 0, 255, 255), "custom scrollbar corner paint")
-    assert_equal(image.pixel(192, 508), (139, 139, 139, 255), "default up-arrow paint")
-    assert_equal(image.pixel(186, 508), (252, 252, 252, 255), "default button paint")
-    assert_equal(image.pixel(5, 620), (255, 0, 0, 255), "RTL vertical thumb paint")
+    if is_moli:
+        assert_equal(image.pixel(196, 20), (255, 0, 0, 255), "custom vertical thumb")
+        assert_equal(image.pixel(196, 60), (0, 0, 255, 255), "custom vertical track")
+        assert_equal(image.pixel(196, 96), (0, 255, 0, 255), "content at the bar intersection")
+        pixel = image.pixel(196, 508)
+        if not (0 < pixel[0] == pixel[1] == pixel[2] < 255 and pixel[3] == 255):
+            raise SmokeError(f"translucent default overlay thumb missing: {pixel!r}")
+        assert_equal(image.pixel(186, 508), (255, 255, 255, 255), "content beside the thumb")
+        dark_pixel = image.pixel(196, 530)
+        if not (0 < dark_pixel[0] == dark_pixel[1] == dark_pixel[2] < pixel[0]):
+            raise SmokeError(f"default overlay thumb missing on a dark background: {dark_pixel!r}")
+        assert_equal(image.pixel(186, 530), (0, 0, 0, 255), "dark content beside the thumb")
+    else:
+        assert_equal(image.pixel(192, 8), (255, 0, 0, 255), "custom up-arrow paint")
+        assert_equal(image.pixel(190, 30), (255, 0, 0, 255), "custom vertical thumb paint")
+        assert_equal(image.pixel(190, 60), (0, 0, 255, 255), "custom vertical track paint")
+        assert_equal(image.pixel(190, 90), (0, 0, 255, 255), "custom scrollbar corner paint")
+        assert_equal(image.pixel(192, 508), (139, 139, 139, 255), "default up-arrow paint")
+        assert_equal(image.pixel(186, 508), (252, 252, 252, 255), "default button paint")
+        assert_equal(image.pixel(5, 620), (255, 0, 0, 255), "RTL vertical thumb paint")
 
     async def mouse(event_type: str, x: int, y: int, *, pressed: bool) -> None:
         _checkpoint(f"initial/input-{event_type}-{x}-{y}")
@@ -130,12 +148,14 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
             },
         )
 
-    await mouse("mousePressed", 190, 30, pressed=True)
-    await mouse("mouseMoved", 190, 50, pressed=True)
-    await mouse("mouseReleased", 190, 50, pressed=False)
-    await mouse("mousePressed", 50, 90, pressed=True)
-    await mouse("mouseMoved", 90, 90, pressed=True)
-    await mouse("mouseReleased", 90, 90, pressed=False)
+    x, start_y = (196, 20) if is_moli else (190, 30)
+    bottom = 96 if is_moli else 90
+    await mouse("mousePressed", x, start_y, pressed=True)
+    await mouse("mouseMoved", x, start_y + 20, pressed=True)
+    await mouse("mouseReleased", x, start_y + 20, pressed=False)
+    await mouse("mousePressed", 50, bottom, pressed=True)
+    await mouse("mouseMoved", 90, bottom, pressed=True)
+    await mouse("mouseReleased", 90, bottom, pressed=False)
 
     # Scroll offsets are live; the content rectangle stays frozen until output.
     if is_moli:
@@ -164,44 +184,28 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
     )
     control_scroll = None
     if is_moli:
-        if state_after_drag.get("left", 0) <= 50 or state_after_drag.get("top", 0) <= 100:
+        if state_after_drag.get("left", 0) <= 50 or state_after_drag.get("top", 0) <= 60:
             raise SmokeError(
-                f"classic scrollbar thumb drag did not scroll both axes: {state_after_drag!r}"
+                f"overlay scrollbar thumb drag did not scroll both axes: {state_after_drag!r}"
             )
         assert_equal(
             state_after_drag.get("events"),
             [],
             "Moli UA scrollbar controls stay outside DOM pointer/mouse dispatch",
         )
-        before_controls = float(state_after_drag["top"])
-        await mouse("mousePressed", 190, 5, pressed=True)
-        await mouse("mouseReleased", 190, 5, pressed=False)
-        await capture_layout(page)
-        _checkpoint("initial/read-back-button-state")
-        after_back = float(await page.evaluate("() => scroller.scrollTop"))
-        await mouse("mousePressed", 190, 80, pressed=True)
-        await mouse("mouseReleased", 190, 80, pressed=False)
-        await capture_layout(page)
-        _checkpoint("initial/read-forward-button-state")
-        after_forward = float(await page.evaluate("() => scroller.scrollTop"))
-        await mouse("mousePressed", 190, 60, pressed=True)
-        await mouse("mouseReleased", 190, 60, pressed=False)
+        before_track = float(state_after_drag["top"])
+        await mouse("mousePressed", 196, 75, pressed=True)
+        await mouse("mouseReleased", 196, 75, pressed=False)
         await capture_layout(page)
         _checkpoint("initial/read-track-state")
         after_track = float(await page.evaluate("() => scroller.scrollTop"))
-        control_scroll = [before_controls, after_back, after_forward, after_track]
-        expected_track = before_controls + 85 * 0.875
-        if (
-            abs(after_back - (before_controls - 40)) > 0.01
-            or abs(after_forward - before_controls) > 0.01
-            or abs(after_track - expected_track) > 0.01
-        ):
-            raise SmokeError(f"classic scrollbar button/track steps diverged: {control_scroll!r}")
-        _checkpoint("initial/read-control-events")
+        control_scroll = [before_track, after_track]
+        if abs(after_track - (before_track + 92 * 0.875)) > 0.01:
+            raise SmokeError(f"overlay track step diverged: {control_scroll!r}")
         assert_equal(
             await page.evaluate("() => __scrollbarDomEvents"),
             [],
-            "Moli scrollbar button and track stay outside DOM dispatch",
+            "Moli scrollbar track stays outside DOM dispatch",
         )
     else:
         # Chromium 145 on Linux/Xvfb routes synthetic raw-CDP mouse input at
@@ -218,7 +222,7 @@ async def run_classic_scrollbar_group(state: SmokeState) -> None:
                 "Chromium raw-CDP scrollbar probe should route through DOM mouse events"
             )
     state.record(
-        "classic_scrollbar_layout_paint_and_cdp_drag",
+        "scrollbar_layout_paint_and_cdp_drag",
         {
             "engine": "moli" if is_moli else "chromium",
             "methods": ["Input.dispatchMouseEvent", "Page.captureScreenshot"],
@@ -319,10 +323,13 @@ async def _run_multi_scroller_drag_workflow(state: SmokeState, is_moli: bool) ->
     assert_equal(
         metrics,
         [
+            280, 200, 620, 500, 180, 120, 420, 320, 180, 120,
+            220, 100, 600, 100, 160, 120, 160, 120, 0, 0,
+        ] if is_moli else [
             265, 185, 620, 500, 165, 105, 420, 320, 165, 105,
             220, 85, 600, 85, 150, 110, 145, 105, 15, 0,
         ],
-        "nested and sibling classic scrollbar geometry",
+        "nested and sibling scrollbar geometry",
     )
 
     scroll = None
@@ -355,7 +362,7 @@ async def _run_multi_scroller_drag_workflow(state: SmokeState, is_moli: bool) ->
               document.getElementById("sibling").scrollTop,
             ]"""
         )
-        if first_drag[0] <= 180 or first_drag[1:] != [0, 0]:
+        if first_drag[0] <= 100 or first_drag[1:] != [0, 0]:
             raise SmokeError(f"nested scrollbar capture retargeted unexpectedly: {first_drag!r}")
 
         await mouse("mousePressed", 515, 45, pressed=True)
@@ -365,12 +372,12 @@ async def _run_multi_scroller_drag_workflow(state: SmokeState, is_moli: bool) ->
         await mouse("mouseMoved", 450, 275, pressed=True)
         await mouse("mouseReleased", 450, 275, pressed=False)
 
-        await mouse("mousePressed", 755, 45, pressed=True)
-        await mouse("mouseMoved", 755, 75, pressed=True)
-        await mouse("mouseReleased", 755, 75, pressed=False)
-        await mouse("mousePressed", 630, 135, pressed=True)
-        await mouse("mouseMoved", 690, 135, pressed=True)
-        await mouse("mouseReleased", 690, 135, pressed=False)
+        await mouse("mousePressed", 758, 45, pressed=True)
+        await mouse("mouseMoved", 758, 75, pressed=True)
+        await mouse("mouseReleased", 758, 75, pressed=False)
+        await mouse("mousePressed", 630, 138, pressed=True)
+        await mouse("mouseMoved", 690, 138, pressed=True)
+        await mouse("mouseReleased", 690, 138, pressed=False)
 
         await mouse("mousePressed", 607, 205, pressed=True)
         await mouse("mouseMoved", 607, 235, pressed=True)
@@ -411,13 +418,13 @@ async def _run_multi_scroller_drag_workflow(state: SmokeState, is_moli: bool) ->
         )
         if (
             state_after["outer"] <= 200
-            or state_after["inner"] <= 90
-            or state_after["sibling"] <= 180
-            or state_after["horizontal"] <= 250
-            or state_after["thinLeft"] <= 180
-            or state_after["thinTop"] <= 100
-            or state_after["rtlLeft"] >= -180
-            or state_after["rtlTop"] <= 130
+            or state_after["inner"] <= 50
+            or state_after["sibling"] <= 100
+            or state_after["horizontal"] <= 200
+            or state_after["thinLeft"] <= 150
+            or state_after["thinTop"] <= 80
+            or state_after["rtlLeft"] >= -150
+            or state_after["rtlTop"] <= 80
         ):
             raise SmokeError(f"multi-scroller thumb drag matrix diverged: {state_after!r}")
         assert_equal(
@@ -487,8 +494,8 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
             metrics["innerWidth"] - metrics["clientWidth"],
             metrics["innerHeight"] - metrics["clientHeight"],
         ],
-        [15, 15],
-        "root classic scrollbar gutters",
+        [0, 0] if is_moli else [15, 15],
+        "root scrollbar sizing",
     )
     if (
         metrics["scrollWidth"] <= metrics["clientWidth"]
@@ -503,7 +510,7 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
     assert_equal(image.pixel(right, 30), (255, 0, 0, 255), "root vertical thumb paint")
     assert_equal(image.pixel(right, 500), (0, 0, 255, 255), "root vertical track paint")
     assert_equal(image.pixel(30, bottom), (255, 0, 0, 255), "root horizontal thumb paint")
-    assert_equal(image.pixel(right, bottom), (0, 0, 255, 255), "root scrollbar corner paint")
+    assert_equal(image.pixel(right, bottom), (255, 255, 255, 255) if is_moli else (0, 0, 255, 255), "root scrollbar intersection")
 
     scroll = None
     if is_moli:
@@ -546,7 +553,7 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
         scroll = state_after_drag[:2]
 
     state.record(
-        "root_classic_scrollbar_layout_and_cdp_drag",
+        "root_scrollbar_layout_and_cdp_drag",
         {"engine": "moli" if is_moli else "chromium", "metrics": metrics, "scroll": scroll},
     )
     _checkpoint("root/set-containing-block-content")
@@ -590,8 +597,9 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
     )
     assert_equal(
         containing_block,
-        [800, 585, 1600, 585, 0, 800, 585, 0, 800, 585, 1600, 292.5, 790, 575],
-        "root scrollbar resizes the initial containing block",
+        [800, 600, 1600, 600, 0, 800, 600, 0, 800, 600, 1600, 300, 790, 590]
+        if is_moli else [800, 585, 1600, 585, 0, 800, 585, 0, 800, 585, 1600, 292.5, 790, 575],
+        "root scrollbar and initial containing block dimensions",
     )
 
     _checkpoint("root/set-stable-empty-content")
@@ -627,7 +635,7 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
     stable_empty = await stable_metrics()
     assert_equal(
         stable_empty,
-        [800, 600, 770, 600, 15, 770, 15, 770],
+        [800, 600, 800, 600, 0, 800, 0, 800] if is_moli else [800, 600, 770, 600, 15, 770, 15, 770],
         "empty root stable both-edges gutter",
     )
     _checkpoint("root/set-stable-overflow-content")
@@ -648,7 +656,7 @@ async def _run_root_scrollbar_workflow(state: SmokeState, is_moli: bool) -> None
     stable_overflow = await stable_metrics()
     assert_equal(
         stable_overflow,
-        [785, 600, 770, 1200, 15, 770, 15, 770],
+        [800, 600, 800, 1200, 0, 800, 0, 800] if is_moli else [785, 600, 770, 1200, 15, 770, 15, 770],
         "overflowing root stable both-edges gutter",
     )
 
@@ -731,7 +739,7 @@ async def _run_closed_popover_overflow_workflow(state: SmokeState, is_moli: bool
 
     _checkpoint("popover/read-closed-geometry")
     closed = await metrics()
-    assert_equal(closed, ["none", 0, 785, 785], "closed popover stays out of root overflow")
+    assert_equal(closed, ["none", 0, 800, 800] if is_moli else ["none", 0, 785, 785], "closed popover stays out of root overflow")
     _checkpoint("popover/show")
     await page.evaluate("() => tip.showPopover()")
     await capture_layout(page)
@@ -822,8 +830,9 @@ async def _run_painted_surface_workflow(state: SmokeState, is_moli: bool) -> Non
 
     # This point is simultaneously inside the overlay and the vertical
     # scrollbar beneath it. The ordinary painted sibling must win.
-    await mouse("mousePressed", 210, 30, pressed=True)
-    await mouse("mouseReleased", 210, 30, pressed=False)
+    x, y = (216, 60) if is_moli else (210, 30)
+    await mouse("mousePressed", x, y, pressed=True)
+    await mouse("mouseReleased", x, y, pressed=False)
     _checkpoint("painted-surface/read-overlay-hit")
     covered = await page.evaluate(
         "() => [scroller.scrollTop, __paintedSurfaceEvents.slice()]"
@@ -852,10 +861,9 @@ async def _run_painted_surface_workflow(state: SmokeState, is_moli: bool) -> Non
     # Publish the scene after hiding the overlay so input uses the new surface.
     _checkpoint("painted-surface/render-after-mutation")
     await capture_layout(page)
-    # The lower-right 15x15 intersection is painted UA chrome. Moli exposes
-    # it as a consume-only control surface rather than a DOM target.
-    await mouse("mousePressed", 210, 110, pressed=True)
-    await mouse("mouseReleased", 210, 110, pressed=False)
+    x, y = (216, 116) if is_moli else (210, 110)
+    await mouse("mousePressed", x, y, pressed=True)
+    await mouse("mouseReleased", x, y, pressed=False)
     _checkpoint("painted-surface/read-corner-hit")
     corner = await page.evaluate(
         "() => [scroller.scrollTop, __paintedSurfaceEvents.slice()]"
@@ -864,17 +872,16 @@ async def _run_painted_surface_workflow(state: SmokeState, is_moli: bool) -> Non
     if is_moli:
         assert_equal(
             corner[1],
-            [],
-            "Moli painted scrollbar corner stays outside DOM dispatch",
+            ["pointerdown:large", "mousedown:large", "pointerup:large", "mouseup:large", "click:large"],
+            "the overlay intersection passes input through to content",
         )
 
     state.record(
-        "paint_ordered_scrollbar_and_corner_input_surfaces",
+        "paint_ordered_scrollbar_and_intersection_input_surfaces",
         {
             "engine": "moli" if is_moli else "chromium",
             "covered": covered,
             "corner": corner,
-            "cornerConsumedOutsideDom": is_moli,
         },
     )
 
@@ -924,12 +931,17 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
     assert_equal(
         both_edges,
         [
+            [200, 100, 200, 100, 200, 100],
+            [200, 100, 200, 100, 200, 100],
+            [200, 100, 200, 100, 200, 100],
+            [200, 100, 400, 200, 400, 200],
+        ] if is_moli else [
             [170, 85, 170, 85, 170, 85],
             [170, 85, 170, 85, 170, 85],
             [170, 85, 170, 85, 170, 85],
             [170, 85, 400, 200, 400, 200],
         ],
-        "both-edge gutters participate in numeric layout without inflating scroll ranges",
+        "stable both-edges and scroll range geometry",
     )
 
     _checkpoint("viewport-policy/set-edge-insets-content")
@@ -1004,6 +1016,14 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
     assert_equal(
         resolved_edge_insets,
         [
+            [200, 100, 190, 90, 5, 5, 15, 15, 170, 70],
+            [230, 130, 220, 120, 5, 5, 15, 15, 200, 100],
+            [200, 80, 200, 80, 0, 0, 0, 0, 400, 20],
+            [200, 90, 200, 90, 0, 0, 0, 0, 400, 90],
+            [200, 120, 200, 120, 0, 0, 0, 0, 400, 150],
+            [200, 100, 200, 100, 0, 0, 0, 0, 200, 100],
+            [200, 100, 200, 100, 0, 0, 0, 0, 200, 100],
+        ] if is_moli else [
             [200, 100, 160, 75, 20, 5, 30, 15, 140, 55],
             [230, 130, 190, 105, 20, 5, 30, 15, 170, 85],
             [200, 80, 170, 65, 15, 0, 15, 0, 400, 20],
@@ -1012,7 +1032,7 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
             [200, 100, 170, 85, 15, 0, 15, 0, 170, 85],
             [200, 100, 185, 70, 0, 15, 0, 15, 185, 70],
         ],
-        "physical scrollbar insets participate in box sizing, intrinsic sizing, aspect ratio, and vertical writing mode",
+        "scrollbar geometry with box sizing, intrinsic sizing, aspect ratio, and vertical writing mode",
     )
 
     _checkpoint("viewport-policy/set-body-overflow-content")
@@ -1075,7 +1095,7 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
     )
     await capture_layout(page)
     auto_width = await page.evaluate("() => document.documentElement.clientWidth")
-    assert_equal(auto_width, 785, "body auto exposes the viewport scrollbar")
+    assert_equal(auto_width, 800 if is_moli else 785, "body auto exposes the viewport scrollbar")
     _checkpoint("viewport-policy/wheel-auto")
     await wheel(80)
     _checkpoint("viewport-policy/wait-auto-wheel")
@@ -1130,7 +1150,7 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
 
     _checkpoint("viewport-policy/read-root-stable-geometry")
     stable = await root_gutter_metrics()
-    assert_equal(stable, [800, 0, 785, 0, 785], "default-visible root stable gutter")
+    assert_equal(stable, [800, 0, 800, 0, 800] if is_moli else [800, 0, 785, 0, 785], "default-visible root stable gutter")
     _checkpoint("viewport-policy/set-root-both-edges")
     await page.evaluate(
         "() => { document.documentElement.style.scrollbarGutter = 'stable both-edges'; }"
@@ -1141,7 +1161,7 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
     both_edge_root = await root_gutter_metrics()
     assert_equal(
         both_edge_root,
-        [800, 15, 770, 15, 770],
+        [800, 0, 800, 0, 800] if is_moli else [800, 15, 770, 15, 770],
         "default-visible root stable both-edge gutters",
     )
 
@@ -1176,7 +1196,7 @@ async def _run_viewport_policy_and_numeric_gutter_workflow(
     )
     assert_equal(
         principal_body_width,
-        785,
+        800 if is_moli else 785,
         "principal body propagates overflow:scroll to viewport",
     )
 

@@ -39,6 +39,7 @@ pub(crate) enum PaintOrderEvent {
         item: usize,
     },
     BoxOutline(LayoutBoxId),
+    Scrollbar(LayoutBoxId),
     PopStackingContext(LayoutBoxId),
 }
 

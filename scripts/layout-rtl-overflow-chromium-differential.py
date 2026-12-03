@@ -4,9 +4,9 @@
 uv run --project moli-benchmark python \
   scripts/layout-rtl-overflow-chromium-differential.py --moli-bin target/release/moli
 
-Runs with hidden and native scrollbars. Every round navigates fresh documents;
-scroll writes and geometry reads cross rendering/task boundaries. A mismatch
-is an error, including when both engines would otherwise match an old snapshot.
+Checks Moli's hidden and overlay scrollbar geometry against Chromium with
+hidden scrollbars. Every round navigates fresh documents. Scroll writes and
+geometry reads cross rendering and task boundaries.
 """
 
 from __future__ import annotations
@@ -45,8 +45,7 @@ def fixture_cases() -> dict[str, str]:
         ("fit", "wide", "nested-ltr", "nested-rtl", "translated-positive", "translated-negative", "scaled", "scaled-border"),
     ):
         wide = shape != "fit"
-        # Unequal physical edges detect mirroring, axis swaps, and
-        # adding the leading scrollbar gutter a second time.
+        # Unequal physical edges detect mirroring, axis swaps, and offsets.
         css = f"""
 html,body{{margin:0;padding:0}}
 #scroller{{position:absolute;left:40px;top:30px;width:120px;height:90px;
@@ -193,23 +192,21 @@ async def measure(client, session: str, html: str) -> dict[str, Any]:
     return values
 
 
-async def run_engine(binary: Path, engine: str, scrollbars: bool, rounds: int,
+async def run_engine(binary: Path, engine: str, overlay: bool, rounds: int,
                      output: Path) -> dict[str, Any]:
     port = cdp.reserve_port()
     endpoint = f"http://127.0.0.1:{port}"
-    label = f"{engine}-{'native' if scrollbars else 'hidden'}"
+    label = f"{engine}-{'overlay' if overlay else 'hidden'}"
     with tempfile.TemporaryDirectory(prefix=f"moli-rtl-{label}-", ignore_cleanup_errors=True) as profile:
         if engine == "moli":
             command = [str(binary), "serve", "--host", "127.0.0.1", "--port", str(port), "--layout"]
-            if scrollbars:
+            if overlay:
                 command.append("--scrollbars")
         else:
             command = [str(binary), "--headless=new", "--disable-gpu", "--no-sandbox",
                        "--disable-background-networking", "--no-first-run",
                        "--remote-debugging-address=127.0.0.1", f"--remote-debugging-port={port}",
-                       f"--user-data-dir={profile}", "about:blank"]
-            if not scrollbars:
-                command.append("--hide-scrollbars")
+                       f"--user-data-dir={profile}", "--hide-scrollbars", "about:blank"]
         env = {k: v for k, v in os.environ.items()
                if k.lower() not in {"http_proxy", "https_proxy", "all_proxy", "no_proxy",
                                     "moli_scrollbars", "moli_layout"}}
@@ -264,12 +261,11 @@ async def run_engine(binary: Path, engine: str, scrollbars: bool, rounds: int,
 async def run(args, output: Path) -> bool:
     report: dict[str, Any] = {"tolerance_css_px": cdp.TOLERANCE,
                               "fixtures": fixture_cases(), "engines": {}, "differences": []}
-    for scrollbars in (False, True):
-        mode = "native" if scrollbars else "hidden"
-        expected = await run_engine(args.chromium, "chromium", scrollbars, args.rounds, output)
-        report["engines"][f"chromium-{mode}"] = expected
-        (output / "comparison.json").write_text(json.dumps(report, indent=2) + "\n")
-        actual = await run_engine(args.moli_bin, "moli", scrollbars, args.rounds, output)
+    expected = await run_engine(args.chromium, "chromium", False, args.rounds, output)
+    report["engines"]["chromium-hidden"] = expected
+    for overlay in (False, True):
+        mode = "overlay" if overlay else "hidden"
+        actual = await run_engine(args.moli_bin, "moli", overlay, args.rounds, output)
         report["engines"][f"moli-{mode}"] = actual
         for number, (moli_round, chrome_round) in enumerate(zip(actual["rounds"], expected["rounds"]), 1):
             for name, oracle in chrome_round.items():

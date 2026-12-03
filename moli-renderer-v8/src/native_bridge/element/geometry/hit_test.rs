@@ -1,10 +1,7 @@
 use moli_layout::{
-    FramePlacement, FrozenLayoutTree, LayoutControlSurfaceHit, LayoutError, LayoutHit,
-    LayoutPaintedSurfaceHit, LayoutPoint, LayoutTransform2D,
+    FramePlacement, FrozenLayoutTree, LayoutError, LayoutHit, LayoutPaintedSurfaceHit, LayoutPoint,
+    LayoutScrollbarHit, LayoutTransform2D,
 };
-
-#[cfg(test)]
-use moli_layout::LayoutScrollbarHit;
 
 use super::mock::{MockHitTestOptions, mock_hit_test_handle};
 use super::provider::{is_live_hit_source, live_interaction_target};
@@ -15,7 +12,7 @@ const CHILD_FRAME_DEPTH_LIMIT: usize = 16;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct InputSurfaceHit {
     pub(crate) target: Option<DomHandle>,
-    pub(crate) control: Option<LayoutControlSurfaceHit<DomHandle>>,
+    pub(crate) control: Option<LayoutScrollbarHit<DomHandle>>,
     /// The painted source before mapping it to an element for DOM events.
     #[cfg(feature = "molio")]
     pub(crate) painted_source: Option<PaintedInputSource>,
@@ -113,10 +110,7 @@ pub(crate) fn observable_scrollbar_hit_test(
         InputHitTestPolicy::INTERACTIVE,
         InputHitTestMode::Mouse,
     )
-    .map(|hit| match hit.control {
-        Some(LayoutControlSurfaceHit::Scrollbar(scrollbar)) => Some(scrollbar),
-        Some(LayoutControlSurfaceHit::ScrollbarCorner(_)) | None => None,
-    })
+    .map(|hit| hit.control)
 }
 
 /// Coordinate input walks the same published local geometry as DOM queries.
@@ -185,25 +179,13 @@ fn input_surface_hit_test_in_tree(
         for surface in tree.painted_surface_hits(point, policy.ignore_pointer_events_none) {
             match surface {
                 LayoutPaintedSurfaceHit::Control(mut control) => {
-                    let source = match &control {
-                        LayoutControlSurfaceHit::Scrollbar(hit) => hit.source,
-                        LayoutControlSurfaceHit::ScrollbarCorner(hit) => hit.source,
-                    };
                     // Viewport scrollbars remain interactive when the document root is inert.
-                    let is_viewport_control = source == tree.source_root();
-                    if !is_live_hit_source(runtime, source, is_viewport_control) {
+                    let is_viewport_control = control.source == tree.source_root();
+                    if !is_live_hit_source(runtime, control.source, is_viewport_control) {
                         continue;
                     }
-                    match &mut control {
-                        LayoutControlSurfaceHit::Scrollbar(hit) => {
-                            hit.viewport_to_local =
-                                hit.viewport_to_local.concatenate(root_to_frame);
-                        }
-                        LayoutControlSurfaceHit::ScrollbarCorner(hit) => {
-                            hit.viewport_to_local =
-                                hit.viewport_to_local.concatenate(root_to_frame);
-                        }
-                    }
+                    control.viewport_to_local =
+                        control.viewport_to_local.concatenate(root_to_frame);
                     return Ok(InputSurfaceHit {
                         target: None,
                         control: Some(control),

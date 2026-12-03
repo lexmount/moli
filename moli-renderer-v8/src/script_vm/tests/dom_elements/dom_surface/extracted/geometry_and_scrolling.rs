@@ -275,8 +275,8 @@ fn wheel_input_stays_in_a_child_viewport_with_an_inert_root() {
 
 #[cfg(feature = "devtools")]
 #[test]
-fn classic_scrollbar_metrics_and_thumb_drag_match_chromium_without_dom_mouse_events() {
-    let mut vm = new_storage_test_vm("https://classic-scrollbar-input.test/");
+fn overlay_scrollbars_preserve_layout_and_route_thumb_and_track_events() {
+    let mut vm = new_storage_test_vm("https://overlay-scrollbar-input.test/");
     vm.eval(
         r#"
         (() => {
@@ -289,7 +289,7 @@ fn classic_scrollbar_metrics_and_thumb_drag_match_chromium_without_dom_mouse_eve
           document.documentElement.style.margin = "0";
           document.body.style.margin = "0";
           document.body.innerHTML = `
-            <div id="scroller" style="width:200px;height:100px;overflow:auto">
+            <div id="scroller" style="width:200px;height:100px;overflow:auto;scrollbar-color:red blue">
               <div style="width:400px;height:300px"></div>
             </div>
             <div id="thin" style="width:200px;height:100px;overflow:scroll;scrollbar-width:thin">
@@ -335,57 +335,33 @@ fn classic_scrollbar_metrics_and_thumb_drag_match_chromium_without_dom_mouse_eve
               rtl.clientWidth, rtl.clientLeft, rtl.scrollWidth, rtl.scrollLeft
             ])"#,
         )
-        .expect("classic scrollbar metrics should evaluate"),
-        "[185,85,190,90,200,100,400,300,185,0,185,0,170,15,170,15,185,85,185,15,400,0]"
+        .expect("overlay scrollbar metrics should evaluate"),
+        "[200,100,200,100,200,100,400,300,200,0,200,0,200,0,200,0,200,100,200,0,400,0]"
     );
 
-    vm.dispatch_mouse_event_at_point(190.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("vertical thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 50.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 40.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("vertical thumb drag should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 50.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 40.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("vertical thumb release should dispatch");
 
-    vm.dispatch_mouse_event_at_point(50.0, 90.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(50.0, 96.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("horizontal thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(90.0, 90.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(90.0, 96.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("horizontal thumb drag should dispatch");
-    vm.dispatch_mouse_event_at_point(90.0, 90.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(90.0, 96.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("horizontal thumb release should dispatch");
 
     publish_layout_for_test(&mut vm);
-    let before_controls = vm
+    let before_track = vm
         .eval("scroller.scrollTop")
         .expect("pre-control scrollTop should evaluate")
         .parse::<f64>()
         .expect("pre-control scrollTop should be numeric");
-    vm.dispatch_mouse_event_at_point(190.0, 5.0, "mousedown", 0, Some(1), 0.0, 0.0)
-        .expect("back button press should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 5.0, "mouseup", 0, Some(0), 0.0, 0.0)
-        .expect("back button release should dispatch");
-    publish_layout_for_test(&mut vm);
-    let after_back = vm
-        .eval("scroller.scrollTop")
-        .expect("back-button scrollTop should evaluate")
-        .parse::<f64>()
-        .expect("back-button scrollTop should be numeric");
-    assert!((after_back - (before_controls - 40.0)).abs() < 0.01);
-
-    vm.dispatch_mouse_event_at_point(190.0, 80.0, "mousedown", 0, Some(1), 0.0, 0.0)
-        .expect("forward button press should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 80.0, "mouseup", 0, Some(0), 0.0, 0.0)
-        .expect("forward button release should dispatch");
-    publish_layout_for_test(&mut vm);
-    let after_forward = vm
-        .eval("scroller.scrollTop")
-        .expect("forward-button scrollTop should evaluate")
-        .parse::<f64>()
-        .expect("forward-button scrollTop should be numeric");
-    assert!((after_forward - before_controls).abs() < 0.01);
-
-    vm.dispatch_mouse_event_at_point(190.0, 60.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 75.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("forward track press should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 60.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 75.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("forward track release should dispatch");
     publish_layout_for_test(&mut vm);
     let after_track = vm
@@ -393,7 +369,7 @@ fn classic_scrollbar_metrics_and_thumb_drag_match_chromium_without_dom_mouse_eve
         .expect("track scrollTop should evaluate")
         .parse::<f64>()
         .expect("track scrollTop should be numeric");
-    assert!((after_track - (before_controls + 85.0 * 0.875)).abs() < 0.01);
+    assert!((after_track - (before_track + 92.0 * 0.875)).abs() < 0.01);
 
     let result = vm
         .eval(
@@ -430,7 +406,7 @@ fn viewport_scrollbar_drag_works_with_an_inert_document_root() {
             publish_layout_for_test(&mut vm);
         }
         let x = vm
-            .eval("document.documentElement.clientWidth + 5")
+            .eval("document.documentElement.clientWidth - 4")
             .expect("viewport scrollbar position should evaluate")
             .parse::<f64>()
             .expect("viewport scrollbar position should be numeric");
@@ -449,7 +425,7 @@ fn viewport_scrollbar_drag_works_with_an_inert_document_root() {
 
 #[cfg(feature = "devtools")]
 #[test]
-fn painted_overlay_wins_over_scrollbar_and_corner_consumes_input() {
+fn painted_overlay_occludes_scrollbar_and_transparent_edges_pass_through() {
     let mut vm = new_storage_test_vm("https://painted-scrollbar-surface.test/");
     vm.eval(
         r#"
@@ -464,7 +440,7 @@ fn painted_overlay_wins_over_scrollbar_and_corner_consumes_input() {
           document.body.style.margin = "0";
           document.body.innerHTML = `
             <div id="scroller" style="position:absolute;left:20px;top:20px;width:200px;height:100px;overflow:scroll">
-              <div style="width:400px;height:300px"></div>
+              <div id="content" style="width:400px;height:300px"></div>
             </div>
             <div id="overlay" style="position:absolute;left:200px;top:20px;width:40px;height:100px;z-index:10"></div>`;
           window.__paintedSurfaceEvents = [];
@@ -482,9 +458,9 @@ fn painted_overlay_wins_over_scrollbar_and_corner_consumes_input() {
         .expect("scroller should move before the overlay probe");
     publish_layout_for_test(&mut vm);
 
-    vm.dispatch_mouse_event_at_point(210.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(216.0, 60.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("overlay press should dispatch");
-    vm.dispatch_mouse_event_at_point(210.0, 30.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(216.0, 60.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("overlay release should dispatch");
     assert_eq!(
         vm.eval("JSON.stringify([scroller.scrollTop, __paintedSurfaceEvents])")
@@ -501,30 +477,24 @@ fn painted_overlay_wins_over_scrollbar_and_corner_consumes_input() {
     )
     .expect("overlay should be removed before the corner probe");
     publish_layout_for_test(&mut vm);
-    let corner = vm
-        ._context_host
-        .borrow()
-        .with_latest_layout_tree_for_document(vm.document_runtime.document_handle(), |tree| {
-            tree.control_surface_hit_test(moli_layout::LayoutPoint::new(210.0, 110.0))
-        })
-        .flatten();
-    assert!(
-        matches!(
-            corner,
-            Some(moli_layout::LayoutControlSurfaceHit::ScrollbarCorner(_))
-        ),
-        "the painted lower-right scrollbar corner should be an input surface: {corner:?}"
-    );
-
-    vm.dispatch_mouse_event_at_point(210.0, 110.0, "mousedown", 0, Some(1), 0.0, 0.0)
-        .expect("corner press should be consumed");
-    vm.dispatch_mouse_event_at_point(210.0, 110.0, "mouseup", 0, Some(0), 0.0, 0.0)
-        .expect("corner release should be consumed");
+    for y in [100.0, 116.0] {
+        let control = vm
+            ._context_host
+            .borrow()
+            .with_latest_layout_tree_for_document(vm.document_runtime.document_handle(), |tree| {
+                tree.scrollbar_hit_test(moli_layout::LayoutPoint::new(216.0, y))
+            })
+            .flatten();
+        assert!(control.is_none(), "transparent edge at {y}");
+        vm.dispatch_mouse_event_at_point(216.0, f64::from(y), "mousedown", 0, Some(1), 0.0, 0.0)
+            .expect("overlay track press should dispatch to the page");
+        vm.dispatch_mouse_event_at_point(216.0, f64::from(y), "mouseup", 0, Some(0), 0.0, 0.0)
+            .expect("overlay track release should dispatch to the page");
+    }
     assert_eq!(
-        vm.eval("JSON.stringify([scroller.scrollTop, __paintedSurfaceEvents])")
-            .expect("corner result should evaluate"),
-        "[80,[]]",
-        "the UA scrollbar corner must not fall through into DOM dispatch"
+        vm.eval("JSON.stringify([scroller.scrollTop, __paintedSurfaceEvents.filter(event => event.startsWith('click:'))])")
+            .expect("transparent edge result should evaluate"),
+        r#"[80,["click:content","click:content"]]"#,
     );
 }
 #[test]
@@ -587,7 +557,7 @@ fn document_client_size_initializes_layout_once_and_reuses_it_until_capture() {
         initial_passes + 1
     );
     let published_metrics: serde_json::Value = serde_json::from_str(&published).unwrap();
-    assert_eq!(published_metrics[0], 465); // The viewport now has a scrollbar.
+    assert_eq!(published_metrics[0], 480);
     assert_eq!(published_metrics[1], 360);
     assert_eq!(published_metrics[3], 900);
     assert_eq!(published_metrics[6], 80);
@@ -609,7 +579,7 @@ fn document_client_size_initializes_layout_once_and_reuses_it_until_capture() {
 }
 #[cfg(feature = "devtools")]
 #[test]
-fn body_overflow_defines_viewport_scrolling_and_default_root_stable_gutters() {
+fn body_overflow_defines_viewport_scrolling_with_overlay_controls() {
     let mut vm = new_storage_test_vm("https://viewport-overflow-policy.test/");
     vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
         inner_width: 800,
@@ -671,7 +641,7 @@ fn body_overflow_defines_viewport_scrolling_and_default_root_stable_gutters() {
     assert_eq!(
         vm.eval("String(document.documentElement.clientWidth)")
             .expect("auto viewport width should evaluate"),
-        "785"
+        "800"
     );
     vm.dispatch_mouse_event_at_point(10.0, 10.0, "wheel", -1, Some(0), 0.0, 80.0)
         .expect("auto viewport wheel should scroll");
@@ -715,7 +685,7 @@ fn body_overflow_defines_viewport_scrolling_and_default_root_stable_gutters() {
             "#,
         )
         .expect("default-visible stable viewport gutter should evaluate"),
-        "[800,0,785,0,785]"
+        "[800,0,800,0,800]"
     );
 
     vm.eval("document.documentElement.style.scrollbarGutter = 'stable both-edges'")
@@ -732,7 +702,7 @@ fn body_overflow_defines_viewport_scrolling_and_default_root_stable_gutters() {
             "#,
         )
         .expect("default-visible both-edge viewport gutter should evaluate"),
-        "[800,15,770,15,770]"
+        "[800,0,800,0,800]"
     );
 
     vm.eval(
@@ -757,13 +727,22 @@ fn body_overflow_defines_viewport_scrolling_and_default_root_stable_gutters() {
     assert_eq!(
         vm.eval("String(document.documentElement.getBoundingClientRect().width)")
             .expect("principal-body viewport width should evaluate"),
-        "785",
-        "a principal body with overflow:scroll must define the viewport"
+        "800",
+    );
+    let hit = crate::native_bridge::element::observable_scrollbar_hit_test(
+        &vm._context_host.borrow(),
+        vm.document_runtime.document_handle(),
+        moli_layout::LayoutPoint::new(796.0, 20.0),
+    )
+    .unwrap();
+    assert!(
+        hit.is_some(),
+        "a principal body with overflow:scroll defines the viewport controls"
     );
 }
 #[test]
-fn physical_scrollbar_insets_cover_box_intrinsic_ratio_and_vertical_writing_layout() {
-    let mut vm = new_storage_test_vm("https://physical-scrollbar-insets.test/");
+fn overlay_scrollbars_preserve_box_intrinsic_ratio_and_vertical_writing_layout() {
+    let mut vm = new_storage_test_vm("https://overlay-scrollbar-box-model.test/");
     vm.eval(
         r#"
         (() => {
@@ -822,7 +801,7 @@ fn physical_scrollbar_insets_cover_box_intrinsic_ratio_and_vertical_writing_layo
         })()
         "#,
     )
-    .expect("physical scrollbar inset fixture should initialize");
+    .expect("overlay scrollbar box fixture should initialize");
     publish_layout_for_test(&mut vm);
 
     assert_eq!(
@@ -844,14 +823,14 @@ fn physical_scrollbar_insets_cover_box_intrinsic_ratio_and_vertical_writing_layo
             }))
             "#,
         )
-        .expect("physical scrollbar inset metrics should evaluate"),
-        "[[200,100,160,75,20,5,30,15,140,55],[230,130,190,105,20,5,30,15,170,85],[200,80,170,65,15,0,15,0,400,20],[200,105,170,90,15,0,15,0,400,90],[200,120,170,105,15,0,15,0,400,150],[200,100,170,85,15,0,15,0,170,85],[200,100,185,70,0,15,0,15,185,70]]"
+        .expect("overlay scrollbar box metrics should evaluate"),
+        "[[200,100,190,90,5,5,15,15,170,70],[230,130,220,120,5,5,15,15,200,100],[200,80,200,80,0,0,0,0,400,20],[200,90,200,90,0,0,0,0,400,90],[200,120,200,120,0,0,0,0,400,150],[200,100,200,100,0,0,0,0,200,100],[200,100,200,100,0,0,0,0,200,100]]"
     );
 }
 #[cfg(feature = "devtools")]
 #[test]
 fn nested_and_sibling_scrollbar_drags_stay_bound_to_the_pressed_scroller() {
-    let mut vm = new_storage_test_vm("https://nested-classic-scrollbar-input.test/");
+    let mut vm = new_storage_test_vm("https://nested-overlay-scrollbar-input.test/");
     vm.eval(
         r#"
         (() => {
@@ -910,7 +889,7 @@ fn nested_and_sibling_scrollbar_drags_stay_bound_to_the_pressed_scroller() {
             ])"#,
         )
         .expect("multi-scroller metrics should evaluate"),
-        "[265,185,620,500,165,105,420,320,165,105,220,85,600,85,150,110,145,105,15,0]"
+        "[280,200,620,500,180,120,420,320,180,120,220,100,600,100,160,120,160,120,0,0]"
     );
 
     // Start on the nested vertical thumb, then move and release over the
@@ -929,7 +908,7 @@ fn nested_and_sibling_scrollbar_drags_stay_bound_to_the_pressed_scroller() {
     )
     .expect("nested drag state should be JSON");
     assert!(
-        after_nested[0].as_f64().is_some_and(|value| value > 180.0),
+        after_nested[0].as_f64().is_some_and(|value| value > 100.0),
         "nested thumb should move its own element: {after_nested}"
     );
     assert_eq!(after_nested[1], 0);
@@ -949,17 +928,17 @@ fn nested_and_sibling_scrollbar_drags_stay_bound_to_the_pressed_scroller() {
     vm.dispatch_mouse_event_at_point(450.0, 275.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("horizontal child thumb release should dispatch");
 
-    vm.dispatch_mouse_event_at_point(755.0, 45.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(758.0, 45.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("thin vertical thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(755.0, 75.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(758.0, 75.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("thin vertical thumb move should dispatch");
-    vm.dispatch_mouse_event_at_point(755.0, 75.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(758.0, 75.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("thin vertical thumb release should dispatch");
-    vm.dispatch_mouse_event_at_point(630.0, 135.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(630.0, 138.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("thin horizontal thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(690.0, 135.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(690.0, 138.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("thin horizontal thumb move should dispatch");
-    vm.dispatch_mouse_event_at_point(690.0, 135.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(690.0, 138.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("thin horizontal thumb release should dispatch");
 
     vm.dispatch_mouse_event_at_point(607.0, 205.0, "mousedown", 0, Some(1), 0.0, 0.0)
@@ -1003,19 +982,19 @@ fn nested_and_sibling_scrollbar_drags_stay_bound_to_the_pressed_scroller() {
     )
     .expect("multi-scroller drag state should be JSON");
     assert!(result[0].as_f64().is_some_and(|value| value > 200.0));
-    assert!(result[1].as_f64().is_some_and(|value| value > 90.0));
-    assert!(result[2].as_f64().is_some_and(|value| value > 180.0));
-    assert!(result[3].as_f64().is_some_and(|value| value > 250.0));
-    assert!(result[4].as_f64().is_some_and(|value| value > 180.0));
-    assert!(result[5].as_f64().is_some_and(|value| value > 100.0));
-    assert!(result[6].as_f64().is_some_and(|value| value < -180.0));
-    assert!(result[7].as_f64().is_some_and(|value| value > 130.0));
+    assert!(result[1].as_f64().is_some_and(|value| value > 50.0));
+    assert!(result[2].as_f64().is_some_and(|value| value > 100.0));
+    assert!(result[3].as_f64().is_some_and(|value| value > 200.0));
+    assert!(result[4].as_f64().is_some_and(|value| value > 150.0));
+    assert!(result[5].as_f64().is_some_and(|value| value > 80.0));
+    assert!(result[6].as_f64().is_some_and(|value| value < -150.0));
+    assert!(result[7].as_f64().is_some_and(|value| value > 80.0));
     assert_eq!(result[8], serde_json::json!([]));
 }
 #[cfg(feature = "devtools")]
 #[test]
 fn transformed_scrollbar_drag_uses_local_motion_clamps_and_cancels_on_button_loss() {
-    let mut vm = new_storage_test_vm("https://transformed-classic-scrollbar-input.test/");
+    let mut vm = new_storage_test_vm("https://transformed-overlay-scrollbar-input.test/");
     vm.eval(
         r#"
         (() => {
@@ -1076,7 +1055,7 @@ fn transformed_scrollbar_drag_uses_local_motion_clamps_and_cancels_on_button_los
         .parse::<f64>()
         .expect("first scaled scrollTop should be numeric");
     assert!(
-        (first_move - 67.1875).abs() < 0.01,
+        (first_move - 10.0 * f64::from(hit.scrollbar.drag_ratio())).abs() < 0.01,
         "scrollTop={first_move}"
     );
     vm.dispatch_mouse_event_at_point(700.0, 440.0, "mousemove", -1, Some(1), 0.0, 0.0)
@@ -1089,7 +1068,10 @@ fn transformed_scrollbar_drag_uses_local_motion_clamps_and_cancels_on_button_los
         .expect("scaled scrollTop should evaluate")
         .parse::<f64>()
         .expect("scaled scrollTop should be numeric");
-    assert!((moderate - 134.375).abs() < 0.01, "scrollTop={moderate}");
+    assert!(
+        (moderate - 20.0 * f64::from(hit.scrollbar.drag_ratio())).abs() < 0.01,
+        "scrollTop={moderate}"
+    );
 
     vm.eval("scaled.scrollTop = 0")
         .expect("scaled scrollTop should reset");
@@ -1104,10 +1086,10 @@ fn transformed_scrollbar_drag_uses_local_motion_clamps_and_cancels_on_button_los
     assert_eq!(
         vm.eval("scaled.scrollTop")
             .expect("maximum scaled scrollTop should evaluate"),
-        "215"
+        "200"
     );
 
-    vm.dispatch_mouse_event_at_point(355.0, 460.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(355.0, 490.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("scaled upper-clamp thumb press should dispatch");
     vm.dispatch_mouse_event_at_point(700.0, 300.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("scaled upper-clamp thumb move should dispatch");
@@ -1144,7 +1126,7 @@ fn transformed_scrollbar_drag_uses_local_motion_clamps_and_cancels_on_button_los
 #[cfg(feature = "devtools")]
 #[test]
 fn document_replacement_cancels_old_scrollbar_capture_and_allows_a_new_drag() {
-    let mut vm = new_storage_test_vm("https://replacement-classic-scrollbar-input.test/");
+    let mut vm = new_storage_test_vm("https://replacement-overlay-scrollbar-input.test/");
     vm.eval(
         r#"
         (() => {
@@ -1166,7 +1148,7 @@ fn document_replacement_cancels_old_scrollbar_capture_and_allows_a_new_drag() {
     )
     .expect("retiring scrollbar fixture should initialize");
     publish_layout_for_test(&mut vm);
-    vm.dispatch_mouse_event_at_point(190.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("retiring thumb press should dispatch");
 
     vm.eval(
@@ -1199,11 +1181,11 @@ fn document_replacement_cancels_old_scrollbar_capture_and_allows_a_new_drag() {
         serde_json::json!(["pointermove", "mousemove"])
     );
 
-    vm.dispatch_mouse_event_at_point(190.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 20.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("replacement thumb press should start a fresh drag");
-    vm.dispatch_mouse_event_at_point(190.0, 50.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 40.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("replacement thumb move should dispatch");
-    vm.dispatch_mouse_event_at_point(190.0, 50.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(196.0, 40.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("replacement thumb release should dispatch");
     publish_layout_for_test(&mut vm);
     let replacement_scroll = vm
@@ -1211,7 +1193,7 @@ fn document_replacement_cancels_old_scrollbar_capture_and_allows_a_new_drag() {
         .expect("replacement scroller state should evaluate")
         .parse::<f64>()
         .expect("replacement scrollTop should be numeric");
-    assert!(replacement_scroll > 130.0, "scrollTop={replacement_scroll}");
+    assert!(replacement_scroll > 60.0, "scrollTop={replacement_scroll}");
 }
 #[test]
 fn closed_absolute_popover_does_not_expand_root_scrollable_overflow() {
@@ -1258,7 +1240,7 @@ fn closed_absolute_popover_does_not_expand_root_scrollable_overflow() {
     assert_eq!(
         vm.eval("JSON.stringify([tip.getBoundingClientRect().width, document.documentElement.scrollWidth])")
             .expect("closed popover geometry should evaluate"),
-        "[0,785]"
+        "[0,800]"
     );
 
     vm.eval("tip.showPopover()").expect("popover should open");
@@ -1274,11 +1256,11 @@ fn closed_absolute_popover_does_not_expand_root_scrollable_overflow() {
     assert_eq!(
         vm.eval("JSON.stringify([tip.getBoundingClientRect().width, document.documentElement.scrollWidth])")
             .expect("reclosed popover geometry should evaluate"),
-        "[0,785]"
+        "[0,800]"
     );
 }
 #[test]
-fn root_scrollbar_gutters_size_the_initial_containing_block_once() {
+fn viewport_overlay_preserves_initial_containing_block_for_fixed_and_percentage_layout() {
     let mut vm = new_storage_test_vm("https://root-scrollbar-containing-block.test/");
     vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
         inner_width: 800,
@@ -1336,7 +1318,7 @@ fn root_scrollbar_gutters_size_the_initial_containing_block_once() {
             "#,
         )
         .expect("percentage root overflow metrics should evaluate"),
-        "[800,585,1600,585,0,800,585,0,800,585,1600,292.5,790,575]"
+        "[800,600,1600,600,0,800,600,0,800,600,1600,300,790,590]"
     );
 
     vm.eval(
@@ -1366,7 +1348,7 @@ fn root_scrollbar_gutters_size_the_initial_containing_block_once() {
             "#,
         )
         .expect("empty stable root gutter metrics should evaluate"),
-        "[800,600,770,600,15,770,15,770]"
+        "[800,600,800,600,0,800,0,800]"
     );
 
     vm.eval("content.style.height = '1200px'")
@@ -1389,7 +1371,7 @@ fn root_scrollbar_gutters_size_the_initial_containing_block_once() {
             "#,
         )
         .expect("overflowing stable root gutter metrics should evaluate"),
-        "[785,600,770,1200,15,770,15,770]"
+        "[800,600,800,1200,0,800,0,800]"
     );
 
     vm.eval(
@@ -1405,7 +1387,7 @@ fn root_scrollbar_gutters_size_the_initial_containing_block_once() {
     let right = crate::native_bridge::element::observable_scrollbar_hit_test(
         &vm._context_host.borrow(),
         vm.document_runtime.document_handle(),
-        moli_layout::LayoutPoint::new(790.0, 30.0),
+        moli_layout::LayoutPoint::new(796.0, 30.0),
     )
     .expect("RTL root right-edge hit test should succeed");
     assert!(

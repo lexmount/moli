@@ -83,13 +83,23 @@ async def _assert_metrics(
     client: RawCdpClient, session: str, visible: bool, width: int = 800,
 ) -> dict[str, Any]:
     metrics = await _evaluate(client, session, METRICS)
-    assert_equal(metrics, {
-        "root": [width, width - (15 if visible else 0), width],
-        "element": [185, 85, 400, 300] if visible else [200, 100, 400, 300],
-        "stable": [170, 85 if visible else 100, 15],
-        "css": ["auto", "stable both-edges"],
-        "frame": [240, 225, 85, 45, 200, 180] if visible else [240, 240, 100, 60, 200, 180],
-    }, "scrollbar visibility, authored gutters and embedded frame geometry")
+    if is_moli_browser():
+        expected = {
+            "root": [width, width, width],
+            "element": [200, 100, 400, 300],
+            "stable": [200, 100, 0],
+            "css": ["auto", "stable both-edges"],
+            "frame": [240, 240, 100, 60, 200, 180],
+        }
+    else:
+        expected = {
+            "root": [width, width - (15 if visible else 0), width],
+            "element": [185, 85, 400, 300] if visible else [200, 100, 400, 300],
+            "stable": [170, 85 if visible else 100, 15],
+            "css": ["auto", "stable both-edges"],
+            "frame": [240, 225, 85, 45, 200, 180] if visible else [240, 240, 100, 60, 200, 180],
+        }
+    assert_equal(metrics, expected, "scrollbar visibility and embedded frame geometry")
     return metrics
 
 
@@ -101,10 +111,11 @@ async def _assert_snapshot(
     image = decode_png(png)
     assert_equal((image.width, image.height), (width, height), "scrollbar viewport PNG")
     color = (0, 0, 255, 255) if visible else (0, 255, 0, 255)
+    inset = 4 if is_moli_browser() else 8
     for label, point in [
-        ("viewport", (width - 8, height // 2)),
-        ("element", (212, 80)),
-        ("iframe", (532, 120)),
+        ("viewport", (width - inset, height // 2)),
+        ("element", (220 - inset, 80)),
+        ("iframe", (540 - inset, 120)),
     ]:
         assert_equal(image.pixel(*point), color, f"{label} scrollbar paint or underlying content")
     return await _assert_metrics(client, session, visible, width)
@@ -127,19 +138,22 @@ async def _assert_input(client: RawCdpClient, session: str, visible: bool) -> No
       document.getElementById('scroller').scrollLeft = 0;
     })()""")
     await _capture(client, session)
-    # This is the classic vertical up button, or normal content when hidden.
+    x = 216 if is_moli_browser() else 212
     for event, buttons in [("mousePressed", 1), ("mouseReleased", 0)]:
         await _success(client, "Input.dispatchMouseEvent", {
-            "type": event, "x": 212, "y": 25, "button": "left",
+            "type": event, "x": x, "y": 25, "button": "left",
             "buttons": buttons, "clickCount": 1,
         }, session_id=session)
     await _capture(client, session)
+    visible_click_y = 0 if is_moli_browser() else 20
+    expected_click = [visible_click_y, []] if visible else [60, ["content"]]
+
     async def click_settled() -> bool:
-        return await _evaluate(client, session, "[document.getElementById('scroller').scrollTop, clicks]") == ([20, []] if visible else [60, ["content"]])
+        return await _evaluate(client, session, "[document.getElementById('scroller').scrollTop, clicks]") == expected_click
     await wait_until(click_settled, "native scrollbar click reaches its final scroll position")
     assert_equal(await _evaluate(client, session,
         "[document.getElementById('scroller').scrollTop, clicks]"),
-        [20, []] if visible else [60, ["content"]],
+        expected_click,
         "native scrollbar hit or DOM content hit")
     await _evaluate(client, session, "document.getElementById('scroller').scrollTop = 0")
     await _capture(client, session)
@@ -243,10 +257,10 @@ async def _fetch_case(
         if output_args[0] == "--eval":
             metrics = json.loads(result.stdout)
             width = metrics[0]
-            assert_equal(metrics, [width, width - (15 if visible else 0), width], f"fetch {name} scrollbar geometry")
+            assert_equal(metrics, [width, width, width], f"fetch {name} scrollbar geometry")
         else:
             image = decode_png(result.stdout)
-            pixel = image.pixel(image.width - 8, image.height // 2)
+            pixel = image.pixel(image.width - 4, image.height // 2)
             if visible:
                 assert_equal(pixel in {(255, 0, 0, 255), (0, 0, 255, 255)}, True, f"fetch {name} paints a scrollbar")
             else:

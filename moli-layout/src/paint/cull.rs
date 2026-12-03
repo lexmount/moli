@@ -264,6 +264,7 @@ where
             }
         }
         PaintOrderEvent::BoxOutline(id) => box_outline_bounds(projection, id),
+        PaintOrderEvent::Scrollbar(id) => scrollbar_bounds(projection, id),
         PaintOrderEvent::PushStackingContext(_) | PaintOrderEvent::PopStackingContext(_) => {
             PaintCullBounds::Empty
         }
@@ -449,28 +450,37 @@ where
         bounds.include(map_snapped_rect(transform, rect, pixel_grid));
     }
 
-    let Some(controls) = projection.scrollbar_controls(projection.world.boxes.index_of(id)) else {
-        return bounds;
+    bounds
+}
+
+fn scrollbar_bounds<N>(projection: &PaintProjection<'_, N>, id: LayoutBoxId) -> PaintCullBounds
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let index = projection.world.boxes.index_of(id);
+    let Some(controls) = projection.scrollbar_controls(index) else {
+        return PaintCullBounds::Empty;
     };
+    let geometry = projection.geometry(index);
     let scrollbar_space = if id == projection.world.root {
         PaintSpace::ROOT
     } else {
-        paint_space
+        projection.paint_spaces[geometry.coordinate_space.index()]
     };
-    for rect in [
-        controls
-            .horizontal_scrollbar
-            .as_ref()
-            .map(|scrollbar| scrollbar.frame),
-        controls
-            .vertical_scrollbar
-            .as_ref()
-            .map(|scrollbar| scrollbar.frame),
-        controls.scrollbar_corner,
-    ]
-    .into_iter()
-    .flatten()
+    let pixel_grid = PaintPixelGrid::new(projection.viewport.device_pixel_ratio);
+    let mut bounds = PaintCullBounds::Empty;
+    for bar in controls
+        .horizontal_scrollbar
+        .iter()
+        .chain(controls.vertical_scrollbar.as_ref())
     {
+        let rect = if controls.scrollbar_colors.track.alpha > 0.0 {
+            bar.frame
+        } else if controls.scrollbar_colors.thumb.alpha > 0.0 {
+            bar.thumb
+        } else {
+            continue;
+        };
         bounds.include(map_snapped_rect(
             scrollbar_space.property_transform(),
             scrollbar_space.pre_transform_rect(rect),

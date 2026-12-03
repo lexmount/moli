@@ -265,7 +265,7 @@ fn build_document_layout_pass<'host>(
         let finish = |services: &mut DocumentLayoutServices| {
             let mut measured = measure_prepared_layout_pass(prepared, services)?;
             let mut container_feedback = ContainerQueryFeedback::default();
-            let mut previous_scrollbars = None;
+            let mut first_swap = true;
             loop {
                 let sizes: QueryContainerSizes = measured
                     .query_container_sizes()
@@ -282,22 +282,13 @@ fn build_document_layout_pass<'host>(
                 let Some(previous) = runtime.replace_layout_container_sizes(document, sizes) else {
                     break;
                 };
-                let froze_scrollbars = match previous_scrollbars.take() {
-                    Some(scrollbars) => container_feedback.observe(previous, scrollbars)?,
-                    None => {
-                        feedback.previous.entry(document).or_insert(previous);
-                        false
-                    }
-                };
-                // The size table returned on the next swap describes this
-                // measurement. Start a fresh checkpoint after changing gutters.
-                previous_scrollbars = (!froze_scrollbars).then(|| measured.auto_scrollbars());
+                if std::mem::take(&mut first_swap) {
+                    feedback.previous.entry(document).or_insert(previous);
+                } else {
+                    container_feedback.observe(previous)?;
+                }
                 container_feedback.reserve_rebuild(measured.box_count())?;
-                measured = measured.remeasure(
-                    services,
-                    &container_feedback.frozen_scrollbars,
-                    &mut prepare,
-                )?;
+                measured = measured.remeasure(services, &mut prepare)?;
             }
             let freeze_input = |node, style: &moli_layout::ResolvedLayoutStyle, size| {
                 source.svg_input(node, style, size)

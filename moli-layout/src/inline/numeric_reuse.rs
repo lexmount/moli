@@ -10,7 +10,7 @@ use std::num::NonZeroU32;
 
 use slotmap::SecondaryMap;
 use taffy::{
-    AvailableSpace, CompactLength, CoreStyle, LayoutInput, LayoutOutput, Rect, ResolvedAspectRatio,
+    AvailableSpace, CompactLength, CoreStyle, LayoutInput, LayoutOutput, ResolvedAspectRatio,
     RunMode, WritingMode,
 };
 
@@ -41,7 +41,6 @@ pub(crate) struct InlineNumericInputs {
     pub(crate) layout: LayoutInput,
     pub(crate) writing_mode: WritingMode,
     pub(crate) resolved_aspect_ratio: Option<ResolvedAspectRatio>,
-    pub(crate) scrollbar_insets: Rect<f32>,
     pub(crate) display: LayoutDisplay,
     pub(crate) alignment: parley::Alignment,
     pub(crate) direction: InlineDirection,
@@ -144,7 +143,7 @@ impl InlineNumericInputs {
         // This remains true for ComputeSize (including full baseline probes):
         // only the raw unused widths are normalized, not purpose or run mode.
         // Unchanged fixed-width IFCs can therefore survive parent column-width
-        // changes and auto-scrollbar feedback without repeating text layout.
+        // changes without repeating text layout.
         //
         // Normalize only this comparison copy; layout receives the original
         // inputs. Keep definite sentinels, so an unknown input that fails the

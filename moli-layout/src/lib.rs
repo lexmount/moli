@@ -75,18 +75,17 @@ pub use normalize_source::{
     NormalizedLayoutSourceNode, NormalizedLayoutSourceTree, normalize_layout_source,
 };
 pub use pass::{
-    AutoScrollbars, EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot,
-    LayoutFrameCoverage, LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass,
-    PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
+    EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot, LayoutFrameCoverage,
+    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, PreparedLayoutPass,
+    RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
     build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,
 };
 pub use print::PrintBreaks;
 pub use scrollbar::{
-    LayoutControlSurfaceHit, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarCornerHit,
-    LayoutScrollbarGeometry, LayoutScrollbarGutter, LayoutScrollbarHit, LayoutScrollbarPart,
-    LayoutScrollbarWidth,
+    LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarGeometry, LayoutScrollbarHit,
+    LayoutScrollbarPart, LayoutScrollbarWidth,
 };
 pub use snapshot::{
     PaintBlendMode, PaintBorderColors, PaintBorderStyle, PaintBorderStyles, PaintBoxShadow,

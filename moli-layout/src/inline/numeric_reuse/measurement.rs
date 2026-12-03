@@ -181,7 +181,7 @@ impl InlineMeasurements {
 mod tests {
     use super::*;
     use crate::{LayoutDisplay, style::InlineDirection};
-    use taffy::{Dimension, Rect, Style};
+    use taffy::{Dimension, Style};
 
     fn inputs(width: f32) -> InlineMeasurementInputs {
         InlineMeasurementInputs {
@@ -196,7 +196,6 @@ mod tests {
                 },
                 writing_mode: WritingMode::HorizontalTb,
                 resolved_aspect_ratio: None,
-                scrollbar_insets: Rect::zero(),
                 display: LayoutDisplay::Block,
                 alignment: parley::Alignment::Start,
                 direction: InlineDirection::Ltr,

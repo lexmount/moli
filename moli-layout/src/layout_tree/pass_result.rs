@@ -54,16 +54,9 @@ pub struct LayoutPassMetrics {
     pub numeric_first_pass_elapsed: Duration,
     pub numeric_followup_passes_elapsed: Duration,
     pub overflow_detection_elapsed: Duration,
-    pub scrollbar_feedback_elapsed: Duration,
     pub embedded_frame_elapsed: Duration,
     pub projection_elapsed: Duration,
     pub numeric_layout_pass_count: usize,
-    /// Number of box-cache entries explicitly invalidated across automatic
-    /// scrollbar feedback iterations. Unchanged subtrees stay cacheable.
-    pub numeric_feedback_invalidated_node_count: usize,
-    /// Boxes whose local or descendant overflow was recomputed after the
-    /// initial linear overflow projection. Unaffected branches are excluded.
-    pub numeric_feedback_overflow_recomputed_node_count: usize,
     pub box_count: usize,
     /// Construction boxes kept from the previous screen layout.
     pub retained_box_count: usize,

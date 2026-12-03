@@ -144,8 +144,7 @@ async fn computed_size_uses_frozen_box_sizing_constraints_and_replaced_geometry(
         assert_eq!(
             read_sizes(&mut page_vm, &["auto", "empty", "content", "border", "empty-border", "max", "min", "canvas"] )?,
             json!({
-                // This tall fixture reserves a 15px viewport scrollbar.
-                "auto":["305px","24px"], "empty":["305px","0px"],
+                "auto":["320px","24px"], "empty":["320px","0px"],
                 "content":["100.25px","40.5px"], "border":["100.25px","70.5px"],
                 "empty-border":["100px","30px"], "max":["120px","80px"],
                 "min":["150px","25px"], "canvas":["300px","150px"]
@@ -214,7 +213,7 @@ async fn computed_size_preserves_subpixels_and_removes_zoom_and_transforms() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn computed_size_uses_the_content_area_after_classic_scrollbar_reservation() {
+async fn computed_size_preserves_content_and_border_sizes_with_overlay_scrollbars() {
     run_page_vm_async_test(async move {
         let mut page_vm = page_with_size_fixture(r#"
 <div id=content style="width:100px;height:80px;padding:10px;border:5px solid;overflow:scroll;scrollbar-width:auto"></div>
@@ -223,8 +222,8 @@ async fn computed_size_uses_the_content_area_after_classic_scrollbar_reservation
         publish_size_layout(&mut page_vm)?;
         let cache = page_vm.vm().layout_snapshot_cache_observability_for_test();
         assert_eq!(read_sizes(&mut page_vm, &["content", "border"] )?,
-            json!({"content":["85px","65px"],"border":["130px","110px"]}),
-            "content-box resolved sizes exclude classic scrollbars, while border-box sizes include them");
+            json!({"content":["100px","80px"],"border":["130px","110px"]}),
+            "resolved sizes use their respective box-sizing areas");
         assert_eq!(page_vm.vm().layout_snapshot_cache_observability_for_test(), cache);
         Ok::<_, anyhow::Error>(())
     })

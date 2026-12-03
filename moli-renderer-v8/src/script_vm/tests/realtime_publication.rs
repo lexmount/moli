@@ -128,7 +128,7 @@ fn realtime_publication_temporary_viewport_preserves_screen_container_query_size
 }
 
 #[test]
-fn realtime_publication_container_query_auto_scrollbars_stabilize_on_reflow() {
+fn realtime_publication_container_queries_keep_their_width_with_overlay_scrollbars() {
     let (mut vm, viewport) = fixture(
         r#"<!doctype html><style>
         .scroller { width: 200px; height: 100px; overflow-y: auto }
@@ -142,7 +142,7 @@ fn realtime_publication_container_query_auto_scrollbars_stabilize_on_reflow() {
     );
     let read = "JSON.stringify([scroller.clientWidth, query.offsetWidth, getComputedStyle(content).height, other.clientWidth])";
     let initial = vm.eval(read).unwrap();
-    assert_eq!(initial, r#"[185,185,"50px",200]"#);
+    assert_eq!(initial, r#"[200,200,"200px",200]"#);
     let builds = vm.layout_pass_observability_for_test().1;
     vm.eval("content.style.borderBottom = '2px solid';")
         .unwrap();
@@ -154,7 +154,7 @@ fn realtime_publication_container_query_auto_scrollbars_stabilize_on_reflow() {
 }
 
 #[test]
-fn realtime_publication_container_query_freezes_only_scrollbars_in_the_cycle() {
+fn realtime_publication_container_queries_resolve_with_overflowing_ancestors() {
     let (mut vm, _) = fixture(
         r#"<!doctype html><style>
         .scroller { width: 200px; height: 100px; overflow-y: auto }
@@ -174,7 +174,7 @@ fn realtime_publication_container_query_freezes_only_scrollbars_in_the_cycle() {
             "JSON.stringify([scroller.clientWidth, query.offsetWidth, cycle.offsetHeight, other.clientWidth, shortened.offsetHeight])",
         )
         .unwrap(),
-        "[185,185,50,200,50]"
+        "[200,200,200,200,50]"
     );
 }
 
@@ -188,16 +188,21 @@ fn realtime_publication_container_query_can_reveal_three_scrollable_ancestors() 
         #inner { max-height: 300px }
         #query { container: q / inline-size }
         #content { height: 50px }
-        @container q (width >= 195px) { #content { height: 150px } }
+        @container q (width >= 195px) { #content { height: 350px } }
         @container q (width < 195px) { #content { height: 250px } }
         @container q (width < 180px) { #content { height: 350px } }
         </style><div id=outer class=scroll><div id=middle class=scroll><div id=inner class=scroll>
         <div id=query><div id=content></div></div></div></div></div>"#,
     );
     let read = "JSON.stringify([outer.clientWidth, middle.clientWidth, inner.clientWidth, query.offsetWidth, content.offsetHeight])";
-    assert_eq!(vm.eval(read).unwrap(), "[185,170,155,155,350]");
+    assert_eq!(vm.eval(read).unwrap(), "[200,200,200,200,350]");
+    assert_eq!(
+        vm.eval("[outer,middle,inner].every(el=>el.scrollHeight>el.clientHeight)")
+            .unwrap(),
+        "true",
+    );
     let builds = vm.layout_pass_observability_for_test().1;
-    assert_eq!(vm.eval(read).unwrap(), "[185,170,155,155,350]");
+    assert_eq!(vm.eval(read).unwrap(), "[200,200,200,200,350]");
     assert_eq!(vm.layout_pass_observability_for_test().1, builds);
     vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
 }

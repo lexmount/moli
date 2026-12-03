@@ -1481,7 +1481,7 @@ async fn full_page_clip_from_dom_initialized_layout_preserves_capture_semantics(
         ctx.process_async(geometry.clone()).await;
         assert_eq!(
             take_response_by_id(&mut ctx, 121)["result"]["result"]["value"],
-            json!([305, 240, 80])
+            json!([320, 240, 80])
         );
 
         ctx.process_async(json!({
@@ -1498,7 +1498,7 @@ async fn full_page_clip_from_dom_initialized_layout_preserves_capture_semantics(
         ctx.process_async(geometry.clone()).await;
         assert_eq!(
             take_response_by_id(&mut ctx, 121)["result"]["result"]["value"],
-            json!([305, 240, 80])
+            json!([320, 240, 80])
         );
         ctx.process_async(json!({
             "id":122,"method":"Page.captureScreenshot","sessionId":session,

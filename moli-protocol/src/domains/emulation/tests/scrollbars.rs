@@ -1,6 +1,7 @@
 use super::*;
+use base64::Engine as _;
 
-const HTML: &str = r#"<!doctype html><style>html,body{margin:0}
+const HTML: &str = r#"<!doctype html><style>html,body{margin:0}html{scrollbar-color:red blue}
 #viewport{width:100vw;height:2000px;background:lime}
 .scroller{position:absolute;top:0;width:200px;height:100px;overflow:scroll}
 .content{width:400px;height:300px}
@@ -17,6 +18,38 @@ async fn set_hidden(ctx: &mut TestContext, session: &str, hidden: bool) {
         json!({"hidden":hidden}),
     )
     .await;
+}
+
+fn assert_root_scrollbar_png(bytes: &[u8], hidden: bool) {
+    let image = moli_image::decode_png(bytes).unwrap();
+    let offset = ((30 * image.width + image.width - 4) * 4) as usize;
+    let pixel = &image.rgba[offset..offset + 4];
+    if hidden {
+        assert_eq!(pixel, &[0, 255, 0, 255]);
+    } else {
+        assert!(
+            pixel == [255, 0, 0, 255] || pixel == [0, 0, 255, 255],
+            "missing viewport control at {pixel:?}"
+        );
+    }
+}
+
+async fn assert_root_scrollbar(ctx: &mut TestContext, hidden: bool) {
+    ctx.process_async(json!({
+        "id":88508,
+        "sessionId":"SID-1",
+        "method":"Page.captureScreenshot",
+    }))
+    .await;
+    let response = ctx.take_response_by_id(88508);
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(
+            response["result"]["data"]
+                .as_str()
+                .expect("scrollbar screenshot"),
+        )
+        .unwrap();
+    assert_root_scrollbar_png(&png, hidden);
 }
 
 async fn metrics(ctx: &mut TestContext) -> serde_json::Value {
@@ -47,12 +80,12 @@ async fn load_fixture(ctx: &mut TestContext) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn scrollbars_hidden_updates_live_geometry_and_keeps_scrolling_and_author_styles() {
+async fn scrollbars_hidden_updates_paint_and_preserves_geometry_and_author_styles() {
     let mut ctx = TestContext::new();
     load_fixture(&mut ctx).await;
     assert_eq!(
         metrics(&mut ctx).await,
-        json!([1280, 1265, 1280, 185, 85, 170, 85])
+        json!([1280, 1280, 1280, 200, 100, 200, 100])
     );
     evaluate(
         &mut ctx,
@@ -61,20 +94,15 @@ async fn scrollbars_hidden_updates_live_geometry_and_keeps_scrolling_and_author_
     .await;
     for hidden in [true, false, true] {
         set_hidden(&mut ctx, "SID-1", hidden).await;
-        // No screenshot or test-only refresh between the command and this
-        // read: acknowledgement must publish the new live geometry.
         assert_eq!(
             metrics(&mut ctx).await,
-            if hidden {
-                json!([1280, 1280, 1280, 200, 100, 170, 100])
-            } else {
-                json!([1280, 1265, 1280, 185, 85, 170, 85])
-            },
+            json!([1280, 1280, 1280, 200, 100, 200, 100]),
         );
         assert_eq!(
             evaluate(&mut ctx, "[scroller.scrollLeft,scroller.scrollTop,scrollY,getComputedStyle(scroller).overflow,getComputedStyle(scroller).scrollbarWidth,getComputedStyle(stable).scrollbarGutter]").await,
             json!([20,40,100,"scroll","auto","stable both-edges"]),
         );
+        assert_root_scrollbar(&mut ctx, hidden).await;
     }
 }
 
@@ -93,7 +121,7 @@ async fn scrollbars_hidden_validates_params_and_requires_layout_without_changing
     }
     assert_eq!(
         metrics(&mut ctx).await,
-        json!([1280, 1265, 1280, 185, 85, 170, 85])
+        json!([1280, 1280, 1280, 200, 100, 200, 100])
     );
 
     let mut mock = TestContext::new_with_layout_policy(moli_core::LayoutPolicy::Mock);
@@ -179,14 +207,12 @@ async fn scrollbars_hidden_is_replayed_before_navigation_scripts_and_initial_pag
         .await;
         assert_eq!(
             evaluate(&mut ctx, "__initial[1] === __initial[0]").await,
-            json!(hidden)
+            json!(true)
         );
-        assert_eq!(
-            evaluate(&mut ctx, "__initial[2]").await,
-            json!(if hidden { 200 } else { 185 })
-        );
+        assert_eq!(evaluate(&mut ctx, "__initial[2]").await, json!(200));
         assert_eq!(evaluate(&mut ctx, "__initial[0]").await, json!(900));
         assert_eq!(evaluate(&mut ctx, "__initial[3]").await, json!(true));
+        assert_root_scrollbar(&mut ctx, hidden).await;
     }
 }
 
@@ -257,8 +283,20 @@ async fn assert_auxiliary_navigation_scrollbar_initialization(network_response: 
             )
             .await
             .expect("initial and current scrollbar geometry");
-        let expected = if hidden { 200 } else { 185 };
-        assert_eq!(widths["value"], json!([expected, expected]));
+        assert_eq!(widths["value"], json!([200, 200]));
+        let snapshot = navigation
+            .page
+            .start_capture_screenshot()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let moli_core::page::RendererCaptureScreenshotReply::Captured(image) =
+            navigation.page.finish_capture_screenshot(snapshot).unwrap()
+        else {
+            panic!("auxiliary viewport screenshot");
+        };
+        assert_root_scrollbar_png(&image.bytes, hidden);
     }
 }
 
@@ -272,26 +310,23 @@ async fn scrollbars_hidden_respects_session_noops_and_detach_cleanup() {
         .unwrap()
         .to_owned();
     for (session, hidden, expected) in [
-        ("SID-1", true, 200),
-        (b.as_str(), false, 200),
-        (b.as_str(), true, 200),
-        ("SID-1", false, 185),
-        (b.as_str(), true, 185),
-        (b.as_str(), false, 185),
-        ("SID-1", true, 200),
+        ("SID-1", true, true),
+        (b.as_str(), false, true),
+        (b.as_str(), true, true),
+        ("SID-1", false, false),
+        (b.as_str(), true, false),
+        (b.as_str(), false, false),
+        ("SID-1", true, true),
     ] {
         set_hidden(&mut ctx, session, hidden).await;
-        assert_eq!(
-            evaluate(&mut ctx, "scroller.clientWidth").await,
-            json!(expected)
-        );
+        assert_root_scrollbar(&mut ctx, expected).await;
     }
     ctx.process_async(
         json!({"id":88505,"method":"Target.detachFromTarget","params":{"sessionId":b}}),
     )
     .await;
     ctx.expect_result(88505, json!({}), None);
-    assert_eq!(evaluate(&mut ctx, "scroller.clientWidth").await, json!(200));
+    assert_root_scrollbar(&mut ctx, true).await;
     ctx.process_async(json!({"id":88506,"method":"Target.attachToTarget","params":{"targetId":"TID-1","flatten":true}})).await;
     let c = ctx.take_response_by_id(88506)["result"]["sessionId"]
         .as_str()
@@ -303,13 +338,10 @@ async fn scrollbars_hidden_respects_session_noops_and_detach_cleanup() {
     )
     .await;
     ctx.expect_result(88507, json!({}), None);
-    assert_eq!(evaluate(&mut ctx, "scroller.clientWidth").await, json!(185));
+    assert_root_scrollbar(&mut ctx, false).await;
     set_hidden(&mut ctx, "SID-1", true).await;
-    assert_eq!(
-        evaluate(&mut ctx, "scroller.clientWidth").await,
-        json!(185),
-        "repeating the remaining handler's raw true is a no-op"
-    );
+    // Repeating the remaining handler's raw true is a no-op.
+    assert_root_scrollbar(&mut ctx, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -328,9 +360,10 @@ async fn scrollbars_hidden_false_and_detach_preserve_the_browser_startup_flag() 
     load_fixture(&mut ctx).await;
     for hidden in [false, true, false, true] {
         set_hidden(&mut ctx, "SID-1", hidden).await;
+        assert_root_scrollbar(&mut ctx, true).await;
         assert_eq!(
             metrics(&mut ctx).await,
-            json!([1280, 1280, 1280, 200, 100, 170, 100])
+            json!([1280, 1280, 1280, 200, 100, 200, 100])
         );
     }
     {
@@ -353,6 +386,6 @@ async fn scrollbars_hidden_false_and_detach_preserve_the_browser_startup_flag() 
     ctx.capture_fixture_layout(Some("SID-1")).await;
     assert_eq!(
         evaluate(&mut ctx,"[innerWidth===document.documentElement.clientWidth,scroller.clientWidth,scroller.clientHeight,stable.clientWidth,stable.clientHeight]").await,
-        json!([true, 200, 100, 170, 100])
+        json!([true, 200, 100, 200, 100])
     );
 }

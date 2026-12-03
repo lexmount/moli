@@ -507,7 +507,7 @@ async fn realtime_repaints_a_block_with_unused_grid_tracks_without_layout() {
 
 #[cfg(feature = "devtools")]
 #[tokio::test]
-async fn realtime_projects_transform_damage_until_auto_gutter_changes() {
+async fn realtime_projects_transform_damage_when_overlay_scrollbar_appears() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let mut vm = realtime_vm(concat!(
@@ -567,7 +567,8 @@ async fn realtime_projects_transform_damage_until_auto_gutter_changes() {
                     .unwrap(),
                 "2000",
             );
-            assert_eq!(vm.layout_pass_observability_for_test().1, publications + 1);
+            assert_eq!(vm.eval("String(document.documentElement.scrollWidth)").unwrap(), "2020");
+            assert_eq!(vm.layout_pass_observability_for_test().1, publications);
         })
         .await;
 }

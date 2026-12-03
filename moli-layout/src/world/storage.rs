@@ -100,6 +100,7 @@ impl<N> LayoutBoxes<N> {
         self.entries.iter_mut()
     }
 
+    #[cfg(test)]
     pub(crate) fn storage_revision(&self) -> u64 {
         self.storage_revision
     }

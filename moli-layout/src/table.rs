@@ -386,7 +386,6 @@ where
         box_sizing: authored.box_sizing(),
         direction: authored.direction(),
         overflow: authored.overflow(),
-        scrollbar_width: authored.scrollbar_width(),
         aspect_ratio: authored.aspect_ratio(),
         contain: authored.contain(),
         position: authored.position(),
@@ -1512,7 +1511,7 @@ mod tests {
             world.boxes[cell].parent = Some(row);
             cells.push(cell);
         }
-        let mut prepared = crate::taffy_tree::prepare_world_layout(
+        let prepared = crate::taffy_tree::prepare_world_layout(
             &mut world,
             crate::PaintViewport::new(800, 600, 1.0),
             false,
@@ -1580,7 +1579,7 @@ mod tests {
         assert_eq!(world.boxes[cells[1]].unrounded_layout.size.height, 60.0);
         let style = &mut world.boxes[group].style.numeric;
         style.set_size(style.view().size().map_height(|_| Dimension::length(120.0)));
-        prepared.invalidate_cached_layout_paths(&mut world, &[group], false);
+        prepared.invalidate_cached_layout_paths(&mut world, &[group]);
         let changed = world.compute_child_layout(root.to_taffy(), inputs);
         assert_eq!(changed.size.height, 140.0);
         assert_eq!(changed.baselines.first, Some(50.0));

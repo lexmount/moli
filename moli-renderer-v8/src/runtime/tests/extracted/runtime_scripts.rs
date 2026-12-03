@@ -259,14 +259,14 @@ async fn bounded_viewport_clip_keeps_root_controls_while_page_clip_omits_them() 
         "a bounded live-viewport capture includes its fixed root thumb"
     );
     assert_eq!(
-        decoded_png_pixel(&viewport_clip.bytes, 92, 8),
-        [255, 0, 0, 255],
-        "the root control paints Chromium's up-arrow glyph"
+        decoded_png_pixel(&viewport_clip.bytes, 96, 70),
+        [0, 0, 255, 255],
+        "the root overlay uses the author-colored track"
     );
     assert_eq!(
-        decoded_png_pixel(&viewport_clip.bytes, 87, 8),
-        [0, 0, 255, 255],
-        "the arrow remains centered inside its author-colored button"
+        decoded_png_pixel(&viewport_clip.bytes, 91, 70),
+        [255, 255, 255, 255],
+        "the overlay stays within its visual thickness"
     );
 
     let page_clip = capture_screenshot_with_request(

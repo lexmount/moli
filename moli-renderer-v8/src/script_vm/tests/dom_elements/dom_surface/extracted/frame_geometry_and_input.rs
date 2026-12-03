@@ -416,7 +416,7 @@ fn iframe_line_height_uses_its_own_document_quirks_mode() {
             let mut vm = new_parsed_test_vm(
                 "https://iframe-line-height-mode.test/",
                 &format!(
-                    "{parent_doctype}<iframe id=frame scrolling=auto style='width:100px;height:150px;border:0'></iframe>"
+                    "{parent_doctype}<iframe id=frame scrolling=auto style='position:absolute;left:0;top:0;width:100px;height:150px;border:0'></iframe>"
                 ),
             );
             let child_markup = format!(
@@ -440,9 +440,20 @@ fn iframe_line_height_uses_its_own_document_quirks_mode() {
                     metrics[0] > 150.0,
                     "standards retains font descent: {metrics:?}"
                 );
-                assert_eq!(metrics[1], 85.0, "standards overflow needs a scrollbar");
+                assert_eq!(metrics[1], 100.0, "the overlay leaves the full frame width");
             }
             publish_layout_for_test(&mut vm);
+            let scrollbar = crate::native_bridge::element::observable_scrollbar_hit_test(
+                &vm._context_host.borrow(),
+                vm.document_runtime.document_handle(),
+                moli_layout::LayoutPoint::new(96.0, 20.0),
+            )
+            .unwrap();
+            assert_eq!(
+                scrollbar.is_some(),
+                !quirks,
+                "standards-mode descent causes overflow: {parent_doctype} / {doctype}"
+            );
             assert_eq!(
                 vm.eval(query).unwrap(),
                 first,
@@ -467,7 +478,7 @@ fn iframe_scrolling_attribute_suppresses_only_viewport_scrollbars() {
         for gutter in ["auto", "stable", "stable both-edges"] {
             let mut vm = new_parsed_test_vm(
                 "https://iframe-scrollbar-policy.test/",
-                "<!doctype html><iframe id=frame style='width:100px;height:100px;border:0'></iframe>",
+                "<!doctype html><iframe id=frame style='position:absolute;left:0;top:0;width:100px;height:100px;border:0'></iframe>",
             );
             vm.eval(&format!(
                 r#"
@@ -479,13 +490,6 @@ fn iframe_scrolling_attribute_suppresses_only_viewport_scrollbars() {
                 "#,
             ))
             .unwrap();
-            let width = if gutter == "stable both-edges" {
-                70
-            } else if gutter == "auto" && suppressed {
-                100
-            } else {
-                85
-            };
             let query = r#"JSON.stringify([
                 child.documentElement.getBoundingClientRect().width,
                 child.documentElement.getBoundingClientRect().left,
@@ -493,14 +497,21 @@ fn iframe_scrolling_attribute_suppresses_only_viewport_scrollbars() {
                 child.defaultView.getComputedStyle(child.documentElement).overflowY,
                 child.defaultView.getComputedStyle(child.documentElement).scrollbarWidth
             ])"#;
-            let left = if gutter == "stable both-edges" { 15 } else { 0 };
-            let expected = format!(r#"[{width},{left},55,"scroll","auto"]"#);
+            let expected = r#"[100,0,70,"scroll","auto"]"#;
             assert_eq!(
                 vm.eval(query).unwrap(),
                 expected,
                 "{scrolling:?} / {gutter}"
             );
             publish_layout_for_test(&mut vm);
+            let hit = crate::native_bridge::element::observable_scrollbar_hit_test(
+                &vm._context_host.borrow(),
+                vm.document_runtime.document_handle(),
+                moli_layout::LayoutPoint::new(96.0, 10.0),
+            )
+            .unwrap();
+            assert_eq!(hit.is_some(), !suppressed, "{scrolling:?} / {gutter}");
+
             assert_eq!(
                 vm.eval(query).unwrap(),
                 expected,
@@ -520,7 +531,7 @@ fn iframe_scrolling_attribute_suppresses_only_viewport_scrollbars() {
 fn iframe_scrolling_changes_apply_at_the_next_layout_publication() {
     let mut vm = new_parsed_test_vm(
         "https://iframe-scrollbar-update.test/",
-        "<!doctype html><iframe id=frame scrolling=no style='width:100px;height:100px;border:0'></iframe>",
+        "<!doctype html><iframe id=frame scrolling=no style='position:absolute;left:0;top:0;width:100px;height:100px;border:0'></iframe>",
     );
     vm.eval(
         r#"
@@ -531,16 +542,25 @@ fn iframe_scrolling_changes_apply_at_the_next_layout_publication() {
         "#,
     )
     .unwrap();
-    let query = "child.documentElement.getBoundingClientRect().width";
-    assert_eq!(vm.eval(query).unwrap(), "100");
+    publish_layout_for_test(&mut vm);
+    let has_bar = |vm: &StandaloneScriptVmHarness| {
+        crate::native_bridge::element::observable_scrollbar_hit_test(
+            &vm._context_host.borrow(),
+            vm.document_runtime.document_handle(),
+            moli_layout::LayoutPoint::new(96.0, 10.0),
+        )
+        .unwrap()
+        .is_some()
+    };
+    assert!(!has_bar(&vm));
     vm.eval("frame.scrolling='auto'").unwrap();
-    assert_eq!(vm.eval(query).unwrap(), "100");
+    assert!(!has_bar(&vm));
     publish_layout_for_test(&mut vm);
-    assert_eq!(vm.eval(query).unwrap(), "85");
+    assert!(has_bar(&vm));
     vm.eval("frame.scrolling='no'").unwrap();
-    assert_eq!(vm.eval(query).unwrap(), "85");
+    assert!(has_bar(&vm));
     publish_layout_for_test(&mut vm);
-    assert_eq!(vm.eval(query).unwrap(), "100");
+    assert!(!has_bar(&vm));
 }
 
 #[cfg(feature = "devtools")]
@@ -1051,12 +1071,13 @@ fn nested_transformed_iframe_input_composes_scroll_border_padding_and_exit_coord
         .expect("nested event count should evaluate")
         .parse::<usize>()
         .expect("nested event count should be numeric");
-    // Nested client point (52, 50) is the vertical scrollbar's forward
-    // button. UA scrollbar input is routed through the same two frame maps and
-    // remains outside DOM mouse dispatch.
-    vm.dispatch_mouse_event_at_point(148.875, 120.625, "mousedown", 0, Some(1), 0.0, 0.0)
+    // Drag the nested thumb four local pixels from (56, 40). Its 16px
+    // travel represents 160px of scroll, and both frame maps scale the drag.
+    vm.dispatch_mouse_event_at_point(150.375, 116.875, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("nested scrollbar press should dispatch");
-    vm.dispatch_mouse_event_at_point(148.875, 120.625, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(150.375, 118.375, "mousemove", -1, Some(1), 0.0, 0.0)
+        .expect("nested scrollbar drag should dispatch");
+    vm.dispatch_mouse_event_at_point(150.375, 118.375, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("nested scrollbar release should dispatch");
     publish_layout_for_test(&mut vm);
     assert_eq!(
@@ -1160,8 +1181,8 @@ fn nested_transformed_iframe_input_composes_scroll_border_padding_and_exit_coord
 }
 #[cfg(feature = "devtools")]
 #[test]
-fn root_classic_scrollbars_stay_viewport_fixed_and_drive_window_scroll() {
-    let mut vm = new_storage_test_vm("https://root-classic-scrollbar.test/");
+fn root_overlay_scrollbars_stay_viewport_fixed_and_drive_window_scroll() {
+    let mut vm = new_storage_test_vm("https://root-overlay-scrollbar.test/");
     vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
         inner_width: 800,
         inner_height: 600,
@@ -1202,13 +1223,13 @@ fn root_classic_scrollbars_stay_viewport_fixed_and_drive_window_scroll() {
             "JSON.stringify([document.documentElement.clientWidth, document.documentElement.clientHeight, document.documentElement.scrollWidth, document.documentElement.scrollHeight])"
         )
         .expect("root scrollbar metrics should evaluate"),
-        "[785,585,1600,1200]"
+        "[800,600,1600,1200]"
     );
 
     let horizontal_hit = crate::native_bridge::element::observable_scrollbar_hit_test(
         &vm._context_host.borrow(),
         vm.document_runtime.document_handle(),
-        moli_layout::LayoutPoint::new(30.0, 590.0),
+        moli_layout::LayoutPoint::new(30.0, 596.0),
     )
     .expect("root horizontal scrollbar hit test should succeed");
     assert!(
@@ -1219,17 +1240,17 @@ fn root_classic_scrollbars_stay_viewport_fixed_and_drive_window_scroll() {
         "root horizontal thumb should own its viewport-fixed coordinates: {horizontal_hit:?}"
     );
 
-    vm.dispatch_mouse_event_at_point(790.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(796.0, 30.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("root vertical thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(790.0, 100.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(796.0, 100.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("root vertical thumb drag should dispatch");
-    vm.dispatch_mouse_event_at_point(790.0, 100.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(796.0, 100.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("root vertical thumb release should dispatch");
     let horizontal_hit_after_vertical_drag =
         crate::native_bridge::element::observable_scrollbar_hit_test(
             &vm._context_host.borrow(),
             vm.document_runtime.document_handle(),
-            moli_layout::LayoutPoint::new(30.0, 590.0),
+            moli_layout::LayoutPoint::new(30.0, 596.0),
         )
         .expect("post-scroll root horizontal scrollbar hit test should succeed");
     let root_extent_after_vertical_drag = vm
@@ -1246,11 +1267,11 @@ fn root_classic_scrollbars_stay_viewport_fixed_and_drive_window_scroll() {
         }),
         "root horizontal thumb should stay viewport-fixed after vertical scrolling: hit={horizontal_hit_after_vertical_drag:?}, extent={root_extent_after_vertical_drag:?}"
     );
-    vm.dispatch_mouse_event_at_point(30.0, 590.0, "mousedown", 0, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(30.0, 596.0, "mousedown", 0, Some(1), 0.0, 0.0)
         .expect("root horizontal thumb press should dispatch");
-    vm.dispatch_mouse_event_at_point(100.0, 590.0, "mousemove", -1, Some(1), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(100.0, 596.0, "mousemove", -1, Some(1), 0.0, 0.0)
         .expect("root horizontal thumb drag should dispatch");
-    vm.dispatch_mouse_event_at_point(100.0, 590.0, "mouseup", 0, Some(0), 0.0, 0.0)
+    vm.dispatch_mouse_event_at_point(100.0, 596.0, "mouseup", 0, Some(0), 0.0, 0.0)
         .expect("root horizontal thumb release should dispatch");
 
     let result = vm
