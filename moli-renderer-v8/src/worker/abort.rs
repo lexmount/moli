@@ -1,3 +1,4 @@
+use crate::abort_signal_route::AbortAlgorithm;
 use std::collections::{HashMap, HashSet};
 use std::{cell::RefCell, rc::Rc};
 
@@ -6,7 +7,8 @@ use crate::util::{get_private_value, set_private_value, v8str};
 use crate::webidl;
 
 use super::global_scope::{
-    TimerInfo, get_worker_state, reject_worker_fetches_for_signal, worker_isolate_timer_queues,
+    TimerInfo, WorkerTimerId, get_worker_state, reject_worker_fetches_for_signal,
+    worker_isolate_timer_queues,
 };
 
 use crate::context_bootstrap::{abort_signal, abort_signal_events};
@@ -31,7 +33,7 @@ pub(super) struct WorkerAbortStore {
 pub(super) struct WorkerAbortSignalState {
     signal: Option<crate::util::RealmObjectHandle>,
     aborted: bool,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
+    abort_algorithms: Vec<AbortAlgorithm>,
     // None for a source; Some (including empty) for a dependent signal's ordered roots.
     source_signals: Option<Vec<u32>>,
     dependent_signals: Vec<u32>,
@@ -180,7 +182,7 @@ impl WorkerAbortStore {
         };
         state
             .abort_algorithms
-            .push(v8::Global::new(scope, algorithm));
+            .push(AbortAlgorithm::new(scope, algorithm));
         true
     }
 
@@ -197,8 +199,9 @@ impl WorkerAbortStore {
             return false;
         };
         state.abort_algorithms.retain(|candidate| {
-            let candidate = v8::Local::new(scope, candidate);
-            !candidate.strict_equals(algorithm.into())
+            candidate
+                .prepare(scope)
+                .is_some_and(|candidate| !candidate.strict_equals(algorithm.into()))
         });
         true
     }
@@ -310,10 +313,12 @@ fn invoke_worker_abort_algorithms<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: v8::Local<'s, v8::Object>,
     reason: v8::Local<'s, v8::Value>,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
+    abort_algorithms: Vec<AbortAlgorithm>,
 ) {
     for algorithm in abort_algorithms {
-        let algorithm = v8::Local::new(scope, &algorithm);
+        let Some(algorithm) = algorithm.prepare(scope) else {
+            continue;
+        };
         let _ = invoke_callback(
             scope,
             "Worker AbortSignal abort algorithm",
@@ -418,6 +423,30 @@ pub(super) fn worker_abort_error_value<'s>(
 
 fn worker_timeout_error_value<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
     worker_dom_exception_value(scope, "signal timed out", "TimeoutError")
+}
+
+pub(crate) fn worker_controller_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    controller: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    v8::Local::<v8::Object>::try_from(get_private_value(
+        scope,
+        controller,
+        WORKER_ABORT_CONTROLLER_SIGNAL_SLOT,
+    )?)
+    .ok()
+}
+
+pub(crate) fn initialize_worker_controller_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    controller: v8::Local<'s, v8::Object>,
+    signal: v8::Local<'s, v8::Object>,
+) -> Option<()> {
+    let store = worker_abort_store(scope)?;
+    let mut store = store.borrow_mut();
+    store.init_signal(scope, signal, false, None);
+    store.init_controller(scope, controller, signal);
+    Some(())
 }
 
 pub(crate) fn worker_abort_controller_constructor_callback<'s>(
@@ -559,7 +588,7 @@ pub(crate) fn worker_abort_signal_timeout_callback<'s>(
         return;
     };
     let timer = TimerInfo {
-        id: {
+        id: WorkerTimerId::Timer({
             let Some(state) = get_worker_state(scope) else {
                 rv.set(signal.into());
                 return;
@@ -567,7 +596,7 @@ pub(crate) fn worker_abort_signal_timeout_callback<'s>(
             let mut state = state.borrow_mut();
             state.next_timer_id += 1;
             state.next_timer_id
-        },
+        }),
         callback: super::timer_callback::WorkerTimerCallback::browser_function(scope, callback),
         delay_ms: parsed.milliseconds,
         is_interval: false,
@@ -587,20 +616,23 @@ pub(crate) fn worker_abort_signal_any_callback<'s>(
     let Some(parsed) = webidl::parse_args::<abort_signal::AnyArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(store) = worker_abort_store(scope) else {
+    let Some(signal) = abort_signal::new_signal(scope).and_then(|signal| {
+        initialize_worker_dependent_abort_signal(scope, signal, &parsed.signals)
+    }) else {
         rv.set_null();
         return;
     };
-    let Some(signal) = create_signal(scope, &mut store.borrow_mut(), false, None) else {
-        rv.set_null();
-        return;
-    };
-    let Some(composite_signal_id) = WorkerAbortStore::signal_id_from_object(scope, signal) else {
-        rv.set_null();
-        return;
-    };
-    let signals = parsed.signals;
-    for source_signal in &signals {
+    rv.set(signal.into());
+}
+
+pub(crate) fn initialize_worker_dependent_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: v8::Local<'s, v8::Object>,
+    signals: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let store = worker_abort_store(scope)?;
+    let composite_signal_id = store.borrow_mut().init_signal(scope, signal, false, None);
+    for source_signal in signals {
         let Some(source_signal_id) = WorkerAbortStore::signal_id_from_object(scope, *source_signal)
         else {
             continue;
@@ -616,16 +648,15 @@ pub(crate) fn worker_abort_signal_any_callback<'s>(
             continue;
         };
         abort_worker_signal(&store, scope, signal, reason);
-        rv.set(signal.into());
-        return;
+        return Some(signal);
     }
     store.borrow_mut().set_signal_sources(
         composite_signal_id,
         signals
-            .into_iter()
-            .filter_map(|signal| WorkerAbortStore::signal_id_from_object(scope, signal)),
+            .iter()
+            .filter_map(|signal| WorkerAbortStore::signal_id_from_object(scope, *signal)),
     );
-    rv.set(signal.into());
+    Some(signal)
 }
 
 pub(crate) fn worker_abort_signal_aborted_getter_function<'s>(

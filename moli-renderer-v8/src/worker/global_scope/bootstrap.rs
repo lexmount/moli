@@ -196,6 +196,9 @@ pub(in crate::worker) fn install_worker_global_scope<'s>(
         .map_err(|error| anyhow!("failed to initialize worker global origin: {error}"))?;
     let worker_prototype = global_constructor_prototype(scope, "WorkerGlobalScope")
         .ok_or_else(|| anyhow!("WorkerGlobalScope prototype missing"))?;
+    crate::scheduling::WorkerSchedulerProperty::default()
+        .initialize(scope, worker_prototype)
+        .map_err(|error| anyhow!("failed to initialize worker scheduler: {error}"))?;
     WorkerGlobalOriginPrototypeDeclaration::default()
         .initialize(scope, worker_prototype)
         .map_err(|error| anyhow!("failed to initialize WorkerGlobalScope origin: {error}"))?;

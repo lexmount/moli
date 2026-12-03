@@ -71,12 +71,13 @@ use runtime_inspector::WorkerRuntimeInspector;
 
 use super::global_scope::{
     WorkerFetchEvent, WorkerGlobalState, WorkerIsolateTimerQueues, WorkerOpfsCompletion,
-    WorkerWebCryptoCompletion, WorkerXhrCompletion, close_worker_owned_broadcast_channels,
-    close_worker_owned_message_ports, close_worker_owned_nested_workers,
-    dispatch_nested_worker_event, dispatch_worker_csp_violation_event,
-    dispatch_worker_websocket_event, drain_service_worker_client_focus_result,
-    drain_service_worker_client_navigate_result, drain_service_worker_client_query_result,
-    drain_service_worker_clients_open_window_result, drain_service_worker_get_notifications_result,
+    WorkerTimerId, WorkerWebCryptoCompletion, WorkerXhrCompletion,
+    close_worker_owned_broadcast_channels, close_worker_owned_message_ports,
+    close_worker_owned_nested_workers, dispatch_nested_worker_event,
+    dispatch_worker_csp_violation_event, dispatch_worker_websocket_event,
+    drain_service_worker_client_focus_result, drain_service_worker_client_navigate_result,
+    drain_service_worker_client_query_result, drain_service_worker_clients_open_window_result,
+    drain_service_worker_get_notifications_result,
     drain_service_worker_periodic_sync_get_tags_result,
     drain_service_worker_periodic_sync_registration_result,
     drain_service_worker_periodic_sync_unregistration_result,
@@ -586,7 +587,7 @@ mod worker_script_kind_tests {
 }
 
 pub(super) struct ActiveTimer {
-    id: u32,
+    id: WorkerTimerId,
     callback: super::timer_callback::WorkerTimerCallback,
     delay: Duration,
     is_interval: bool,
@@ -3104,7 +3105,10 @@ async fn worker_main(
                 fired_ids.push(i);
             }
         }
-        fired_ids.sort_by_key(|&idx| (active_timers[idx].next_fire, active_timers[idx].id));
+        fired_ids.sort_by_key(|&idx| {
+            let timer = &active_timers[idx];
+            (timer.next_fire, timer.id.sequence())
+        });
 
         // Fire ready callbacks by deadline. A callback or its microtasks
         // can cancel another timer before it runs.

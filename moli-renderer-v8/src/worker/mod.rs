@@ -59,6 +59,7 @@ pub(crate) use global_scope::{
     worker_storage_partition_identity, worker_termination_requested,
     worker_trusted_types_for_script_requirements,
 };
+pub(crate) use global_scope::{cancel_worker_scheduler_task, queue_worker_scheduler_task};
 pub(crate) use handle::WorkerMessage;
 pub(crate) use handle::{
     WorkerBootstrapCompletion, WorkerBootstrapFailure, WorkerBootstrapSuccess,

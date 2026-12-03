@@ -68,41 +68,44 @@ pub(crate) fn abort_signal_any_callback<'s>(
     let Some(parsed) = webidl::parse_args::<abort_signal::AnyArgs<'s>>(scope, &args) else {
         return;
     };
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+    let Some(signal) = abort_signal::new_signal(scope)
+        .and_then(|signal| initialize_dependent_abort_signal(scope, signal, &parsed.signals))
+    else {
         rv.set_null();
         return;
     };
+    rv.set(signal.into());
+}
+
+pub(crate) fn initialize_dependent_abort_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    signal: v8::Local<'s, v8::Object>,
+    signals: &[v8::Local<'s, v8::Object>],
+) -> Option<v8::Local<'s, v8::Object>> {
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let host = unsafe { &mut *host_ptr };
-    let Some(signal) = create_signal(scope, host, false, None) else {
-        rv.set_null();
-        return;
-    };
-    let Some(composite_signal_id) = AbortStore::signal_id_from_object(scope, signal) else {
-        rv.set_null();
-        return;
-    };
-
-    let signals = parsed.signals;
-
-    for source_signal in &signals {
+    let composite_signal_id = host
+        .native_bridge_mut()
+        .abort
+        .init_signal(scope, signal, false, None);
+    for source_signal in signals {
         if !AbortStore::signal_aborted_from_object(scope, *source_signal) {
             continue;
         }
         let reason = AbortStore::signal_reason_from_object(scope, *source_signal)
             .unwrap_or_else(|| v8::undefined(scope).into());
         crate::native_bridge::abort::abort_signal(scope, signal, reason);
-        rv.set(signal.into());
-        return;
+        return Some(signal);
     }
 
     host.native_bridge_mut().abort.set_signal_sources(
         composite_signal_id,
         signals
-            .into_iter()
-            .filter_map(|signal| AbortStore::signal_id_from_object(scope, signal)),
+            .iter()
+            .filter_map(|signal| AbortStore::signal_id_from_object(scope, *signal)),
     );
 
-    rv.set(signal.into());
+    Some(signal)
 }
 
 fn abort_signal_timeout_fire_native_callback(

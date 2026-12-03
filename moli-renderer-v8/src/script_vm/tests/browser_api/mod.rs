@@ -69,6 +69,7 @@ mod pointer_capture;
 mod pointer_lock;
 mod pointing_event_init;
 mod popup_hyperlinks;
+mod prioritized_tasks;
 mod promise_rejection;
 mod request_init;
 mod retained_simple_targets;

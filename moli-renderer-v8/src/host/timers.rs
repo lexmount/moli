@@ -14,6 +14,7 @@ use crate::{
         lightweight_popup_id_from_window,
     },
     page_task_queue::RendererPageTimerSelection,
+    scheduling::ScheduledTask,
     script_provenance::CompiledStringProvenance,
     util::{
         context_host_ptr_from_global_bridge, create_script_origin_with_base_url_and_nonce,
@@ -50,6 +51,7 @@ enum ScheduledTimerCallback {
     InternalFunction(ScheduledTimerFunction),
     Networking(ScheduledTimerFunction),
     WindowWebIdl(ScheduledWindowWebIdlCallback),
+    SchedulerTask(Box<ScheduledTask>),
     Source(ScheduledTimerSource),
     ResourceTimingBufferFull {
         context: v8::Global<v8::Context>,
@@ -67,6 +69,7 @@ impl ScheduledTimerCallback {
             Self::WindowWebIdl(callback) => callback
                 .relevant_context(scope)
                 .expect("a scheduled Window Web IDL callback must retain its relevant context"),
+            Self::SchedulerTask(task) => task.context(scope),
             Self::Source(source) => v8::Local::new(scope, &source.context),
             Self::ResourceTimingBufferFull { context, .. } => v8::Local::new(scope, context),
         }
@@ -78,6 +81,9 @@ impl ScheduledTimerCallback {
             | Self::InternalFunction(function)
             | Self::Networking(function) => Some(function.realm_token),
             Self::WindowWebIdl(callback) => callback.realm_token(),
+            Self::SchedulerTask(task) => task
+                .relevant_identity()
+                .map(|identity| identity.realm_token()),
             Self::Source(source) => source.realm_token,
             Self::ResourceTimingBufferFull { .. } => None,
         }
@@ -89,6 +95,7 @@ impl ScheduledTimerCallback {
             | Self::InternalFunction(function)
             | Self::Networking(function) => function.relevant_identity,
             Self::WindowWebIdl(callback) => callback.relevant_identity(),
+            Self::SchedulerTask(task) => task.relevant_identity(),
             Self::Source(_) | Self::ResourceTimingBufferFull { .. } => None,
         }
     }
@@ -114,7 +121,7 @@ impl ScheduledTimerCallback {
             Self::Function(function)
             | Self::InternalFunction(function)
             | Self::Networking(function) => Some(function.relevant_dispatch_scope),
-            Self::WindowWebIdl(_) => {
+            Self::WindowWebIdl(_) | Self::SchedulerTask(_) => {
                 target_binding.map(WindowExecutionContextBinding::dispatch_scope)
             }
             Self::Source(_) => target_binding.map(WindowExecutionContextBinding::dispatch_scope),
@@ -131,7 +138,7 @@ impl ScheduledTimerCallback {
             Self::Source(source) if source.use_target_context => target_binding
                 .map(|binding| binding.context(scope))
                 .unwrap_or_else(|| self.context(scope)),
-            Self::WindowWebIdl(_) => target_binding
+            Self::WindowWebIdl(_) | Self::SchedulerTask(_) => target_binding
                 .map(|binding| binding.context(scope))
                 .unwrap_or_else(|| self.context(scope)),
             Self::Source(_) => self.context(scope),
@@ -294,6 +301,36 @@ impl HostTimeoutScheduler {
             Instant::now(),
         );
         true
+    }
+
+    pub(crate) fn queue_scheduler_task(
+        &mut self,
+        binding: WindowExecutionContextBinding,
+        task: ScheduledTask,
+        delay_ms: u64,
+    ) -> TimerId {
+        let target = ScheduledWindowTimerTarget::new(
+            binding.owner(),
+            binding.dispatch_scope(),
+            Some(binding),
+        );
+        self.scheduler.schedule_after(
+            ScheduledTimerTask {
+                callback: ScheduledTimerCallback::SchedulerTask(Box::new(task)),
+                owner: ScheduledTimerOwner::Window(target),
+                is_interval: false,
+                extra_args: Vec::new(),
+            },
+            delay_ms,
+            Instant::now(),
+        )
+    }
+
+    pub(crate) fn cancel_scheduler_task(&mut self, id: TimerId) -> bool {
+        self.scheduler
+            .active_payload(id)
+            .is_some_and(|task| matches!(task.callback, ScheduledTimerCallback::SchedulerTask(_)))
+            && self.scheduler.cancel(id)
     }
 
     pub(crate) fn queue_once<'s>(
@@ -873,7 +910,9 @@ impl HostTimeoutScheduler {
             id: timer_id,
             internal: matches!(
                 timer.payload.callback,
-                ScheduledTimerCallback::InternalFunction(_) | ScheduledTimerCallback::Networking(_)
+                ScheduledTimerCallback::InternalFunction(_)
+                    | ScheduledTimerCallback::Networking(_)
+                    | ScheduledTimerCallback::SchedulerTask(_)
             ),
             window_owner: target_binding.map(WindowExecutionContextBinding::owner),
             target_realm_token: target_binding.map(WindowExecutionContextBinding::realm_token),
@@ -898,6 +937,7 @@ impl HostTimeoutScheduler {
                 if matches!(
                     &timer.payload.callback,
                     ScheduledTimerCallback::Networking(_)
+                        | ScheduledTimerCallback::SchedulerTask(_)
                 ) && matches!(dispatch_scope, OwnerDispatchScope::LightweightPopup(_))
                 {
                     // Popups share their opener's V8 realm and need their
@@ -935,7 +975,9 @@ impl HostTimeoutScheduler {
         let pending_matches = self.scheduler.active_payload(id).is_some_and(|task| {
             !matches!(
                 task.callback,
-                ScheduledTimerCallback::InternalFunction(_) | ScheduledTimerCallback::Networking(_)
+                ScheduledTimerCallback::InternalFunction(_)
+                    | ScheduledTimerCallback::Networking(_)
+                    | ScheduledTimerCallback::SchedulerTask(_)
             ) && task
                 .owner
                 .window_target()
@@ -1163,6 +1205,22 @@ fn run_window_timer_callback(
     extra_args: &[v8::Global<v8::Value>],
 ) -> std::result::Result<HostTimeoutRunResult, HostTimeoutRunResult> {
     match callback {
+        ScheduledTimerCallback::SchedulerTask(task) => {
+            let watchdog = V8ExecutionWatchdog::arm(
+                V8ExecutionWatchdogKind::TimerCallback,
+                scope.thread_safe_handle(),
+                TIMER_CALLBACK_WATCHDOG_TIMEOUT,
+            );
+            let host = context_host_ptr_from_global_bridge(scope);
+            task.dispatch(scope, host);
+            if watchdog.disarm() == V8ExecutionWatchdogOutcome::TimedOut {
+                Err(HostTimeoutRunResult::CallbackError(
+                    "scheduled task was terminated by the callback watchdog".to_owned(),
+                ))
+            } else {
+                Ok(HostTimeoutRunResult::Consumed)
+            }
+        }
         ScheduledTimerCallback::Function(function)
         | ScheduledTimerCallback::InternalFunction(function)
         | ScheduledTimerCallback::Networking(function) => {

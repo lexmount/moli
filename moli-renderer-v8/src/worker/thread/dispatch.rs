@@ -3693,7 +3693,7 @@ pub(super) fn fire_timer_callback(
             timer.callback.invoke(scope, &timer.extra_args)
         {
             trace!(
-                timer_id = timer.id,
+                timer_id = timer.id.sequence(),
                 message = report.summary.as_str(),
                 "timer callback error"
             );
