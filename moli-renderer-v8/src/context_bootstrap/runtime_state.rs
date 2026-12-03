@@ -189,6 +189,7 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
     navigation_name: v8::Local<'scope, v8::Value>,
     screen_name: v8::Local<'scope, v8::Value>,
     performance_name: v8::Local<'scope, v8::Value>,
+    scheduler_name: v8::Local<'scope, v8::Value>,
     visual_viewport_name: v8::Local<'scope, v8::Value>,
 
     #[webapi(
@@ -261,6 +262,15 @@ struct WindowPublicSurfaceAccessorsDeclaration<'scope> {
     )]
     #[webapi(receiver_access_check = "setter")]
     performance: (),
+    #[webapi(
+        accessor_property,
+        enumerable,
+        getter = crate::scheduling::window_scheduler_getter,
+        setter = window_surface_replaceable_setter,
+        setter_data = self.scheduler_name
+    )]
+    #[webapi(receiver_access_check = "setter")]
+    scheduler: (),
     #[webapi(
         accessor_property = "visualViewport",
         enumerable,
@@ -1040,6 +1050,10 @@ fn install_public_window_surface_accessors<'s>(
         scope,
         window_surface_replaceable_name_index("performance").unwrap(),
     );
+    let scheduler_name = callback_data_index_value(
+        scope,
+        window_surface_replaceable_name_index("scheduler").unwrap(),
+    );
     let visual_viewport_name = callback_data_index_value(
         scope,
         window_surface_replaceable_name_index("visualViewport").unwrap(),
@@ -1099,6 +1113,7 @@ fn install_public_window_surface_accessors<'s>(
         navigation_name,
         screen_name,
         performance_name,
+        scheduler_name,
         visual_viewport_name,
         history: (),
         navigation: (),
@@ -1108,6 +1123,7 @@ fn install_public_window_surface_accessors<'s>(
         custom_elements: (),
         crypto: (),
         performance: (),
+        scheduler: (),
         visual_viewport: (),
         local_storage: (),
         session_storage: (),
@@ -1242,6 +1258,7 @@ const WINDOW_SURFACE_REPLACEABLE_NAMES: &[&str] = &[
     "navigation",
     "screen",
     "performance",
+    "scheduler",
     "visualViewport",
     "origin",
     "innerWidth",

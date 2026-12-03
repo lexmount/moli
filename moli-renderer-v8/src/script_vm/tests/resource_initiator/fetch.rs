@@ -120,7 +120,7 @@ fn fetch_resource_timing_publishes_once_after_buffered_and_streaming_body_comple
 #[tokio::test]
 async fn fetch_resource_timing_retains_initiators_through_real_network_and_lazy_performance() {
     let server = StaticHttpServer::spawn_with_responder(
-        3,
+        4,
         "Content-Type: text/plain\r\nCache-Control: no-store\r\n",
         |_, _| "ok".to_owned(),
     )
@@ -144,6 +144,12 @@ async fn fetch_resource_timing_retains_initiators_through_real_network_and_lazy_
       get('/direct');
       Promise.resolve().then(() => get('/promise'));
       setTimeout(() => get('/timer'), 0);
+      const task = new TaskController();
+      scheduler.postTask(async () => {
+        await Promise.resolve();
+        await scheduler.yield();
+        await get('/scheduler');
+      }, {signal: task.signal});
     "#,
         &caller,
         &base,
@@ -158,7 +164,7 @@ async fn fetch_resource_timing_retains_initiators_through_real_network_and_lazy_
         &mut vm,
         &loader,
         "String(fetchDone)",
-        "3",
+        "4",
         "real Fetch body completion",
     )
     .await;
@@ -167,9 +173,10 @@ async fn fetch_resource_timing_retains_initiators_through_real_network_and_lazy_
       serde_json::json!([
           ["/direct","fetch",caller.as_str(),false],
           ["/promise","fetch",caller.as_str(),false],
+          ["/scheduler","fetch",caller.as_str(),false],
           ["/timer","fetch",caller.as_str(),false]
       ]).to_string());
-    assert_eq!(server.finish().await.len(), 3);
+    assert_eq!(server.finish().await.len(), 4);
 }
 
 #[test]

@@ -109,6 +109,7 @@ mod resource_owner;
 mod resource_ready;
 mod runtime;
 mod runtime_binding_data;
+mod scheduling;
 mod script_execution;
 mod script_execution_control;
 mod script_provenance;

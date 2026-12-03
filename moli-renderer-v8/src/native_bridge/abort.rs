@@ -1,3 +1,4 @@
+use crate::abort_signal_route::AbortAlgorithm;
 use std::collections::{HashMap, HashSet};
 
 use super::super::document_runtime::EventTargetHandle;
@@ -20,6 +21,7 @@ pub(crate) use signal::{
 };
 pub(crate) use statics::{
     abort_signal_any_callback, abort_signal_static_abort_callback, abort_signal_timeout_callback,
+    initialize_dependent_abort_signal,
 };
 
 const ABORT_SIGNAL_ID_SLOT: &str = "__lmAbortSignalId";
@@ -28,6 +30,30 @@ const ABORT_SIGNAL_ABORTED_SLOT: &str = "__moliAbortSignalAborted";
 const ABORT_SIGNAL_REASON_SLOT: &str = "__moliAbortSignalReason";
 const ABORT_CONTROLLER_ID_SLOT: &str = "__lmAbortControllerId";
 const ABORT_CONTROLLER_SIGNAL_SLOT: &str = "__lmAbortControllerSignal";
+
+pub(crate) fn controller_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    controller: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    v8::Local::<v8::Object>::try_from(get_private_value(
+        scope,
+        controller,
+        ABORT_CONTROLLER_SIGNAL_SLOT,
+    )?)
+    .ok()
+}
+
+pub(crate) fn initialize_controller_signal<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    controller: v8::Local<'s, v8::Object>,
+    signal: v8::Local<'s, v8::Object>,
+) -> Option<()> {
+    let host = crate::util::context_host_ptr_from_global_bridge(scope)?;
+    let store = &mut unsafe { &mut *host }.native_bridge_mut().abort;
+    store.init_signal(scope, signal, false, None);
+    store.init_controller(scope, controller, signal);
+    Some(())
+}
 
 pub(crate) fn bind_signal_wrapper<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -58,7 +84,7 @@ struct AbortSignalState {
     signal: Option<crate::util::RealmObjectHandle>,
     aborted: bool,
     detached: bool,
-    abort_algorithms: Vec<v8::Global<v8::Function>>,
+    abort_algorithms: Vec<AbortAlgorithm>,
     linked_target_listeners: Vec<AbortLinkedTargetListener>,
     // None for a source; Some (including empty) for a dependent signal's ordered roots.
     source_signals: Option<Vec<u32>>,
@@ -73,7 +99,7 @@ struct AbortLinkedTargetListener {
 }
 
 struct AbortSignalDispatch {
-    algorithms: Vec<v8::Global<v8::Function>>,
+    algorithms: Vec<AbortAlgorithm>,
     linked_target_listeners: Vec<AbortLinkedTargetListener>,
     dispatch_event: bool,
 }
@@ -313,7 +339,7 @@ impl AbortStore {
         }
         state
             .abort_algorithms
-            .push(v8::Global::new(scope, algorithm));
+            .push(AbortAlgorithm::new(scope, algorithm));
         true
     }
 
@@ -330,8 +356,9 @@ impl AbortStore {
             return false;
         };
         state.abort_algorithms.retain(|candidate| {
-            let candidate = v8::Local::new(scope, candidate);
-            !candidate.strict_equals(algorithm.into())
+            candidate
+                .prepare(scope)
+                .is_some_and(|candidate| !candidate.strict_equals(algorithm.into()))
         });
         true
     }
