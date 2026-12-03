@@ -830,7 +830,7 @@ impl DomHost {
         value: &str,
     ) -> DomAttributeMutationOutcome {
         self.set_attribute_ns_mutation_outcome_with_utf16_units(
-            handle, namespace, prefix, local_name, value, None,
+            handle, namespace, prefix, local_name, value, None, false,
         )
     }
 
@@ -850,6 +850,28 @@ impl DomHost {
             local_name,
             value,
             Some(units),
+            false,
+        )
+    }
+
+    /// Attach an Attr's name and value at its namespace/local-name position.
+    pub fn set_attribute_node_mutation_outcome(
+        &mut self,
+        handle: DomHandle,
+        namespace: Option<&str>,
+        prefix: Option<&str>,
+        local_name: &str,
+        value: &str,
+        units: Vec<u16>,
+    ) -> DomAttributeMutationOutcome {
+        self.set_attribute_ns_mutation_outcome_with_utf16_units(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            value,
+            Some(units),
+            true,
         )
     }
 
@@ -861,6 +883,7 @@ impl DomHost {
         local_name: &str,
         value: &str,
         units: Option<Vec<u16>>,
+        replace_existing_prefix: bool,
     ) -> DomAttributeMutationOutcome {
         let namespace = namespace.filter(|namespace| !namespace.is_empty());
         let checked_radio_owner = if namespace.is_none() && local_name.eq_ignore_ascii_case("form")
@@ -893,13 +916,15 @@ impl DomHost {
                 .as_deref()
                 .map_or_else(|| DomStringValue::from(value), DomStringValue::from_utf16),
         );
-        let changed = if let Some(units) = units {
-            self.dom
-                .set_attribute_ns_utf16_units(handle, namespace, prefix, local_name, value, units)
-        } else {
-            self.dom
-                .set_attribute_ns(handle, namespace, prefix, local_name, value)
-        };
+        let changed = self.dom.set_attribute_ns_with_utf16_units(
+            handle,
+            namespace,
+            prefix,
+            local_name,
+            value,
+            units,
+            replace_existing_prefix,
+        );
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
             self.record_attribute_mutation_with_named_lookup(
