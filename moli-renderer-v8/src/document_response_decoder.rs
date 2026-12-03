@@ -52,6 +52,13 @@ pub(crate) fn decode_document_response(
     if let Some(tail) = decoder.finish() {
         text.push_str(&tail);
     }
+    if decoder.had_errors() && content_type.is_some_and(is_xml_document_mime) {
+        // Decoding an XML response is fatal on invalid byte sequences. Supply
+        // a diagnostic document before any XML parser or author script runs.
+        text = "<parsererror xmlns='http://www.w3.org/1999/xhtml'>\
+                Invalid byte sequence in the XML document.</parsererror>"
+            .to_owned();
+    }
     (text, decoder.document_encoding_name())
 }
 
@@ -117,5 +124,19 @@ mod tests {
             assert_eq!(decoded, source, "{mime}");
             assert_eq!(encoding, "UTF-8", "{mime}");
         }
+    }
+
+    #[test]
+    fn xml_decode_errors_replace_the_source_with_a_diagnostic_document() {
+        let url = Url::parse("https://example.test/document").unwrap();
+        let mime = Some("application/xml");
+        let (decoded, charset) =
+            decode_document_response(b"<root>\xff</root>", &[], mime, &url, None);
+        assert_eq!(charset, "UTF-8");
+        assert!(decoded.starts_with("<parsererror "));
+
+        let source = "<root>\u{fffd}</root>";
+        let (decoded, _) = decode_document_response(source.as_bytes(), &[], mime, &url, None);
+        assert_eq!(decoded, source);
     }
 }
