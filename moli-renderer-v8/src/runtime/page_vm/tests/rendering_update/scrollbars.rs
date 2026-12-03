@@ -37,6 +37,82 @@ document.body.innerHTML = `<div class="host">X<span class="absolute"><span class
     .expect("overlay scrollbar fixture");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn overlay_scrollbars_paint_and_drag_outside_contents_clips() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let viewport = moli_layout::PaintViewport::new(160, 120, 1.0);
+        for (case, rule, markup, thumb_x, outside, inside, scroll) in [
+            (
+                "rounded scroller",
+                "#scroller{width:100px;height:100px;overflow:auto;border-radius:50px;scrollbar-color:red transparent}",
+                "<div id=scroller><main></main></div>",
+                96,
+                (4, 4),
+                (50, 50),
+                "document.getElementById('scroller').scrollTop",
+            ),
+            (
+                "clipped root",
+                "html{position:absolute;top:0;left:0;width:100%;height:100%;overflow:auto;clip:rect(0,40px,120px,0);scrollbar-color:red transparent}",
+                "<main></main>",
+                156,
+                (60, 50),
+                (20, 50),
+                "scrollY",
+            ),
+        ] {
+            let mut page = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/overlay-scrollbar-clips.html")?,
+            );
+            page.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+                inner_width: 160,
+                inner_height: 120,
+                device_pixel_ratio: 1.0,
+                ..Default::default()
+            }))?;
+            let vm = page.vm_mut();
+            vm.eval(&format!(
+                r#"document.head.innerHTML = `<style>
+                    html,body {{ margin: 0; padding: 0; background: white }}
+                    main {{ width:100%; height:1000px; background:lime }}
+                    {rule}
+                    </style>`;
+                    document.body.innerHTML = `{markup}`;"#,
+            ))?;
+            let snapshot = vm
+                .screenshot_layout_snapshot(viewport)?
+                .expect("overlay scrollbar fixture layout");
+            let image = moli_paint::raster_snapshot(&snapshot)?;
+            let pixel = |(x, y): (u32, u32)| {
+                let offset = ((y * image.width + x) * 4) as usize;
+                <[u8; 4]>::try_from(&image.rgba[offset..offset + 4]).unwrap()
+            };
+            assert_eq!(pixel(outside), [255, 255, 255, 255], "{case} clips its contents");
+            assert_eq!(pixel(inside), [0, 255, 0, 255], "{case} paints its contents");
+            assert_eq!(pixel((thumb_x, 8)), [255, 0, 0, 255], "{case} paints its thumb");
+
+            assert_eq!(vm.eval(scroll)?, "0", "{case} starts at the scroll origin");
+            for (event, y, button, buttons) in [
+                ("mousedown", 8.0, 0, 1),
+                ("mousemove", 28.0, -1, 1),
+                ("mouseup", 28.0, 0, 0),
+            ] {
+                vm.dispatch_mouse_event_at_point(
+                    f64::from(thumb_x), y, event, button, Some(buttons), 0.0, 0.0,
+                )?;
+            }
+            let offset = vm.eval(scroll)?.parse::<f64>()?;
+            assert!(offset > 100.0, "{case} thumb drag scrolled only {offset}px");
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("overlay scrollbar clipping fixture");
+}
+
 #[cfg(feature = "devtools")]
 #[tokio::test(flavor = "current_thread")]
 async fn scrollbar_emulation_republishes_frames_hit_targets_and_screencast_pixels() {

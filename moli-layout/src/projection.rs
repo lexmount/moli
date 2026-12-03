@@ -1333,16 +1333,17 @@ where
             .scrollbar_controls
             .iter()
             .filter_map(|control| {
-                let clip = control.clip_chain?.index();
+                let owner = control.owner.index();
+                let content_clip = self.paint_metadata.boxes[owner].content_clip?.index();
                 let before = if control.owner == root_owner {
                     root_outline
                 } else {
-                    last_event_in_clip[clip]? + 1
+                    last_event_in_clip[content_clip]? + 1
                 };
                 Some((
                     before,
-                    std::cmp::Reverse(clip),
-                    PaintOrderEvent::Scrollbar(self.world.boxes.id_at(control.owner.index())),
+                    std::cmp::Reverse(content_clip),
+                    PaintOrderEvent::Scrollbar(self.world.boxes.id_at(owner)),
                 ))
             })
             .collect::<Vec<_>>();
@@ -1464,6 +1465,13 @@ where
             legacy_clips.push(clip);
         }
         self.boxes[index].clip_chain = box_clip;
+        if let Some(slot) = self.scroll_extents[index].scrollbar_controls_index() {
+            self.scrollbar_controls[slot].clip_chain = if id == world.root {
+                Some(viewport_clip)
+            } else {
+                box_clip
+            };
+        }
 
         let child_clip = if id != world.root
             && !world.is_viewport_defining_body(id)
@@ -1479,9 +1487,6 @@ where
             box_clip
         };
         self.paint_metadata.boxes[index].content_clip = child_clip;
-        if let Some(slot) = self.scroll_extents[index].scrollbar_controls_index() {
-            self.scrollbar_controls[slot].clip_chain = child_clip;
-        }
         for &child in &layout_box.children {
             self.assign_box_clip_metadata(child, child_clip, viewport_clip, legacy_clips);
         }
