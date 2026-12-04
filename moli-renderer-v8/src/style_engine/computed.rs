@@ -1096,6 +1096,11 @@ fn populate_inline_style_attribute_for_resolution(
     node: DomHandle,
     quirks_mode: QuirksMode,
 ) {
+    // A private instance uses the source element's admitted declarations
+    // and URL base. Selector matching and inheritance still use the instance.
+    let node = host
+        .svg_use_source_for_node(node)
+        .map_or(node, |(_, source)| source);
     let Some(world) = engine.owner_document_world(host, node) else {
         return;
     };

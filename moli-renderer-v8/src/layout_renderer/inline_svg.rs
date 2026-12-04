@@ -14,7 +14,7 @@ use moli_layout::{
     InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad, LayoutSize, LayoutTransform2D,
     PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
     svg::{
-        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport,
+        SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport,
         resolve_svg_stroke, resolve_svg_transform,
     },
 };
@@ -33,6 +33,8 @@ use crate::{
     dom::native::{Element, SvgElementRef},
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
+
+use super::inline_svg_gradient::{computed_svg_color, gradient_brush};
 
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
 const SERIALIZED_SOURCE_FIXED_INJECTION_RESERVE: usize = 512;
@@ -456,22 +458,6 @@ impl NativeSvgCollector<'_, '_> {
         } else {
             0.0
         };
-        let fill = native_svg_color(
-            computed,
-            computed.clone_fill(),
-            computed.clone_fill_opacity(),
-            opacity,
-        )?;
-        let stroke_color = native_svg_color(
-            computed,
-            computed.clone_stroke(),
-            computed.clone_stroke_opacity(),
-            opacity,
-        )?;
-        // Joint fill/stroke opacity requires an isolated group at the shape.
-        if opacity < 1.0 && fill.alpha > 0.0 && stroke_color.alpha > 0.0 {
-            return None;
-        }
         let fill_rule = match computed.clone_fill_rule() {
             FillRule::Nonzero => PaintFillRule::NonZero,
             FillRule::Evenodd => PaintFillRule::EvenOdd,
@@ -483,6 +469,41 @@ impl NativeSvgCollector<'_, '_> {
                 .raw_attribute(moli_svg::SvgPropertyId::Points)
                 .is_some_and(|value| !value.trim().is_empty())
         {
+            return None;
+        }
+        let fill_input = computed.clone_fill();
+        let fill = match &fill_input.kind {
+            SVGPaintKind::PaintServer(reference) if opacity > 0.0 => {
+                let style::values::computed::SVGOpacity::Opacity(fill_opacity) =
+                    computed.clone_fill_opacity()
+                else {
+                    return None;
+                };
+                SvgBrush::from_gradient(gradient_brush(
+                    &mut self.reads.borrow_mut(),
+                    element.handle(),
+                    reference,
+                    viewport,
+                    &geometry,
+                    opacity * fill_opacity,
+                )?)
+            }
+            SVGPaintKind::PaintServer(_) => SvgBrush::Solid(PaintColor::TRANSPARENT),
+            _ => SvgBrush::Solid(native_svg_color(
+                computed,
+                fill_input,
+                computed.clone_fill_opacity(),
+                opacity,
+            )?),
+        };
+        let stroke_color = native_svg_color(
+            computed,
+            computed.clone_stroke(),
+            computed.clone_stroke_opacity(),
+            opacity,
+        )?;
+        // Joint fill/stroke opacity requires an isolated group at the shape.
+        if opacity < 1.0 && fill.is_visible() && stroke_color.alpha > 0.0 {
             return None;
         }
         let transform = resolve_svg_transform(computed, viewport, || {
@@ -534,16 +555,7 @@ fn native_svg_color(
     match (paint.kind, opacity) {
         (SVGPaintKind::None, _) => Some(PaintColor::TRANSPARENT),
         (SVGPaintKind::Color(color), SVGOpacity::Opacity(opacity)) => {
-            let color = color
-                .resolve_to_absolute(&style.clone_color())
-                .to_color_space(ColorSpace::Srgb);
-            let [red, green, blue, alpha] = *color.raw_components();
-            Some(PaintColor::new(
-                red,
-                green,
-                blue,
-                alpha * opacity * shape_opacity,
-            ))
+            Some(computed_svg_color(style, color, opacity * shape_opacity))
         }
         _ => None,
     }

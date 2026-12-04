@@ -222,7 +222,7 @@ impl DomHost {
     /// Synchronize values while the source and instance have the same topology.
     /// Structural changes require a new binding with a new correspondence map.
     pub fn synchronize_svg_use_instance(&mut self, host: DomHandle) -> Option<Vec<DomHandle>> {
-        let (_, binding) = self.svg_use_instance(host)?;
+        let (root, binding) = self.svg_use_instance(host)?;
         for (&instance, &source) in &binding.source_by_instance {
             let source_node = self.node(source)?;
             let instance_node = self.node(instance)?;
@@ -286,6 +286,12 @@ impl DomHost {
             }
         }
         if !changed.is_empty() {
+            // A sibling combinator or :has() can restyle the rest of the
+            // instance when a single source node changes.
+            let child = self.first_child(root)?;
+            if !changed.contains(&child) {
+                changed.push(child);
+            }
             self.record_mutation(MutationScope::QueryState, [host]);
         }
         Some(changed)
@@ -305,7 +311,7 @@ impl DomHost {
             self.shadow_hosts_by_root.borrow_mut().remove(&root);
             retired.push(root);
             retired.extend(instance.source_by_instance.keys().copied());
-            pending.extend(instance.source_by_instance.keys().copied());
+            pending.extend(instance.nested_uses().iter().map(|&(host, _)| host));
         }
         if !retired.is_empty() {
             self.retire_svg_private_nodes(&retired);

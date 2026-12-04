@@ -57,6 +57,57 @@ async fn basic_inline_svg_uses_one_typed_shape_for_paint_and_geometry() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_gradients_use_native_source_color_and_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-gradient.html")?,
+        );
+        page_vm.vm_mut().eval(
+            r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="60" height="20" style="color:blue">' +
+                '<defs color="red"><linearGradient id="stops"><stop stop-color="currentColor"/>' +
+                '<stop offset="100%" stop-color="blue"/></linearGradient>' +
+                '<linearGradient id="paint" href="#stops" x1="0%" x2="100%"/>' +
+                '<radialGradient id="radial"><stop stop-color="currentColor"/>' +
+                '<stop offset="1" stop-color="green"/></radialGradient></defs>' +
+                '<rect width="30" height="20" fill="url(#paint)"/>' +
+                '<rect x="30" width="30" height="20" fill="url(#radial)"/></svg>';
+        "##,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 20, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let pixel = (y * raster.width as usize + x) * 4;
+            &raster.rgba[pixel..pixel + 4]
+        };
+        let left = pixel(2, 10);
+        let right = pixel(27, 10);
+        let center = pixel(45, 10);
+        let edge = pixel(58, 10);
+        assert!(
+            left[0] > left[2] && right[0] < right[2],
+            "{left:?} {right:?}"
+        );
+        assert!(
+            center[0] > center[1] && edge[0] < edge[1],
+            "{center:?} {edge:?}"
+        );
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("gradient definitions stay in the native SVG tree");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -261,6 +312,10 @@ async fn inline_svg_use_matches_source_rules_on_private_instances_and_reuses_nod
         assert_eq!(pixel(&after, 6), [0, 255, 0, 255]);
         assert_eq!(pixel(&after, 14), [255, 255, 255, 255]);
         assert_eq!(pixel(&after, 34), [0, 255, 0, 255]);
+        page_vm.vm_mut().eval("document.getElementById('source').setAttribute('style', 'fill:purple')")?;
+        let styled = paint(&mut page_vm)?;
+        assert_eq!(pixel(&styled, 6), [128, 0, 128, 255]);
+        assert_eq!(pixel(&styled, 34), [128, 0, 128, 255]);
         assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         assert_eq!(page_vm.vm().document_runtime.dom_host().svg_use_instance(left).unwrap().0, root);
         page_vm.vm_mut().eval("leftUse.remove()")?;
