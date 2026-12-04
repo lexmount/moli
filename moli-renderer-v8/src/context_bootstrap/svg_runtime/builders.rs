@@ -1350,20 +1350,16 @@ fn svg_bbox_for_handle(
             };
             svg_geometry::bounding_box_for_transformed_element(&geometry, transform)
         }
-        "image" => {
-            let (width, height) = svg_image_dimensions(runtime, handle);
-            let geometry = SvgGeometryElement::Rect {
-                x: svg_geometry_length_attribute_for_handle(runtime, handle, "x"),
-                y: svg_geometry_length_attribute_for_handle(runtime, handle, "y"),
-                width,
-                height,
-                rx: 0.0,
-                ry: 0.0,
+        "image" | "foreignObject" => {
+            let style = style.as_deref()?;
+            let rect = if local_name == "image" {
+                let (width, height) = runtime
+                    .image_resource_intrinsic_size(handle)
+                    .unwrap_or_default();
+                crate::layout_renderer::svg_image_positioning_rect(style, viewport, width, height)?
+            } else {
+                moli_layout::svg::svg_positioning_rect(style, viewport)?
             };
-            svg_geometry::bounding_box_for_transformed_element(&geometry, transform)
-        }
-        "foreignObject" => {
-            let rect = moli_layout::svg::svg_positioning_rect(style.as_deref()?, viewport)?;
             let geometry = SvgGeometryElement::Rect {
                 x: f64::from(rect.x),
                 y: f64::from(rect.y),
@@ -1410,30 +1406,6 @@ fn svg_bbox_for_handle(
             }
             result
         }
-    }
-}
-
-fn svg_image_dimensions(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-) -> (f64, f64) {
-    let width =
-        svg_geometry_optional_length_attribute_for_handle(runtime, handle, "width").unwrap_or(0.0);
-    let height =
-        svg_geometry_optional_length_attribute_for_handle(runtime, handle, "height").unwrap_or(0.0);
-    let Some((intrinsic_width, intrinsic_height)) = runtime.image_resource_intrinsic_size(handle)
-    else {
-        return (width, height);
-    };
-    let intrinsic_width = intrinsic_width as f64;
-    let intrinsic_height = intrinsic_height as f64;
-    if intrinsic_width <= 0.0 || intrinsic_height <= 0.0 {
-        return (width, height);
-    }
-    match (width.is_sign_negative(), height.is_sign_negative()) {
-        (true, false) if height > 0.0 => (height * intrinsic_width / intrinsic_height, height),
-        (false, true) if width > 0.0 => (width, width * intrinsic_height / intrinsic_width),
-        _ => (width, height),
     }
 }
 

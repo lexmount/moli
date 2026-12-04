@@ -4,7 +4,7 @@ use moli_layout::{
     DocumentLayoutServices, LayoutFlushReason, LayoutPassRequest, LayoutQuad, LayoutQuery,
     LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutSize, LayoutSource, LayoutTransform2D,
     LayoutViewport, PaintCaptureRequest, PaintColor,
-    svg::{SvgEmbeddedHtml, SvgSceneNode, SvgViewport, svg_positioning_rect},
+    svg::{SvgEmbeddedContent, SvgSceneNode, SvgViewport, svg_positioning_rect},
 };
 use style::properties::ComputedValues;
 
@@ -58,6 +58,7 @@ pub(super) fn layout_svg_foreign_object(
             element_index,
             transform,
             clip: None,
+            opacity: 1.0,
             children: Vec::new(),
         });
     }
@@ -129,14 +130,14 @@ pub(super) fn layout_svg_foreign_object(
             geometry.extend(quads.into_iter().map(|quad| (index, quad)));
         }
     }
-    let content = SvgEmbeddedHtml {
+    let content = SvgEmbeddedContent {
         bounds,
         clips_overflow: clipping,
         snapshot: Arc::new(pass.take_paint_snapshot().ok()?),
         geometry,
         opacity: computed.clone_opacity(),
     };
-    Some(SvgSceneNode::Html {
+    Some(SvgSceneNode::Embedded {
         element_index,
         transform,
         content: Box::new(content),

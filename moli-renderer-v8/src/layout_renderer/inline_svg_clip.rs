@@ -40,17 +40,31 @@ pub(super) fn svg_shape_clip(
         return None;
     }
     let clip_transform = resolve_svg_transform(&clip_style, space, || None)?;
-    let mut children = dom
-        .child_handles(clip)
-        .filter(|&node| dom.element(node).is_some());
-    let child = children.next()?;
+    let mut children = dom.child_handles(clip).filter(|&node| {
+        dom.element(node).is_some_and(|tag| {
+            !tag.is_svg_element("title")
+                && !tag.is_svg_element("desc")
+                && !tag.is_svg_element("metadata")
+        })
+    });
+    let empty = || {
+        Some(SvgClip {
+            shape: PaintShape::rect(LayoutRect::ZERO),
+            transform: LayoutTransform2D::IDENTITY,
+        })
+    };
+    let Some(child) = children.next() else {
+        return empty();
+    };
     if children.next().is_some() {
         return None;
     }
     let style = reads.svg_computed_values(child)?;
+    if style.clone_display().is_none() {
+        return empty();
+    }
     if style.clone_clip_rule() != FillRule::Nonzero
         || !matches!(style.clone_clip_path(), ClipPath::None)
-        || style.clone_display().is_none()
     {
         return None;
     }

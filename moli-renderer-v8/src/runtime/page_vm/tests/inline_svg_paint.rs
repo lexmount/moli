@@ -341,6 +341,41 @@ async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_applies_opacity_to_a_composited_group_and_shape() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-opacity.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="70" height="24" style="display:block">
+              <g opacity=".5"><rect x="2" y="2" width="20" height="18" fill="red"/>
+                 <rect x="12" y="2" width="20" height="18" fill="red"/></g>
+              <rect x="42" y="4" width="20" height="14" fill="red" stroke="red" stroke-width="4" opacity=".5"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(70, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize| {
+            let at = (10 * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        let single = pixel(5);
+        assert_eq!(single, pixel(15));
+        assert_eq!(single, pixel(43));
+        assert_eq!(single, pixel(50));
+        assert!((126..=129).contains(&single[1]));
+        assert_eq!(single, [255, single[1], single[1], 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG group painting should apply joint opacity to overlapping ink");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1573,7 +1608,13 @@ async fn inline_svg_geometry_keeps_clipped_and_flattened_source_elements() {
             'installed'
         "##)?;
         page_vm.vm_mut().sync_live_document_style_sources();
-        page_vm.vm_mut().screenshot_layout_snapshot(moli_layout::PaintViewport::new(300, 150, 1.0))?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut().screenshot_layout_snapshot(moli_layout::PaintViewport::new(300, 150, 1.0))?
+            .expect("paint projection requested");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let at = (21 * raster.width as usize + 11) * 4;
+        assert_eq!(&raster.rgba[at..at + 4], [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         assert_eq!(page_vm.vm_mut().eval(r#"JSON.stringify(['#clipped','#group','#nested'].flatMap(s=>[...document.querySelectorAll(s)]).concat([...document.querySelectorAll('#same')]).map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}))"#)?,
             "[[10,20,30,40],[10,20,30,40],[12,23,48,40],[12,23,30,40],[50,23,10,40]]");
         Ok::<_, anyhow::Error>(())
