@@ -16,6 +16,7 @@ moli-css-parse = { path = "../moli-css-parse" }
 moli-html-input-type = { path = "../moli-html-input-type" }
 moli-html2md = { path = "../moli-html2md" }
 moli-html-input-temporal = { path = "../moli-html-input-temporal" }
+moli-svg = { path = "../moli-svg" }
 parking_lot = "0.12"
 percent-encoding = "2.3"
 selectors = "0.41"

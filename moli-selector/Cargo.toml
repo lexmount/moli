@@ -12,6 +12,7 @@ euclid = "0.22"
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
 moli-css-parse = { path = "../moli-css-parse" }
 moli-dom = { path = "../moli-dom" }
+moli-svg = { path = "../moli-svg" }
 indexmap = "2.14.2"
 parking_lot = "0.12"
 percent-encoding = "2.3"

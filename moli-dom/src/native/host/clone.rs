@@ -580,7 +580,7 @@ impl DomHost {
             return;
         };
         for attribute in element.attributes() {
-            let _ = clone_element.set_attribute(
+            let _ = clone_element.set_attribute_ns(
                 attribute.local_name().to_owned(),
                 attribute.namespace().to_owned(),
                 attribute.prefix().map(str::to_owned),
