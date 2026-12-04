@@ -1476,6 +1476,8 @@ async fn listbox_options_contribute_used_sizes_in_inline_and_table_layout() {
                 const cases = {
                     'inline-block': 'display:inline-block',
                     'float': 'float:left',
+                    'block-in-float': '',
+                    'inline-in-fixed-float': 'display:inline-block',
                     'table-cell': 'display:table-cell',
                     'table-caption': 'display:table-caption',
                     'stretched-cell': 'display:table-cell;height:20px',
@@ -1485,7 +1487,17 @@ async fn listbox_options_contribute_used_sizes_in_inline_and_table_layout() {
                     select.size = 2;
                     const option = new Option('Tall');
                     option.style.cssText = style;
-                    select.append(option);
+                    if (name === 'block-in-float' || name === 'inline-in-fixed-float') {
+                        const inline = document.createElement('span');
+                        inline.style.cssText = 'display:inline-block;width:1px;height:1px';
+                        const wrapper = document.createElement('div');
+                        wrapper.style.cssText = 'float:left;width:100px';
+                        if (name === 'inline-in-fixed-float') wrapper.style.height = '20px';
+                        wrapper.append(option);
+                        select.append(inline, wrapper);
+                    } else {
+                        select.append(option);
+                    }
                     if (name === 'stretched-cell') {
                         const sibling = document.createElement('div');
                         sibling.style.cssText = 'display:table-cell;height:60px';
@@ -1505,6 +1517,8 @@ async fn listbox_options_contribute_used_sizes_in_inline_and_table_layout() {
         json!({
             "inline-block": [60, 120],
             "float": [60, 40],
+            "block-in-float": [60, 120],
+            "inline-in-fixed-float": [60, 120],
             "table-cell": [60, 120],
             "table-caption": [60, 120],
             "stretched-cell": [60, 120],
