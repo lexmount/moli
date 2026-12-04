@@ -124,14 +124,13 @@ impl DomHost {
         // the existing host index once, including detached author roots.
         let roots = self.shadow_roots_by_host.borrow();
         let provider = |host| {
-            let state = roots.get(&host)?;
+            let state = roots.get(&host).filter(|state| state.kind.is_author())?;
             let included = match inclusion {
                 ShadowRootInclusion::None => false,
                 ShadowRootInclusion::SerializableOrExplicit {
                     serializable,
                     explicit,
                 } => serializable && state.init.serializable() || explicit.contains(&state.handle),
-                // Only author roots enter this native registry; UA trees are renderer projections.
                 ShadowRootInclusion::AllAuthor => true,
             };
             if !included {

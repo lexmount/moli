@@ -2329,12 +2329,14 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn shadow_root(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
-        self.host().shadow_root_handle(self.handle()).map(|handle| {
-            StyleShadowRoot(
-                self.style_state().node_data(handle, self.document()),
-                PhantomData,
-            )
-        })
+        self.host()
+            .author_shadow_root_handle(self.handle())
+            .map(|handle| {
+                StyleShadowRoot(
+                    self.style_state().node_data(handle, self.document()),
+                    PhantomData,
+                )
+            })
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
@@ -2471,7 +2473,7 @@ impl SelectorsElement for StyleElement<'_> {
         let root = self
             .style_state()
             .containing_shadow_root(self.host(), self.handle())?;
-        let host = self.host().shadow_root_host(root)?;
+        let host = self.host().author_shadow_root_host(root)?;
         Self::from_handle(self.style_state(), host)
     }
 
