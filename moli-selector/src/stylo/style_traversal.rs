@@ -2148,7 +2148,7 @@ impl<'a> TElement for StyleElement<'a> {
     fn style_attribute(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
         let (document, element) = self
             .host()
-            .svg_use_resource_source_for_node(self.handle())
+            .svg_use_source_for_node(self.handle())
             .unwrap_or((self.document(), self.handle()));
         self.style_state()
             .element_data

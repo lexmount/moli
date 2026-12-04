@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
     SvgAlign, SvgAspectRatio, SvgFillRule, SvgGeometryElement, SvgGeometryPoint, SvgLengthUnit,
@@ -41,7 +43,7 @@ enum SvgPaintCommand {
 struct SvgPaintShape {
     path: PaintPath,
     transform: LayoutTransform2D,
-    fill: PaintColor,
+    fill: SvgBrush,
     fill_rule: PaintFillRule,
     stroke: Option<Box<SvgShapeStroke>>,
 }
@@ -50,9 +52,60 @@ pub struct SvgShapeInput {
     pub element_index: usize,
     pub geometry: SvgGeometryElement,
     pub transform: LayoutTransform2D,
-    pub fill: PaintColor,
+    pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
     pub stroke: Option<Box<SvgShapeStroke>>,
+}
+
+/// Keep the common solid paint inline and allocate only for a paint server.
+#[derive(Clone, Debug)]
+pub enum SvgBrush {
+    Solid(PaintColor),
+    Gradient(Arc<PaintBrush>),
+}
+
+impl SvgBrush {
+    pub fn from_gradient(brush: PaintBrush) -> Self {
+        match brush {
+            PaintBrush::Solid(color) => Self::Solid(color),
+            gradient => Self::Gradient(Arc::new(gradient)),
+        }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        match self {
+            Self::Solid(color) => color.alpha > 0.0,
+            Self::Gradient(_) => true,
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Solid(_) => 0,
+            Self::Gradient(gradient) => {
+                size_of::<PaintBrush>()
+                    + match gradient.as_ref() {
+                        PaintBrush::Solid(_) => 0,
+                        PaintBrush::LinearGradient(gradient) => {
+                            size_of_val(gradient.stops.as_slice())
+                        }
+                        PaintBrush::RadialGradient(gradient) => {
+                            size_of_val(gradient.stops.as_slice())
+                        }
+                        PaintBrush::ConicGradient(gradient) => {
+                            size_of_val(gradient.stops.as_slice())
+                        }
+                    }
+            }
+        }
+    }
+
+    fn snapshot_brush(&self) -> PaintBrush {
+        match self {
+            Self::Solid(color) => PaintBrush::Solid(*color),
+            Self::Gradient(gradient) => gradient.as_ref().clone(),
+        }
+    }
 }
 
 /// Immutable styled SVG subtree in local SVG coordinates.
@@ -175,6 +228,7 @@ impl SvgShapeInput {
             _ => 0,
         };
         geometry_bytes
+            + self.fill.retained_bytes()
             + self.stroke.as_ref().map_or(0, |stroke| {
                 size_of::<SvgShapeStroke>()
                     + stroke.style.dash_pattern.capacity() * size_of::<f64>()
@@ -199,7 +253,7 @@ impl SvgPaintScene {
         bounds: LayoutRect,
         transform: LayoutTransform2D,
     ) {
-        if input.fill.alpha > 0.0 || input.stroke.is_some() {
+        if input.fill.is_visible() || input.stroke.is_some() {
             let Some(geometry_path) = moli_svg::geometry_path(&input.geometry) else {
                 return;
             };
@@ -238,7 +292,7 @@ impl SvgPaintScene {
             self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
                 path: PaintPath { elements, bounds },
                 transform,
-                fill: input.fill,
+                fill: input.fill.clone(),
                 fill_rule: input.fill_rule,
                 stroke: input.stroke.clone(),
             }));
@@ -287,10 +341,10 @@ impl SvgPaintShape {
         {
             snapshot.push_fragment(stroke(style));
         }
-        if self.fill.alpha > 0.0 {
+        if self.fill.is_visible() {
             snapshot.push_fragment(PaintFragment::Fill {
                 shape: PaintShape::Path(self.path.clone()),
-                brush: PaintBrush::Solid(self.fill),
+                brush: self.fill.snapshot_brush(),
                 transform,
                 fill_rule: self.fill_rule,
             });
@@ -524,8 +578,10 @@ impl SvgViewport {
 
     pub fn percentage_basis(self, attribute: &str) -> f64 {
         match attribute {
-            "x" | "x1" | "x2" | "cx" | "rx" | "width" | "markerWidth" | "refX" => self.width,
-            "y" | "y1" | "y2" | "cy" | "ry" | "height" | "markerHeight" | "refY" => self.height,
+            "x" | "x1" | "x2" | "cx" | "fx" | "rx" | "width" | "markerWidth" | "refX" => self.width,
+            "y" | "y1" | "y2" | "cy" | "fy" | "ry" | "height" | "markerHeight" | "refY" => {
+                self.height
+            }
             _ => self.width.hypot(self.height) / std::f64::consts::SQRT_2,
         }
     }
