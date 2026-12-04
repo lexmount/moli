@@ -1034,7 +1034,7 @@ fn prepare_numeric_styles<N>(
         } else if defining_body == Some(id) {
             layout_box.style.prepare_viewport_defining_body_layout();
         } else {
-            layout_box.style.prepare_element_overflow();
+            layout_box.prepare_element_overflow();
         }
     }
 }

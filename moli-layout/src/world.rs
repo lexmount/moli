@@ -4,10 +4,10 @@ use style::Atom;
 use taffy::{Cache, DetailedLayoutInfo, Layout, Point, Size, Style};
 
 use crate::{
-    LayoutCssImageReference, LayoutElementSemantics, LayoutError, LayoutOutputBoxId, LayoutPoint,
-    LayoutPseudo, LayoutScrollbarAxis, LayoutScrollbarColors, LayoutScrollbarWidth,
-    ResolvedLayoutStyle, grid::GridLayoutOutput, inline::InlineFormattingContext,
-    replaced::ReplacedContext, style::LayoutOverflowMode,
+    LayoutCssImageReference, LayoutElementCategory, LayoutElementSemantics, LayoutError,
+    LayoutFormControlKind, LayoutOutputBoxId, LayoutPoint, LayoutPseudo, LayoutScrollbarAxis,
+    LayoutScrollbarColors, LayoutScrollbarWidth, ResolvedLayoutStyle, grid::GridLayoutOutput,
+    inline::InlineFormattingContext, replaced::ReplacedContext, style::LayoutOverflowMode,
 };
 
 mod storage;
@@ -446,6 +446,30 @@ impl<N> LayoutBox<N> {
 
     pub fn kind(&self) -> LayoutBoxKind {
         self.kind
+    }
+
+    pub(crate) fn prepare_element_overflow(&mut self) {
+        let overflow = self.style.overflow_modes();
+        let used_overflow = if self.element_semantics.as_ref().is_some_and(|element| {
+            element.category == LayoutElementCategory::FormControl(LayoutFormControlKind::Select)
+                && !element.is_select_listbox()
+        }) {
+            // A collapsed select clips its label and presents options in a popup.
+            [LayoutOverflowMode::Clip; 2]
+        } else if crate::table::is_table_structural(self.kind)
+            || (self.kind.is_table_wrapper()
+                && overflow != [LayoutOverflowMode::Hidden; 2]
+                && overflow
+                    .into_iter()
+                    .any(LayoutOverflowMode::creates_scroll_container))
+        {
+            // Table tracks ignore overflow. Wrappers convert auto and scroll
+            // to visible, including a mixed hidden/visible pair as in Blink.
+            [LayoutOverflowMode::Visible; 2]
+        } else {
+            overflow
+        };
+        self.style.prepare_element_overflow(used_overflow);
     }
 
     pub fn source(&self) -> Option<N>
