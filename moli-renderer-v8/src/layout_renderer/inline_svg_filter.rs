@@ -12,12 +12,12 @@ use crate::{
     native_bridge::element::StyleObservation,
 };
 
-pub(super) fn svg_shape_filter(
+pub(super) fn svg_filter(
     reads: &mut StyleObservation<'_>,
     consumer: DomHandle,
     raw: &str,
     viewport: SvgViewport,
-    geometry: &moli_svg::SvgGeometryElement,
+    bounds: moli_svg::SvgGeometryBox,
 ) -> Option<SvgFilter> {
     let dom = reads.runtime().dom_host();
     let mut parser = Parser::new(raw);
@@ -53,7 +53,7 @@ pub(super) fn svg_shape_filter(
         filter,
         tag.attribute_ns("", "filterUnits"),
         viewport,
-        moli_svg::bounding_box_for_element(geometry)?,
+        bounds,
     )?;
     let mut primitives = dom
         .child_handles(source)

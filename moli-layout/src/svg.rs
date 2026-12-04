@@ -80,7 +80,13 @@ struct SvgPaintShape {
     fill: SvgBrush,
     fill_rule: PaintFillRule,
     stroke: Option<Box<SvgShapeStroke>>,
-    gradient_stroke_path: Option<PaintPath>,
+    stroke_path: Option<Box<SvgStrokePaintPath>>,
+}
+
+#[derive(Debug)]
+enum SvgStrokePaintPath {
+    Outline(PaintPath),
+    Viewport(PaintPath),
 }
 
 pub struct SvgShapeInput {
@@ -91,18 +97,18 @@ pub struct SvgShapeInput {
     pub fill_rule: PaintFillRule,
     pub opacity: f32,
     pub stroke: Option<Box<SvgShapeStroke>>,
-    pub effects: Option<Box<SvgShapeEffects>>,
+    pub effects: Option<Box<SvgEffects>>,
 }
 
 #[derive(Default)]
-pub struct SvgShapeEffects {
+pub struct SvgEffects {
     pub clip: Option<SvgClip>,
     pub filter: Option<SvgFilter>,
     pub mask: Option<SvgMask>,
 }
 
-impl SvgShapeEffects {
-    fn retained_bytes(&self) -> usize {
+impl SvgEffects {
+    pub fn retained_bytes(&self) -> usize {
         let path_bytes = |shape: &PaintShape| match shape {
             PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
             _ => 0,
@@ -367,6 +373,7 @@ pub enum SvgSceneNode {
         transform: LayoutTransform2D,
         clip: Option<(LayoutRect, LayoutTransform2D)>,
         opacity: f32,
+        effects: Option<Box<SvgEffects>>,
         children: Vec<SvgSceneNode>,
     },
 }
@@ -428,9 +435,29 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
                     text.retained_bytes() + size_of_val(spans.as_ref())
                 }
                 SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
-                SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
+                SvgSceneNode::Container {
+                    children, effects, ..
+                } => {
+                    scene_children_bytes(children)
+                        + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
+                }
             })
             .sum::<usize>()
+}
+
+/// Object bounds before paint effects, in the container's user space.
+pub fn svg_children_bounds(children: &[SvgSceneNode]) -> Option<moli_svg::SvgGeometryBox> {
+    let mut projection = SvgProjection {
+        paint: None,
+        objects: None,
+    };
+    let bounds = projection.project_children(children, LayoutTransform2D::IDENTITY)?;
+    Some(moli_svg::SvgGeometryBox {
+        x: bounds.x.into(),
+        y: bounds.y.into(),
+        width: bounds.width.into(),
+        height: bounds.height.into(),
+    })
 }
 
 struct SvgProjection {
@@ -462,11 +489,11 @@ impl SvgProjection {
                     let transform = parent.concatenate(shape.transform);
                     let layer = paint.begin_opacity_group(shape.opacity);
                     if let Some(effects) = shape.effects.as_deref() {
-                        paint.begin_shape_effects(effects, transform);
+                        paint.begin_effects(effects, transform);
                     }
                     paint.add_shape(shape, bounds, transform);
                     if let Some(effects) = shape.effects.as_deref() {
-                        paint.end_shape_effects(effects, transform);
+                        paint.end_effects(effects, transform);
                     }
                     paint.end_opacity_group(layer);
                 }
@@ -542,12 +569,19 @@ impl SvgProjection {
                 transform,
                 clip,
                 opacity,
+                effects,
                 children,
             } => {
+                let local_to_viewport = parent.concatenate(*transform);
                 let layer = self
                     .paint
                     .as_mut()
                     .and_then(|paint| paint.begin_opacity_group(*opacity));
+                if let Some(paint) = &mut self.paint
+                    && let Some(effects) = effects.as_deref()
+                {
+                    paint.begin_effects(effects, local_to_viewport);
+                }
                 if let Some(paint) = &mut self.paint
                     && let Some((rect, local)) = clip
                 {
@@ -556,13 +590,16 @@ impl SvgProjection {
                         transform: parent.concatenate(*local),
                     });
                 }
-                let bounds = self.project_children(children, parent.concatenate(*transform));
+                let bounds = self.project_children(children, local_to_viewport);
                 if let Some(paint) = &mut self.paint
                     && clip.is_some()
                 {
                     paint.commands.push(SvgPaintCommand::PopClip);
                 }
                 if let Some(paint) = &mut self.paint {
+                    if let Some(effects) = effects.as_deref() {
+                        paint.end_effects(effects, local_to_viewport);
+                    }
                     paint.end_opacity_group(layer);
                 }
                 (*element_index, *transform, bounds?)
@@ -587,7 +624,7 @@ impl SvgShapeInput {
             + self
                 .effects
                 .as_deref()
-                .map_or(0, SvgShapeEffects::retained_bytes)
+                .map_or(0, SvgEffects::retained_bytes)
             + self.stroke.as_ref().map_or(0, |stroke| {
                 size_of::<SvgShapeStroke>()
                     + stroke.brush.retained_bytes()
@@ -623,48 +660,74 @@ impl SvgPaintScene {
                 return;
             };
             let path = paint_path_for_svg_geometry(&geometry_path, bounds);
-            let gradient_stroke_path = input
-                .stroke
-                .as_ref()
-                .filter(|stroke| matches!(stroke.brush, SvgBrush::Gradient(_)))
-                .map(|stroke| {
-                    use kurbo::Shape;
-                    let outline = svg_stroke_outline(geometry_path, &stroke.style);
+            let stroke_path = input.stroke.as_ref().and_then(|stroke| {
+                use kurbo::Shape;
+                let viewport_space = kurbo::Affine::new(transform.coefficients);
+                if matches!(stroke.brush, SvgBrush::Gradient(_)) {
+                    let outline = if stroke.non_scaling {
+                        let inverse = transform.inverse()?;
+                        kurbo::Affine::new(inverse.coefficients)
+                            * svg_stroke_outline(viewport_space * geometry_path, &stroke.style)
+                    } else {
+                        svg_stroke_outline(geometry_path, &stroke.style)
+                    };
                     let bounds = outline.bounding_box();
-                    paint_path_for_svg_geometry(
-                        &outline,
-                        LayoutRect::new(
-                            bounds.x0 as f32,
-                            bounds.y0 as f32,
-                            bounds.width() as f32,
-                            bounds.height() as f32,
+                    return Some(Box::new(SvgStrokePaintPath::Outline(
+                        paint_path_for_svg_geometry(
+                            &outline,
+                            LayoutRect::new(
+                                bounds.x0 as f32,
+                                bounds.y0 as f32,
+                                bounds.width() as f32,
+                                bounds.height() as f32,
+                            ),
                         ),
-                    )
-                });
-            let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
-                (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
+                    )));
+                }
+                if stroke.non_scaling {
+                    let path = viewport_space * geometry_path;
+                    let bounds = path.bounding_box();
+                    Some(Box::new(SvgStrokePaintPath::Viewport(
+                        paint_path_for_svg_geometry(
+                            &path,
+                            LayoutRect::new(
+                                bounds.x0 as f32,
+                                bounds.y0 as f32,
+                                bounds.width() as f32,
+                                bounds.height() as f32,
+                            ),
+                        ),
+                    )))
+                } else {
+                    None
+                }
             });
-            self.note_paint_bounds(
-                LayoutRect::new(
-                    bounds.x - outset,
-                    bounds.y - outset,
-                    bounds.width + 2.0 * outset,
-                    bounds.height + 2.0 * outset,
-                ),
-                transform,
-            );
+            let outset = input.stroke.as_deref().map_or(0.0, stroke_outset);
+            match stroke_path.as_deref() {
+                Some(SvgStrokePaintPath::Viewport(stroked)) => {
+                    self.note_paint_bounds(
+                        expand_stroke_bounds(stroked.bounds, outset),
+                        LayoutTransform2D::IDENTITY,
+                    );
+                    self.note_paint_bounds(bounds, transform);
+                }
+                Some(SvgStrokePaintPath::Outline(outline)) => {
+                    self.note_paint_bounds(bounds.union(outline.bounds), transform);
+                }
+                None => self.note_paint_bounds(expand_stroke_bounds(bounds, outset), transform),
+            }
             self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
                 path,
                 transform,
                 fill: input.fill.clone(),
                 fill_rule: input.fill_rule,
                 stroke: input.stroke.clone(),
-                gradient_stroke_path,
+                stroke_path,
             }));
         }
     }
 
-    fn begin_shape_effects(&mut self, effects: &SvgShapeEffects, transform: LayoutTransform2D) {
+    fn begin_effects(&mut self, effects: &SvgEffects, transform: LayoutTransform2D) {
         if let Some(mask) = &effects.mask {
             self.commands.push(SvgPaintCommand::PushMask {
                 region: mask.region,
@@ -693,7 +756,7 @@ impl SvgPaintScene {
         }
     }
 
-    fn end_shape_effects(&mut self, effects: &SvgShapeEffects, transform: LayoutTransform2D) {
+    fn end_effects(&mut self, effects: &SvgEffects, transform: LayoutTransform2D) {
         if effects.filter.is_some() {
             self.commands.push(SvgPaintCommand::PopFilter);
         }
@@ -918,24 +981,42 @@ impl SvgPaintScene {
     }
 }
 
+fn stroke_outset(stroke: &SvgShapeStroke) -> f32 {
+    (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
+}
+
+fn expand_stroke_bounds(bounds: LayoutRect, outset: f32) -> LayoutRect {
+    LayoutRect::new(
+        bounds.x - outset,
+        bounds.y - outset,
+        bounds.width + 2.0 * outset,
+        bounds.height + 2.0 * outset,
+    )
+}
+
 impl SvgPaintShape {
-    fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
-        let transform = transform.concatenate(self.transform);
-        let stroke = |stroke: &SvgShapeStroke| {
-            if let Some(outline) = &self.gradient_stroke_path {
-                return PaintFragment::Fill {
-                    shape: PaintShape::Path(outline.clone()),
-                    brush: stroke.brush.snapshot_brush(),
-                    transform,
-                    fill_rule: PaintFillRule::NonZero,
-                };
+    fn paint(&self, snapshot: &mut PaintSnapshot, viewport_to_surface: LayoutTransform2D) {
+        let transform = viewport_to_surface.concatenate(self.transform);
+        let stroke = |stroke: &SvgShapeStroke| match self.stroke_path.as_deref() {
+            Some(SvgStrokePaintPath::Outline(outline)) => Some(PaintFragment::Fill {
+                shape: PaintShape::Path(outline.clone()),
+                brush: stroke.brush.snapshot_brush(),
+                transform,
+                fill_rule: PaintFillRule::NonZero,
+            }),
+            Some(SvgStrokePaintPath::Viewport(path)) => {
+                Some(stroke.paint_solid(path.clone(), viewport_to_surface))
             }
-            stroke.paint_solid(self.path.clone(), transform)
+            None if matches!(stroke.brush, SvgBrush::Solid(_)) => {
+                Some(stroke.paint_solid(self.path.clone(), transform))
+            }
+            None => None,
         };
         if let Some(style) = &self.stroke
             && style.paint_first
+            && let Some(fragment) = stroke(style)
         {
-            snapshot.push_fragment(stroke(style));
+            snapshot.push_fragment(fragment);
         }
         if let SvgBrush::Pattern(pattern) = &self.fill {
             pattern.paint(snapshot, &self.path, transform);
@@ -949,8 +1030,9 @@ impl SvgPaintShape {
         }
         if let Some(style) = &self.stroke
             && !style.paint_first
+            && let Some(fragment) = stroke(style)
         {
-            snapshot.push_fragment(stroke(style));
+            snapshot.push_fragment(fragment);
         }
     }
 }
@@ -960,6 +1042,7 @@ pub struct SvgShapeStroke {
     pub style: kurbo::Stroke,
     pub brush: SvgBrush,
     pub paint_first: bool,
+    pub non_scaling: bool,
 }
 
 impl SvgShapeStroke {

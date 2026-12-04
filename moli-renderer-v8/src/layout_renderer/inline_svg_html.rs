@@ -75,6 +75,7 @@ pub(super) fn layout_svg_foreign_object(
             element_index,
             transform,
             clip: None,
+            effects: None,
             opacity: 1.0,
             children: Vec::new(),
         });

@@ -17,12 +17,12 @@ use crate::{
 
 use super::inline_svg_gradient::svg_fragment_target;
 
-pub(super) fn svg_shape_clip(
+pub(super) fn svg_clip(
     reads: &mut StyleObservation<'_>,
     element: DomHandle,
     reference: &ComputedUrl,
     viewport: SvgViewport,
-    geometry: &moli_svg::SvgGeometryElement,
+    bounds: moli_svg::SvgGeometryBox,
 ) -> Option<SvgClip> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
@@ -32,13 +32,10 @@ pub(super) fn svg_shape_clip(
         .filter(|tag| tag.is_svg_element("clipPath"))?;
     let (space, mapping) = match tag.attribute_ns("", "clipPathUnits") {
         None | Some("userSpaceOnUse") => (viewport, LayoutTransform2D::IDENTITY),
-        Some("objectBoundingBox") => {
-            let bounds = moli_svg::bounding_box_for_element(geometry)?;
-            (
-                SvgViewport::new(1.0, 1.0),
-                LayoutTransform2D::new([bounds.width, 0.0, 0.0, bounds.height, bounds.x, bounds.y]),
-            )
-        }
+        Some("objectBoundingBox") => (
+            SvgViewport::new(1.0, 1.0),
+            LayoutTransform2D::new([bounds.width, 0.0, 0.0, bounds.height, bounds.x, bounds.y]),
+        ),
         Some(_) => return None,
     };
     let clip_style = reads.svg_computed_values(clip)?;

@@ -155,10 +155,37 @@ pub(super) fn used_svg_viewport(
     Some(viewport)
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum SvgTransformSpace {
+    NearestViewport,
+    RootViewport,
+    Screen,
+}
+
 pub(super) fn graphics_transform(
     runtime: &PageScriptHost,
     handle: DomHandle,
     screen: bool,
+) -> Option<LayoutTransform2D> {
+    let space = if screen {
+        SvgTransformSpace::Screen
+    } else {
+        SvgTransformSpace::NearestViewport
+    };
+    graphics_transform_in_space(runtime, handle, space)
+}
+
+pub(super) fn graphics_transform_to_root_viewport(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+) -> Option<LayoutTransform2D> {
+    graphics_transform_in_space(runtime, handle, SvgTransformSpace::RootViewport)
+}
+
+fn graphics_transform_in_space(
+    runtime: &PageScriptHost,
+    handle: DomHandle,
+    space: SvgTransformSpace,
 ) -> Option<LayoutTransform2D> {
     let dom = runtime.dom_host();
     if !dom.is_connected(handle) {
@@ -181,7 +208,7 @@ pub(super) fn graphics_transform(
     }
     let (viewport, screen_transform) = layout_root_viewport(runtime, root)?;
     let (mut viewport, outer) = svg_viewport_mapping(root_element, viewport)?;
-    let mut transform = if screen {
+    let mut transform = if space == SvgTransformSpace::Screen {
         screen_transform.concatenate(outer)
     } else {
         outer
@@ -219,7 +246,7 @@ pub(super) fn graphics_transform(
         })?;
         if element.descriptor().kind == SvgElementKind::Svg {
             let (child_viewport, mapping, _) = svg_nested_viewport(runtime, element, viewport)?;
-            if !screen && node != handle {
+            if space == SvgTransformSpace::NearestViewport && node != handle {
                 transform = LayoutTransform2D::IDENTITY;
             }
             transform = transform.concatenate(local).concatenate(mapping);
