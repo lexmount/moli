@@ -48,6 +48,13 @@ struct ElementAnimationPrototypeDeclaration {
     get_animations: (),
 }
 
+#[derive(Default, webidl::WebIdlDictionary)]
+#[webidl(prefix = "GetAnimationsOptions")]
+struct GetAnimationsOptions {
+    #[webidl(default = false)]
+    subtree: bool,
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Document, enumerable)]
 struct DocumentAnimationPrototypeDeclaration {
@@ -278,6 +285,24 @@ fn element_get_animations_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let options = match webidl::parse_dictionary::<GetAnimationsOptions>(
+        scope,
+        args.get(0),
+        webidl::Context::argument("Element.getAnimations", 1),
+    ) {
+        Ok(options) => options.unwrap_or_default(),
+        Err(error) => {
+            webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    if options.subtree {
+        let root = moli_webapi_declare::web_api_object_target(scope, args.this())
+            .expect("generated Element receiver validation");
+        let animations = animations_in_tree(scope, root);
+        rv.set(v8::Array::new_with_elements(scope, &animations).into());
+        return;
+    }
     let mut animations = Vec::new();
     if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this())
         && crate::native_bridge::element::css_animation_start_applies(
