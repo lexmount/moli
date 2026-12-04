@@ -604,6 +604,7 @@ def _discovered_script_paths(rel: str, meta: AnyJsMeta) -> list[str]:
 
 
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+JS_COMMENT_PREAMBLE_RE = re.compile(r"\A(?:[ \t]*(?://[^\r\n]*)?\r?\n)+")
 ANY_JS_META_RE = re.compile(r"^//\s*META:\s*(\w*)=(.*)$")
 
 
@@ -1042,7 +1043,7 @@ def _xhr_response_handler_reference_patterns(directory: str) -> tuple[re.Pattern
                  "inspect-headers.py", "echo-headers.py", "content.py",
                  "echo-content-type.py", "win-1252-xml.py", "win-1252-html.py",
                  "invalid-utf8-html.py", "shift-jis-html.py", "img-utf8-html.py",
-                 "empty-div-utf8-html.py"):
+                 "empty-div-utf8-html.py", "content-in-chunks.py"):
         resource = f"xhr/resources/{name}"
         relative = posixpath.relpath(resource, directory)
         references.extend(("/" + resource, relative, "./" + relative))
@@ -1063,6 +1064,13 @@ def _has_unsupported_server_feature(
 ) -> bool:
     if strip_html_comments:
         text = HTML_COMMENT_RE.sub("", text)
+    elif rel is not None and rel.endswith(".js") and (preamble := JS_COMMENT_PREAMBLE_RE.match(text)):
+        # Keep test metadata because it can load resources.
+        metadata = "".join(
+            line for line in preamble[0].splitlines(keepends=True)
+            if ANY_JS_META_RE.match(line.lstrip())
+        )
+        text = metadata + text[preamble.end():]
     for supported in _supported_wptserve_handler_references(rel):
         text = supported.sub("", text)
     return any(token in text for token in UNSUPPORTED_SERVER_FEATURE_SUBSTRINGS)
