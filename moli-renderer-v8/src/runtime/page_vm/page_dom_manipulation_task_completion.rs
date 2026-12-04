@@ -50,6 +50,13 @@ impl PageVm {
             PageDomManipulationTurnAction::ImageLoadEvent(action) => {
                 action.into_page_task_completion()
             }
+            PageDomManipulationTurnAction::SvgUseEvent { dispatched } => {
+                if dispatched {
+                    PageTaskCompletion::CallbackCompletion
+                } else {
+                    PageTaskCompletion::NoCompletion
+                }
+            }
             PageDomManipulationTurnAction::PopupLoadEvent(action) => {
                 action.into_page_task_completion()
             }

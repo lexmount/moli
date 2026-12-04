@@ -2146,9 +2146,13 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn style_attribute(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
+        let (document, element) = self
+            .host()
+            .svg_use_resource_source_for_node(self.handle())
+            .unwrap_or((self.document(), self.handle()));
         self.style_state()
             .element_data
-            .borrow_inline_style_for_document(self.document(), self.handle())
+            .borrow_inline_style_for_document(document, element)
     }
 
     fn slotted_nodes(&self) -> &[Self::ConcreteNode] {
@@ -2340,6 +2344,15 @@ impl<'a> TElement for StyleElement<'a> {
     }
 
     fn containing_shadow(&self) -> Option<<Self::ConcreteNode as TNode>::ConcreteShadowRoot> {
+        // External SVG instances collect document rules from their resource
+        // Stylist. SelectorsElement still sees the private instance topology.
+        if self
+            .host()
+            .svg_use_resource_source_for_node(self.handle())
+            .is_some()
+        {
+            return None;
+        }
         self.style_state()
             .containing_shadow_root(self.host(), self.handle())
             .map(|handle| {

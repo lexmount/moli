@@ -316,6 +316,7 @@ pub struct SvgUseInstance {
     pub(super) source_document: DomHandle,
     pub(super) source_root: DomHandle,
     pub(super) source_by_instance: HashMap<DomHandle, DomHandle>,
+    pub(super) nested_uses: Vec<(DomHandle, DomHandle)>,
 }
 
 impl SvgUseInstance {
@@ -325,6 +326,14 @@ impl SvgUseInstance {
 
     pub fn source_root(&self) -> DomHandle {
         self.source_root
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.source_by_instance.len() + 1
+    }
+
+    pub fn nested_uses(&self) -> &[(DomHandle, DomHandle)] {
+        &self.nested_uses
     }
 
     pub fn source_for_node(&self, instance: DomHandle) -> Option<DomHandle> {

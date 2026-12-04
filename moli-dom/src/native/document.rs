@@ -1,3 +1,5 @@
+use std::{collections::HashMap, sync::Arc};
+
 use html5ever::tree_builder::QuirksMode as HtmlQuirksMode;
 use selectors::matching::QuirksMode;
 use url::Url;
@@ -87,11 +89,26 @@ struct DocumentArenaState {
     is_inert_template_document: bool,
     associated_inert_template_document: Option<NativeNodeId>,
     css_target: Option<NativeNodeId>,
+    svg_use_resource: Option<Arc<SvgUseResourceDocument>>,
     // Modal entries in top-layer insertion order, independent of DOM order.
     modal_dialogs: Vec<NativeNodeId>,
 }
 
+#[derive(Debug)]
+pub(super) struct SvgUseResourceDocument {
+    pub(super) allocations_end: usize,
+    pub(super) targets_by_id: HashMap<String, NativeNodeId>,
+}
+
 impl Document {
+    pub(super) fn set_svg_use_resource(&mut self, resource: SvgUseResourceDocument) {
+        self.arena_state.svg_use_resource = Some(Arc::new(resource));
+    }
+
+    pub(super) fn svg_use_resource(&self) -> Option<&SvgUseResourceDocument> {
+        self.arena_state.svg_use_resource.as_deref()
+    }
+
     pub fn new(url: Url) -> Self {
         Self::new_html(url)
     }

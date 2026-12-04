@@ -1,11 +1,119 @@
 use std::sync::Arc;
 
+use crate::native::document::SvgUseResourceDocument;
+
 use super::{
     DomHandle, DomHost, MutationScope, Node, ShadowRootInit, ShadowRootKind, ShadowRootState,
     SvgUseInstance,
 };
 
 impl DomHost {
+    /// Construct a resource Document in this arena. XML parsing is synchronous,
+    /// so its entire allocation range belongs to the inert resource, including
+    /// nodes the parser never inserted and any template contents.
+    pub fn install_svg_use_resource_document(
+        &mut self,
+        url: url::Url,
+        parse: impl FnOnce(&mut Self, DomHandle) -> Option<()>,
+    ) -> Option<DomHandle> {
+        let document = self.create_detached_xml_document_with_url(url);
+        let parse_errors_before = self.dom.parse_errors.len();
+        let parsed = parse(self, document).is_some();
+        let well_formed = self.dom.parse_errors.len() == parse_errors_before;
+        self.dom.parse_errors.truncate(parse_errors_before);
+        let svg_root = self
+            .dom
+            .document_element_handle_for_document(document)
+            .filter(|&root| {
+                self.element(root)
+                    .is_some_and(|root| root.is_svg_element("svg"))
+            });
+        let mut targets_by_id = std::collections::HashMap::new();
+        if parsed
+            && well_formed
+            && let Some(root) = svg_root
+        {
+            let mut work = vec![root];
+            while let Some(node) = work.pop() {
+                if let Some(id) = self.element(node).and_then(|element| element.id()) {
+                    targets_by_id.entry(id.to_owned()).or_insert(node);
+                }
+                work.extend(self.dom.child_ids_reversed(node));
+            }
+        }
+        let allocations_end = self.dom.len();
+        self.dom
+            .node_mut(document)
+            .and_then(|node| node.data_mut().as_document_mut())
+            .expect("an SVG resource has a Document node")
+            .set_svg_use_resource(SvgUseResourceDocument {
+                allocations_end,
+                targets_by_id,
+            });
+        if parsed && well_formed && svg_root.is_some() {
+            Some(document)
+        } else {
+            self.retire_svg_use_resource_document(document);
+            None
+        }
+    }
+
+    pub fn is_svg_use_resource_document(&self, document: DomHandle) -> bool {
+        self.svg_use_resource_document(document).is_some()
+    }
+
+    fn svg_use_resource_document(&self, document: DomHandle) -> Option<&SvgUseResourceDocument> {
+        self.node(document)?.as_document()?.svg_use_resource()
+    }
+
+    pub fn svg_use_resource_target(&self, document: DomHandle, id: &str) -> Option<DomHandle> {
+        self.svg_use_resource_document(document)?
+            .targets_by_id
+            .get(id)
+            .copied()
+    }
+
+    /// The caller first retires all consumers of this resource document.
+    pub fn retire_svg_use_resource_document(&mut self, document: DomHandle) {
+        let Some(resource) = self.svg_use_resource_document(document) else {
+            return;
+        };
+        debug_assert!(!self.shadow_roots_by_host.borrow().values().any(|root| {
+            matches!(&root.kind, ShadowRootKind::SvgUse(binding) if binding.source_document == document)
+        }));
+        let range = document.index()..resource.allocations_end;
+        self.dom.retire_stylesheet_candidate_tree_scope(document);
+        self.document_layout_versions.borrow_mut().remove(&document);
+        self.document_tree_scope_versions
+            .borrow_mut()
+            .remove(&document);
+        self.child_browsing_context_host_candidates
+            .borrow_mut()
+            .retain(|handle| !range.contains(&handle.index()));
+        self.retire_svg_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+    }
+
+    pub fn svg_use_source_for_node(&self, node: DomHandle) -> Option<(DomHandle, DomHandle)> {
+        if self.node(node)?.flags().in_document_tree() {
+            return None;
+        }
+        let root = self.containing_shadow_root(node)?;
+        let host = self.shadow_root_host(root)?;
+        let states = self.shadow_roots_by_host.borrow();
+        let ShadowRootKind::SvgUse(instance) = &states.get(&host)?.kind else {
+            return None;
+        };
+        Some((instance.source_document(), instance.source_for_node(node)?))
+    }
+
+    pub fn svg_use_resource_source_for_node(
+        &self,
+        node: DomHandle,
+    ) -> Option<(DomHandle, DomHandle)> {
+        self.svg_use_source_for_node(node)
+            .filter(|&(document, _)| self.is_svg_use_resource_document(document))
+    }
+
     pub fn has_svg_use_candidates(&self) -> bool {
         self.svg_use_candidates
             .borrow()
@@ -19,7 +127,9 @@ impl DomHost {
             .iter()
             .flat_map(|handles| handles.iter().copied())
             .filter(|&handle| {
-                self.node(handle).is_some() && !self.is_svg_use_instance_member(handle)
+                self.owner_document_handle(handle)
+                    .is_some_and(|document| !self.is_svg_use_resource_document(document))
+                    && !self.is_svg_use_instance_member(handle)
             })
             .collect()
     }
@@ -31,6 +141,7 @@ impl DomHost {
         &mut self,
         host: DomHandle,
         source: DomHandle,
+        node_limit: usize,
     ) -> Option<DomHandle> {
         let host_node = self.node(host)?;
         if !host_node.as_element()?.is_svg_element("use") || host == source {
@@ -48,13 +159,25 @@ impl DomHost {
         }
 
         let mut source_by_instance = Default::default();
-        let Some(cloned_source) =
-            self.clone_svg_use_subtree(document, source, &mut source_by_instance)
-        else {
+        let Some(cloned_source) = self.clone_svg_use_subtree(
+            document,
+            source,
+            &mut source_by_instance,
+            node_limit.checked_sub(1)?,
+        ) else {
             self.dom
                 .retire_private_nodes(&source_by_instance.into_keys().collect::<Vec<_>>());
             return None;
         };
+        let mut nested_uses = source_by_instance
+            .iter()
+            .filter(|&(_, source)| {
+                self.element(*source)
+                    .is_some_and(|tag| tag.is_svg_element("use"))
+            })
+            .map(|(&instance, &source)| (instance, source))
+            .collect::<Vec<_>>();
+        nested_uses.sort_unstable_by_key(|(instance, _)| instance.index());
         let root = self.create_document_fragment_for_document(document);
         assert!(
             self.dom.append_child(root, cloned_source),
@@ -71,6 +194,7 @@ impl DomHost {
                     source_document,
                     source_root: source,
                     source_by_instance,
+                    nested_uses,
                 })),
                 declarative: false,
                 available_to_element_internals: false,
@@ -184,22 +308,7 @@ impl DomHost {
             pending.extend(instance.source_by_instance.keys().copied());
         }
         if !retired.is_empty() {
-            {
-                let mut index = self.element_query_index.borrow_mut();
-                if index.has_materialized_index() {
-                    for &handle in &retired {
-                        if let Some(element) = self.element(handle) {
-                            index.forget_materialized(handle, element);
-                        }
-                    }
-                }
-            }
-            if let Some(candidates) = self.svg_use_candidates.borrow_mut().as_mut() {
-                for handle in &retired {
-                    candidates.swap_remove(handle);
-                }
-            }
-            self.dom.retire_private_nodes(&retired);
+            self.retire_svg_private_nodes(&retired);
             self.record_shadow_root_binding_mutation();
             if let Some(document) = document {
                 self.record_document_tree_scope_mutation(document);
@@ -207,6 +316,25 @@ impl DomHost {
             self.record_mutation(MutationScope::QueryState, document);
         }
         retired
+    }
+
+    fn retire_svg_private_nodes(&mut self, retired: &[DomHandle]) {
+        {
+            let mut index = self.element_query_index.borrow_mut();
+            if index.has_materialized_index() {
+                for &handle in retired {
+                    if let Some(element) = self.element(handle) {
+                        index.forget_materialized(handle, element);
+                    }
+                }
+            }
+        }
+        if let Some(candidates) = self.svg_use_candidates.borrow_mut().as_mut() {
+            for handle in retired {
+                candidates.swap_remove(handle);
+            }
+        }
+        self.dom.retire_private_nodes(retired);
     }
 }
 
@@ -254,10 +382,10 @@ mod tests {
         assert!(host.append_child(source, text));
 
         let root = host
-            .create_svg_use_instance_root(use_element, source)
+            .create_svg_use_instance_root(use_element, source, usize::MAX)
             .unwrap();
         assert_eq!(
-            host.create_svg_use_instance_root(use_element, source),
+            host.create_svg_use_instance_root(use_element, source, usize::MAX),
             Some(root)
         );
         let (_, binding) = host.svg_use_instance(use_element).unwrap();
@@ -315,6 +443,43 @@ mod tests {
     }
 
     #[test]
+    fn svg_use_resource_ids_are_frozen_with_the_resource_document() {
+        let mut host = new_host();
+        let url = url::Url::parse("https://example.test/sprite.svg").unwrap();
+        let source = host
+            .install_svg_use_resource_document(url.clone(), |host, document| {
+                let svg = create_svg(host, "svg");
+                let first = create_svg(host, "rect");
+                let second = create_svg(host, "circle");
+                host.set_attribute(first, "id", "tile");
+                host.set_attribute(second, "id", "tile");
+                assert!(host.append_child(document, svg));
+                assert!(host.append_child(svg, first));
+                assert!(host.append_child(svg, second));
+                Some(())
+            })
+            .unwrap();
+        let first = host.svg_use_resource_target(source, "tile").unwrap();
+        assert_eq!(host.element(first).unwrap().local_name(), "rect");
+        let retired = host.dom().nodes().len();
+        let frozen = DomHost::from_dom(host.snapshot_document());
+        host.retire_svg_use_resource_document(source);
+        assert!(host.node(source).is_none());
+        assert!(host.node(first).is_none());
+        assert_eq!(host.dom().nodes().len(), retired - 4);
+        assert_eq!(frozen.svg_use_resource_target(source, "tile"), Some(first));
+
+        let authored_errors = host.dom().parse_errors().len();
+        let failed = host.install_svg_use_resource_document(url, |host, _| {
+            host.push_parse_error("malformed external SVG".into());
+            Some(())
+        });
+        assert!(failed.is_none());
+        assert_eq!(host.dom().parse_errors().len(), authored_errors);
+        assert_eq!(host.dom().nodes().len(), retired - 4);
+    }
+
+    #[test]
     fn retiring_svg_use_releases_full_chunks_while_reserving_old_handles() {
         let mut host = new_host();
         let source = create_svg(&mut host, "g");
@@ -328,7 +493,7 @@ mod tests {
         let mut prior = Vec::new();
         for _ in 0..4 {
             let root = host
-                .create_svg_use_instance_root(use_element, source)
+                .create_svg_use_instance_root(use_element, source, usize::MAX)
                 .unwrap();
             assert!(
                 prior

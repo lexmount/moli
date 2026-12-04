@@ -116,9 +116,9 @@ pub(crate) fn start_stylesheet_subresource_fetch(
         options,
     );
     let internal_id = host
-        .record_stylesheet_subresource_fetch(
+        .record_document_subresource_fetch(
             v8::Global::new(scope, scope.get_current_context()),
-            binding,
+            binding.owner(),
             owner,
             prepared.registration.clone(),
             &prepared.dispatch,
@@ -126,7 +126,7 @@ pub(crate) fn start_stylesheet_subresource_fetch(
             options.request_mode,
             prepared.network_partition_key.clone(),
             prepared.network_context.policy_context,
-            target,
+            crate::types::PendingSubresourceContinuation::StylesheetSubresource { binding, target },
             prepared.pending_info.clone(),
         )
         .context("resource owner changed before request binding")?;

@@ -12,6 +12,9 @@ use std::{
 
 use roxmltree::{Document, Node, ParsingOptions};
 
+mod external_use;
+
+pub use external_use::{SvgUseDocument, SvgUseTargets, expand_external_svg_uses};
 pub use usvg::ElementStyleProperty as SvgStyleProperty;
 /// Shared final style profile, applied after matching the original SVG XML.
 pub type SvgElementStyle = Arc<[SvgStyleProperty]>;

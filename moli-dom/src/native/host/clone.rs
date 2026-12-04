@@ -17,7 +17,10 @@ enum ForeignShadowRootMode {
 
 enum LocalCloneMode<'a> {
     Author,
-    SvgUse(&'a mut HashMap<DomHandle, DomHandle>),
+    SvgUse {
+        correspondence: &'a mut HashMap<DomHandle, DomHandle>,
+        limit: usize,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -252,7 +255,13 @@ impl DomHost {
         deep: bool,
         record_clone: impl FnMut(DomHandle, DomHandle),
     ) -> Option<DomHandle> {
-        self.clone_node_for_document_inner(document_handle, handle, deep, LocalCloneMode::Author, record_clone)
+        self.clone_node_for_document_inner(
+            document_handle,
+            handle,
+            deep,
+            LocalCloneMode::Author,
+            record_clone,
+        )
     }
 
     pub(super) fn clone_svg_use_subtree(
@@ -260,12 +269,16 @@ impl DomHost {
         document: DomHandle,
         source: DomHandle,
         source_by_instance: &mut HashMap<DomHandle, DomHandle>,
+        limit: usize,
     ) -> Option<DomHandle> {
         self.clone_node_for_document_inner(
             document,
             source,
             true,
-            LocalCloneMode::SvgUse(source_by_instance),
+            LocalCloneMode::SvgUse {
+                correspondence: source_by_instance,
+                limit,
+            },
             |_, _| {},
         )
     }
@@ -316,10 +329,18 @@ impl DomHost {
             if self.is_shadow_root(frame.source) && !frame.allow_shadow_root {
                 return None;
             }
+            if let LocalCloneMode::SvgUse {
+                correspondence,
+                limit,
+            } = &mode
+                && correspondence.len() >= *limit
+            {
+                return None;
+            }
             let node = self.node(frame.source)?.clone();
             let clone = self.clone_node_shell_for_document(frame.document_handle, &node, shell)?;
             record_clone(frame.source, clone);
-            if let LocalCloneMode::SvgUse(correspondence) = &mut mode {
+            if let LocalCloneMode::SvgUse { correspondence, .. } = &mut mode {
                 correspondence.insert(clone, frame.source);
                 if node.as_element().is_some_and(Element::is_script_element) {
                     self.set_script_already_started(clone, true);
@@ -414,7 +435,7 @@ impl DomHost {
             }
             if let Some(template_contents) = template_contents {
                 let cloned_contents = cloned_contents?;
-                if let LocalCloneMode::SvgUse(correspondence) = &mut mode {
+                if let LocalCloneMode::SvgUse { correspondence, .. } = &mut mode {
                     correspondence.insert(cloned_contents, template_contents);
                 }
                 let contents_document = self

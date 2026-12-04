@@ -114,6 +114,10 @@ pub(super) enum PendingSubresourceContinuation {
         sequence: crate::native_bridge::TextTrackLoadSequenceId,
     },
     FontFace(v8::Global<v8::Object>),
+    SvgUse {
+        load: crate::native_bridge::SvgUseLoad,
+        request_initiator_type: SubresourceRequestInitiatorType,
+    },
     StylesheetSubresource {
         binding: crate::frame_owner_model::StylesheetSubresourceLoadDelayBinding,
         target: crate::css_resource_urls::StylesheetSubresourceTarget,
@@ -153,6 +157,10 @@ impl PendingSubresourceContinuation {
             Self::Image {
                 request_initiator_type,
                 ..
+            }
+            | Self::SvgUse {
+                request_initiator_type,
+                ..
             } => *request_initiator_type,
             Self::Media { .. } | Self::TextTrack { .. } => SubresourceRequestInitiatorType::Other,
             Self::StylesheetSubresource { .. } => SubresourceRequestInitiatorType::Css,
@@ -168,14 +176,16 @@ impl PendingSubresourceContinuation {
                 | Self::Media { .. }
                 | Self::TextTrack { .. }
                 | Self::StylesheetSubresource { .. }
+                | Self::SvgUse { .. }
         )
     }
 
-    pub(super) fn stylesheet_subresource_owner(
+    pub(super) fn document_visual_subresource_owner(
         &self,
     ) -> Option<crate::frame_owner_model::FrameDocumentTaskOwner> {
         match self {
             Self::StylesheetSubresource { binding, .. } => Some(binding.owner()),
+            Self::SvgUse { load, .. } => Some(load.owner()),
             _ => None,
         }
     }
