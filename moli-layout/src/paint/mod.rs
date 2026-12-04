@@ -724,13 +724,27 @@ where
                         transform: paint_space.property_transform(),
                         filter: None,
                     });
-                    project_css_mask(
-                        layout_box,
-                        areas,
-                        paint_space,
-                        projection.css_images,
-                        &mut snapshot,
-                    );
+                    let native_mask = layout_box.element_semantics().is_some_and(|semantics| {
+                        semantics.replaced == Some(crate::LayoutReplacedKind::Svg)
+                    }) && projection.replaced_image(id).is_some_and(|resource| {
+                        let Some(scene) = resource.svg_scene.as_ref() else {
+                            return false;
+                        };
+                        let destination = paint_space.pre_transform_rect(areas.content_rect);
+                        let transform = paint_space.property_transform().concatenate(
+                            crate::LayoutTransform2D::translation(destination.x, destination.y),
+                        );
+                        scene.paint_root_mask(&mut snapshot, transform)
+                    });
+                    if !native_mask {
+                        project_css_mask(
+                            layout_box,
+                            areas,
+                            paint_space,
+                            projection.css_images,
+                            &mut snapshot,
+                        );
+                    }
                     snapshot.push_fragment(PaintFragment::PopLayer); // DestIn mask
                     snapshot.push_fragment(PaintFragment::PopLayer); // isolation
                 }

@@ -17,8 +17,8 @@ use style::{
 };
 
 use crate::{
-    LayoutPoint, LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D, PaintBrush, PaintColor,
-    PaintFillRule, PaintFilter, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath,
+    LayoutPoint, LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D, PaintBlendMode, PaintBrush,
+    PaintColor, PaintFillRule, PaintFilter, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath,
     PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
 };
 
@@ -31,6 +31,7 @@ pub struct SvgPaintScene {
     overflow_clip: bool,
     group_depth: usize,
     group_bounds: Option<LayoutRect>,
+    root_mask: Option<(SvgMask, LayoutTransform2D)>,
     commands: Vec<SvgPaintCommand>,
 }
 
@@ -39,6 +40,7 @@ enum SvgPaintCommand {
     Shape(SvgPaintShape),
     Text {
         text: Arc<SvgTextLayout>,
+        fill: Option<SvgBrush>,
         transform: LayoutTransform2D,
     },
     PushClip {
@@ -56,6 +58,7 @@ enum SvgPaintCommand {
     PushOpacity {
         bounds: LayoutRect,
         opacity: f32,
+        blend: PaintBlendMode,
     },
     PopOpacity,
     Embedded {
@@ -64,6 +67,7 @@ enum SvgPaintCommand {
         clip: Option<LayoutRect>,
         ink_bounds: LayoutRect,
         opacity: f32,
+        blend: PaintBlendMode,
     },
     PushMask {
         region: LayoutRect,
@@ -84,6 +88,7 @@ struct SvgPaintShape {
     stroke: Option<Box<SvgShapeStroke>>,
     stroke_path: Option<Box<SvgStrokePaintPath>>,
     markers: Option<Arc<SvgShapeMarkers>>,
+    crisp_edges: bool,
 }
 
 #[derive(Debug)]
@@ -99,6 +104,8 @@ pub struct SvgShapeInput {
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
     pub opacity: f32,
+    pub blend: PaintBlendMode,
+    pub crisp_edges: bool,
     pub stroke: Option<Box<SvgShapeStroke>>,
     pub effects: Option<Box<SvgEffects>>,
     pub markers: Option<Arc<SvgShapeMarkers>>,
@@ -213,7 +220,7 @@ pub struct SvgMask {
 
 #[derive(Clone, Debug)]
 pub enum SvgMaskSource {
-    Paths(Arc<[SvgMaskShape]>),
+    Geometry(Arc<[SvgMaskShape]>),
     Scene(Arc<SvgMaskScene>),
 }
 
@@ -243,14 +250,11 @@ impl SvgMaskScene {
 impl SvgMask {
     fn retained_bytes(&self) -> usize {
         match &self.source {
-            SvgMaskSource::Paths(shapes) => {
+            SvgMaskSource::Geometry(shapes) => {
                 size_of_val(shapes.as_ref())
                     + shapes
                         .iter()
-                        .map(|shape| match &shape.shape {
-                            PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
-                            _ => 0,
-                        })
+                        .map(SvgMaskShape::retained_bytes)
                         .sum::<usize>()
             }
             SvgMaskSource::Scene(scene) => scene.retained_bytes,
@@ -259,21 +263,16 @@ impl SvgMask {
 
     fn filter(&self) -> Option<PaintFilter> {
         match &self.source {
-            SvgMaskSource::Paths(_) => None,
+            SvgMaskSource::Geometry(_) => None,
             SvgMaskSource::Scene(scene) => scene.filter,
         }
     }
 
     fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
         match &self.source {
-            SvgMaskSource::Paths(shapes) => {
+            SvgMaskSource::Geometry(shapes) => {
                 for shape in shapes.as_ref() {
-                    snapshot.push_fragment(PaintFragment::Fill {
-                        shape: shape.shape.clone(),
-                        brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, shape.alpha)),
-                        transform: transform.concatenate(shape.transform),
-                        fill_rule: shape.fill_rule,
-                    });
+                    shape.paint(snapshot, transform);
                 }
             }
             SvgMaskSource::Scene(scene) => scene.scene.paint(snapshot, transform),
@@ -282,11 +281,59 @@ impl SvgMask {
 }
 
 #[derive(Clone, Debug)]
-pub struct SvgMaskShape {
-    pub shape: PaintShape,
-    pub transform: LayoutTransform2D,
-    pub alpha: f32,
-    pub fill_rule: PaintFillRule,
+pub enum SvgMaskShape {
+    Path {
+        shape: PaintShape,
+        transform: LayoutTransform2D,
+        alpha: f32,
+        fill_rule: PaintFillRule,
+    },
+    Text {
+        text: Arc<SvgTextLayout>,
+        transform: LayoutTransform2D,
+    },
+}
+
+impl SvgMaskShape {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Path {
+                shape: PaintShape::Path(path),
+                ..
+            } => size_of_val(path.elements.as_slice()),
+            Self::Path { .. } => 0,
+            Self::Text { text, .. } => text.retained_bytes(),
+        }
+    }
+
+    fn fragment_count(&self) -> usize {
+        match self {
+            Self::Path { .. } => 1,
+            Self::Text { text, .. } => text.paint_fragment_count(),
+        }
+    }
+
+    fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        match self {
+            Self::Path {
+                shape,
+                transform: local,
+                alpha,
+                fill_rule,
+            } => {
+                snapshot.push_fragment(PaintFragment::Fill {
+                    shape: shape.clone(),
+                    brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, *alpha)),
+                    transform: transform.concatenate(*local),
+                    fill_rule: *fill_rule,
+                });
+            }
+            Self::Text {
+                text,
+                transform: local,
+            } => text.paint(snapshot, transform.concatenate(*local)),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -512,6 +559,7 @@ impl SvgPattern {
 pub struct SvgSceneInput {
     pub transform: LayoutTransform2D,
     pub clips_overflow: bool,
+    pub root_mask: Option<SvgMask>,
     pub children: Vec<SvgSceneNode>,
 }
 
@@ -521,8 +569,10 @@ pub enum SvgSceneNode {
         element_index: usize,
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
+        fill: Option<SvgBrush>,
         spans: Box<[(usize, LayoutRect)]>,
         opacity: f32,
+        blend: PaintBlendMode,
     },
     Embedded {
         element_index: usize,
@@ -534,6 +584,7 @@ pub enum SvgSceneNode {
         transform: LayoutTransform2D,
         clip: Option<(LayoutRect, LayoutTransform2D)>,
         opacity: f32,
+        blend: PaintBlendMode,
         effects: Option<Box<SvgEffects>>,
         children: Vec<SvgSceneNode>,
     },
@@ -546,6 +597,7 @@ pub struct SvgEmbeddedContent {
     pub snapshot: Arc<PaintSnapshot>,
     pub geometry: Vec<(usize, LayoutQuad)>,
     pub opacity: f32,
+    pub blend: PaintBlendMode,
 }
 
 impl SvgEmbeddedContent {
@@ -562,7 +614,9 @@ impl SvgEmbeddedContent {
 
 impl SvgSceneInput {
     pub fn estimated_bytes(&self) -> usize {
-        size_of::<Self>() + scene_children_bytes(&self.children)
+        size_of::<Self>()
+            + scene_children_bytes(&self.children)
+            + self.root_mask.as_ref().map_or(0, SvgMask::retained_bytes)
     }
 
     pub fn project(
@@ -577,6 +631,7 @@ impl SvgSceneInput {
                 overflow_clip: false,
                 group_depth: 0,
                 group_bounds: None,
+                root_mask: self.root_mask.clone().map(|mask| (mask, self.transform)),
                 commands: Vec::new(),
             }),
             objects: collect_geometry.then(Vec::new),
@@ -592,8 +647,12 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
             .iter()
             .map(|child| match child {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
-                SvgSceneNode::Text { text, spans, .. } => {
-                    text.retained_bytes() + size_of_val(spans.as_ref())
+                SvgSceneNode::Text {
+                    text, fill, spans, ..
+                } => {
+                    text.retained_bytes()
+                        + size_of_val(spans.as_ref())
+                        + fill.as_ref().map_or(0, SvgBrush::retained_bytes)
                 }
                 SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
                 SvgSceneNode::Container {
@@ -648,7 +707,7 @@ impl SvgProjection {
                 let bounds = geometry_bounds(&shape.geometry)?;
                 if let Some(paint) = &mut self.paint {
                     let transform = parent.concatenate(shape.transform);
-                    let layer = paint.begin_opacity_group(shape.opacity);
+                    let layer = paint.begin_opacity_group(shape.opacity, shape.blend);
                     if let Some(effects) = shape.effects.as_deref() {
                         paint.begin_effects(effects, transform);
                     }
@@ -664,8 +723,10 @@ impl SvgProjection {
                 element_index,
                 transform,
                 text,
+                fill,
                 spans,
                 opacity,
+                blend,
             } => {
                 let local_to_viewport = parent.concatenate(*transform);
                 if let Some(objects) = &mut self.objects {
@@ -677,10 +738,11 @@ impl SvgProjection {
                 }
                 if let Some(paint) = &mut self.paint {
                     let transform = local_to_viewport;
-                    let layer = paint.begin_opacity_group(*opacity);
+                    let layer = paint.begin_opacity_group(*opacity, *blend);
                     paint.note_paint_bounds(text.ink_bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
+                        fill: fill.clone(),
                         transform,
                     });
                     paint.end_opacity_group(layer);
@@ -711,6 +773,7 @@ impl SvgProjection {
                         clip,
                         ink_bounds,
                         opacity: content.opacity,
+                        blend: content.blend,
                     });
                 }
                 if let Some(objects) = &mut self.objects {
@@ -730,6 +793,7 @@ impl SvgProjection {
                 transform,
                 clip,
                 opacity,
+                blend,
                 effects,
                 children,
             } => {
@@ -737,7 +801,7 @@ impl SvgProjection {
                 let layer = self
                     .paint
                     .as_mut()
-                    .and_then(|paint| paint.begin_opacity_group(*opacity));
+                    .and_then(|paint| paint.begin_opacity_group(*opacity, *blend));
                 if let Some(paint) = &mut self.paint
                     && let Some(effects) = effects.as_deref()
                 {
@@ -814,6 +878,28 @@ impl SvgPaintScene {
         self.size
     }
 
+    pub(crate) fn paint_root_mask(
+        &self,
+        snapshot: &mut PaintSnapshot,
+        transform: LayoutTransform2D,
+    ) -> bool {
+        let Some((mask, local)) = &self.root_mask else {
+            return false;
+        };
+        let transform = transform.concatenate(*local);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: crate::PaintBlendMode::Normal,
+            composite: crate::PaintCompositeMode::SrcOver,
+            clip: PaintShape::rect(mask.region),
+            transform,
+            filter: mask.filter(),
+        });
+        mask.paint(snapshot, transform);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        true
+    }
+
     fn expanded_fragment_count(&self) -> usize {
         let brush_fragments = |brush: &SvgBrush| match brush {
             SvgBrush::Pattern(pattern) => pattern.fragment_count,
@@ -832,13 +918,20 @@ impl SvgPaintScene {
                             .as_ref()
                             .map_or(0, |stroke| brush_fragments(&stroke.brush)),
                     ),
-                SvgPaintCommand::Text { text, .. } => text.paint_fragment_count(),
+                SvgPaintCommand::Text { text, fill, .. } => {
+                    text.paint_fragment_count().saturating_add(
+                        fill.as_ref()
+                            .map_or(0, |brush| brush_fragments(brush).saturating_add(4)),
+                    )
+                }
                 SvgPaintCommand::Embedded { snapshot, .. } => {
                     snapshot.fragments.len().saturating_add(4)
                 }
                 SvgPaintCommand::ApplyMask { mask, .. } => {
                     let fragments = match &mask.source {
-                        SvgMaskSource::Paths(shapes) => shapes.len(),
+                        SvgMaskSource::Geometry(shapes) => {
+                            shapes.iter().map(SvgMaskShape::fragment_count).sum()
+                        }
                         SvgMaskSource::Scene(scene) => scene.scene.expanded_fragment_count(),
                     };
                     fragments.saturating_add(3)
@@ -937,6 +1030,15 @@ impl SvgPaintScene {
                 stroke: input.stroke.clone(),
                 stroke_path,
                 markers: input.markers.clone(),
+                crisp_edges: input.crisp_edges
+                    && matches!(
+                        input.geometry,
+                        SvgGeometryElement::Rect {
+                            rx: 0.0,
+                            ry: 0.0,
+                            ..
+                        }
+                    ),
             }));
         }
     }
@@ -995,8 +1097,8 @@ impl SvgPaintScene {
         }
     }
 
-    fn begin_opacity_group(&mut self, opacity: f32) -> Option<OpacityGroup> {
-        (opacity < 1.0).then(|| {
+    fn begin_opacity_group(&mut self, opacity: f32, blend: PaintBlendMode) -> Option<OpacityGroup> {
+        (opacity < 1.0 || blend != PaintBlendMode::Normal).then(|| {
             let group = OpacityGroup {
                 index: self.commands.len(),
                 outer_bounds: self.group_bounds.take(),
@@ -1005,6 +1107,7 @@ impl SvgPaintScene {
             self.commands.push(SvgPaintCommand::PushOpacity {
                 bounds: LayoutRect::ZERO,
                 opacity,
+                blend,
             });
             group
         })
@@ -1073,9 +1176,15 @@ impl SvgPaintScene {
                 SvgPaintCommand::Shape(shape) => shape.paint(snapshot, transform),
                 SvgPaintCommand::Text {
                     text,
+                    fill,
                     transform: local,
                 } => {
-                    text.paint(snapshot, transform.concatenate(*local));
+                    let transform = transform.concatenate(*local);
+                    if let Some(fill) = fill {
+                        paint_text_with_fill(snapshot, text, fill, transform);
+                    } else {
+                        text.paint(snapshot, transform);
+                    }
                 }
                 SvgPaintCommand::PushClip {
                     shape,
@@ -1113,10 +1222,14 @@ impl SvgPaintScene {
                         snapshot.push_fragment(PaintFragment::PopLayer);
                     }
                 }
-                SvgPaintCommand::PushOpacity { bounds, opacity } => {
+                SvgPaintCommand::PushOpacity {
+                    bounds,
+                    opacity,
+                    blend,
+                } => {
                     snapshot.push_fragment(PaintFragment::PushLayer {
                         opacity: *opacity,
-                        blend_mode: crate::PaintBlendMode::Normal,
+                        blend_mode: *blend,
                         composite: crate::PaintCompositeMode::SrcOver,
                         clip: PaintShape::rect(*bounds),
                         transform,
@@ -1130,12 +1243,13 @@ impl SvgPaintScene {
                     clip,
                     ink_bounds,
                     opacity,
+                    blend,
                 } => {
                     let transform = transform.concatenate(*local);
-                    if *opacity < 1.0 {
+                    if *opacity < 1.0 || *blend != PaintBlendMode::Normal {
                         snapshot.push_fragment(PaintFragment::PushLayer {
                             opacity: *opacity,
-                            blend_mode: crate::PaintBlendMode::Normal,
+                            blend_mode: *blend,
                             composite: crate::PaintCompositeMode::SrcOver,
                             clip: PaintShape::rect(*ink_bounds),
                             transform,
@@ -1143,7 +1257,7 @@ impl SvgPaintScene {
                         });
                     }
                     snapshot.append_subtree_snapshot(content.as_ref().clone(), *clip, transform);
-                    if *opacity < 1.0 {
+                    if *opacity < 1.0 || *blend != PaintBlendMode::Normal {
                         snapshot.push_fragment(PaintFragment::PopLayer);
                     }
                 }
@@ -1198,6 +1312,52 @@ fn expand_stroke_bounds(bounds: LayoutRect, outset: f32) -> LayoutRect {
     )
 }
 
+fn paint_text_with_fill(
+    snapshot: &mut PaintSnapshot,
+    text: &SvgTextLayout,
+    fill: &SvgBrush,
+    transform: LayoutTransform2D,
+) {
+    let bounds = text.ink_bounds();
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0 - f32::EPSILON,
+        blend_mode: crate::PaintBlendMode::Normal,
+        composite: crate::PaintCompositeMode::SrcOver,
+        clip: PaintShape::rect(bounds),
+        transform,
+        filter: None,
+    });
+    if let SvgBrush::Pattern(pattern) = fill {
+        let rect = kurbo::Rect::new(
+            bounds.x.into(),
+            bounds.y.into(),
+            bounds.right().into(),
+            bounds.bottom().into(),
+        );
+        use kurbo::Shape;
+        let path = paint_path_for_svg_geometry(&rect.to_path(0.1), bounds);
+        pattern.paint(snapshot, &path, transform, PaintFillRule::NonZero);
+    } else {
+        snapshot.push_fragment(PaintFragment::Fill {
+            shape: PaintShape::rect(bounds),
+            brush: fill.snapshot_brush(),
+            transform,
+            fill_rule: PaintFillRule::NonZero,
+        });
+    }
+    snapshot.push_fragment(PaintFragment::PushLayer {
+        opacity: 1.0,
+        blend_mode: crate::PaintBlendMode::Normal,
+        composite: crate::PaintCompositeMode::DestIn,
+        clip: PaintShape::rect(bounds),
+        transform,
+        filter: None,
+    });
+    text.paint(snapshot, transform);
+    snapshot.push_fragment(PaintFragment::PopLayer);
+    snapshot.push_fragment(PaintFragment::PopLayer);
+}
+
 impl SvgPaintShape {
     fn paint(&self, snapshot: &mut PaintSnapshot, viewport_to_surface: LayoutTransform2D) {
         let transform = viewport_to_surface.concatenate(self.transform);
@@ -1229,10 +1389,24 @@ impl SvgPaintShape {
             if let SvgBrush::Pattern(pattern) = &self.fill {
                 pattern.paint(snapshot, &self.path, transform, self.fill_rule);
             } else if self.fill.is_visible() {
+                let mut shape = PaintShape::Path(self.path.clone());
+                let mut placement = transform;
+                if self.crisp_edges && matches!(self.fill, SvgBrush::Solid(_)) {
+                    let [_, b, c, _, _, _] = transform.coefficients;
+                    if b == 0.0
+                        && c == 0.0
+                        && let Some(rect) = snapshot
+                            .pixel_grid()
+                            .snap_rect(transform.map_rect(self.path.bounds).bounding_rect())
+                    {
+                        shape = PaintShape::rect(rect);
+                        placement = LayoutTransform2D::IDENTITY;
+                    }
+                }
                 snapshot.push_fragment(PaintFragment::Fill {
-                    shape: PaintShape::Path(self.path.clone()),
+                    shape,
                     brush: self.fill.snapshot_brush(),
-                    transform,
+                    transform: placement,
                     fill_rule: self.fill_rule,
                 });
             }
@@ -1330,6 +1504,10 @@ pub fn paint_path_for_svg_geometry(path: &kurbo::BezPath, bounds: LayoutRect) ->
 
 fn svg_stroke_outline(path: kurbo::BezPath, style: &kurbo::Stroke) -> kurbo::BezPath {
     kurbo::stroke(path, style, &kurbo::StrokeOpts::default(), 0.1)
+}
+
+pub fn svg_blend_mode(style: &ComputedValues) -> PaintBlendMode {
+    crate::style::stylo_blend_mode(style.clone_mix_blend_mode())
 }
 
 pub fn svg_stroke_width(style: &ComputedValues, viewport: SvgViewport) -> Option<f64> {
