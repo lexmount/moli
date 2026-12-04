@@ -127,20 +127,76 @@ pub enum SvgClip {
 #[derive(Clone, Debug)]
 pub struct SvgMask {
     pub region: LayoutRect,
-    pub shapes: Arc<[SvgMaskShape]>,
+    pub source: SvgMaskSource,
+}
+
+#[derive(Clone, Debug)]
+pub enum SvgMaskSource {
+    Paths(Arc<[SvgMaskShape]>),
+    Scene(Arc<SvgMaskScene>),
+}
+
+#[derive(Debug)]
+pub struct SvgMaskScene {
+    scene: SvgPaintScene,
+    filter: Option<PaintFilter>,
+    retained_bytes: usize,
+}
+
+impl SvgMaskScene {
+    pub fn from_input(
+        scene: SvgSceneInput,
+        size: LayoutSize,
+        filter: Option<PaintFilter>,
+    ) -> Option<Self> {
+        let retained_bytes = size_of::<Self>().saturating_add(scene.estimated_bytes());
+        let scene = scene.project(Some(size), false).0?;
+        Some(Self {
+            scene,
+            filter,
+            retained_bytes,
+        })
+    }
 }
 
 impl SvgMask {
     fn retained_bytes(&self) -> usize {
-        size_of_val(self.shapes.as_ref())
-            + self
-                .shapes
-                .iter()
-                .map(|shape| match &shape.shape {
-                    PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
-                    _ => 0,
-                })
-                .sum::<usize>()
+        match &self.source {
+            SvgMaskSource::Paths(shapes) => {
+                size_of_val(shapes.as_ref())
+                    + shapes
+                        .iter()
+                        .map(|shape| match &shape.shape {
+                            PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+            }
+            SvgMaskSource::Scene(scene) => scene.retained_bytes,
+        }
+    }
+
+    fn filter(&self) -> Option<PaintFilter> {
+        match &self.source {
+            SvgMaskSource::Paths(_) => None,
+            SvgMaskSource::Scene(scene) => scene.filter,
+        }
+    }
+
+    fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        match &self.source {
+            SvgMaskSource::Paths(shapes) => {
+                for shape in shapes.as_ref() {
+                    snapshot.push_fragment(PaintFragment::Fill {
+                        shape: shape.shape.clone(),
+                        brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, shape.alpha)),
+                        transform: transform.concatenate(shape.transform),
+                        fill_rule: shape.fill_rule,
+                    });
+                }
+            }
+            SvgMaskSource::Scene(scene) => scene.scene.paint(snapshot, transform),
+        }
     }
 }
 
@@ -848,16 +904,9 @@ impl SvgPaintScene {
                         composite: crate::PaintCompositeMode::DestIn,
                         clip: PaintShape::rect(mask.region),
                         transform,
-                        filter: None,
+                        filter: mask.filter(),
                     });
-                    for shape in mask.shapes.as_ref() {
-                        snapshot.push_fragment(PaintFragment::Fill {
-                            shape: shape.shape.clone(),
-                            brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, shape.alpha)),
-                            transform: transform.concatenate(shape.transform),
-                            fill_rule: shape.fill_rule,
-                        });
-                    }
+                    mask.paint(snapshot, transform);
                     snapshot.push_fragment(PaintFragment::PopLayer);
                     snapshot.push_fragment(PaintFragment::PopLayer);
                 }

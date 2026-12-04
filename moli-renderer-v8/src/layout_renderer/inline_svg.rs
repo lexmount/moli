@@ -15,8 +15,9 @@ use moli_layout::{
     LayoutRect, LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics,
     ResolvedLayoutStyle,
     svg::{
-        SvgBrush, SvgPattern, SvgSceneInput, SvgSceneNode, SvgShapeEffects, SvgShapeInput,
-        SvgShapeStroke, SvgViewport, resolve_svg_stroke, resolve_svg_transform,
+        SvgBrush, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneInput, SvgSceneNode,
+        SvgShapeEffects, SvgShapeInput, SvgShapeStroke, SvgViewport, resolve_svg_stroke,
+        resolve_svg_transform,
     },
 };
 use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryElement};
@@ -43,7 +44,7 @@ use super::{
     inline_svg_gradient::{computed_svg_color, gradient_brush, svg_fragment_target},
     inline_svg_html::layout_svg_foreign_object,
     inline_svg_image::svg_image_node,
-    inline_svg_mask::svg_shape_mask,
+    inline_svg_mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
     inline_svg_pattern::{svg_pattern_layout, svg_pattern_range},
     inline_svg_text::shape_inline_svg_text,
 };
@@ -316,8 +317,9 @@ fn collect_native_input(
     let dom = runtime.dom_host();
     let root_element = dom.svg_element(root)?;
     let computed = root_style.stylo_computed_values()?;
+    // The outer CSS box applies filter functions to the SVG and its box paint
+    // together, after projecting the SVG viewport.
     if !native_svg_paint_style(computed)
-        || !computed.clone_filter().0.is_empty()
         || has_mask(computed)
         || svg_filter_attribute(runtime, root, computed).is_some()
         || !matches!(computed.clone_clip_path(), ComputedClipPath::None)
@@ -334,7 +336,7 @@ fn collect_native_input(
         text_services,
         elements: vec![root],
         retained_bytes: 0,
-        pattern_content: false,
+        resource_content: false,
     };
     let children = collector.children(root, viewport, 1)?;
     Some(InlineSvgInput {
@@ -353,7 +355,7 @@ struct NativeSvgCollector<'a, 'style, 'services> {
     text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
     elements: Vec<DomHandle>,
     retained_bytes: usize,
-    pattern_content: bool,
+    resource_content: bool,
 }
 
 struct ShapePaintContext<'a> {
@@ -681,14 +683,15 @@ impl NativeSvgCollector<'_, '_, '_> {
                 return None;
             };
             let mode = computed.get_svg().mask_mode.0.first()?;
-            Some(svg_shape_mask(
+            let layout = svg_mask_layout(
                 &mut self.reads.borrow_mut(),
                 element.handle(),
                 reference,
                 *mode,
                 viewport,
                 &geometry,
-            )?)
+            )?;
+            Some(self.shape_mask(&layout, depth)?)
         } else {
             None
         };
@@ -739,15 +742,33 @@ impl NativeSvgCollector<'_, '_, '_> {
         }
     }
 
+    fn shape_mask(&self, layout: &MaskLayout, depth: usize) -> Option<SvgMask> {
+        if let Some(mask) = simple_svg_mask(&mut self.reads.borrow_mut(), layout) {
+            return Some(mask);
+        }
+        let children = self.resource_children(layout.source, layout.viewport, depth)?;
+        let scene = SvgSceneInput {
+            transform: layout.transform,
+            clips_overflow: false,
+            children,
+        };
+        let scene = SvgMaskScene::from_input(
+            scene,
+            LayoutSize::new(layout.region.width, layout.region.height),
+            layout.filter,
+        )?;
+        Some(SvgMask {
+            region: layout.region,
+            source: SvgMaskSource::Scene(Arc::new(scene)),
+        })
+    }
+
     fn pattern_brush(
         &self,
         target: DomHandle,
         context: &ShapePaintContext<'_>,
         opacity: f32,
     ) -> Option<SvgBrush> {
-        if self.pattern_content {
-            return None;
-        }
         let bounds = moli_svg::bounding_box_for_element(context.geometry)?;
         let pattern = svg_pattern_layout(
             &mut self.reads.borrow_mut(),
@@ -762,15 +783,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             bounds.height as f32,
         );
         let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
-        let mut content = NativeSvgCollector {
-            runtime: self.runtime,
-            reads: self.reads,
-            text_services: self.text_services,
-            elements: Vec::new(),
-            retained_bytes: 0,
-            pattern_content: true,
-        };
-        let children = content.children(target, pattern.content_viewport, context.depth + 1)?;
+        let children = self.resource_children(target, pattern.content_viewport, context.depth)?;
         let tile = SvgSceneInput {
             transform: pattern.content_to_tile,
             clips_overflow: true,
@@ -785,6 +798,26 @@ impl NativeSvgCollector<'_, '_, '_> {
             opacity,
         )?;
         Some(SvgBrush::Pattern(Arc::new(pattern)))
+    }
+
+    fn resource_children(
+        &self,
+        target: DomHandle,
+        viewport: SvgViewport,
+        depth: usize,
+    ) -> Option<Vec<SvgSceneNode>> {
+        if self.resource_content {
+            return None;
+        }
+        let mut content = NativeSvgCollector {
+            runtime: self.runtime,
+            reads: self.reads,
+            text_services: self.text_services,
+            elements: Vec::new(),
+            retained_bytes: 0,
+            resource_content: true,
+        };
+        content.children(target, viewport, depth + 1)
     }
 }
 
