@@ -311,7 +311,11 @@ pub(super) fn computed_svg_color(
     PaintColor::new(red, green, blue, alpha * opacity)
 }
 
-fn svg_fragment_target(dom: &DomHost, element: DomHandle, url: &url::Url) -> Option<DomHandle> {
+pub(super) fn svg_fragment_target(
+    dom: &DomHost,
+    element: DomHandle,
+    url: &url::Url,
+) -> Option<DomHandle> {
     let fragment = percent_encoding::percent_decode_str(url.fragment()?)
         .decode_utf8()
         .ok()?;

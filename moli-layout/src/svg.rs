@@ -33,7 +33,7 @@ pub struct SvgPaintScene {
 enum SvgPaintCommand {
     Shape(SvgPaintShape),
     PushClip {
-        rect: LayoutRect,
+        shape: PaintShape,
         transform: LayoutTransform2D,
     },
     PopClip,
@@ -46,6 +46,7 @@ struct SvgPaintShape {
     fill: SvgBrush,
     fill_rule: PaintFillRule,
     stroke: Option<Box<SvgShapeStroke>>,
+    gradient_stroke_path: Option<PaintPath>,
 }
 
 pub struct SvgShapeInput {
@@ -55,6 +56,12 @@ pub struct SvgShapeInput {
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
     pub stroke: Option<Box<SvgShapeStroke>>,
+    pub clip: Option<Box<SvgClip>>,
+}
+
+pub struct SvgClip {
+    pub shape: PaintShape,
+    pub transform: LayoutTransform2D,
 }
 
 /// Keep the common solid paint inline and allocate only for a paint server.
@@ -186,7 +193,17 @@ impl SvgProjection {
             SvgSceneNode::Shape(shape) => {
                 let bounds = geometry_bounds(&shape.geometry)?;
                 if let Some(paint) = &mut self.paint {
-                    paint.add_shape(shape, bounds, parent.concatenate(shape.transform));
+                    let transform = parent.concatenate(shape.transform);
+                    if let Some(clip) = &shape.clip {
+                        paint.commands.push(SvgPaintCommand::PushClip {
+                            shape: clip.shape.clone(),
+                            transform: transform.concatenate(clip.transform),
+                        });
+                    }
+                    paint.add_shape(shape, bounds, transform);
+                    if shape.clip.is_some() {
+                        paint.commands.push(SvgPaintCommand::PopClip);
+                    }
                 }
                 (shape.element_index, shape.transform, bounds)
             }
@@ -200,7 +217,7 @@ impl SvgProjection {
                     && let Some((rect, local)) = clip
                 {
                     paint.commands.push(SvgPaintCommand::PushClip {
-                        rect: *rect,
+                        shape: PaintShape::rect(*rect),
                         transform: parent.concatenate(*local),
                     });
                 }
@@ -229,8 +246,16 @@ impl SvgShapeInput {
         };
         geometry_bytes
             + self.fill.retained_bytes()
+            + self.clip.as_ref().map_or(0, |clip| {
+                size_of::<SvgClip>()
+                    + match &clip.shape {
+                        PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
+                        _ => 0,
+                    }
+            })
             + self.stroke.as_ref().map_or(0, |stroke| {
                 size_of::<SvgShapeStroke>()
+                    + stroke.brush.retained_bytes()
                     + stroke.style.dash_pattern.capacity() * size_of::<f64>()
             })
     }
@@ -257,21 +282,25 @@ impl SvgPaintScene {
             let Some(geometry_path) = moli_svg::geometry_path(&input.geometry) else {
                 return;
             };
-            use kurbo::PathEl;
-            let point = |p: kurbo::Point| LayoutPoint::new(p.x as f32, p.y as f32);
-            let elements = geometry_path
-                .elements()
-                .iter()
-                .map(|element| match *element {
-                    PathEl::MoveTo(p) => PaintPathElement::MoveTo(point(p)),
-                    PathEl::LineTo(p) => PaintPathElement::LineTo(point(p)),
-                    PathEl::QuadTo(p1, p) => PaintPathElement::QuadTo(point(p1), point(p)),
-                    PathEl::CurveTo(p1, p2, p) => {
-                        PaintPathElement::CubicTo(point(p1), point(p2), point(p))
-                    }
-                    PathEl::ClosePath => PaintPathElement::Close,
-                })
-                .collect();
+            let path = paint_path_for_svg_geometry(&geometry_path, bounds);
+            let gradient_stroke_path = input
+                .stroke
+                .as_ref()
+                .filter(|stroke| matches!(stroke.brush, SvgBrush::Gradient(_)))
+                .map(|stroke| {
+                    use kurbo::Shape;
+                    let outline = svg_stroke_outline(geometry_path, &stroke.style);
+                    let bounds = outline.bounding_box();
+                    paint_path_for_svg_geometry(
+                        &outline,
+                        LayoutRect::new(
+                            bounds.x0 as f32,
+                            bounds.y0 as f32,
+                            bounds.width() as f32,
+                            bounds.height() as f32,
+                        ),
+                    )
+                });
             if self.clips_overflow && !self.overflow_clip {
                 let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
                     (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
@@ -290,11 +319,12 @@ impl SvgPaintScene {
                 });
             }
             self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
-                path: PaintPath { elements, bounds },
+                path,
                 transform,
                 fill: input.fill.clone(),
                 fill_rule: input.fill_rule,
                 stroke: input.stroke.clone(),
+                gradient_stroke_path,
             }));
         }
     }
@@ -315,11 +345,11 @@ impl SvgPaintScene {
             match command {
                 SvgPaintCommand::Shape(shape) => shape.paint(snapshot, transform),
                 SvgPaintCommand::PushClip {
-                    rect,
+                    shape,
                     transform: local,
                 } => {
                     snapshot.push_fragment(PaintFragment::PushClip {
-                        shape: PaintShape::rect(*rect),
+                        shape: shape.clone(),
                         transform: transform.concatenate(*local),
                     });
                 }
@@ -335,7 +365,17 @@ impl SvgPaintScene {
 impl SvgPaintShape {
     fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
         let transform = transform.concatenate(self.transform);
-        let stroke = |stroke: &SvgShapeStroke| stroke.paint(self.path.clone(), transform);
+        let stroke = |stroke: &SvgShapeStroke| {
+            if let Some(outline) = &self.gradient_stroke_path {
+                return PaintFragment::Fill {
+                    shape: PaintShape::Path(outline.clone()),
+                    brush: stroke.brush.snapshot_brush(),
+                    transform,
+                    fill_rule: PaintFillRule::NonZero,
+                };
+            }
+            stroke.paint_solid(self.path.clone(), transform)
+        };
         if let Some(style) = &self.stroke
             && style.paint_first
         {
@@ -360,12 +400,15 @@ impl SvgPaintShape {
 #[derive(Clone, Debug)]
 pub struct SvgShapeStroke {
     pub style: kurbo::Stroke,
-    pub color: PaintColor,
+    pub brush: SvgBrush,
     pub paint_first: bool,
 }
 
 impl SvgShapeStroke {
-    fn paint(&self, path: PaintPath, transform: LayoutTransform2D) -> PaintFragment {
+    fn paint_solid(&self, path: PaintPath, transform: LayoutTransform2D) -> PaintFragment {
+        let SvgBrush::Solid(color) = self.brush else {
+            unreachable!("gradient SVG strokes use the stroked outline");
+        };
         let style = &self.style;
         let cap = |cap| match cap {
             kurbo::Cap::Butt => PaintLineCap::Butt,
@@ -374,7 +417,7 @@ impl SvgShapeStroke {
         };
         PaintFragment::Stroke(PaintStroke {
             path,
-            color: self.color,
+            color,
             width: style.width as f32,
             join: match style.join {
                 kurbo::Join::Miter => PaintLineJoin::Miter,
@@ -393,6 +436,27 @@ impl SvgShapeStroke {
             transform,
         })
     }
+}
+
+pub fn paint_path_for_svg_geometry(path: &kurbo::BezPath, bounds: LayoutRect) -> PaintPath {
+    use kurbo::PathEl;
+    let point = |p: kurbo::Point| LayoutPoint::new(p.x as f32, p.y as f32);
+    let elements = path
+        .elements()
+        .iter()
+        .map(|element| match *element {
+            PathEl::MoveTo(p) => PaintPathElement::MoveTo(point(p)),
+            PathEl::LineTo(p) => PaintPathElement::LineTo(point(p)),
+            PathEl::QuadTo(p1, p) => PaintPathElement::QuadTo(point(p1), point(p)),
+            PathEl::CurveTo(p1, p2, p) => PaintPathElement::CubicTo(point(p1), point(p2), point(p)),
+            PathEl::ClosePath => PaintPathElement::Close,
+        })
+        .collect();
+    PaintPath { elements, bounds }
+}
+
+fn svg_stroke_outline(path: kurbo::BezPath, style: &kurbo::Stroke) -> kurbo::BezPath {
+    kurbo::stroke(path, style, &kurbo::StrokeOpts::default(), 0.1)
 }
 
 pub fn resolve_svg_stroke(
@@ -489,7 +553,7 @@ pub fn svg_stroke_contains(
         // A small dash interval on a long path can expand to millions of outlines.
         return false;
     }
-    let outline = kurbo::stroke(path, style, &kurbo::StrokeOpts::default(), 0.1);
+    let outline = svg_stroke_outline(path, style);
     moli_svg::path_contains(&outline, point, SvgFillRule::NonZero)
 }
 

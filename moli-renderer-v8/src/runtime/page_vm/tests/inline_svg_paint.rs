@@ -108,6 +108,49 @@ async fn inline_svg_gradients_use_native_source_color_and_geometry() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-clip.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="60" height="24">' +
+                '<defs><clipPath id="window" clipPathUnits="objectBoundingBox">' +
+                '<rect x="0.25" width="0.5" height="1"/></clipPath>' +
+                '<linearGradient id="paint" gradientUnits="userSpaceOnUse" x1="30" x2="56">' +
+                '<stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>' +
+                '<rect id="target" x="4" y="4" width="20" height="12" fill="red" clip-path="url(#window)"/>' +
+                '<path id="line" d="M30 10H56" fill="none" stroke="url(#paint)" stroke-width="4"/>' +
+                '</svg>';
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(5, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(14, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(22, 10), [255, 255, 255, 255]);
+        assert!(pixel(32, 10)[0] > pixel(32, 10)[2]);
+        assert!(pixel(53, 10)[0] < pixel(53, 10)[2]);
+        assert_eq!(pixel(40, 13), [255, 255, 255, 255]);
+        assert_eq!(page_vm.vm_mut().eval(r#"
+            JSON.stringify([document.getElementById('target').getBBox().width,
+                document.getElementById('line').isPointInStroke({x:40,y:11}),
+                document.getElementById('line').isPointInStroke({x:40,y:13})]);
+        "#)?, "[20,true,false]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG clips and stroke outlines use native geometry");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
