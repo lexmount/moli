@@ -1919,6 +1919,15 @@ impl PageScriptHost {
             )
     }
 
+    pub(crate) fn computed_style_overrides_presentation_attribute(
+        &self,
+        computed: &style::properties::ComputedValues,
+        property: style::properties::LonghandId,
+    ) -> bool {
+        self.style_engine
+            .computed_style_overrides_presentation_attribute(computed, property)
+    }
+
     pub(crate) fn style_world_update_plan_for_observation(
         &self,
         document: DomHandle,

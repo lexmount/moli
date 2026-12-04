@@ -18,8 +18,8 @@ use style::{
 
 use crate::{
     LayoutPoint, LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D, PaintBrush, PaintColor,
-    PaintFillRule, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath, PaintPathElement,
-    PaintShape, PaintSnapshot, PaintStroke,
+    PaintFillRule, PaintFilter, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath,
+    PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
 };
 
 /// Filled SVG paths in viewport-local coordinates. DOM provenance stays with
@@ -44,6 +44,11 @@ enum SvgPaintCommand {
         transform: LayoutTransform2D,
     },
     PopClip,
+    PushFilter {
+        filter: SvgFilter,
+        transform: LayoutTransform2D,
+    },
+    PopFilter,
 }
 
 #[derive(Debug)]
@@ -64,11 +69,18 @@ pub struct SvgShapeInput {
     pub fill_rule: PaintFillRule,
     pub stroke: Option<Box<SvgShapeStroke>>,
     pub clip: Option<Box<SvgClip>>,
+    pub filter: Option<Box<SvgFilter>>,
 }
 
 pub struct SvgClip {
     pub shape: PaintShape,
     pub transform: LayoutTransform2D,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SvgFilter {
+    pub region: LayoutRect,
+    pub effect: PaintFilter,
 }
 
 /// Keep the common solid paint inline and allocate only for a paint server.
@@ -213,7 +225,17 @@ impl SvgProjection {
                             transform: transform.concatenate(clip.transform),
                         });
                     }
+                    if let Some(filter) = shape.filter.as_deref() {
+                        paint.note_overflow_clip(filter.region, transform);
+                        paint.commands.push(SvgPaintCommand::PushFilter {
+                            filter: *filter,
+                            transform,
+                        });
+                    }
                     paint.add_shape(shape, bounds, transform);
+                    if shape.filter.is_some() {
+                        paint.commands.push(SvgPaintCommand::PopFilter);
+                    }
                     if shape.clip.is_some() {
                         paint.commands.push(SvgPaintCommand::PopClip);
                     }
@@ -274,6 +296,7 @@ impl SvgShapeInput {
         };
         geometry_bytes
             + self.fill.retained_bytes()
+            + self.filter.as_ref().map_or(0, |_| size_of::<SvgFilter>())
             + self.clip.as_ref().map_or(0, |clip| {
                 size_of::<SvgClip>()
                     + match &clip.shape {
@@ -394,6 +417,38 @@ impl SvgPaintScene {
                     });
                 }
                 SvgPaintCommand::PopClip => snapshot.push_fragment(PaintFragment::PopLayer),
+                SvgPaintCommand::PushFilter {
+                    filter,
+                    transform: local,
+                } => {
+                    let transform = transform.concatenate(*local);
+                    snapshot.push_fragment(PaintFragment::PushClip {
+                        shape: PaintShape::rect(filter.region),
+                        transform,
+                    });
+                    let outset = match filter.effect {
+                        PaintFilter::Blur(radius) => radius * moli_image::GAUSSIAN_BLUR_OUTSET,
+                        _ => 0.0,
+                    };
+                    let region = filter.region;
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: 1.0,
+                        blend_mode: crate::PaintBlendMode::Normal,
+                        composite: crate::PaintCompositeMode::SrcOver,
+                        clip: PaintShape::rect(LayoutRect::new(
+                            region.x - outset,
+                            region.y - outset,
+                            region.width + outset * 2.0,
+                            region.height + outset * 2.0,
+                        )),
+                        transform,
+                        filter: Some(filter.effect),
+                    });
+                }
+                SvgPaintCommand::PopFilter => {
+                    snapshot.push_fragment(PaintFragment::PopLayer);
+                    snapshot.push_fragment(PaintFragment::PopLayer);
+                }
             }
         }
         if self.overflow_clip {
