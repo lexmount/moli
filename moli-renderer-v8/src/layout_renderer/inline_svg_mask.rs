@@ -38,13 +38,12 @@ pub(super) fn svg_mask_layout(
     reference: &ComputedUrl,
     mode: mask_mode::single_value::T,
     viewport: SvgViewport,
-    geometry: &moli_svg::SvgGeometryElement,
+    bounds: moli_svg::SvgGeometryBox,
 ) -> Option<MaskLayout> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
     let mask = svg_fragment_target(dom, element, reference.url()?)?;
     let tag = dom.element(mask).filter(|tag| tag.is_svg_element("mask"))?;
-    let bounds = moli_svg::bounding_box_for_element(geometry)?;
     let region = svg_effect_region(
         dom.svg_element(mask)?,
         tag.attribute_ns("", "maskUnits"),

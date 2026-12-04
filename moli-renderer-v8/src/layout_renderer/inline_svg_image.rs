@@ -46,6 +46,7 @@ pub(super) fn svg_image_node(
             element_index,
             transform,
             clip: None,
+            effects: None,
             opacity: 1.0,
             children: Vec::new(),
         });

@@ -1144,7 +1144,9 @@ pub(super) fn svg_geometry_stroke_contains<'s>(
         .clone_vector_effect()
         .contains(VectorEffect::NON_SCALING_STROKE)
     {
-        let Some(transform) = super::coordinates::graphics_transform(runtime, handle, true) else {
+        let Some(transform) =
+            super::coordinates::graphics_transform_to_root_viewport(runtime, handle)
+        else {
             return false;
         };
         Some(transform)

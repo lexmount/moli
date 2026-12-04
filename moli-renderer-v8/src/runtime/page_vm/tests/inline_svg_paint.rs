@@ -552,6 +552,93 @@ async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_non_scaling_stroke_uses_the_root_viewport_for_paint_and_hits() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-vector-effect.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="40" height="40" viewBox="0 0 20 20"
+                style="display:block;position:absolute;left:0;top:0;transform-origin:0 0;transform:scale(2)">
+                <path id="line" d="M1 5H19" stroke="red" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <svg width="40" height="40" viewBox="0 0 20 20" style="display:block;position:absolute;left:100px;top:0">
+                <path d="M1 5H19" stroke="blue" stroke-width="2" vector-effect="non-scaling-stroke"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 90, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let scan = |x: usize, color: [u8; 4]| {
+            (0..40).filter(|&y| {
+                let at = (y * raster.width as usize + x) * 4;
+                raster.rgba[at..at + 4] == color
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(scan(20, [255, 0, 0, 255]), vec![18, 19, 20, 21]);
+        assert_eq!(scan(120, [0, 0, 255, 255]), vec![9, 10]);
+        assert_eq!(vm.eval(r#"const line = document.getElementById('line'); JSON.stringify([5.4,5.6].map(y => line.isPointInStroke(new DOMPoint(5,y))))"#)?,
+            "[true,false]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("non-scaling strokes should share the outer SVG viewport transform");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_group_effects_use_the_group_bounds() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-group-effects.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="120" height="46" style="display:block">
+                <defs>
+                    <clipPath id="half" clipPathUnits="objectBoundingBox">
+                        <rect width=".5" height="1"/>
+                    </clipPath>
+                    <mask id="band" maskContentUnits="objectBoundingBox" style="mask-type:alpha">
+                        <rect width="1" height=".5" fill="white"/>
+                    </mask>
+                    <filter id="shadow" x="-1" y="-1" width="3" height="3">
+                        <feDropShadow dx="8" dy="0" stdDeviation="0" flood-color="lime"/>
+                    </filter>
+                </defs>
+                <g id="group" transform="translate(10 5)" clip-path="url(#half)" mask="url(#band)">
+                    <rect x="10" y="5" width="10" height="20" fill="red"/>
+                    <rect x="20" y="5" width="10" height="20" fill="blue"/>
+                </g>
+                <g transform="translate(65 5)" filter="url(#shadow)">
+                    <rect x="4" y="5" width="8" height="20" fill="blue"/>
+                </g>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 46, 1.0))?
+            .expect("SVG group effects request paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(24, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(34, 14), [255, 255, 255, 255]);
+        assert_eq!(pixel(24, 24), [255, 255, 255, 255]);
+        assert_eq!(pixel(73, 14), [0, 0, 255, 255]);
+        assert_eq!(pixel(81, 14), [0, 255, 0, 255]);
+        assert_eq!(vm.eval(r#"JSON.stringify((b => [b.x,b.y,b.width,b.height])(document.getElementById('group').getBBox()))"#)?, "[10,5,20,20]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("group effects must share a local reference box without changing geometry");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
