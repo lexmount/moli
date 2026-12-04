@@ -3755,7 +3755,7 @@ pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
                 let runtime = unsafe { &*runtime };
                 let viewport = svg_geometry_viewport(runtime, handle);
                 crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)
-                    .map(|text| f64::from(text.advance()))
+                    .map(|text| f64::from(text.advance))
             })
             .unwrap_or(0.0);
     rv.set(v8::Number::new(scope, length).into());

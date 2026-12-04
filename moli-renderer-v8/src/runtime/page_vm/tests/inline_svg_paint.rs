@@ -152,6 +152,41 @@ async fn simple_inline_svg_text_shares_shaping_with_geometry_and_paint() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_spans_share_paint_and_range_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-tspan.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let parsed = crate::layout_renderer::svg_parse_count();
+        assert_eq!(vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="100" height="44" style="display:block;font:20px sans-serif">' +
+                '<text id="line" x="50" y="30" text-anchor="middle"><tspan id="wide" fill="red">MM</tspan>' +
+                '<tspan id="narrow" style="font-size:28px;fill:blue">ii</tspan></text></svg>';
+            const wide = document.getElementById('wide');
+            const narrow = document.getElementById('narrow');
+            const line = document.getElementById('line');
+            const a = wide.getBBox(), b = narrow.getBBox();
+            const r = wide.getBoundingClientRect();
+            const near = (a,b) => Math.abs(a-b) < .02;
+            JSON.stringify([a.width > b.width, a.height < b.height,
+                near(a.x + a.width, b.x), near(a.width,r.width),
+                near(wide.getComputedTextLength()+narrow.getComputedTextLength(),line.getComputedTextLength())]);
+        "##)?, "[true,true,true,true,true]");
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 44, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let (pixels, _) = raster.rgba.as_chunks::<4>();
+        assert!(pixels.contains(&[255, 0, 0, 255]));
+        assert!(pixels.contains(&[0, 0, 255, 255]));
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG spans should share the native shaped text run with geometry");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -266,6 +301,43 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
         assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         Ok::<_, anyhow::Error>(())
     }).await.expect("foreignObject should use native HTML layout and SVG viewport transforms");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-pattern.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="40" height="24" style="display:block;color:blue">
+                <defs color="red">
+                    <pattern id="tile" patternUnits="userSpaceOnUse" x="2" width="8" height="8" viewBox="0 0 8 8">
+                        <rect width="4" height="8" fill="currentColor"/>
+                    </pattern>
+                </defs>
+                <rect x="3" y="2" width="30" height="18" fill="url(#tile)"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(40, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize| {
+            let at = (10 * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(2), [255, 255, 255, 255]);
+        assert_eq!(pixel(5), [255, 0, 0, 255]);
+        assert_eq!(pixel(8), [255, 255, 255, 255]);
+        assert_eq!(pixel(11), [255, 0, 0, 255]);
+        assert_eq!(pixel(17), [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG patterns should tile the styled native resource scene");
 }
 
 #[tokio::test(flavor = "current_thread")]

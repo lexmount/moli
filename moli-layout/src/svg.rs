@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 mod text;
-pub use text::SvgTextLayout;
+pub use text::{SvgTextLayout, SvgTextSpan};
 
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
@@ -130,6 +130,7 @@ pub struct SvgFilter {
 pub enum SvgBrush {
     Solid(PaintColor),
     Gradient(Arc<PaintBrush>),
+    Pattern(Arc<SvgPattern>),
 }
 
 impl SvgBrush {
@@ -143,13 +144,14 @@ impl SvgBrush {
     pub fn is_visible(&self) -> bool {
         match self {
             Self::Solid(color) => color.alpha > 0.0,
-            Self::Gradient(_) => true,
+            Self::Gradient(_) | Self::Pattern(_) => true,
         }
     }
 
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Solid(_) => 0,
+            Self::Pattern(pattern) => pattern.retained_bytes,
             Self::Gradient(gradient) => {
                 size_of::<PaintBrush>()
                     + match gradient.as_ref() {
@@ -172,7 +174,81 @@ impl SvgBrush {
         match self {
             Self::Solid(color) => PaintBrush::Solid(*color),
             Self::Gradient(gradient) => gradient.as_ref().clone(),
+            Self::Pattern(_) => unreachable!("SVG patterns paint a vector tile scene"),
         }
+    }
+}
+
+#[derive(Debug)]
+pub struct SvgPattern {
+    tile: SvgPaintScene,
+    transform: LayoutTransform2D,
+    start: [f64; 2],
+    counts: [u32; 2],
+    opacity: f32,
+    retained_bytes: usize,
+}
+
+impl SvgPattern {
+    pub fn new(
+        tile: SvgSceneInput,
+        size: LayoutSize,
+        transform: LayoutTransform2D,
+        start: [f64; 2],
+        counts: [u32; 2],
+        opacity: f32,
+    ) -> Option<Self> {
+        let retained_bytes = size_of::<Self>().saturating_add(tile.estimated_bytes());
+        let (tile, _) = tile.project(Some(size), false);
+        let tile = tile?;
+        let [columns, rows] = counts;
+        let placements = (columns as usize).saturating_mul(rows as usize);
+        let fragment_bytes = tile
+            .commands
+            .len()
+            .saturating_mul(2 * size_of::<PaintFragment>());
+        if placements.saturating_mul(fragment_bytes) > moli_image::MAX_ENCODED_SVG_BYTES {
+            return None;
+        }
+        Some(Self {
+            tile,
+            transform,
+            start,
+            counts,
+            opacity,
+            retained_bytes,
+        })
+    }
+
+    fn paint(&self, snapshot: &mut PaintSnapshot, path: &PaintPath, transform: LayoutTransform2D) {
+        let stencil = PaintShape::Path(path.clone());
+        if self.opacity < 1.0 {
+            snapshot.push_fragment(PaintFragment::PushLayer {
+                opacity: self.opacity,
+                blend_mode: crate::PaintBlendMode::Normal,
+                composite: crate::PaintCompositeMode::SrcOver,
+                clip: stencil,
+                transform,
+                filter: None,
+            });
+        } else {
+            snapshot.push_fragment(PaintFragment::PushClip {
+                shape: stencil,
+                transform,
+            });
+        }
+        let grid = transform.concatenate(self.transform);
+        let size = self.tile.size();
+        let [columns, rows] = self.counts;
+        for row in 0..rows {
+            let y = self.start[1] + f64::from(row) * f64::from(size.height);
+            for column in 0..columns {
+                let x = self.start[0] + f64::from(column) * f64::from(size.width);
+                let translation = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
+                self.tile.paint(snapshot, grid.concatenate(translation));
+            }
+        }
+        snapshot.push_fragment(PaintFragment::PopLayer);
     }
 }
 
@@ -189,6 +265,7 @@ pub enum SvgSceneNode {
         element_index: usize,
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
+        spans: Box<[(usize, LayoutRect)]>,
     },
     Html {
         element_index: usize,
@@ -254,7 +331,9 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
             .iter()
             .map(|child| match child {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
-                SvgSceneNode::Text { text, .. } => text.retained_bytes(),
+                SvgSceneNode::Text { text, spans, .. } => {
+                    text.retained_bytes() + size_of_val(spans.as_ref())
+                }
                 SvgSceneNode::Html { content, .. } => content.retained_bytes(),
                 SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
             })
@@ -302,9 +381,18 @@ impl SvgProjection {
                 element_index,
                 transform,
                 text,
+                spans,
             } => {
+                let local_to_viewport = parent.concatenate(*transform);
+                if let Some(objects) = &mut self.objects {
+                    objects.extend(
+                        spans
+                            .iter()
+                            .map(|(index, bounds)| (*index, local_to_viewport.map_rect(*bounds))),
+                    );
+                }
                 if let Some(paint) = &mut self.paint {
-                    let transform = parent.concatenate(*transform);
+                    let transform = local_to_viewport;
                     paint.note_overflow_clip(text.bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
@@ -659,7 +747,9 @@ impl SvgPaintShape {
         {
             snapshot.push_fragment(stroke(style));
         }
-        if self.fill.is_visible() {
+        if let SvgBrush::Pattern(pattern) = &self.fill {
+            pattern.paint(snapshot, &self.path, transform);
+        } else if self.fill.is_visible() {
             snapshot.push_fragment(PaintFragment::Fill {
                 shape: PaintShape::Path(self.path.clone()),
                 brush: self.fill.snapshot_brush(),

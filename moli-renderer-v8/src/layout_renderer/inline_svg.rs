@@ -12,13 +12,14 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad,
-    LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
+    LayoutRect, LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics,
+    ResolvedLayoutStyle,
     svg::{
-        SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeEffects, SvgShapeInput, SvgShapeStroke,
-        SvgViewport, resolve_svg_stroke, resolve_svg_transform,
+        SvgBrush, SvgPattern, SvgSceneInput, SvgSceneNode, SvgShapeEffects, SvgShapeInput,
+        SvgShapeStroke, SvgViewport, resolve_svg_stroke, resolve_svg_transform,
     },
 };
-use moli_svg::{SvgCapabilities, SvgElementKind};
+use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryElement};
 use style::color::ColorSpace;
 use style::properties::{ComputedValues, LonghandId, PropertyId};
 use style::values::computed::{
@@ -39,9 +40,10 @@ use crate::{
 use super::{
     inline_svg_clip::svg_shape_clip,
     inline_svg_filter::svg_shape_filter,
-    inline_svg_gradient::{computed_svg_color, gradient_brush},
+    inline_svg_gradient::{computed_svg_color, gradient_brush, svg_fragment_target},
     inline_svg_html::layout_svg_foreign_object,
     inline_svg_mask::svg_shape_mask,
+    inline_svg_pattern::{svg_pattern_layout, svg_pattern_range},
     inline_svg_text::shape_inline_svg_text,
 };
 
@@ -331,6 +333,7 @@ fn collect_native_input(
         text_services,
         elements: vec![root],
         retained_bytes: 0,
+        pattern_content: false,
     };
     let children = collector.children(root, viewport, 1)?;
     Some(InlineSvgInput {
@@ -349,6 +352,15 @@ struct NativeSvgCollector<'a, 'style, 'services> {
     text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
     elements: Vec<DomHandle>,
     retained_bytes: usize,
+    pattern_content: bool,
+}
+
+struct ShapePaintContext<'a> {
+    element: DomHandle,
+    computed: &'a ComputedValues,
+    viewport: SvgViewport,
+    geometry: &'a SvgGeometryElement,
+    depth: usize,
 }
 
 impl NativeSvgCollector<'_, '_, '_> {
@@ -408,7 +420,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             let element_index = self.elements.len();
             self.elements.push(child);
             let node = if is_geometry {
-                let shape = self.shape(element, &computed, viewport, element_index)?;
+                let shape = self.shape(element, &computed, viewport, element_index, depth)?;
                 self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
                 SvgSceneNode::Shape(shape)
             } else if descriptor.kind == ForeignObject {
@@ -428,14 +440,14 @@ impl NativeSvgCollector<'_, '_, '_> {
                 node
             } else if descriptor.kind == Text {
                 let text = shape_inline_svg_text(
-                    self.runtime,
+                    &mut self.reads.borrow_mut(),
                     child,
                     &computed,
                     viewport,
                     &mut self.text_services?.borrow_mut(),
                 )?;
                 let transform = resolve_svg_transform(&computed, viewport, || {
-                    let bounds = text.bounds();
+                    let bounds = text.layout.bounds();
                     Some(moli_svg::SvgGeometryBox {
                         x: bounds.x.into(),
                         y: bounds.y.into(),
@@ -443,11 +455,23 @@ impl NativeSvgCollector<'_, '_, '_> {
                         height: bounds.height.into(),
                     })
                 })?;
-                self.retained_bytes = self.retained_bytes.saturating_add(text.retained_bytes());
+                let mut spans = Vec::new();
+                for (handle, range) in text.ranges {
+                    if let Some((bounds, _)) = text.layout.metrics_for_range(range) {
+                        let index = self.elements.len();
+                        self.elements.push(handle);
+                        spans.push((index, bounds));
+                    }
+                }
+                self.retained_bytes = self
+                    .retained_bytes
+                    .saturating_add(text.layout.retained_bytes())
+                    .saturating_add(spans.len() * size_of::<(DomHandle, usize, LayoutRect)>());
                 SvgSceneNode::Text {
                     element_index,
                     transform,
-                    text,
+                    text: text.layout,
+                    spans: spans.into_boxed_slice(),
                 }
             } else if descriptor.kind == Use && computed.clone_opacity() == 1.0 {
                 self.use_instance(child, &computed, viewport, depth + 1, element_index)?
@@ -536,6 +560,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         computed: &ComputedValues,
         viewport: SvgViewport,
         element_index: usize,
+        depth: usize,
     ) -> Option<SvgShapeInput> {
         use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
         use style::values::{
@@ -566,22 +591,28 @@ impl NativeSvgCollector<'_, '_, '_> {
             SVGOpacity::Opacity(component) => Some(component * opacity),
             _ => None,
         };
-        let fill = self.shape_brush(
-            element.handle(),
+        let paint_context = ShapePaintContext {
+            element: element.handle(),
             computed,
+            viewport,
+            geometry: &geometry,
+            depth,
+        };
+        let fill = self.shape_brush(
+            &paint_context,
             computed.clone_fill(),
             resolve_opacity(computed.clone_fill_opacity())?,
-            viewport,
-            &geometry,
         )?;
         let stroke_brush = self.shape_brush(
-            element.handle(),
-            computed,
+            &paint_context,
             computed.clone_stroke(),
             resolve_opacity(computed.clone_stroke_opacity())?,
-            viewport,
-            &geometry,
         )?;
+        if matches!(&stroke_brush, SvgBrush::Pattern(_))
+            || (fill_rule == PaintFillRule::EvenOdd && matches!(&fill, SvgBrush::Pattern(_)))
+        {
+            return None;
+        }
         // Joint fill/stroke opacity requires an isolated group at the shape.
         if opacity < 1.0 && fill.is_visible() && stroke_brush.is_visible() {
             return None;
@@ -672,30 +703,83 @@ impl NativeSvgCollector<'_, '_, '_> {
 
     fn shape_brush(
         &self,
-        element: DomHandle,
-        computed: &ComputedValues,
+        context: &ShapePaintContext<'_>,
         paint: SVGPaint,
         opacity: f32,
-        viewport: SvgViewport,
-        geometry: &moli_svg::SvgGeometryElement,
     ) -> Option<SvgBrush> {
         if opacity <= 0.0 || matches!(paint.kind, SVGPaintKind::None) {
             return Some(SvgBrush::Solid(PaintColor::TRANSPARENT));
         }
+        let dom = self.runtime.dom_host();
         match paint.kind {
             SVGPaintKind::Color(color) => Some(SvgBrush::Solid(computed_svg_color(
-                computed, color, opacity,
-            ))),
-            SVGPaintKind::PaintServer(reference) => Some(SvgBrush::from_gradient(gradient_brush(
-                &mut self.reads.borrow_mut(),
-                element,
-                &reference,
-                viewport,
-                geometry,
+                context.computed,
+                color,
                 opacity,
-            )?)),
+            ))),
+            SVGPaintKind::PaintServer(reference) => {
+                let target = svg_fragment_target(dom, context.element, reference.url()?)?;
+                if dom.svg_element(target)?.descriptor().kind == SvgElementKind::Pattern {
+                    return self.pattern_brush(target, context, opacity);
+                }
+                Some(SvgBrush::from_gradient(gradient_brush(
+                    &mut self.reads.borrow_mut(),
+                    target,
+                    context.viewport,
+                    context.geometry,
+                    opacity,
+                )?))
+            }
             _ => None,
         }
+    }
+
+    fn pattern_brush(
+        &self,
+        target: DomHandle,
+        context: &ShapePaintContext<'_>,
+        opacity: f32,
+    ) -> Option<SvgBrush> {
+        if self.pattern_content {
+            return None;
+        }
+        let bounds = moli_svg::bounding_box_for_element(context.geometry)?;
+        let pattern = svg_pattern_layout(
+            &mut self.reads.borrow_mut(),
+            target,
+            context.viewport,
+            bounds,
+        )?;
+        let coverage = LayoutRect::new(
+            bounds.x as f32,
+            bounds.y as f32,
+            bounds.width as f32,
+            bounds.height as f32,
+        );
+        let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
+        let mut content = NativeSvgCollector {
+            runtime: self.runtime,
+            reads: self.reads,
+            text_services: self.text_services,
+            elements: Vec::new(),
+            retained_bytes: 0,
+            pattern_content: true,
+        };
+        let children = content.children(target, pattern.content_viewport, context.depth + 1)?;
+        let tile = SvgSceneInput {
+            transform: pattern.content_to_tile,
+            clips_overflow: true,
+            children,
+        };
+        let pattern = SvgPattern::new(
+            tile,
+            pattern.tile_size,
+            pattern.grid_to_user_space,
+            origin,
+            tile_counts,
+            opacity,
+        )?;
+        Some(SvgBrush::Pattern(Arc::new(pattern)))
     }
 }
 

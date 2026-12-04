@@ -193,10 +193,12 @@ impl QueryElement<'_> {
                 append_root_svg_size_declarations(element, &mut block);
             }
 
-            let base_url = self
-                .host()
-                .owner_document_handle(self.handle())
-                .and_then(|document| self.host().document_base_url_for_handle(document));
+            let host = self.host();
+            let base_url = host
+                .svg_use_source_for_node(self.handle())
+                .map(|(document, _)| document)
+                .or_else(|| host.owner_document_handle(self.handle()))
+                .and_then(|document| host.document_base_url_for_handle(document));
             if let Some(base_url) = base_url {
                 append_svg_style_presentation_declarations(
                     element,
