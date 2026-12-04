@@ -3,6 +3,7 @@ mod inline_svg;
 mod inline_svg_clip;
 mod inline_svg_filter;
 mod inline_svg_gradient;
+mod inline_svg_mask;
 mod inline_svg_text;
 pub(crate) use inline_svg_text::prepare_svg_text_geometry;
 mod screen_styles;

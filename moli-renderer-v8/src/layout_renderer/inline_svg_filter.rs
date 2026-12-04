@@ -3,10 +3,13 @@ use moli_layout::{
     LayoutRect, PaintFilter,
     svg::{SvgFilter, SvgViewport, resolve_svg_length},
 };
-use moli_svg::{SvgAttributeState, SvgLengthUnit, SvgPropertyId, SvgValue};
+use moli_svg::{SvgAttributeState, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue};
 
 use super::inline_svg_gradient::svg_fragment_target;
-use crate::{document_runtime::DomHandle, dom::native::DomHost};
+use crate::{
+    document_runtime::DomHandle,
+    dom::native::{DomHost, SvgElementRef},
+};
 
 pub(super) fn svg_shape_filter(
     dom: &DomHost,
@@ -44,45 +47,12 @@ pub(super) fn svg_shape_filter(
     {
         return None;
     }
-    let object_bounds = match tag.attribute_ns("", "filterUnits") {
-        None | Some("objectBoundingBox") => true,
-        Some("userSpaceOnUse") => false,
-        Some(_) => return None,
-    };
-    let bounds = moli_svg::bounding_box_for_element(geometry)?;
-    let (space, x_origin, y_origin) = if object_bounds {
-        (
-            SvgViewport::new(bounds.width, bounds.height),
-            bounds.x,
-            bounds.y,
-        )
-    } else {
-        (viewport, 0.0, 0.0)
-    };
-    let coordinate = |property: SvgPropertyId, default: f64| {
-        let basis = space.percentage_basis(property.name().local_name);
-        match filter.base_value(property)? {
-            SvgAttributeState::Missing => Some(default * basis),
-            SvgAttributeState::Valid(SvgValue::Length(length)) => {
-                match (object_bounds, length.unit) {
-                    (true, SvgLengthUnit::Number) => Some(length.value * basis),
-                    (true, SvgLengthUnit::Percentage) | (false, _) => {
-                        resolve_svg_length(length.value, length.unit, basis, Default::default())
-                    }
-                    (true, _) => None,
-                }
-            }
-            _ => None,
-        }
-    };
-    let x = x_origin + coordinate(SvgPropertyId::X, -0.1)?;
-    let y = y_origin + coordinate(SvgPropertyId::Y, -0.1)?;
-    let width = coordinate(SvgPropertyId::Width, 1.2)?;
-    let height = coordinate(SvgPropertyId::Height, 1.2)?;
-    let [x, y, width, height] = [x, y, width, height].map(|value| value as f32);
-    if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f32::is_finite) {
-        return None;
-    }
+    let region = svg_effect_region(
+        filter,
+        tag.attribute_ns("", "filterUnits"),
+        viewport,
+        moli_svg::bounding_box_for_element(geometry)?,
+    )?;
     let mut primitives = dom
         .child_handles(source)
         .filter_map(|child| dom.element(child))
@@ -114,9 +84,55 @@ pub(super) fn svg_shape_filter(
     if !radius.is_finite() || radius < 0.0 {
         return None;
     }
-    let region = LayoutRect::new(x, y, width, height);
     Some(SvgFilter {
         region,
         effect: PaintFilter::Blur(radius),
     })
+}
+
+pub(super) fn svg_effect_region(
+    element: SvgElementRef<'_>,
+    units: Option<&str>,
+    viewport: SvgViewport,
+    bounds: SvgGeometryBox,
+) -> Option<LayoutRect> {
+    let object_bounds = match units {
+        None | Some("objectBoundingBox") => true,
+        Some("userSpaceOnUse") => false,
+        Some(_) => return None,
+    };
+    let (space, x_origin, y_origin) = if object_bounds {
+        (
+            SvgViewport::new(bounds.width, bounds.height),
+            bounds.x,
+            bounds.y,
+        )
+    } else {
+        (viewport, 0.0, 0.0)
+    };
+    let coordinate = |property: SvgPropertyId, default: f64| {
+        let basis = space.percentage_basis(property.name().local_name);
+        match element.base_value(property)? {
+            SvgAttributeState::Missing => Some(default * basis),
+            SvgAttributeState::Valid(SvgValue::Length(length)) => {
+                match (object_bounds, length.unit) {
+                    (true, SvgLengthUnit::Number) => Some(length.value * basis),
+                    (true, SvgLengthUnit::Percentage) | (false, _) => {
+                        resolve_svg_length(length.value, length.unit, basis, Default::default())
+                    }
+                    (true, _) => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    let x = x_origin + coordinate(SvgPropertyId::X, -0.1)?;
+    let y = y_origin + coordinate(SvgPropertyId::Y, -0.1)?;
+    let width = coordinate(SvgPropertyId::Width, 1.2)?;
+    let height = coordinate(SvgPropertyId::Height, 1.2)?;
+    let [x, y, width, height] = [x, y, width, height].map(|value| value as f32);
+    if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    Some(LayoutRect::new(x, y, width, height))
 }
