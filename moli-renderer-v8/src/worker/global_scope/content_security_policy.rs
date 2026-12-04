@@ -61,21 +61,32 @@ pub(super) fn dispatch_worker_trusted_types_sink_violation_event_for_state<'s>(
     sink: &str,
     sample: &str,
 ) {
-    let violation = {
+    let violations = {
         let state_ref = state.borrow();
         let Some(protected_url) = state_ref.current_script_url.as_ref() else {
             return;
         };
-        content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints(
-                &state_ref.content_security_policies,
-                protected_url,
-                sink,
-                sample,
-                ContentSecurityPolicyDisposition::Enforce,
-                &state_ref.content_security_reporting_endpoints,
-        )
+        let endpoints = &state_ref.content_security_reporting_endpoints;
+        [
+            (&state_ref.content_security_policies, ContentSecurityPolicyDisposition::Enforce),
+            (&state_ref.content_security_report_only_policies, ContentSecurityPolicyDisposition::Report),
+        ]
+        .into_iter()
+        .flat_map(|(policies, disposition)| {
+            policies.iter().filter_map(move |policy| {
+                content_security_policy_trusted_types_sink_violation_with_disposition_and_reporting_endpoints(
+                    std::slice::from_ref(policy),
+                    protected_url,
+                    sink,
+                    sample,
+                    disposition,
+                    endpoints,
+                )
+            })
+        })
+        .collect::<Vec<_>>()
     };
-    if let Some(violation) = violation {
+    for violation in violations {
         dispatch_worker_content_security_policy_violation_event_for_state(scope, state, &violation);
     }
 }
@@ -308,11 +319,13 @@ pub(in crate::worker) fn dispatch_worker_csp_violation_event<'s>(
 pub(crate) fn worker_allows_trusted_type_policy_name(
     scope: &mut v8::PinScope<'_, '_>,
     name: &str,
+    duplicate: bool,
 ) -> Option<bool> {
     Some(
-        crate::content_security_policy::content_security_policy_allows_trusted_type_policy_name(
+        crate::content_security_policy::content_security_policy_allows_trusted_type_policy_creation(
             &get_worker_state(scope)?.borrow().content_security_policies,
             name,
+            duplicate,
         ),
     )
 }

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::*;
 use crate::{
     context_bootstrap::shared::throw_error,
@@ -14,15 +16,17 @@ enum TrustedTypesGlobalProperty {
     Script,
     ScriptUrl,
     Factory,
+    FactoryInterface,
     Policy,
 }
 
 impl TrustedTypesGlobalProperty {
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::Html, "TrustedHTML"),
         (Self::Script, "TrustedScript"),
         (Self::ScriptUrl, "TrustedScriptURL"),
         (Self::Factory, "trustedTypes"),
+        (Self::FactoryInterface, "TrustedTypePolicyFactory"),
         (Self::Policy, "TrustedTypePolicy"),
     ];
 
@@ -33,6 +37,7 @@ impl TrustedTypesGlobalProperty {
             Self::ScriptUrl => 2,
             Self::Factory => 3,
             Self::Policy => 4,
+            Self::FactoryInterface => 5,
         }
     }
 
@@ -43,6 +48,7 @@ impl TrustedTypesGlobalProperty {
             2 => Some(Self::ScriptUrl),
             3 => Some(Self::Factory),
             4 => Some(Self::Policy),
+            5 => Some(Self::FactoryInterface),
             _ => None,
         }
     }
@@ -52,7 +58,7 @@ impl TrustedTypesGlobalProperty {
             Self::Html => Some(TrustedTypeKind::Html),
             Self::Script => Some(TrustedTypeKind::Script),
             Self::ScriptUrl => Some(TrustedTypeKind::ScriptUrl),
-            Self::Factory | Self::Policy => None,
+            Self::Factory | Self::FactoryInterface | Self::Policy => None,
         }
     }
 }
@@ -173,15 +179,11 @@ fn build_and_cache_trusted_types_state<'s>(
         TRUSTED_TYPE_POLICY_PROTOTYPE_SLOT,
         policy_prototype.into(),
     );
-    let factory = TrustedTypesFactoryDeclaration::default()
-        .bind(scope)
-        .map_err(|error| anyhow!("failed to bind TrustedTypePolicyFactory: {error}"))?;
     let constructors = TRUSTED_TYPE_KINDS
         .into_iter()
         .map(|kind| build_trusted_type_constructor(scope, kind))
         .collect::<Result<Vec<_>>>()?;
 
-    set_private_value(scope, global, TRUSTED_TYPES_FACTORY_SLOT, factory.into());
     for binding in constructors {
         set_private_value(
             scope,
@@ -196,6 +198,35 @@ fn build_and_cache_trusted_types_state<'s>(
             binding.prototype.into(),
         );
     }
+    let factory_constructor = TrustedTypePolicyFactoryInterfaceDeclaration::build(scope)
+        .get_function(scope)
+        .ok_or_else(|| anyhow!("failed to build TrustedTypePolicyFactory interface"))?;
+    let factory_prototype = factory_constructor
+        .get(scope, v8str(scope, "prototype").into())
+        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
+        .ok_or_else(|| anyhow!("missing intrinsic TrustedTypePolicyFactory prototype"))?;
+    let empty_html = build_trusted_type_object(scope, TrustedTypeKind::Html, &[])
+        .ok_or_else(|| anyhow!("failed to create trustedTypes.emptyHTML"))?;
+    let empty_script = build_trusted_type_object(scope, TrustedTypeKind::Script, &[])
+        .ok_or_else(|| anyhow!("failed to create trustedTypes.emptyScript"))?;
+    let factory = TrustedTypesFactoryObjectDeclaration {
+        prototype: factory_prototype,
+        empty_html,
+        empty_script,
+    }
+    .bind(scope)
+    .map_err(|error| anyhow!("failed to bind TrustedTypePolicyFactory object: {error}"))?;
+    let previous = scope
+        .get_current_context()
+        .set_slot(Rc::new(TrustedTypePolicyNames::default()));
+    debug_assert!(previous.is_none());
+    set_private_value(
+        scope,
+        global,
+        TRUSTED_TYPE_POLICY_FACTORY_CONSTRUCTOR_SLOT,
+        factory_constructor.into(),
+    );
+    set_private_value(scope, global, TRUSTED_TYPES_FACTORY_SLOT, factory.into());
     Ok(())
 }
 
@@ -206,6 +237,9 @@ fn cached_public_value<'s>(
     let global = scope.get_current_context().global(scope);
     let slot = match property {
         TrustedTypesGlobalProperty::Policy => TRUSTED_TYPE_POLICY_CONSTRUCTOR_SLOT,
+        TrustedTypesGlobalProperty::FactoryInterface => {
+            TRUSTED_TYPE_POLICY_FACTORY_CONSTRUCTOR_SLOT
+        }
         _ => property.trusted_type_kind().map_or(
             TRUSTED_TYPES_FACTORY_SLOT,
             TrustedTypeKind::constructor_slot,
@@ -224,8 +258,14 @@ fn cached_object<'s>(
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
 }
 
+pub(super) fn trusted_types_factory<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    cached_object(scope, global, TRUSTED_TYPES_FACTORY_SLOT)
+}
+
 #[cfg(test)]
 pub(crate) fn trusted_types_lazy_state_materialized(scope: &mut v8::PinScope<'_, '_>) -> bool {
-    let global = scope.get_current_context().global(scope);
-    cached_object(scope, global, TRUSTED_TYPES_FACTORY_SLOT).is_some()
+    trusted_types_factory(scope).is_some()
 }
