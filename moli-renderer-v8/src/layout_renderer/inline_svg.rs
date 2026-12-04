@@ -36,6 +36,7 @@ use crate::{
 
 use super::{
     inline_svg_clip::svg_shape_clip,
+    inline_svg_filter::svg_shape_filter,
     inline_svg_gradient::{computed_svg_color, gradient_brush},
     inline_svg_text::shape_inline_svg_text,
 };
@@ -307,6 +308,8 @@ fn collect_native_input(
     let root_element = dom.svg_element(root)?;
     let computed = root_style.stylo_computed_values()?;
     if !native_svg_paint_style(computed)
+        || !computed.clone_filter().0.is_empty()
+        || svg_filter_attribute(runtime, root, computed).is_some()
         || !matches!(computed.clone_clip_path(), ComputedClipPath::None)
     {
         return None;
@@ -384,7 +387,10 @@ impl NativeSvgCollector<'_, '_, '_> {
             }
             let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
             if !native_svg_paint_style(&computed)
-                || (!is_geometry && !matches!(computed.clone_clip_path(), ComputedClipPath::None))
+                || (!is_geometry
+                    && (!matches!(computed.clone_clip_path(), ComputedClipPath::None)
+                        || !computed.clone_filter().0.is_empty()
+                        || svg_filter_attribute(self.runtime, child, &computed).is_some()))
             {
                 return None;
             }
@@ -478,6 +484,8 @@ impl NativeSvgCollector<'_, '_, '_> {
             let style = self.reads.borrow_mut().svg_computed_values(target)?;
             if !native_svg_paint_style(&style)
                 || !matches!(style.clone_clip_path(), ComputedClipPath::None)
+                || !style.clone_filter().0.is_empty()
+                || svg_filter_attribute(self.runtime, target, &style).is_some()
                 || style.clone_opacity() != 1.0
             {
                 return None;
@@ -588,8 +596,30 @@ impl NativeSvgCollector<'_, '_, '_> {
             )?)),
             _ => return None,
         };
+        if !computed.clone_filter().0.is_empty() {
+            return None;
+        }
+        let filter = svg_filter_attribute(self.runtime, element.handle(), computed);
+        // Stylo's Servo filter type currently excludes URLs. Presentation
+        // attributes can still supply an SVG reference when CSS does not
+        // provide the property.
+        let filter = if let Some(filter) = filter {
+            if !matches!(&fill, SvgBrush::Solid(_)) || stroke.is_some() {
+                return None;
+            }
+            Some(Box::new(svg_shape_filter(
+                self.runtime.dom_host(),
+                element.handle(),
+                filter,
+                viewport,
+                &geometry,
+            )?))
+        } else {
+            None
+        };
         Some(SvgShapeInput {
             element_index,
+            filter,
             clip,
             geometry,
             transform,
@@ -633,6 +663,21 @@ fn clips_svg_overflow(style: &ComputedValues) -> bool {
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }
 
+fn svg_filter_attribute<'a>(
+    runtime: &'a PageScriptHost,
+    handle: DomHandle,
+    computed: &ComputedValues,
+) -> Option<&'a str> {
+    runtime
+        .dom_host()
+        .element(handle)?
+        .attribute_ns("", "filter")
+        .filter(|value| !value.trim().eq_ignore_ascii_case("none"))
+        .filter(|_| {
+            !runtime.computed_style_overrides_presentation_attribute(computed, LonghandId::Filter)
+        })
+}
+
 fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
     use style::{
         properties::generated::longhands::{
@@ -641,12 +686,11 @@ fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
         },
         values::computed::Image,
     };
-    style.clone_filter().0.is_empty()
-        && style
-            .clone_mask_image()
-            .0
-            .iter()
-            .all(|image| matches!(image, Image::None))
+    style
+        .clone_mask_image()
+        .0
+        .iter()
+        .all(|image| matches!(image, Image::None))
         && style.clone_mix_blend_mode() == MixBlendMode::Normal
         && style.clone_marker_start().is_none()
         && style.clone_marker_mid().is_none()

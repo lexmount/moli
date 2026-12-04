@@ -152,6 +152,41 @@ async fn simple_inline_svg_text_shares_shaping_with_geometry_and_paint() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-filter.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="50" height="32">' +
+                '<defs><filter id="blur" filterUnits="userSpaceOnUse" x="9" y="5" width="18" height="22">' +
+                '<feGaussianBlur stdDeviation="3"/></filter></defs>' +
+                '<rect id="target" x="10" y="8" width="15" height="16" fill="red" filter="url(#blur)"/>' +
+                '<rect x="31" y="8" width="15" height="16" fill="blue" filter="url(#blur)" style="filter:none"/></svg>';
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(50, 32, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(8, 15), [255, 255, 255, 255]);
+        assert_eq!(pixel(28, 15), [255, 255, 255, 255]);
+        assert!(pixel(9, 15)[1] > 40 && pixel(9, 15)[1] < 235);
+        assert!(pixel(17, 15)[1] < 45);
+        assert_eq!(pixel(35, 15), [0, 0, 255, 255]);
+        assert_eq!(page_vm.vm_mut().eval("String(document.getElementById('target').getBBox().width)")?, "15");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG blur should use its filter region and native paint layers");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
