@@ -231,10 +231,36 @@ pub fn animation_constructor_with_default_timeline<'s>(
     rv.set(args.this().into());
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "KeyframeEffect")]
+struct KeyframeEffectConstructorArgs<'s> {
+    #[webidl(required, nullable, interface = web_api_interfaces::Element)]
+    target: Option<v8::Local<'s, v8::Object>>,
+    #[webidl(required)]
+    keyframes: v8::Local<'s, v8::Value>,
+}
+
 pub fn keyframe_effect_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    construct_keyframe_effect(scope, args, rv, false);
+}
+
+pub fn dom_keyframe_effect_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    construct_keyframe_effect(scope, args, rv, true);
+}
+
+fn construct_keyframe_effect<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    validate_dom_arguments: bool,
 ) {
     if !args.is_construct_call() {
         throw_type_error(
@@ -243,14 +269,49 @@ pub fn keyframe_effect_constructor_callback<'s>(
         );
         return;
     }
-    let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
-        Ok(time) => time,
-        Err(error) => {
-            webidl::throw_error(scope, &error);
-            return;
-        }
+    let declaration = if validate_dom_arguments
+        && args.length() == 1
+        && let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
+    {
+        let target = animation_slot_value(scope, source, KEYFRAME_EFFECT_TARGET_SLOT);
+        let keyframes = animation_slot_value(scope, source, KEYFRAME_EFFECT_KEYFRAMES_SLOT);
+        let end_time = animation_slot_value(scope, source, KEYFRAME_EFFECT_END_TIME_SLOT)
+            .number_value(scope)
+            .unwrap_or_default();
+        KeyframeEffectObjectDeclaration::new(target, keyframes, end_time)
+    } else {
+        let (target, keyframes) = if validate_dom_arguments {
+            let Some(arguments) = webidl::parse_args::<KeyframeEffectConstructorArgs>(scope, &args)
+            else {
+                return;
+            };
+            if let Err(error) = webidl::dictionary_value(
+                arguments.keyframes,
+                webidl::Context::argument("KeyframeEffect", 2),
+            ) {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+            (
+                arguments
+                    .target
+                    .map_or_else(|| v8::null(scope).into(), Into::into),
+                arguments.keyframes,
+            )
+        } else {
+            (args.get(0), args.get(1))
+        };
+        let end_time = match keyframe_effect_end_time(scope, args.get(2)) {
+            Ok(time) => time,
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        };
+        KeyframeEffectObjectDeclaration::new(target, keyframes, end_time)
     };
-    KeyframeEffectObjectDeclaration::new(args.get(0), args.get(1), end_time)
+    declaration
         .initialize(scope, args.this())
         .expect("KeyframeEffect declaration should initialize object");
     rv.set(args.this().into());

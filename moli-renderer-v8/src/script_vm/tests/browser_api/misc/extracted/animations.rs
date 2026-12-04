@@ -306,6 +306,40 @@ fn animation_declared_prototype_methods_preserve_descriptors_and_behavior() {
     );
 }
 #[test]
+fn keyframe_effect_constructor_validates_the_dom_overloads() {
+    let mut vm = new_parsed_test_vm(
+        "https://keyframe-effect-constructor.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const target = document.querySelector('div');
+            const effect = new KeyframeEffect(target, [], 125);
+            const copy = new KeyframeEffect(effect);
+            const animation = new Animation(copy, null);
+            let endTime = null;
+            animation.onfinish = event => { endTime = event.currentTime; };
+            animation.finish();
+            const rejects = call => {
+                try { call(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            };
+            JSON.stringify([
+                copy !== effect && endTime === 125,
+                new KeyframeEffect(null, []) instanceof KeyframeEffect,
+                rejects(() => new KeyframeEffect(target)),
+                rejects(() => new KeyframeEffect({}, [])),
+                rejects(() => new KeyframeEffect(target, true)),
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true,true]",
+    );
+}
+
+#[test]
 fn keyframe_effect_applies_background_image_against_document_base_url() {
     let mut vm = new_parsed_test_vm(
         "https://animations.test/page.html",
