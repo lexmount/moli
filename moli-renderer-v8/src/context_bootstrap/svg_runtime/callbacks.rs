@@ -3745,10 +3745,20 @@ pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::Number::new(scope, 0.0).into());
+    let length =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, args.this())
+            .ok()
+            .and_then(|(runtime, handle)| {
+                let runtime = unsafe { &*runtime };
+                let viewport = svg_geometry_viewport(runtime, handle);
+                crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)
+                    .map(|text| f64::from(text.advance()))
+            })
+            .unwrap_or(0.0);
+    rv.set(v8::Number::new(scope, length).into());
 }
 
 pub(super) fn svg_text_content_get_substring_length_callback<'s>(
