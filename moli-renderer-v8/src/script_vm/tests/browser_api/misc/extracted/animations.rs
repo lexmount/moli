@@ -88,6 +88,32 @@ fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
 }
 
 #[test]
+fn element_animate_reuses_the_inert_owner_documents_timeline() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-detached-timeline.test/",
+        "<!doctype html><body></body>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const owner = new DOMParser().parseFromString('<div></div>', 'text/html');
+            const target = owner.querySelector('div');
+            const animation = target.animate(null);
+            JSON.stringify([
+                target.ownerDocument === owner,
+                owner.defaultView === null,
+                animation.timeline === owner.timeline,
+                animation.timeline instanceof DocumentTimeline,
+                animation.timeline.currentTime,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true,null]",
+    );
+}
+
+#[test]
 fn element_get_animations_tracks_script_created_animations() {
     let mut vm = new_parsed_test_vm(
         "https://animation-registry.test/",
