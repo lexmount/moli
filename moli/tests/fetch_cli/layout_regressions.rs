@@ -42,6 +42,45 @@ fn run_visual_export(url: &str, dump: &str) -> Result<Vec<u8>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_inline_svg_image_paints_the_ready_resource_with_aspect_ratio() -> Result<()> {
+    let png = STANDARD.decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAFUlEQVR4nGP4z8BAEBFWMapoABQBAPuQj3FCf3VbAAAAAElFTkSuQmCC",
+    )?;
+    let app = Router::new()
+        .route("/", get(|| async {
+            Html(format!(r#"{VISUAL_EXPORT_STYLE}<svg width="48" height="24" style="display:block">
+                <image href="/swatch.svg" x="0" width="24" height="24"/>
+                <image href="/swatch.png" x="24" width="24" height="24"/>
+            </svg>"#))
+        }))
+        .route("/control", get(|| async {
+            Html(format!(r#"{VISUAL_EXPORT_STYLE}<svg width="48" height="24" style="display:block">
+                <rect x="0" y="6" width="24" height="12" fill="blue"/>
+                <rect x="24" width="24" height="24" fill="red"/>
+            </svg>"#))
+        }))
+        .route("/swatch.svg", get(|| async {
+            ([("content-type", "image/svg+xml")],
+             r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="6"><rect width="12" height="6" fill="blue"/></svg>"#)
+        }))
+        .route("/swatch.png", get(move || {
+             let png = png.clone();
+             async move { ([("content-type", "image/png")], png) }
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let actual = run_visual_export(&base_url, "screenshot")?;
+    let expected = run_visual_export(&format!("{base_url}/control"), "screenshot")?;
+    assert!(
+        actual == expected,
+        "ready SVG and raster image resources should paint at the used SVG size"
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_visual_exports_complete_with_pending_css_images() -> Result<()> {
     let app = Router::new()
         .route(
