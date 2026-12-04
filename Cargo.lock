@@ -5274,6 +5274,7 @@ dependencies = [
  "moli-system-fonts",
  "png",
  "roxmltree 0.21.2",
+ "simplecss",
  "thiserror 2.0.18",
  "usvg",
  "xmlparser",

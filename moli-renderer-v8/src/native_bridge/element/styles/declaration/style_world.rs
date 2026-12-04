@@ -267,9 +267,9 @@ fn document_stylesheet_sources(
     };
     #[cfg(test)]
     runtime.note_style_world_document_scope_materialization_for_test();
-    for style_handle in
-        active_stylesheet_handles(runtime, document, context.read_document.is_some())
-    {
+    let include_detached = context.read_document.is_some()
+        || runtime.dom_host().is_svg_use_resource_document(document);
+    for style_handle in active_stylesheet_handles(runtime, document, include_detached) {
         sources.push(stylesheet_source(runtime, style_handle));
     }
     sources.extend(
@@ -411,12 +411,22 @@ fn stylesheet_source(runtime: &PageScriptHost, handle: DomHandle) -> StyloStyles
             ))
             .with_owner_media_text(&media);
     }
-    if element.is_inline_style_element()
-        && let Some(source) = runtime.owner_style_sheet_source(handle)
-    {
-        return source
-            .with_source_id(StyleSourceId::owner_style_sheet(runtime.dom_host(), handle))
-            .with_owner_media_text(&media);
+    if element.is_inline_style_element() {
+        let dom = runtime.dom_host();
+        let source = if dom
+            .owner_document_handle(handle)
+            .is_some_and(|document| dom.is_svg_use_resource_document(document))
+        {
+            dom.text_content(handle)
+                .map(|css| StyloStylesheetSource::new(css, style_base_url(runtime, handle)))
+        } else {
+            runtime.owner_style_sheet_source(handle)
+        };
+        if let Some(source) = source {
+            return source
+                .with_source_id(StyleSourceId::owner_style_sheet(dom, handle))
+                .with_owner_media_text(&media);
+        }
     }
     StyloStylesheetSource::new(String::new(), style_base_url(runtime, handle))
         .with_owner_media_text(&media)

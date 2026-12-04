@@ -196,6 +196,8 @@ mod signal_bridge;
 mod storage_events;
 mod stylesheet_subresource_loads;
 mod svg_load;
+mod svg_use;
+pub(crate) use svg_use::SvgUseLoad;
 mod text_track_default_modes;
 mod traversal_state;
 mod user_interaction_tasks;
@@ -1066,6 +1068,7 @@ pub(crate) struct PageScriptHost {
     lazy_media_load_candidates: HashSet<DomHandle>,
     canvas_resources: canvas_resources::CanvasResourceStore,
     image_resources: image_resources::ImageResourceStore,
+    svg_use_resources: svg_use::SvgUseResources,
     next_image_decode_id: u64,
     pending_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,
     resource_timing_buffers: SharedResourceTimingBufferRegistry,

@@ -1317,14 +1317,17 @@ fn svg_bbox_for_handle(
     reference_stack: &mut Vec<crate::document_runtime::DomHandle>,
 ) -> Option<SvgGeometryBox> {
     let local_name = runtime.dom_host().node(handle)?.local_name()?;
-    if svg_element_has_display_none(runtime, handle)
-        || (!referenced && svg_local_name_is_non_rendered_container(local_name))
+    if !referenced && svg_local_name_is_non_rendered_container(local_name) {
+        return None;
+    }
+    let style =
+        crate::native_bridge::element::StyleObservation::new(runtime).svg_computed_values(handle);
+    if style
+        .as_ref()
+        .is_some_and(|style| style.clone_display().is_none())
     {
         return None;
     }
-
-    let style =
-        crate::native_bridge::element::ComputedStyleRead::new(runtime, handle).computed_values();
     if let Some(geometry) = svg_geometry_for_viewport(runtime, handle, style.as_deref(), viewport) {
         return svg_geometry::bounding_box_for_transformed_element(&geometry, transform);
     }
@@ -1362,8 +1365,8 @@ fn svg_bbox_for_handle(
                 let Some(child_element) = runtime.dom_host().svg_element(child) else {
                     continue;
                 };
-                let style = crate::native_bridge::element::ComputedStyleRead::new(runtime, child)
-                    .computed_values();
+                let style = crate::native_bridge::element::StyleObservation::new(runtime)
+                    .svg_computed_values(child);
                 let local = svg_transform_for_handle(runtime, child, style.as_deref(), viewport);
                 let mut child_transform = transform.multiply(local);
                 let child_viewport = if child_element.descriptor().kind == SvgElementKind::Svg {
@@ -1571,8 +1574,8 @@ fn svg_use_bounding_box(
     }
     if let Some((_, target)) = super::svg_use_instance_for_native_layout(runtime, handle) {
         let target_element = runtime.dom_host().svg_element(target)?;
-        let style = crate::native_bridge::element::ComputedStyleRead::new(runtime, handle)
-            .computed_values()?;
+        let style = crate::native_bridge::element::StyleObservation::new(runtime)
+            .svg_computed_values(handle)?;
         let (viewport, mapping, _) = super::svg_use_viewport(&style, target_element, viewport)?;
         reference_stack.push(handle);
         let bounds = svg_bbox_for_handle(
@@ -1586,6 +1589,9 @@ fn svg_use_bounding_box(
         reference_stack.pop();
         return bounds;
     }
+    if runtime.dom_host().is_svg_use_instance_member(handle) {
+        return None;
+    }
     let href = runtime
         .dom_host()
         .get_attribute(handle, "href")
@@ -1597,7 +1603,7 @@ fn svg_use_bounding_box(
         svg_geometry_length_attribute_for_handle(runtime, handle, "y"),
     ));
     let style =
-        crate::native_bridge::element::ComputedStyleRead::new(runtime, target).computed_values();
+        crate::native_bridge::element::StyleObservation::new(runtime).svg_computed_values(target);
     let target_transform = translated.multiply(svg_transform_for_handle(
         runtime,
         target,
@@ -1682,9 +1688,9 @@ fn svg_element_has_display_none(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> bool {
-    crate::native_bridge::element::computed_style_property_for_handle(runtime, handle, "display")
-        .trim()
-        .eq_ignore_ascii_case("none")
+    crate::native_bridge::element::StyleObservation::new(runtime)
+        .svg_computed_values(handle)
+        .is_some_and(|style| style.clone_display().is_none())
 }
 
 pub(super) fn svg_geometry_fill_rule<'s>(

@@ -168,29 +168,24 @@ pub(super) fn collect_input(
         )
         .ok()
         .flatten()?;
-    let source = prepare_source(source)?;
+    let mut source = prepare_source(source)?;
     let mut elements = Vec::new();
     let mut pending = vec![(root, None, 0)];
     let mut referenced_ids = HashSet::new();
+    let mut external_uses = HashMap::new();
     while let Some((node, parent, mut depth)) = pending.pop() {
         let parent = if let Some(element) = host.node(node).and_then(|node| node.as_element()) {
             depth += 1;
             if depth > moli_image::MAX_SVG_ELEMENT_DEPTH {
                 return None;
             }
-            if element.is_svg_element("use") {
-                let href = element.attribute("href").or_else(|| {
-                    element
-                        .attributes()
-                        .iter()
-                        .find(|attribute| {
-                            attribute.namespace() == "http://www.w3.org/1999/xlink"
-                                && attribute.local_name() == "href"
-                        })
-                        .map(|attribute| attribute.value())
-                });
-                if let Some(id) = href.and_then(|href| href.strip_prefix('#')) {
+            if element.is_svg_element("use")
+                && let Some(href) = element.svg_href()
+            {
+                if let Some(id) = href.strip_prefix('#') {
                     referenced_ids.insert(id);
+                } else if let Some(reference) = runtime.legacy_svg_use_reference(node) {
+                    external_uses.insert(elements.len(), reference);
                 }
             }
             let index = elements.len();
@@ -271,6 +266,13 @@ pub(super) fn collect_input(
             declarations.len() + std::mem::size_of_val(properties.as_ref())
         })
         .sum();
+    if !external_uses.is_empty()
+        && let Some((expanded, definitions)) =
+            moli_image::expand_external_svg_uses(&source, &external_uses)
+    {
+        source = expanded;
+        styles.resize(styles.len() + definitions, None);
+    }
     Some(InlineSvgInput {
         elements: elements.into_iter().map(|(node, _)| node).collect(),
         scene: InlineSvgScene::Markup {
@@ -347,7 +349,7 @@ impl NativeSvgCollector<'_, '_> {
             ) {
                 continue;
             }
-            let computed = self.reads.borrow_mut().read(child).computed_values()?;
+            let computed = self.reads.borrow_mut().svg_computed_values(child)?;
             if computed.clone_display().is_none() {
                 continue;
             }
@@ -405,12 +407,20 @@ impl NativeSvgCollector<'_, '_> {
         element_index: usize,
     ) -> Option<SvgSceneNode> {
         let dom = self.runtime.dom_host();
+        let local = resolve_svg_transform(style, viewport, || None)?;
+        if dom.svg_use_instance(element).is_none() {
+            return Some(SvgSceneNode::Container {
+                element_index,
+                transform: local,
+                clip: None,
+                children: Vec::new(),
+            });
+        }
         let (root, target) = svg_use_instance_for_native_layout(self.runtime, element)?;
         let target_element = dom.svg_element(target)?;
-        let local = resolve_svg_transform(style, viewport, || None)?;
         let (viewport, mapping, clip) = svg_use_viewport(style, target_element, viewport)?;
         let (children, clip) = if let Some(rect) = clip {
-            let style = self.reads.borrow_mut().read(target).computed_values()?;
+            let style = self.reads.borrow_mut().svg_computed_values(target)?;
             if !native_svg_paint_style(&style) || style.clone_opacity() != 1.0 {
                 return None;
             }
@@ -723,8 +733,12 @@ fn prepare_source(mut source: String) -> Option<String> {
     // usvg consumes XML, so mirror Blitz's bridge and make the SVG namespace
     // explicit on the serialized root only.
     let root_end = source.find('>')?;
+    let needs_xlink = source.contains("xlink:") && !source[..root_end].contains(" xmlns:xlink=");
     if !source[..root_end].contains(" xmlns=\"") {
         source.insert_str(4, SVG_NAMESPACE_ATTRIBUTE);
+    }
+    if needs_xlink {
+        source.insert_str(4, " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
     }
 
     // HTML serialization uses this named entity while XML has no predefined

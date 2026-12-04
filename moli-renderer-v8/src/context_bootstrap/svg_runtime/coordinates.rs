@@ -112,13 +112,15 @@ pub(crate) fn svg_use_instance_for_native_layout(
     element: DomHandle,
 ) -> Option<(DomHandle, DomHandle)> {
     let dom = runtime.dom_host();
-    let (root, _) = dom.svg_use_instance(element)?;
+    let (root, binding) = dom.svg_use_instance(element)?;
     // Inline declarations need the original element's style admission record.
     // The native path currently samples admitted stylesheet rules.
-    if dom.shadow_including_subtree(root).any(|node| {
-        dom.element(node)
-            .is_some_and(|element| element.has_attribute_ns("", "style"))
-    }) {
+    if !dom.is_svg_use_resource_document(binding.source_document())
+        && dom.shadow_including_subtree(root).any(|node| {
+            dom.element(node)
+                .is_some_and(|element| element.has_attribute_ns("", "style"))
+        })
+    {
         return None;
     }
     Some((root, dom.first_child(root)?))

@@ -54,6 +54,13 @@ impl PageVm {
             RendererPageDomManipulationTask::ImageLoadEvent(task) => self
                 .apply_selected_page_image_load_event_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::ImageLoadEvent)),
+            RendererPageDomManipulationTask::SvgUseEvent(task) => {
+                let dispatched = task.root_document == self.document_lifecycle.identity().document
+                    && self.vm_mut().apply_svg_use_event(task)?;
+                Ok(PageDomManipulationTurnOutcome::new(
+                    PageDomManipulationTurnAction::SvgUseEvent { dispatched },
+                ))
+            }
             RendererPageDomManipulationTask::PopupLoadEvent(task) => self
                 .apply_selected_page_popup_load_event_turn(task)
                 .map(|outcome| outcome.map_action(PageDomManipulationTurnAction::PopupLoadEvent)),

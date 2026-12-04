@@ -786,6 +786,9 @@ impl ScriptVm {
                         let face = v8::Local::new(scope, face);
                         crate::context_bootstrap::finish_font_face_url_load(scope, face, None);
                     }
+                    PendingSubresourceContinuation::SvgUse { load, .. } => {
+                        self._context_host.borrow_mut().finish_svg_use_load(load, None);
+                    }
                     PendingSubresourceContinuation::StylesheetSubresource { binding, .. } => {
                         apply_stylesheet_subresource_terminal(&self._context_host, *binding);
                     }
@@ -1045,6 +1048,9 @@ impl ScriptVm {
                 PendingSubresourceContinuation::FontFace(face) => {
                     let face = v8::Local::new(scope, &*face);
                     crate::context_bootstrap::finish_font_face_url_load(scope, face, None);
+                }
+                PendingSubresourceContinuation::SvgUse { load, .. } => {
+                    self._context_host.borrow_mut().finish_svg_use_load(load, None);
                 }
                 PendingSubresourceContinuation::StylesheetSubresource { binding, .. } => {
                     apply_stylesheet_subresource_terminal(&self._context_host, *binding);

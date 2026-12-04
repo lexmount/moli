@@ -100,6 +100,21 @@ impl StylesheetCandidateTransition {
 }
 
 impl NativeDom {
+    pub(super) fn retire_stylesheet_candidate_tree_scope(&mut self, tree_scope: NativeNodeId) {
+        if self
+            .stylesheet_candidate_registries
+            .candidates_by_tree_scope
+            .contains_key(&tree_scope)
+        {
+            Arc::make_mut(
+                &mut self
+                    .stylesheet_candidate_registries
+                    .candidates_by_tree_scope,
+            )
+            .remove(&tree_scope);
+        }
+    }
+
     pub fn stylesheet_candidate_handles_for_tree_scope(
         &self,
         tree_scope: NativeNodeId,

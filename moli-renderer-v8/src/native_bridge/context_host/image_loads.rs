@@ -199,7 +199,7 @@ impl PageScriptHost {
         Some(pending)
     }
 
-    fn accept_image_load_delay(
+    pub(super) fn accept_image_load_delay(
         &mut self,
         image_handle: DomHandle,
         owner_document_handle: DomHandle,
@@ -470,7 +470,7 @@ impl PageScriptHost {
         self.settle_pending_image_load_owner(pending.owner(), queue_lifecycle_followup)
     }
 
-    fn settle_pending_image_load_owner(
+    pub(super) fn settle_pending_image_load_owner(
         &mut self,
         owner: PendingImageLoadEventOwner,
         queue_lifecycle_followup: bool,
@@ -538,6 +538,7 @@ impl PageScriptHost {
             let _ = self.settle_pending_image_load_event(*pending, false);
         }
         let _ = self.retire_image_resources_for_document(document_handle);
+        self.retire_svg_use_resources_for_document(document_handle);
         let _ = self.retire_canvas_resources_for_document(document_handle);
         admitted.len()
     }

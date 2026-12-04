@@ -22,6 +22,8 @@ mod request_scope;
 mod response;
 mod response_hop;
 mod stylesheet_subresource;
+mod svg_use;
+pub(crate) use svg_use::queue_svg_use_resource;
 mod subresource;
 pub(crate) use subresource::SubresourceRequestDispatch;
 mod text_track;

@@ -22,6 +22,7 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
     shared_lock::StylesheetGuards,
+    style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
     thread_state::{self, ThreadState},
@@ -322,6 +323,42 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
                 })
             })
             .unwrap_or(true)
+    }
+
+    pub(crate) fn svg_resource_instance_style(
+        &mut self,
+        handle: DomHandle,
+        inheritance: &ComputedValues,
+    ) -> Option<ServoArc<ComputedValues>> {
+        let (source_document, source) = self.host.svg_use_resource_source_for_node(handle)?;
+        if source_document != self.document() {
+            return None;
+        }
+        populate_inline_style_attribute_for_resolution(
+            self.engine,
+            self.host,
+            self.document_url,
+            source,
+            self.quirks_mode,
+        );
+        let element = self.context.adapter.element(self.host, handle)?;
+        Some(self.context.with_stylo(|context| {
+            let depth = element.as_node().depth();
+            context.thread_local.current_dom_depth = depth;
+            context
+                .thread_local
+                .bloom_filter
+                .insert_parents_recovering(element, depth);
+            StyleResolverForElement::new(
+                element,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            )
+            .resolve_primary_style(Some(inheritance), Some(inheritance))
+            .style
+            .0
+        }))
     }
 
     pub(crate) fn element_styles(
@@ -630,7 +667,6 @@ mod tests {
     use style::context::ElementCascadeInputs;
     use style::invalidation::element::restyle_hints::RestyleHint;
     use style::matching::MatchMethods;
-    use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
     use style_traits::ToCss;
 
     #[test]
