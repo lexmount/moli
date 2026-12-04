@@ -42,6 +42,7 @@ use super::{
     inline_svg_filter::svg_shape_filter,
     inline_svg_gradient::{computed_svg_color, gradient_brush, svg_fragment_target},
     inline_svg_html::layout_svg_foreign_object,
+    inline_svg_image::svg_image_node,
     inline_svg_mask::svg_shape_mask,
     inline_svg_pattern::{svg_pattern_layout, svg_pattern_range},
     inline_svg_text::shape_inline_svg_text,
@@ -433,7 +434,14 @@ impl NativeSvgCollector<'_, '_, '_> {
                     element_index,
                     &mut self.elements,
                 )?;
-                if let SvgSceneNode::Html { content, .. } = &node {
+                if let SvgSceneNode::Embedded { content, .. } = &node {
+                    self.retained_bytes =
+                        self.retained_bytes.saturating_add(content.retained_bytes());
+                }
+                node
+            } else if descriptor.kind == Image {
+                let node = svg_image_node(self.runtime, child, &computed, viewport, element_index)?;
+                if let SvgSceneNode::Embedded { content, .. } = &node {
                     self.retained_bytes =
                         self.retained_bytes.saturating_add(content.retained_bytes());
                 }
@@ -472,10 +480,11 @@ impl NativeSvgCollector<'_, '_, '_> {
                     transform,
                     text: text.layout,
                     spans: spans.into_boxed_slice(),
+                    opacity: computed.clone_opacity(),
                 }
-            } else if descriptor.kind == Use && computed.clone_opacity() == 1.0 {
+            } else if descriptor.kind == Use {
                 self.use_instance(child, &computed, viewport, depth + 1, element_index)?
-            } else if matches!(descriptor.kind, Svg | G | A) && computed.clone_opacity() == 1.0 {
+            } else if matches!(descriptor.kind, Svg | G | A) {
                 let local = resolve_svg_transform(&computed, viewport, || None)?;
                 let (child_viewport, mapping, clip) = if descriptor.kind == Svg {
                     let (child_viewport, mapping, rect) =
@@ -493,6 +502,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                     element_index,
                     transform: local.concatenate(mapping),
                     clip,
+                    opacity: computed.clone_opacity(),
                     children,
                 }
             } else {
@@ -521,6 +531,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 element_index,
                 transform: local,
                 clip: None,
+                opacity: style.clone_opacity(),
                 children: Vec::new(),
             });
         }
@@ -550,6 +561,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             element_index,
             transform: local.concatenate(mapping),
             clip,
+            opacity: style.clone_opacity(),
             children,
         })
     }
@@ -569,11 +581,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         };
 
         let visible = computed.clone_visibility() == Visibility::Visible;
-        let opacity = if visible {
-            computed.clone_opacity()
-        } else {
-            0.0
-        };
+        let opacity = computed.clone_opacity();
         let fill_rule = match computed.clone_fill_rule() {
             FillRule::Nonzero => PaintFillRule::NonZero,
             FillRule::Evenodd => PaintFillRule::EvenOdd,
@@ -588,7 +596,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             return None;
         }
         let resolve_opacity = |component| match component {
-            SVGOpacity::Opacity(component) => Some(component * opacity),
+            SVGOpacity::Opacity(component) => Some(if visible { component } else { 0.0 }),
             _ => None,
         };
         let paint_context = ShapePaintContext {
@@ -611,10 +619,6 @@ impl NativeSvgCollector<'_, '_, '_> {
         if matches!(&stroke_brush, SvgBrush::Pattern(_))
             || (fill_rule == PaintFillRule::EvenOdd && matches!(&fill, SvgBrush::Pattern(_)))
         {
-            return None;
-        }
-        // Joint fill/stroke opacity requires an isolated group at the shape.
-        if opacity < 1.0 && fill.is_visible() && stroke_brush.is_visible() {
             return None;
         }
         let transform = resolve_svg_transform(computed, viewport, || {
@@ -697,6 +701,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             transform,
             fill,
             fill_rule,
+            opacity,
             stroke,
         })
     }

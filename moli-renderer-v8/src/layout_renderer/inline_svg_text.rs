@@ -77,13 +77,9 @@ pub(super) fn shape_inline_svg_text(
     {
         return None;
     }
-    let color = text_fill(style, style.clone_opacity())?;
+    let color = text_fill(style)?;
     let mut input = SvgTextInput::default();
-    let context = TextCollectionContext {
-        viewport,
-        opacity: style.clone_opacity(),
-    };
-    input.collect(reads, root, style, color, context, 0)?;
+    input.collect(reads, root, style, color, viewport, 0)?;
     let context = moli_css_parse::CssNumericContext {
         font_size_px: Some(f64::from(
             style
@@ -126,12 +122,6 @@ pub(super) fn shape_inline_svg_text(
     })
 }
 
-#[derive(Clone, Copy)]
-struct TextCollectionContext {
-    viewport: SvgViewport,
-    opacity: f32,
-}
-
 #[derive(Default)]
 struct SvgTextInput {
     text: String,
@@ -147,7 +137,7 @@ impl SvgTextInput {
         node: DomHandle,
         style: &ServoArc<ComputedValues>,
         color: PaintColor,
-        context: TextCollectionContext,
+        viewport: SvgViewport,
         depth: usize,
     ) -> Option<()> {
         if depth >= 128 || !text_style_supported(reads.runtime(), node, style) {
@@ -180,7 +170,7 @@ impl SvgTextInput {
                     || super::inline_svg::has_mask(&span_style)
                     || super::inline_svg::svg_filter_attribute(reads.runtime(), child, &span_style)
                         .is_some()
-                    || resolve_svg_transform(&span_style, context.viewport, || None)?
+                    || resolve_svg_transform(&span_style, viewport, || None)?
                         != LayoutTransform2D::IDENTITY
                     || [
                         SvgPropertyId::X,
@@ -195,8 +185,8 @@ impl SvgTextInput {
                 {
                     return None;
                 }
-                let fill = text_fill(&span_style, context.opacity)?;
-                self.collect(reads, child, &span_style, fill, context, depth + 1)?;
+                let fill = text_fill(&span_style)?;
+                self.collect(reads, child, &span_style, fill, viewport, depth + 1)?;
             }
         }
         if depth != 0 && start != self.text.len() {
@@ -247,13 +237,13 @@ fn text_style_supported(runtime: &PageScriptHost, node: DomHandle, style: &Compu
         && !style.clone_display().is_none()
 }
 
-fn text_fill(style: &ComputedValues, opacity: f32) -> Option<PaintColor> {
+fn text_fill(style: &ComputedValues) -> Option<PaintColor> {
     if style.clone_visibility() != visibility::T::Visible {
         return Some(PaintColor::TRANSPARENT);
     }
     match (style.clone_fill().kind, style.clone_fill_opacity()) {
         (SVGPaintKind::Color(fill), SVGOpacity::Opacity(fill_opacity)) => {
-            Some(computed_svg_color(style, fill, fill_opacity * opacity))
+            Some(computed_svg_color(style, fill, fill_opacity))
         }
         (SVGPaintKind::None, _) => Some(PaintColor::TRANSPARENT),
         _ => None,

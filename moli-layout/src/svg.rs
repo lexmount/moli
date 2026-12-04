@@ -29,6 +29,8 @@ pub struct SvgPaintScene {
     size: LayoutSize,
     clips_overflow: bool,
     overflow_clip: bool,
+    group_depth: usize,
+    group_bounds: Option<LayoutRect>,
     commands: Vec<SvgPaintCommand>,
 }
 
@@ -49,7 +51,12 @@ enum SvgPaintCommand {
         transform: LayoutTransform2D,
     },
     PopFilter,
-    Html {
+    PushOpacity {
+        bounds: LayoutRect,
+        opacity: f32,
+    },
+    PopOpacity,
+    Embedded {
         snapshot: Arc<PaintSnapshot>,
         transform: LayoutTransform2D,
         clip: Option<LayoutRect>,
@@ -82,6 +89,7 @@ pub struct SvgShapeInput {
     pub transform: LayoutTransform2D,
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
+    pub opacity: f32,
     pub stroke: Option<Box<SvgShapeStroke>>,
     pub effects: Option<Box<SvgShapeEffects>>,
 }
@@ -266,22 +274,24 @@ pub enum SvgSceneNode {
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
         spans: Box<[(usize, LayoutRect)]>,
+        opacity: f32,
     },
-    Html {
+    Embedded {
         element_index: usize,
         transform: LayoutTransform2D,
-        content: Box<SvgEmbeddedHtml>,
+        content: Box<SvgEmbeddedContent>,
     },
     Container {
         element_index: usize,
         transform: LayoutTransform2D,
         clip: Option<(LayoutRect, LayoutTransform2D)>,
+        opacity: f32,
         children: Vec<SvgSceneNode>,
     },
 }
 
-/// Frozen paint and viewport-local geometry from an HTML layout subtree.
-pub struct SvgEmbeddedHtml {
+/// Frozen paint and local geometry of content placed inside an SVG viewport.
+pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
     pub snapshot: Arc<PaintSnapshot>,
@@ -289,7 +299,7 @@ pub struct SvgEmbeddedHtml {
     pub opacity: f32,
 }
 
-impl SvgEmbeddedHtml {
+impl SvgEmbeddedContent {
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + size_of::<PaintSnapshot>()
@@ -316,6 +326,8 @@ impl SvgSceneInput {
                 size,
                 clips_overflow: self.clips_overflow,
                 overflow_clip: false,
+                group_depth: 0,
+                group_bounds: None,
                 commands: Vec::new(),
             }),
             objects: collect_geometry.then(Vec::new),
@@ -334,7 +346,7 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
                 SvgSceneNode::Text { text, spans, .. } => {
                     text.retained_bytes() + size_of_val(spans.as_ref())
                 }
-                SvgSceneNode::Html { content, .. } => content.retained_bytes(),
+                SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
                 SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
             })
             .sum::<usize>()
@@ -367,6 +379,7 @@ impl SvgProjection {
                 let bounds = geometry_bounds(&shape.geometry)?;
                 if let Some(paint) = &mut self.paint {
                     let transform = parent.concatenate(shape.transform);
+                    let layer = paint.begin_opacity_group(shape.opacity);
                     if let Some(effects) = shape.effects.as_deref() {
                         paint.begin_shape_effects(effects, transform);
                     }
@@ -374,6 +387,7 @@ impl SvgProjection {
                     if let Some(effects) = shape.effects.as_deref() {
                         paint.end_shape_effects(effects, transform);
                     }
+                    paint.end_opacity_group(layer);
                 }
                 (shape.element_index, shape.transform, bounds)
             }
@@ -382,6 +396,7 @@ impl SvgProjection {
                 transform,
                 text,
                 spans,
+                opacity,
             } => {
                 let local_to_viewport = parent.concatenate(*transform);
                 if let Some(objects) = &mut self.objects {
@@ -393,15 +408,17 @@ impl SvgProjection {
                 }
                 if let Some(paint) = &mut self.paint {
                     let transform = local_to_viewport;
-                    paint.note_overflow_clip(text.bounds(), transform);
+                    let layer = paint.begin_opacity_group(*opacity);
+                    paint.note_paint_bounds(text.bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
                         transform,
                     });
+                    paint.end_opacity_group(layer);
                 }
                 (*element_index, *transform, text.bounds())
             }
-            SvgSceneNode::Html {
+            SvgSceneNode::Embedded {
                 element_index,
                 transform,
                 content,
@@ -418,8 +435,8 @@ impl SvgProjection {
                             size.height.max(content.bounds.height),
                         )
                     });
-                    paint.note_overflow_clip(ink_bounds, local_to_viewport);
-                    paint.commands.push(SvgPaintCommand::Html {
+                    paint.note_paint_bounds(ink_bounds, local_to_viewport);
+                    paint.commands.push(SvgPaintCommand::Embedded {
                         snapshot: content.snapshot.clone(),
                         transform: local_to_viewport,
                         clip,
@@ -443,8 +460,13 @@ impl SvgProjection {
                 element_index,
                 transform,
                 clip,
+                opacity,
                 children,
             } => {
+                let layer = self
+                    .paint
+                    .as_mut()
+                    .and_then(|paint| paint.begin_opacity_group(*opacity));
                 if let Some(paint) = &mut self.paint
                     && let Some((rect, local)) = clip
                 {
@@ -458,6 +480,9 @@ impl SvgProjection {
                     && clip.is_some()
                 {
                     paint.commands.push(SvgPaintCommand::PopClip);
+                }
+                if let Some(paint) = &mut self.paint {
+                    paint.end_opacity_group(layer);
                 }
                 (*element_index, *transform, bounds?)
             }
@@ -494,6 +519,11 @@ impl PartialEq for SvgPaintScene {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::eq(self, other)
     }
+}
+
+struct OpacityGroup {
+    index: usize,
+    outer_bounds: Option<LayoutRect>,
 }
 
 impl SvgPaintScene {
@@ -533,7 +563,7 @@ impl SvgPaintScene {
             let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
                 (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
             });
-            self.note_overflow_clip(
+            self.note_paint_bounds(
                 LayoutRect::new(
                     bounds.x - outset,
                     bounds.y - outset,
@@ -567,7 +597,7 @@ impl SvgPaintScene {
             });
         }
         if let Some(filter) = effects.filter {
-            self.note_overflow_clip(filter.region, transform);
+            self.note_paint_bounds(filter.region, transform);
             self.commands
                 .push(SvgPaintCommand::PushFilter { filter, transform });
         }
@@ -588,14 +618,64 @@ impl SvgPaintScene {
         }
     }
 
-    fn note_overflow_clip(&mut self, bounds: LayoutRect, transform: LayoutTransform2D) {
-        if self.clips_overflow && !self.overflow_clip {
-            self.overflow_clip = transform.map_rect(bounds).points.iter().any(|point| {
-                point.x < 0.0
-                    || point.y < 0.0
-                    || point.x > self.size.width
-                    || point.y > self.size.height
+    fn begin_opacity_group(&mut self, opacity: f32) -> Option<OpacityGroup> {
+        (opacity < 1.0).then(|| {
+            let group = OpacityGroup {
+                index: self.commands.len(),
+                outer_bounds: self.group_bounds.take(),
+            };
+            self.group_depth += 1;
+            self.commands.push(SvgPaintCommand::PushOpacity {
+                bounds: LayoutRect::ZERO,
+                opacity,
             });
+            group
+        })
+    }
+
+    fn end_opacity_group(&mut self, group: Option<OpacityGroup>) {
+        let Some(group) = group else {
+            return;
+        };
+        let bounds = self.group_bounds.take();
+        self.group_depth -= 1;
+        self.group_bounds = match (group.outer_bounds, bounds, self.group_depth) {
+            (Some(outer), Some(group), _) => Some(outer.union(group)),
+            (None, Some(group), 1..) => Some(group),
+            (outer, _, _) => outer,
+        };
+        if let Some(bounds) = bounds {
+            let SvgPaintCommand::PushOpacity {
+                bounds: group_bounds,
+                ..
+            } = &mut self.commands[group.index]
+            else {
+                unreachable!("opacity group records its push command");
+            };
+            *group_bounds = bounds;
+            self.commands.push(SvgPaintCommand::PopOpacity);
+        } else {
+            self.commands.truncate(group.index);
+        }
+    }
+
+    fn note_paint_bounds(&mut self, bounds: LayoutRect, transform: LayoutTransform2D) {
+        let check_overflow = self.clips_overflow && !self.overflow_clip;
+        if self.group_depth == 0 && !check_overflow {
+            return;
+        }
+        let bounds = transform.map_rect(bounds).bounding_rect();
+        if check_overflow {
+            self.overflow_clip = bounds.x < 0.0
+                || bounds.y < 0.0
+                || bounds.right() > self.size.width
+                || bounds.bottom() > self.size.height;
+        }
+        if self.group_depth != 0 {
+            self.group_bounds = Some(
+                self.group_bounds
+                    .map_or(bounds, |group| group.union(bounds)),
+            );
         }
     }
 
@@ -662,7 +742,18 @@ impl SvgPaintScene {
                     snapshot.push_fragment(PaintFragment::PopLayer);
                     snapshot.push_fragment(PaintFragment::PopLayer);
                 }
-                SvgPaintCommand::Html {
+                SvgPaintCommand::PushOpacity { bounds, opacity } => {
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: *opacity,
+                        blend_mode: crate::PaintBlendMode::Normal,
+                        composite: crate::PaintCompositeMode::SrcOver,
+                        clip: PaintShape::rect(*bounds),
+                        transform,
+                        filter: None,
+                    });
+                }
+                SvgPaintCommand::PopOpacity => snapshot.push_fragment(PaintFragment::PopLayer),
+                SvgPaintCommand::Embedded {
                     snapshot: content,
                     transform: local,
                     clip,
