@@ -646,7 +646,7 @@ async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
             document.body.innerHTML = `<svg width="110" height="50" style="display:block">
                 <defs><path id="horizontal" d="M20 18 H80"/>
                       <path id="vertical" d="M85 2 V42"/></defs>
-                <text id="row" font-family="Ahem" font-size="10" fill="red"><textPath id="along" href="#horizontal" startOffset="8">XX</textPath></text>
+                <text id="row" x="12" y="7" dx="1" dy="2" font-family="Ahem" font-size="10" fill="red"><textPath id="along" href="#horizontal" startOffset="8">XX</textPath></text>
                 <text font-family="Ahem" font-size="10" fill="blue"><textPath href="#vertical" startOffset="25%">XX</textPath></text>
             </svg>`;
         "##)?;
@@ -658,9 +658,9 @@ async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
             let start = (y * raster.width as usize + x) * 4;
             &raster.rgba[start..start + 4]
         };
-        assert_eq!(pixel(24, 14), [255, 255, 255, 255]);
-        assert_eq!(pixel(30, 14), [255, 0, 0, 255]);
-        assert_eq!(pixel(41, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(37, 16), [255, 255, 255, 255]);
+        assert_eq!(pixel(43, 16), [255, 0, 0, 255]);
+        assert_eq!(pixel(54, 16), [255, 0, 0, 255]);
         assert_eq!(pixel(89, 15), [0, 0, 255, 255]);
         assert_eq!(pixel(78, 20), [255, 255, 255, 255]);
         assert_eq!(vm.eval(r#"
@@ -669,10 +669,95 @@ async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
                 return [b.x,b.y,b.width,b.height,node.getComputedTextLength()];
             };
             JSON.stringify([out('row'),out('along')]);
-        "#)?, "[[28,10,20,10,20],[28,10,20,10,20]]");
+        "#)?, "[[41,12,20,10,20],[41,12,20,10,20]]");
         assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         Ok::<_, anyhow::Error>(())
     }).await.expect("glyphs follow the path while the same positions answer SVG DOM queries");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_markers_use_vertex_tangents_and_the_consumer_stroke() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-markers.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="55" height="42" style="display:block">
+                <defs><marker id="tip" markerWidth="6" markerHeight="6" viewBox="0 0 6 6"
+                    refX="3" refY="3" orient="auto-start-reverse">
+                    <rect x="3" y="2" width="3" height="2" fill="context-stroke"/>
+                </marker></defs>
+                <path id="target" d="M14 13 H36 V32" fill="none" stroke="red"
+                      marker-start="url(#tip)" marker-mid="url(#tip)" marker-end="url(#tip)"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(55, 42, 1.0))?
+            .expect("SVG vertex marker requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(12, 12), [255, 0, 0, 255]);
+        assert_eq!(pixel(37, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(35, 33), [255, 0, 0, 255]);
+        assert_eq!(pixel(12, 16), [255, 255, 255, 255]);
+        assert_eq!(vm.eval(r#"JSON.stringify((b=>[b.x,b.y,b.width,b.height])(document.getElementById('target').getBBox()))"#)?, "[14,13,22,19]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("vertex markers paint from path geometry without changing its object bounds");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_filter_primitives_and_css_functions_keep_their_order() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-filter-order.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(
+            r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="75" height="25" style="display:block">
+                <defs><filter id="filter" x="-1" y="-1" width="3" height="3"
+                    color-interpolation-filters="sRGB">
+                    <feColorMatrix type="saturate" values="0" result="gray"/>
+                    <feDropShadow in="gray" dx="8" dy="0" stdDeviation="0" flood-color="lime"/>
+                </filter></defs>
+                <rect x="5" y="5" width="10" height="12" fill="red" filter="url(#filter)"/>
+                <g style="filter:grayscale(1) drop-shadow(8px 0 lime)">
+                    <rect x="42" y="5" width="10" height="12" fill="red"/>
+                </g>
+            </svg>`;
+        "##,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(75, 25, 1.0))?
+            .expect("SVG filter screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(9, 8), pixel(46, 8));
+        let gray = pixel(9, 8)[0];
+        assert!((52..=56).contains(&gray));
+        assert_eq!(pixel(9, 8), [gray, gray, gray, 255]);
+        assert_eq!(pixel(19, 8), [0, 255, 0, 255]);
+        assert_eq!(pixel(56, 8), [0, 255, 0, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("all sources use ordered native filter operations");
 }
 
 #[tokio::test(flavor = "current_thread")]

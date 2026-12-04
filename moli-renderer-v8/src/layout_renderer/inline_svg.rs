@@ -15,12 +15,14 @@ use moli_layout::{
     LayoutRect, LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics,
     ResolvedLayoutStyle,
     svg::{
-        SvgBrush, SvgEffects, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneInput,
-        SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport, resolve_svg_stroke,
-        resolve_svg_transform, svg_children_bounds,
+        SvgBrush, SvgEffects, SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern,
+        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke, SvgViewport,
+        resolve_svg_stroke, resolve_svg_transform, svg_children_bounds, svg_css_filter,
     },
 };
-use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryElement};
+use moli_svg::{
+    SvgCapabilities, SvgElementKind, SvgGeometryElement, SvgMarkerVertexKind, marker_vertices,
+};
 use style::color::ColorSpace;
 use style::properties::{ComputedValues, LonghandId, PropertyId};
 use style::values::{
@@ -47,6 +49,7 @@ use super::{
     inline_svg_gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     inline_svg_html::layout_svg_foreign_object,
     inline_svg_image::svg_image_node,
+    inline_svg_marker::svg_marker_layout,
     inline_svg_mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
     inline_svg_pattern::{svg_pattern_layout, svg_pattern_range},
     inline_svg_text::shape_inline_svg_text,
@@ -340,6 +343,7 @@ fn collect_native_input(
         elements: vec![root],
         retained_bytes: 0,
         resources: &[],
+        context_paint: None,
     };
     let children = collector.children(root, viewport, 1)?;
     Some(InlineSvgInput {
@@ -359,6 +363,7 @@ struct NativeSvgCollector<'a, 'style, 'services> {
     elements: Vec<DomHandle>,
     retained_bytes: usize,
     resources: &'a [DomHandle],
+    context_paint: Option<[PaintColor; 2]>,
 }
 
 struct ShapePaintContext<'a> {
@@ -400,7 +405,6 @@ impl NativeSvgCollector<'_, '_, '_> {
             let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
             let can_add_effects = is_geometry || matches!(descriptor.kind, G | A);
             if !native_svg_paint_style(&computed)
-                || !computed.clone_filter().0.is_empty()
                 || (!can_add_effects && self.has_svg_effects(child, &computed))
             {
                 return None;
@@ -659,6 +663,17 @@ impl NativeSvgCollector<'_, '_, '_> {
         let effects = self.effects(element.handle(), computed, viewport, depth, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
+        let markers = if visible && has_markers(computed) {
+            let context_paint = [Some(&fill), stroke.as_deref().map(|stroke| &stroke.brush)].map(
+                |brush| match brush {
+                    Some(SvgBrush::Solid(color)) => *color,
+                    _ => PaintColor::TRANSPARENT,
+                },
+            );
+            self.markers(&paint_context, context_paint)?
+        } else {
+            None
+        };
         Some(SvgShapeInput {
             element_index,
             effects,
@@ -668,12 +683,90 @@ impl NativeSvgCollector<'_, '_, '_> {
             fill_rule,
             opacity,
             stroke,
+            markers,
         })
+    }
+
+    fn markers(
+        &self,
+        context: &ShapePaintContext<'_>,
+        context_paint: [PaintColor; 2],
+    ) -> Option<Option<Arc<SvgShapeMarkers>>> {
+        use style::values::generics::url::UrlOrNone;
+        let path = moli_svg::geometry_path(context.geometry)?;
+        let vertices = marker_vertices(&path);
+        let mut definitions = Vec::new();
+        for (reference, property, kind) in [
+            (
+                context.computed.clone_marker_start(),
+                LonghandId::MarkerStart,
+                SvgMarkerVertexKind::Start,
+            ),
+            (
+                context.computed.clone_marker_mid(),
+                LonghandId::MarkerMid,
+                SvgMarkerVertexKind::Mid,
+            ),
+            (
+                context.computed.clone_marker_end(),
+                LonghandId::MarkerEnd,
+                SvgMarkerVertexKind::End,
+            ),
+        ] {
+            let UrlOrNone::Url(reference) = reference else {
+                continue;
+            };
+            let mut reads = self.reads.borrow_mut();
+            let Some(target) = computed_svg_url_target(
+                &mut reads,
+                context.element,
+                context.computed,
+                &reference,
+                property,
+            ) else {
+                continue;
+            };
+            let Some(layout) =
+                svg_marker_layout(&mut reads, target, context.viewport, context.computed)
+            else {
+                continue;
+            };
+            drop(reads);
+            let placements = vertices
+                .iter()
+                .filter(|vertex| vertex.kind == kind)
+                .map(|vertex| layout.placement(vertex))
+                .collect::<Vec<_>>();
+            if placements.is_empty() {
+                continue;
+            }
+            let children = self.resource_children_with_paint(
+                target,
+                layout.viewport,
+                context.depth,
+                Some(context_paint),
+            )?;
+            let scene = SvgSceneInput {
+                transform: layout.mapping,
+                clips_overflow: layout.clip,
+                children,
+            };
+            definitions.push(SvgMarker::from_input(scene, layout.size, placements)?);
+        }
+        let order = context.computed.clone_paint_order();
+        use style::values::specified::svg::PaintOrder;
+        let order = if order.order_at(0) == PaintOrder::Normal {
+            [PaintOrder::Fill, PaintOrder::Stroke, PaintOrder::Markers]
+        } else {
+            [order.order_at(0), order.order_at(1), order.order_at(2)]
+        };
+        Some((!definitions.is_empty()).then(|| Arc::new(SvgShapeMarkers { definitions, order })))
     }
 
     fn has_svg_effects(&self, element: DomHandle, computed: &ComputedValues) -> bool {
         !matches!(computed.clone_clip_path(), ComputedClipPath::None)
             || has_mask(computed)
+            || !computed.clone_filter().0.is_empty()
             || svg_filter_attribute(self.runtime, element, computed).is_some()
     }
 
@@ -711,7 +804,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 viewport,
                 bounds,
             )?),
-            None => None,
+            None => svg_css_filter(computed, viewport, bounds),
         };
         let mask = if has_mask(computed) {
             let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
@@ -745,7 +838,8 @@ impl NativeSvgCollector<'_, '_, '_> {
             return Some(SvgBrush::Solid(PaintColor::TRANSPARENT));
         }
         let dom = self.runtime.dom_host();
-        match paint.kind {
+        let paint_kind = paint.kind;
+        match paint_kind {
             SVGPaintKind::Color(color) => Some(SvgBrush::Solid(computed_svg_color(
                 context.computed,
                 color,
@@ -790,7 +884,14 @@ impl NativeSvgCollector<'_, '_, '_> {
                 };
                 Some(SvgBrush::Solid(fallback))
             }
-            _ => None,
+            SVGPaintKind::ContextFill | SVGPaintKind::ContextStroke => {
+                let mut color = self.context_paint.map_or(PaintColor::TRANSPARENT, |paint| {
+                    paint[usize::from(matches!(paint_kind, SVGPaintKind::ContextStroke))]
+                });
+                color.alpha *= opacity;
+                Some(SvgBrush::Solid(color))
+            }
+            SVGPaintKind::None => Some(SvgBrush::Solid(PaintColor::TRANSPARENT)),
         }
     }
 
@@ -860,6 +961,16 @@ impl NativeSvgCollector<'_, '_, '_> {
         viewport: SvgViewport,
         depth: usize,
     ) -> Option<Vec<SvgSceneNode>> {
+        self.resource_children_with_paint(target, viewport, depth, self.context_paint)
+    }
+
+    fn resource_children_with_paint(
+        &self,
+        target: DomHandle,
+        viewport: SvgViewport,
+        depth: usize,
+        context_paint: Option<[PaintColor; 2]>,
+    ) -> Option<Vec<SvgSceneNode>> {
         if self.resources.contains(&target) || self.resources.len() >= 16 {
             return None;
         }
@@ -872,6 +983,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             elements: Vec::new(),
             retained_bytes: 0,
             resources: &resources,
+            context_paint,
         };
         content.children(target, viewport, depth + 1)
     }
@@ -906,15 +1018,18 @@ pub(super) fn has_mask(style: &ComputedValues) -> bool {
         .any(|image| !matches!(image, Image::None))
 }
 
+fn has_markers(style: &ComputedValues) -> bool {
+    !style.clone_marker_start().is_none()
+        || !style.clone_marker_mid().is_none()
+        || !style.clone_marker_end().is_none()
+}
+
 fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
     use style::properties::generated::longhands::{
         mix_blend_mode::computed_value::T as MixBlendMode,
         shape_rendering::computed_value::T as ShapeRendering,
     };
     style.clone_mix_blend_mode() == MixBlendMode::Normal
-        && style.clone_marker_start().is_none()
-        && style.clone_marker_mid().is_none()
-        && style.clone_marker_end().is_none()
         && (style.clone_vector_effect() - VectorEffect::NON_SCALING_STROKE).is_empty()
         && style.clone_shape_rendering() == ShapeRendering::Auto
 }
