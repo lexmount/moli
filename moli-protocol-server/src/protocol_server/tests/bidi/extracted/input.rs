@@ -201,11 +201,7 @@ async fn websocket_bidi_host_file_policy_blocks_client_paths() {
         }),
     )
     .await;
-    assert_eq!(download["error"], "invalid argument");
-    assert_eq!(
-        download["message"],
-        "Host file access is disabled by browser policy"
-    );
+    assert_eq!(download, json!({"id": 6, "type": "success", "result": {}}));
     assert!(!output_dir.path.exists());
     server.abort();
 }

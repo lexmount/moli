@@ -509,12 +509,9 @@ fn execute_devtools_set_download_behavior(
     // session directory. BiDi supplies its destination in the wire command.
     if behavior.download_path.is_some()
         && command.context.protocol != FrontendProtocol::WebDriverClassic
+        && conn.local_file_policy().blocks_host_file_access()
     {
-        conn.local_file_policy()
-            .check_host_file_access()
-            .map_err(|error| {
-                DevToolsError::new(DevToolsErrorKind::InvalidArgument, error.to_string())
-            })?;
+        return Ok(AutomationResult::Empty);
     }
 
     match target_contexts {
