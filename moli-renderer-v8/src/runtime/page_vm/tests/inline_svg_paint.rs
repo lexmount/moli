@@ -630,6 +630,52 @@ async fn inline_svg_patterns_inherit_tiles_and_follow_the_fill_and_stroke_paths(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-text-path.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns the font services");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="110" height="50" style="display:block">
+                <defs><path id="horizontal" d="M20 18 H80"/>
+                      <path id="vertical" d="M85 2 V42"/></defs>
+                <text id="row" font-family="Ahem" font-size="10" fill="red"><textPath id="along" href="#horizontal" startOffset="8">XX</textPath></text>
+                <text font-family="Ahem" font-size="10" fill="blue"><textPath href="#vertical" startOffset="25%">XX</textPath></text>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(110, 50, 1.0))?
+            .expect("SVG text path requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(24, 14), [255, 255, 255, 255]);
+        assert_eq!(pixel(30, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(41, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(89, 15), [0, 0, 255, 255]);
+        assert_eq!(pixel(78, 20), [255, 255, 255, 255]);
+        assert_eq!(vm.eval(r#"
+            const out = id => {
+                const node = document.getElementById(id), b = node.getBBox();
+                return [b.x,b.y,b.width,b.height,node.getComputedTextLength()];
+            };
+            JSON.stringify([out('row'),out('along')]);
+        "#)?, "[[28,10,20,10,20],[28,10,20,10,20]]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("glyphs follow the path while the same positions answer SVG DOM queries");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_group_effects_use_the_group_bounds() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

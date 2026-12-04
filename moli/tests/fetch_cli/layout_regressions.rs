@@ -558,6 +558,75 @@ fn wrapped_flex_distribution_keeps_child_positions_for_visible_and_scroll_overfl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_svg_css_fragment_references_keep_the_declaration_tree() -> Result<()> {
+    let app = Router::new()
+        .route(
+            "/page",
+            get(|| async {
+                Html(r##"<!doctype html>
+                    <base href="/different/">
+                    <link rel="stylesheet" href="/styles/icons.css">
+                    <style>body{margin:0;background:white}svg{display:block}</style>
+                    <svg width="80" height="20">
+                        <defs>
+                            <linearGradient id="paint"><stop stop-color="red"/></linearGradient>
+                            <clipPath id="cut"><rect x="60" width="10" height="20"/></clipPath>
+                        </defs>
+                        <g class="local"><rect width="20" height="20"/></g>
+                        <rect class="explicit" x="20" width="20" height="20"/>
+                        <use class="local" href="/sprite.svg#tile" x="40" width="20" height="20"/>
+                        <rect class="clipped" fill="blue" x="60" width="20" height="20"/>
+                    </svg>"##)
+            }),
+        )
+        .route(
+            "/styles/icons.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    ".local { fill: url(#paint) lime } \
+                    .explicit { fill: url(icons.css#paint) lime } \
+                    .clipped { clip-path: url(#cut) }",
+                )
+            }),
+        )
+        .route(
+            "/sprite.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg">
+                        <symbol id="tile" viewBox="0 0 20 20"><rect width="20" height="20"/></symbol>
+                    </svg>"#,
+                )
+            }),
+        )
+        .route(
+            "/control",
+            get(|| async {
+                Html(r#"<!doctype html><style>body{margin:0;background:white}svg{display:block}</style>
+                    <svg width="80" height="20">
+                        <rect width="20" height="20" fill="red"/>
+                        <rect x="20" width="20" height="20" fill="lime"/>
+                        <rect x="40" width="20" height="20" fill="red"/>
+                        <rect x="60" width="10" height="20" fill="blue"/>
+                    </svg>"#)
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let actual = run_visual_export(&format!("{base_url}/page"), "screenshot")?;
+    let control = run_visual_export(&format!("{base_url}/control"), "screenshot")?;
+    server.abort();
+    assert!(
+        actual == control,
+        "fragment syntax, inheritance, and explicit URLs resolve in their own tree scope"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_screenshot_paints_external_svg_use_symbols() -> Result<()> {
     use std::sync::{
         Arc,

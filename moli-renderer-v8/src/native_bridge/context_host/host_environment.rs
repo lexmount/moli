@@ -1919,6 +1919,16 @@ impl PageScriptHost {
             )
     }
 
+    pub(crate) fn specified_svg_url_is_local(
+        &self,
+        computed: &style::properties::ComputedValues,
+        property: style::properties::LonghandId,
+        expected: &url::Url,
+    ) -> Option<bool> {
+        self.style_engine
+            .specified_svg_url_is_local(computed, property, expected)
+    }
+
     pub(crate) fn computed_style_overrides_presentation_attribute(
         &self,
         computed: &style::properties::ComputedValues,

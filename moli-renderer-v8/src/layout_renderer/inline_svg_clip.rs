@@ -15,7 +15,7 @@ use crate::{
     native_bridge::element::StyleObservation,
 };
 
-use super::inline_svg_gradient::svg_fragment_target;
+use super::inline_svg_gradient::computed_svg_url_target;
 
 pub(super) fn svg_clip(
     reads: &mut StyleObservation<'_>,
@@ -26,7 +26,14 @@ pub(super) fn svg_clip(
 ) -> Option<SvgClip> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
-    let clip = svg_fragment_target(dom, element, reference.url()?)?;
+    let computed = reads.svg_computed_values(element)?;
+    let clip = computed_svg_url_target(
+        reads,
+        element,
+        &computed,
+        reference,
+        style::properties::LonghandId::ClipPath,
+    )?;
     let tag = dom
         .element(clip)
         .filter(|tag| tag.is_svg_element("clipPath"))?;
