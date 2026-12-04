@@ -20,10 +20,12 @@ use crate::service_worker_runtime::{
     ServiceWorkerUpdateViaCache, ServiceWorkerVersionId,
 };
 use crate::structured_clone::V8StructuredClonePayload;
-use crate::types::ServiceWorkerControllerChangeCompletion;
+use crate::types::{ServiceWorkerControllerChangeCompletion, ServiceWorkerWindowSubscription};
+use crate::window_document_identity::WindowIdentity;
 use crate::worker::{WorkerNetworkPolicy, WorkerScriptKind, WorkerSecureContextPolicy};
 use moli_storage_key::MoliStorageKey;
 use std::rc::Rc;
+use std::sync::Arc;
 use url::Url;
 
 pub(super) fn service_worker_first_party_storage_key(document_url: &Url) -> String {
@@ -124,11 +126,16 @@ pub(crate) struct PendingServiceWorkerReady {
     attached: bool,
 }
 
-pub(crate) struct ServiceWorkerContainerObserver {
-    owner: ServiceWorkerWindowOwner,
+struct ServiceWorkerContainerObserver {
     realm: WindowExecutionContextIdentity,
     container: v8::Weak<v8::Object>,
+}
+
+pub(super) struct ServiceWorkerWindowEnvironment {
+    dispatch_scope: OwnerDispatchScope,
+    subscription: Arc<ServiceWorkerWindowSubscription>,
     objects: Rc<ServiceWorkerWindowObjects>,
+    containers: Vec<ServiceWorkerContainerObserver>,
 }
 
 #[derive(Clone)]
@@ -147,6 +154,7 @@ impl PageScriptHost {
         document_owner: FrameDocumentTaskOwner,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
         reserved_client_id: Option<ServiceWorkerClientId>,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> ServiceWorkerClientId {
         reserved_client_id
             .filter(|client_id| {
@@ -157,6 +165,7 @@ impl PageScriptHost {
                     ServiceWorkerClientFrameType::TopLevel,
                     Some(WindowDocumentOwner::Frame(document_owner)),
                     completion_tx.clone(),
+                    retained_window.clone(),
                 )
             })
             .unwrap_or_else(|| {
@@ -166,6 +175,7 @@ impl PageScriptHost {
                     ServiceWorkerClientFrameType::TopLevel,
                     Some(WindowDocumentOwner::Frame(document_owner)),
                     completion_tx,
+                    retained_window,
                 )
             })
     }
@@ -177,6 +187,10 @@ impl PageScriptHost {
     ) {
         let document_url = self.document_url().clone();
         let storage_key = self.service_worker_document_storage_key();
+        let retained_window = self.retained_service_worker_window(
+            WindowDocumentOwner::Frame(transition.current_owner()),
+            &storage_key,
+        );
         let client_id = Self::register_main_service_worker_client(
             &self.browser_context_runtime,
             document_url,
@@ -184,6 +198,7 @@ impl PageScriptHost {
             transition.current_owner(),
             self.service_worker_task_sender(),
             reserved_client_id,
+            retained_window,
         );
         let retired_client_id = std::mem::replace(&mut self.service_worker_client_id, client_id);
         if retired_client_id != client_id {
@@ -397,23 +412,22 @@ impl PageScriptHost {
         &mut self,
         retired_owner: WindowDocumentOwner,
     ) {
+        self.retire_service_worker_document_requests(retired_owner);
+        self.service_worker_window_environments
+            .remove(&retired_owner.window_identity());
+    }
+
+    fn retire_service_worker_document_requests(&mut self, retired_owner: WindowDocumentOwner) {
         self.retire_web_mcp_document(retired_owner);
         let registration_count = self.pending_service_worker_registrations.len();
+        let unregister_count = self.pending_service_worker_unregisters.len();
+        let ready_count = self.pending_service_worker_ready.len();
         self.pending_service_worker_registrations
             .retain(|pending| !pending.target().same_window(retired_owner));
-        let unregister_count = self.pending_service_worker_unregisters.len();
         self.pending_service_worker_unregisters
             .retain(|pending| !pending.target().same_window(retired_owner));
-        let ready_count = self.pending_service_worker_ready.len();
         self.pending_service_worker_ready
             .retain(|pending| !pending.target().same_window(retired_owner));
-        let watcher_count = self.service_worker_container_observers.len();
-        self.service_worker_container_observers.retain(|watcher| {
-            !watcher
-                .owner
-                .window_document_owner()
-                .same_window(retired_owner)
-        });
         tracing::debug!(
             ?retired_owner,
             retired_registration_resolvers =
@@ -421,8 +435,7 @@ impl PageScriptHost {
             retired_unregister_resolvers =
                 unregister_count - self.pending_service_worker_unregisters.len(),
             retired_ready_resolvers = ready_count - self.pending_service_worker_ready.len(),
-            retired_containers = watcher_count - self.service_worker_container_observers.len(),
-            "retired service worker window state with document owner"
+            "retired service worker Document requests"
         );
     }
 
@@ -437,24 +450,38 @@ impl PageScriptHost {
         debug_assert!(retired.same_window(current));
         let containers = {
             let host = unsafe { &mut *host_ptr };
-            let containers = host.service_worker_containers_for_window(scope, retired, None);
-            host.retire_service_worker_window_document_owner(retired);
+            host.retire_service_worker_document_requests(retired);
+            let window = current.window_identity();
+            let Some(environment) = host.service_worker_window_environments.get(&window) else {
+                return;
+            };
+            let dispatch_scope = environment.dispatch_scope;
+            let containers = host.service_worker_containers_for_window(scope, window);
+            let storage_key = host
+                .service_worker_window_request_context(dispatch_scope)
+                .map(|context| context.serialized_storage_key());
+            if storage_key
+                .as_deref()
+                .is_none_or(|key| host.retained_service_worker_window(current, key).is_none())
+            {
+                host.service_worker_window_environments.remove(&window);
+            } else if let Some(objects) = host.service_worker_objects_for_window(window) {
+                let controller = host.published_service_worker_window_controller(dispatch_scope);
+                objects.set_controller(controller.as_deref());
+            }
             containers
         };
-        // The navigation installed a new client for the retained Window.
-        // Project its baseline into the existing containers before scripts run.
-        for (owner, realm, container) in containers {
-            let host = unsafe { &*host_ptr };
-            if !host.window_document_owner_is_current_for_dispatch_scope(
-                current,
-                owner.dispatch_scope(),
-            ) || !host.window_execution_context_identity_is_current(realm)
+        for (realm, container) in containers {
+            let dispatch_scope = realm.dispatch_scope();
+            let host = unsafe { &mut *host_ptr };
+            if !host.window_document_owner_is_current_for_dispatch_scope(current, dispatch_scope)
+                || !host.window_execution_context_identity_is_current(realm)
             {
                 continue;
             }
             if let Some(context) = container.get_creation_context(scope) {
                 let scope = &mut v8::ContextScope::new(scope, context);
-                crate::context_bootstrap::initialize_service_worker_container(scope, container);
+                crate::context_bootstrap::rebind_service_worker_container(scope, container);
             }
         }
     }
@@ -497,8 +524,11 @@ impl PageScriptHost {
             .retain(|pending| !is_retired(pending.payload()));
         self.pending_service_worker_ready
             .retain(|pending| !pending.payload().registration.belongs_to_realm(token));
-        self.service_worker_container_observers
-            .retain(|observer| observer.realm.realm_token() != token);
+        for environment in self.service_worker_window_environments.values_mut() {
+            environment
+                .containers
+                .retain(|observer| observer.realm.realm_token() != token);
+        }
     }
 
     fn service_worker_promise_resolver(
@@ -740,15 +770,27 @@ impl PageScriptHost {
     pub(crate) fn service_worker_container_observers_for_test(
         &self,
     ) -> Vec<(ServiceWorkerWindowOwner, String)> {
-        self.service_worker_container_observers
-            .iter()
-            .map(|observer| {
-                (
-                    observer.owner,
-                    observer.objects.storage_key().unwrap().to_owned(),
-                )
+        self.service_worker_window_environments
+            .values()
+            .flat_map(|environment| {
+                environment.containers.iter().filter_map(|observer| {
+                    let owner = self.service_worker_window_owner_for_dispatch_scope(
+                        observer.realm.dispatch_scope(),
+                    )?;
+                    Some((owner, environment.objects.storage_key().unwrap().to_owned()))
+                })
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn service_worker_subscription_for_test(
+        &self,
+        owner: WindowDocumentOwner,
+    ) -> Option<std::sync::Weak<WindowIdentity>> {
+        self.service_worker_window_environments
+            .get(&owner.window_identity())
+            .map(|environment| Arc::downgrade(&environment.subscription.window))
     }
 
     pub(crate) fn start_service_worker_runtime(
@@ -992,68 +1034,83 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         container: v8::Local<'_, v8::Object>,
         context: &ServiceWorkerWindowRequestContext,
-        retained_objects: Option<Rc<ServiceWorkerWindowObjects>>,
     ) -> Option<Rc<ServiceWorkerWindowObjects>> {
         let owner = context.owner();
         let realm = self.current_runtime_window_execution_context_identity_for_dispatch_scope(
             scope,
             owner.dispatch_scope(),
         )?;
-        if self
-            .service_worker_container_observers
-            .iter()
-            .any(|observer| {
-                observer.realm == realm && observer.container.to_local(scope) == Some(container)
-            })
-        {
-            return None;
-        }
-        self.service_worker_container_observers
-            .retain(|observer| !observer.container.is_empty());
+        let window = owner.window_document_owner().window_identity();
         let storage_key = context.serialized_storage_key();
-        let objects = self
-            .service_worker_container_observers
-            .iter()
-            .find(|observer| {
-                observer.objects.storage_key() == Some(storage_key.as_str())
-                    && self.same_service_worker_document(
-                        observer.owner.window_document_owner(),
-                        owner.window_document_owner(),
-                    )
-            })
-            .map(|observer| observer.objects.clone())
-            .or_else(|| {
-                let objects = retained_objects
-                    .filter(|objects| objects.storage_key() == Some(storage_key.as_str()))?;
-                let registrations = objects.observed_registrations();
-                let workers = objects.observed_workers();
-                if (!registrations.is_empty() || !workers.is_empty())
-                    && let Some(runtime) = self
-                        .browser_context_runtime
-                        .service_worker_runtime_if_initialized()
-                    && let Some(client_id) =
-                        self.service_worker_client_id_for_window_owner(owner.dispatch_scope())
-                {
-                    runtime.resume_window_observations(
-                        client_id,
-                        owner.window_document_owner(),
-                        storage_key.clone(),
-                        registrations,
-                        workers,
-                        self.service_worker_task_sender(),
-                    );
-                }
-                Some(objects)
-            })
-            .unwrap_or_else(|| Rc::new(ServiceWorkerWindowObjects::for_storage_key(storage_key)));
-        self.service_worker_container_observers
-            .push(ServiceWorkerContainerObserver {
-                owner,
+        if self
+            .retained_service_worker_window(owner.window_document_owner(), &storage_key)
+            .is_none()
+        {
+            let client_id = self.ensure_service_worker_client_for_request_context(context);
+            let subscription = self
+                .browser_context_runtime
+                .service_worker_runtime()
+                .window_subscription(client_id, owner.window_document_owner())?;
+            self.service_worker_window_environments.insert(
+                window,
+                ServiceWorkerWindowEnvironment {
+                    dispatch_scope: owner.dispatch_scope(),
+                    subscription,
+                    objects: Rc::new(ServiceWorkerWindowObjects::for_storage_key(storage_key)),
+                    containers: Vec::new(),
+                },
+            );
+        }
+        let environment = self
+            .service_worker_window_environments
+            .get_mut(&window)
+            .unwrap();
+        environment
+            .containers
+            .retain(|observer| !observer.container.is_empty());
+        if !environment.containers.iter().any(|observer| {
+            observer.realm == realm && observer.container.to_local(scope) == Some(container)
+        }) {
+            environment.containers.push(ServiceWorkerContainerObserver {
                 realm,
                 container: v8::Weak::new(scope, container),
-                objects: objects.clone(),
             });
-        Some(objects)
+        }
+        Some(environment.objects.clone())
+    }
+
+    fn retained_service_worker_window(
+        &self,
+        owner: WindowDocumentOwner,
+        storage_key: &str,
+    ) -> Option<Arc<ServiceWorkerWindowSubscription>> {
+        let environment = self
+            .service_worker_window_environments
+            .get(&owner.window_identity())?;
+        (environment.objects.storage_key() == Some(storage_key))
+            .then(|| environment.subscription.clone())
+    }
+
+    pub(crate) fn service_worker_objects_for_subscription(
+        &self,
+        window: &Arc<WindowIdentity>,
+        storage_key: &str,
+    ) -> Option<Rc<ServiceWorkerWindowObjects>> {
+        let environment = self
+            .service_worker_window_environments
+            .get(window.as_ref())?;
+        (Arc::ptr_eq(&environment.subscription.window, window)
+            && environment.objects.storage_key() == Some(storage_key))
+        .then(|| environment.objects.clone())
+    }
+
+    pub(crate) fn service_worker_objects_for_window(
+        &self,
+        window: WindowIdentity,
+    ) -> Option<Rc<ServiceWorkerWindowObjects>> {
+        self.service_worker_window_environments
+            .get(&window)
+            .map(|environment| environment.objects.clone())
     }
 
     pub(crate) fn service_worker_observation_is_current(
@@ -1076,24 +1133,19 @@ impl PageScriptHost {
     pub(crate) fn service_worker_containers_for_window<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-        window: WindowDocumentOwner,
-        storage_key: Option<&str>,
-    ) -> Vec<(
-        ServiceWorkerWindowOwner,
-        WindowExecutionContextIdentity,
-        v8::Local<'s, v8::Object>,
-    )> {
-        self.service_worker_container_observers
+        window: WindowIdentity,
+    ) -> Vec<(WindowExecutionContextIdentity, v8::Local<'s, v8::Object>)> {
+        let Some(environment) = self.service_worker_window_environments.get(&window) else {
+            return Vec::new();
+        };
+        environment
+            .containers
             .iter()
-            .filter(|observer| {
-                self.same_service_worker_document(observer.owner.window_document_owner(), window)
-                    && storage_key.is_none_or(|key| observer.objects.storage_key() == Some(key))
-            })
             .filter_map(|observer| {
                 observer
                     .container
                     .to_local(scope)
-                    .map(|container| (observer.owner, observer.realm, container))
+                    .map(|container| (observer.realm, container))
             })
             .collect()
     }
@@ -1103,8 +1155,13 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'_, '_>,
         retired_owner: WindowDocumentOwner,
     ) {
-        for (_, _, container) in
-            self.service_worker_containers_for_window(scope, retired_owner, None)
+        if let Some(objects) =
+            self.service_worker_objects_for_window(retired_owner.window_identity())
+        {
+            objects.set_controller(None);
+        }
+        for (_, container) in
+            self.service_worker_containers_for_window(scope, retired_owner.window_identity())
         {
             if let Some(context) = container.get_creation_context(scope) {
                 let scope = &mut v8::ContextScope::new(scope, context);
@@ -1410,6 +1467,7 @@ impl PageScriptHost {
             ServiceWorkerClientFrameType::TopLevel,
             Some(WindowDocumentOwner::LightweightPopup(document_owner)),
             self.service_worker_task_sender(),
+            None,
         );
         self.service_worker_popup_clients
             .insert(popup_id, client_id);
@@ -1448,6 +1506,14 @@ impl PageScriptHost {
             .frame_owner_store
             .current_child_document_task_owner(handle)
             .map(WindowDocumentOwner::Frame)?;
+        let retained_window = self
+            .storage_context_for_child_browsing_context(handle)
+            .and_then(|context| {
+                self.retained_service_worker_window(
+                    document_owner,
+                    &context.storage_key().serialized_storage_key(),
+                )
+            });
         let existing_client_id = self
             .child_browsing_contexts
             .get(&handle)
@@ -1462,6 +1528,7 @@ impl PageScriptHost {
                     ServiceWorkerClientFrameType::Nested,
                     Some(document_owner),
                     self.service_worker_task_sender(),
+                    retained_window.clone(),
                 )
         {
             self.set_frame_owner_child_service_worker_client_id(handle, Some(client_id));
@@ -1474,6 +1541,7 @@ impl PageScriptHost {
             ServiceWorkerClientFrameType::Nested,
             Some(document_owner),
             self.service_worker_task_sender(),
+            retained_window,
         );
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
             entry.set_service_worker_client_id(client_id);

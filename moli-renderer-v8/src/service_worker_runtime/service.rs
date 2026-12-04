@@ -836,6 +836,7 @@ mod tests {
                         window_document: Some(ServiceWorkerClientDocument::new(
                             crate::native_bridge::WindowDocumentOwner::for_test(0),
                         )),
+                        window_subscription: None,
                         endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                         focused: false,
                     },
@@ -1187,6 +1188,7 @@ mod tests {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },

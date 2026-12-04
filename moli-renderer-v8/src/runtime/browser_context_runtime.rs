@@ -1098,6 +1098,7 @@ mod tests {
             crate::service_worker_runtime::ServiceWorkerClientFrameType::TopLevel,
             Some(crate::native_bridge::WindowDocumentOwner::for_test(1)),
             client_queue.sender(),
+            None,
         );
         let (shared_wake_tx, _shared_wake_rx) =
             crate::shared_worker_runtime::shared_worker_owner_wake_channel();

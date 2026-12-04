@@ -732,6 +732,7 @@ fn bypassed_navigation_client_stays_uncontrolled_until_claimed() {
             ServiceWorkerClientFrameType::TopLevel,
             Some(crate::native_bridge::WindowDocumentOwner::for_test(1)),
             test_completion_sender(),
+            None,
         )
     );
     assert!(service.matching_controller_for_client(client_id).is_none());
@@ -2294,6 +2295,7 @@ fn unregister_last_controlled_client_queues_waiting_activation() {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -3144,6 +3146,7 @@ fn notification_action_navigate_routes_to_page_owner_without_click_event() {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(7),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(completion_queue.sender()),
                 focused: false,
             },

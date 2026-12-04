@@ -363,6 +363,7 @@ impl PageScriptHost {
             main_document_owner,
             service_worker_task_tx.clone(),
             reserved_service_worker_client_id,
+            None,
         );
         assert!(
             frame_owner_store
@@ -468,7 +469,7 @@ impl PageScriptHost {
             pending_service_worker_registrations: Default::default(),
             pending_service_worker_unregisters: Default::default(),
             pending_service_worker_ready: Default::default(),
-            service_worker_container_observers: Vec::new(),
+            service_worker_window_environments: HashMap::new(),
             service_worker_popup_clients: HashMap::new(),
             pending_service_worker_clients_open_window_popups: HashMap::new(),
             pending_window_messages: VecDeque::new(),

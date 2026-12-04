@@ -427,13 +427,11 @@ pub(crate) use self::service_worker_client_message::{
     RendererPageServiceWorkerClientMessageTask, ServiceWorkerClientMessageCallbackEffect,
     ServiceWorkerClientMessageEventKind,
 };
-#[cfg(test)]
-pub(crate) use self::service_worker_internal::RendererServiceWorkerInternalTaskKind;
 pub(crate) use self::service_worker_internal::{
     PageServiceWorkerInternalTargetEffect, PageServiceWorkerInternalTurnAction,
     PageServiceWorkerInternalTurnOutcome, RendererPageServiceWorkerInternalSender,
     RendererPageServiceWorkerInternalTask, RendererServiceWorkerInternalTask,
-    ServiceWorkerInternalCallbackEffect,
+    RendererServiceWorkerInternalTaskKind, ServiceWorkerInternalCallbackEffect,
 };
 pub(crate) use self::service_worker_tasks::RendererPageServiceWorkerTaskSender;
 #[cfg(test)]

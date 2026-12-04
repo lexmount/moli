@@ -1013,7 +1013,10 @@ pub(crate) struct PageScriptHost {
         crate::service_worker_request_ids::ServiceWorkerReadyRequestId,
         service_workers::PendingServiceWorkerReady,
     >,
-    service_worker_container_observers: Vec<service_workers::ServiceWorkerContainerObserver>,
+    service_worker_window_environments: HashMap<
+        crate::window_document_identity::WindowIdentity,
+        service_workers::ServiceWorkerWindowEnvironment,
+    >,
     service_worker_popup_clients: HashMap<u64, ServiceWorkerClientId>,
     pending_service_worker_clients_open_window_popups:
         HashMap<u64, service_workers::PendingServiceWorkerClientsOpenWindowPopup>,

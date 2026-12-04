@@ -361,6 +361,7 @@ impl RendererBrowserContextRuntime {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
+        retained_window: Option<std::sync::Arc<crate::types::ServiceWorkerWindowSubscription>>,
     ) -> ServiceWorkerClientId {
         let client_id = self.inner.service_worker_runtime.allocate_client_id();
         let inserted = self.inner.service_worker_runtime.register_window_client(
@@ -370,6 +371,7 @@ impl RendererBrowserContextRuntime {
             frame_type,
             document_owner,
             completion_tx,
+            retained_window,
         );
         debug_assert!(inserted, "new Service Worker client id must be unused");
         client_id
@@ -391,6 +393,7 @@ impl RendererBrowserContextRuntime {
             frame_type,
             document_owner,
             completion_tx,
+            None,
         )
     }
 
@@ -497,6 +500,7 @@ impl RendererBrowserContextRuntime {
             frame_type,
             document_owner,
             None,
+            None,
         )
     }
 
@@ -508,6 +512,7 @@ impl RendererBrowserContextRuntime {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         completion_tx: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
+        retained_window: Option<std::sync::Arc<crate::types::ServiceWorkerWindowSubscription>>,
     ) -> bool {
         self.inner.service_worker_runtime.update_window_client(
             client_id,
@@ -516,6 +521,7 @@ impl RendererBrowserContextRuntime {
             frame_type,
             document_owner,
             Some(completion_tx),
+            retained_window,
         )
     }
 

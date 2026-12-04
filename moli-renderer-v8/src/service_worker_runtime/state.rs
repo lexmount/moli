@@ -24,6 +24,7 @@ use crate::{
         AsyncSubresourceNetworkContext, ServiceWorkerClientMessageCompletion,
         ServiceWorkerClientMessagePublication, ServiceWorkerControllerChangeCompletion,
         ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
+        ServiceWorkerWindowSubscription,
     },
     window_document_identity::WindowDocumentOwner,
     worker::WorkerMessage,
@@ -199,7 +200,7 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) lifecycle_subscriptions:
-        HashMap<ServiceWorkerRegistrationId, HashSet<ServiceWorkerDocumentSubscription>>,
+        HashMap<ServiceWorkerRegistrationId, Vec<Weak<ServiceWorkerWindowSubscription>>>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
     /// A Window reads this selection after its controllerchange task. Fetch
     /// continues to use the service lane's current registry control state.
@@ -906,7 +907,7 @@ impl ServiceWorkerRuntimeState {
     ) {
         // A navigation can preserve both the Window and the Page route.
         if self.document_subscription(subscription.client_id, sender) == Some(subscription) {
-            self.subscribe_to_registration(registration_id, subscription);
+            self.observe_registration_for_window_client(registration_id, subscription.client_id);
         }
     }
 
@@ -915,47 +916,30 @@ impl ServiceWorkerRuntimeState {
         registration_id: ServiceWorkerRegistrationId,
         client_id: ServiceWorkerClientId,
     ) {
-        if let Some(subscription) = self
+        let Some(window) = self
             .live_clients
-            .get(&client_id)
-            .and_then(ServiceWorkerClient::document_subscription)
-        {
-            self.subscribe_to_registration(registration_id, subscription);
-        }
-    }
-
-    fn subscribe_to_registration(
-        &mut self,
-        registration_id: ServiceWorkerRegistrationId,
-        subscription: ServiceWorkerDocumentSubscription,
-    ) {
-        if self.registrations.contains_key(&registration_id) {
-            self.lifecycle_subscriptions
-                .entry(registration_id)
-                .or_default()
-                .insert(subscription);
-        }
-    }
-
-    pub(super) fn registration_subscriber(
-        &self,
-        subscription: ServiceWorkerDocumentSubscription,
-    ) -> Option<(&RendererPageServiceWorkerTaskSender, WindowDocumentOwner)> {
-        let client = self.live_clients.get(&subscription.client_id)?;
-        if client.document_subscription() != Some(subscription) {
-            return None;
-        }
-        let ServiceWorkerClientEndpoint::Page(sender) = &client.endpoint else {
-            return None;
+            .get_mut(&client_id)
+            .and_then(ServiceWorkerClient::window_subscription)
+        else {
+            return;
         };
-        Some((sender, client.document_owner()?))
+        if self.registrations.contains_key(&registration_id) {
+            let subscription = Arc::downgrade(&window);
+            let subscriptions = self
+                .lifecycle_subscriptions
+                .entry(registration_id)
+                .or_default();
+            subscriptions.retain(|entry| entry.strong_count() != 0);
+            if !subscriptions
+                .iter()
+                .any(|entry| entry.ptr_eq(&subscription))
+            {
+                subscriptions.push(subscription);
+            }
+        }
     }
 
-    pub(super) fn retire_registration_subscriptions(&mut self, client_id: ServiceWorkerClientId) {
-        self.lifecycle_subscriptions.retain(|_, subscriptions| {
-            subscriptions.retain(|subscription| subscription.client_id != client_id);
-            !subscriptions.is_empty()
-        });
+    pub(super) fn retire_ready_jobs(&mut self, client_id: ServiceWorkerClientId) {
         self.pending_ready_jobs.retain(|job| {
             !job.subscription
                 .is_some_and(|subscription| subscription.client_id == client_id)
@@ -1031,6 +1015,7 @@ pub(super) struct ServiceWorkerClient {
     pub(super) execution_ready: bool,
     pub(super) discarded_or_frozen: bool,
     pub(super) window_document: Option<ServiceWorkerClientDocument>,
+    pub(super) window_subscription: Option<Arc<ServiceWorkerWindowSubscription>>,
     pub(super) endpoint: ServiceWorkerClientEndpoint,
     pub(super) focused: bool,
 }
@@ -1052,6 +1037,23 @@ impl ServiceWorkerClientDocument {
 }
 
 impl ServiceWorkerClient {
+    pub(super) fn window_subscription(&mut self) -> Option<Arc<ServiceWorkerWindowSubscription>> {
+        let ServiceWorkerClientEndpoint::Page(sender) = &self.endpoint else {
+            return None;
+        };
+        let document = self.window_document?;
+        Some(
+            self.window_subscription
+                .get_or_insert_with(|| {
+                    Arc::new(ServiceWorkerWindowSubscription {
+                        window: Arc::new(document.owner.window_identity()),
+                        sender: sender.clone(),
+                    })
+                })
+                .clone(),
+        )
+    }
+
     fn document_subscription(&self) -> Option<ServiceWorkerDocumentSubscription> {
         self.window_completion_target()?;
         Some(ServiceWorkerDocumentSubscription {

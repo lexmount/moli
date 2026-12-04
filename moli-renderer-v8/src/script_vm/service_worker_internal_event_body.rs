@@ -14,12 +14,24 @@ impl ScriptVm {
         &mut self,
         notification: ServiceWorkerLifecycleNotification,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
+        let Some(window) = notification.window.upgrade() else {
+            return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
+        };
+        let Some(objects) = self
+            ._context_host
+            .borrow()
+            .service_worker_objects_for_subscription(&window, &notification.storage_key)
+        else {
+            return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
+        };
         let callback_effect = self.with_default_context_scope(move |scope, host_ptr| {
             Ok(
                 crate::context_bootstrap::dispatch_service_worker_lifecycle_notification(
                     scope,
                     host_ptr,
-                    notification,
+                    *window,
+                    objects,
+                    notification.change,
                 ),
             )
         })?;

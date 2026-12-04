@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::ServiceWorkerWindowSubscription;
 
 impl ServiceWorkerRuntimeService {
     #[cfg(test)]
@@ -40,6 +41,7 @@ impl ServiceWorkerRuntimeService {
             frame_type,
             document_owner,
             ServiceWorkerClientEndpoint::Page(completion_tx),
+            None,
         );
         debug_assert!(inserted, "new ServiceWorker client id must be unused");
         self.mark_client_execution_ready(client_id);
@@ -54,6 +56,7 @@ impl ServiceWorkerRuntimeService {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         completion_tx: RendererPageServiceWorkerTaskSender,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         if !self.register_window_client_with_storage_key(
             client_id,
@@ -62,6 +65,7 @@ impl ServiceWorkerRuntimeService {
             frame_type,
             document_owner,
             ServiceWorkerClientEndpoint::Page(completion_tx),
+            retained_window,
         ) {
             return false;
         }
@@ -119,6 +123,7 @@ impl ServiceWorkerRuntimeService {
             ServiceWorkerClientEndpoint::ReservedPage {
                 bypass_service_worker,
             },
+            None,
         );
         debug_assert!(
             inserted,
@@ -163,6 +168,7 @@ impl ServiceWorkerRuntimeService {
                     execution_ready: true,
                     discarded_or_frozen: false,
                     window_document: None,
+                    window_subscription: None,
                     endpoint: ServiceWorkerClientEndpoint::Worker(worker_tx),
                     focused: false,
                 },
@@ -216,6 +222,7 @@ impl ServiceWorkerRuntimeService {
                     execution_ready: false,
                     discarded_or_frozen: false,
                     window_document: None,
+                    window_subscription: None,
                     endpoint: ServiceWorkerClientEndpoint::PendingWorker,
                     focused: false,
                 },
@@ -298,6 +305,7 @@ impl ServiceWorkerRuntimeService {
                 execution_ready: false,
                 discarded_or_frozen: false,
                 window_document: None,
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::PendingWorker,
                 focused: false,
             },
@@ -341,6 +349,7 @@ impl ServiceWorkerRuntimeService {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         endpoint: ServiceWorkerClientEndpoint,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
         let bypass_service_worker = matches!(
@@ -374,6 +383,7 @@ impl ServiceWorkerRuntimeService {
                     execution_ready: false,
                     discarded_or_frozen: false,
                     window_document: document_owner.map(ServiceWorkerClientDocument::new),
+                    window_subscription: retained_window,
                     endpoint,
                     focused: false,
                 },
@@ -403,7 +413,7 @@ impl ServiceWorkerRuntimeService {
         let progress = {
             let mut state = self.inner.state.lock();
             state.live_clients.remove(&client_id);
-            state.retire_registration_subscriptions(client_id);
+            state.retire_ready_jobs(client_id);
             state.published_window_controllers.remove(&client_id);
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
@@ -456,6 +466,7 @@ impl ServiceWorkerRuntimeService {
             frame_type,
             document_owner,
             None,
+            None,
         )
     }
 
@@ -467,6 +478,7 @@ impl ServiceWorkerRuntimeService {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         completion_tx: RendererPageServiceWorkerTaskSender,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         self.update_client_document_with_storage_key_internal(
             client_id,
@@ -475,6 +487,7 @@ impl ServiceWorkerRuntimeService {
             frame_type,
             document_owner,
             Some(completion_tx),
+            retained_window,
         )
     }
 
@@ -486,6 +499,7 @@ impl ServiceWorkerRuntimeService {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<crate::window_document_identity::WindowDocumentOwner>,
         completion_tx: Option<RendererPageServiceWorkerTaskSender>,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         let current_document_url = service_worker_current_url_for_creation_url(&document_url);
         let progress = {
@@ -506,8 +520,8 @@ impl ServiceWorkerRuntimeService {
                     .page_task_sender()
                     .is_some_and(|sender| !sender.same_internal_route_as(current))
             });
-            if document_changed || route_changed {
-                state.retire_registration_subscriptions(client_id);
+            if document_changed || route_changed || client.storage_key != storage_key {
+                state.retire_ready_jobs(client_id);
             }
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
@@ -520,6 +534,16 @@ impl ServiceWorkerRuntimeService {
                 registration_ids.iter().copied(),
             );
             if let Some(client) = state.live_clients.get_mut(&client_id) {
+                let subscription = retained_window.or_else(|| {
+                    let subscription = client.window_subscription.as_ref()?;
+                    (client.storage_key == storage_key
+                        && Some(*subscription.window)
+                            == document_owner.map(|owner| owner.window_identity())
+                        && completion_tx.as_ref().is_none_or(|sender| {
+                            subscription.sender.same_internal_source_as(sender)
+                        }))
+                    .then(|| subscription.clone())
+                });
                 if !moli_url::same_origin(&client.document_url, &current_document_url) {
                     client.exposed_id = allocate_service_worker_exposed_client_id();
                 }
@@ -531,6 +555,7 @@ impl ServiceWorkerRuntimeService {
                 if document_changed {
                     client.window_document = document_owner.map(ServiceWorkerClientDocument::new);
                 }
+                client.window_subscription = subscription;
                 if let Some(completion_tx) = completion_tx {
                     client.endpoint = ServiceWorkerClientEndpoint::Page(completion_tx);
                 }
@@ -610,6 +635,18 @@ impl ServiceWorkerRuntimeService {
             .published_window_controllers
             .get(&client_id)
             .cloned()
+    }
+
+    pub(crate) fn window_subscription(
+        &self,
+        client_id: ServiceWorkerClientId,
+        document_owner: crate::window_document_identity::WindowDocumentOwner,
+    ) -> Option<Arc<ServiceWorkerWindowSubscription>> {
+        let mut state = self.inner.state.lock();
+        let client = state.live_clients.get_mut(&client_id)?;
+        (client.document_owner() == Some(document_owner))
+            .then(|| client.window_subscription())
+            .flatten()
     }
 
     pub(crate) fn publish_window_controller(

@@ -28,6 +28,10 @@ impl RendererPageServiceWorkerTaskSender {
         self.internal.same_route_as(&other.internal)
     }
 
+    pub(crate) fn same_internal_source_as(&self, other: &Self) -> bool {
+        self.internal.same_source_as(&other.internal)
+    }
+
     pub(crate) fn new(
         internal: RendererPageServiceWorkerInternalSender,
         client_message: RendererPageServiceWorkerClientMessageSender,

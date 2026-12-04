@@ -37,6 +37,15 @@ impl ScriptVm {
             .map(|(owner, storage_key)| (owner.window_document_owner(), storage_key))
     }
 
+    pub(crate) fn service_worker_subscription_for_test(
+        &self,
+        owner: crate::native_bridge::WindowDocumentOwner,
+    ) -> Option<std::sync::Weak<crate::window_document_identity::WindowIdentity>> {
+        self._context_host
+            .borrow()
+            .service_worker_subscription_for_test(owner)
+    }
+
     pub(crate) fn service_worker_internal_window_client_target_for_test(
         &self,
         dispatch_scope: crate::native_bridge::OwnerDispatchScope,

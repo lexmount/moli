@@ -2,7 +2,10 @@
 use crate::runtime::WorkerInspectorError;
 #[cfg(feature = "devtools")]
 use anyhow::Result;
-use std::collections::{HashMap, hash_map::Entry};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    sync::Arc,
+};
 
 use parking_lot::Mutex;
 use url::Url;
@@ -16,6 +19,7 @@ use crate::service_worker_runtime::{
 };
 #[cfg(feature = "devtools")]
 use crate::service_worker_runtime::{ServiceWorkerRegistrationId, ServiceWorkerVersionId};
+use crate::types::ServiceWorkerWindowSubscription;
 use crate::window_document_identity::WindowDocumentOwner;
 use crate::worker_owner_wake::WorkerOwnerWakeRoutes;
 
@@ -53,6 +57,7 @@ struct DeferredServiceWorkerWindowClient {
     frame_type: ServiceWorkerClientFrameType,
     document_owner: Option<WindowDocumentOwner>,
     completion_tx: RendererPageServiceWorkerTaskSender,
+    retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
 }
 
 impl std::fmt::Debug for LazyServiceWorkerRuntime {
@@ -143,6 +148,7 @@ impl LazyServiceWorkerRuntime {
                 client.frame_type,
                 client.document_owner,
                 client.completion_tx,
+                client.retained_window,
             );
             debug_assert!(inserted, "deferred Service Worker client id must be unique");
         }
@@ -190,6 +196,7 @@ impl LazyServiceWorkerRuntime {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<WindowDocumentOwner>,
         completion_tx: RendererPageServiceWorkerTaskSender,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         let service = {
             let mut state = self.state.lock();
@@ -201,6 +208,7 @@ impl LazyServiceWorkerRuntime {
                         frame_type,
                         document_owner,
                         completion_tx,
+                        retained_window,
                     };
                     return match window_clients.entry(client_id) {
                         Entry::Vacant(entry) => {
@@ -220,6 +228,7 @@ impl LazyServiceWorkerRuntime {
             frame_type,
             document_owner,
             completion_tx,
+            retained_window,
         )
     }
 
@@ -231,6 +240,7 @@ impl LazyServiceWorkerRuntime {
         frame_type: ServiceWorkerClientFrameType,
         document_owner: Option<WindowDocumentOwner>,
         completion_tx: Option<RendererPageServiceWorkerTaskSender>,
+        retained_window: Option<Arc<ServiceWorkerWindowSubscription>>,
     ) -> bool {
         let service = {
             let mut state = self.state.lock();
@@ -246,6 +256,7 @@ impl LazyServiceWorkerRuntime {
                     if let Some(completion_tx) = completion_tx {
                         client.completion_tx = completion_tx;
                     }
+                    client.retained_window = retained_window;
                     return true;
                 }
                 LazyServiceWorkerRuntimeState::Live(service) => service.clone(),
@@ -259,6 +270,7 @@ impl LazyServiceWorkerRuntime {
                 frame_type,
                 document_owner,
                 completion_tx,
+                retained_window,
             )
         } else {
             service.update_client_document_with_storage_key(

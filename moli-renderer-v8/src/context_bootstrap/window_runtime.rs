@@ -6,6 +6,7 @@ mod navigator;
 mod obsolete;
 mod performance;
 mod service_worker;
+pub(in crate::context_bootstrap) use self::service_worker::refresh_lightweight_popup_service_worker_container;
 mod structured_clone;
 
 pub(super) use base64::{window_atob_callback, window_btoa_callback};
@@ -44,9 +45,9 @@ pub(crate) use service_worker::{
     ServiceWorkerWindowObjects, dispatch_service_worker_client_message_body,
     dispatch_service_worker_controller_change, dispatch_service_worker_lifecycle_notification,
     dispatch_worker_service_worker_controller_change, initialize_service_worker_container,
-    publish_service_worker_client_message_source, retire_service_worker_container,
-    settle_service_worker_ready_completion, settle_service_worker_registration_completion,
-    settle_service_worker_unregister_completion,
+    publish_service_worker_client_message_source, rebind_service_worker_container,
+    retire_service_worker_container, settle_service_worker_ready_completion,
+    settle_service_worker_registration_completion, settle_service_worker_unregister_completion,
 };
 pub(super) use service_worker::{
     navigator_service_worker_controller_getter_callback,
