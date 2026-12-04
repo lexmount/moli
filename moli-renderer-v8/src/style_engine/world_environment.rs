@@ -235,6 +235,13 @@ impl StyloStyleEnvironment {
         self
     }
 
+    pub(crate) fn media_type_name(self) -> &'static str {
+        match self.media_type {
+            StyloStyleMediaType::Screen => "screen",
+            StyloStyleMediaType::Print => "print",
+        }
+    }
+
     pub(super) fn stylo_media_type(self) -> MediaType {
         match self.media_type {
             StyloStyleMediaType::Screen => MediaType::screen(),

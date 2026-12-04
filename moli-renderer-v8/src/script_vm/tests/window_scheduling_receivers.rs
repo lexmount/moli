@@ -21,7 +21,18 @@ fn assert_native_bridge_scheduling_receivers(policy: LayoutPolicy) {
 (() => {
   const native = bridge.window;
   const cancellations = {setTimeout:'clearTimeout', setInterval:'clearInterval',
-    requestAnimationFrame:'cancelAnimationFrame', requestIdleCallback:'cancelIdleCallback'};
+    requestAnimationFrame:'cancelAnimationFrame',
+    webkitRequestAnimationFrame:'webkitCancelAnimationFrame',
+    requestIdleCallback:'cancelIdleCallback'};
+  for (const [name, modern] of [['webkitRequestAnimationFrame', 'requestAnimationFrame'],
+                                ['webkitCancelAnimationFrame', 'cancelAnimationFrame']]) {
+    const property = Object.getOwnPropertyDescriptor(window, name);
+    const method = property.value;
+    if (method === window[modern] || method.name !== name || method.length !== 1 ||
+        !property.enumerable || !property.configurable || !property.writable) {
+      return name + ' shape';
+    }
+  }
   let traps = 0, conversions = 0;
   const proxy = new Proxy(native, {get() { traps++; throw new Error('unexpected trap'); }});
   const number = {valueOf() { conversions++; return 2147483647; }};
@@ -47,6 +58,8 @@ fn assert_native_bridge_scheduling_receivers(policy: LayoutPolicy) {
     }
     conversions = 0;
   }
+  cancelAnimationFrame(webkitRequestAnimationFrame(() => __nativeSchedulingCallbacks++));
+  webkitCancelAnimationFrame(requestAnimationFrame(() => __nativeSchedulingCallbacks++));
   return traps === 0 ? 'ok' : 'receiver invoked traps';
 })()
 "#,

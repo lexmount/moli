@@ -76,6 +76,30 @@ struct WindowRequestAnimationFrameArgs {
 }
 
 #[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Window.webkitRequestAnimationFrame")]
+struct WindowWebkitRequestAnimationFrameArgs {
+    #[webidl(
+        required,
+        converter = "callback_function",
+        missing_message = "Failed to execute 'webkitRequestAnimationFrame' on 'Window': parameter 1 is not a function."
+    )]
+    callback: webidl::WebIdlCallbackFunction,
+}
+
+fn parse_window_animation_frame_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<webidl::WebIdlCallbackFunction> {
+    if args.data().is_true() {
+        webidl::parse_args::<WindowWebkitRequestAnimationFrameArgs>(scope, args)
+            .map(|parsed| parsed.callback)
+    } else {
+        webidl::parse_args::<WindowRequestAnimationFrameArgs>(scope, args)
+            .map(|parsed| parsed.callback)
+    }
+}
+
+#[derive(webidl::WebIdlArgs)]
 #[webidl(prefix = "Window.requestIdleCallback")]
 struct WindowRequestIdleCallbackArgs {
     #[webidl(
@@ -93,6 +117,26 @@ struct WindowRequestIdleCallbackArgs {
 struct WindowCancelAnimationFrameArgs {
     #[webidl(required, converter = "unsigned_long")]
     handle: u32,
+}
+
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "Window.webkitCancelAnimationFrame")]
+struct WindowWebkitCancelAnimationFrameArgs {
+    #[webidl(required, converter = "unsigned_long")]
+    handle: u32,
+}
+
+fn parse_window_animation_frame_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<u32> {
+    if args.data().is_true() {
+        webidl::parse_args::<WindowWebkitCancelAnimationFrameArgs>(scope, args)
+            .map(|parsed| parsed.handle)
+    } else {
+        webidl::parse_args::<WindowCancelAnimationFrameArgs>(scope, args)
+            .map(|parsed| parsed.handle)
+    }
 }
 
 #[derive(webidl::WebIdlArgs)]
@@ -668,10 +712,10 @@ pub(super) fn window_cancel_animation_frame_callback<'s>(
         realtime_animation_frames::cancel(scope, args, host_ptr);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<WindowCancelAnimationFrameArgs>(scope, &args) else {
+    let Some(handle) = parse_window_animation_frame_handle(scope, &args) else {
         return;
     };
-    cancel_window_timer_for_receiver(scope, args.this(), parsed.handle);
+    cancel_window_timer_for_receiver(scope, args.this(), handle);
 }
 
 pub(super) fn window_cancel_idle_callback<'s>(
@@ -713,7 +757,7 @@ pub(super) fn window_request_animation_frame_callback<'s>(
         realtime_animation_frames::request(scope, args, rv, host_ptr);
         return;
     }
-    let Some(parsed) = webidl::parse_args::<WindowRequestAnimationFrameArgs>(scope, &args) else {
+    let Some(callback) = parse_window_animation_frame_callback(scope, &args) else {
         return;
     };
 
@@ -737,7 +781,7 @@ pub(super) fn window_request_animation_frame_callback<'s>(
     let runtime = unsafe { &mut *host_ptr };
     let timeout_id = runtime.queue_window_animation_frame_callback(
         scope,
-        parsed.callback,
+        callback,
         args.this(),
         target_timestamp,
         delay_ms,

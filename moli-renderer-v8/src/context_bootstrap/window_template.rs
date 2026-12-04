@@ -2,7 +2,7 @@ use super::{
     canvas::window_create_image_bitmap_callback,
     indexed_db::window_indexed_db_getter,
     location_runtime::{window_location_setter, window_navigation_setter},
-    media_queries::window_match_media_callback,
+    media_queries::{window_match_media_callback, window_style_media_getter},
     navigation_callbacks::{
         window_history_getter, window_location_getter, window_navigation_getter,
     },
@@ -170,6 +170,24 @@ struct WindowPostNetworkTemplateMethodsDeclaration {
     cancel_animation_frame: (),
 
     #[webapi(
+        method = "webkitRequestAnimationFrame",
+        length = 1,
+        callback = window_host::window_request_animation_frame_callback,
+        data = v8::Boolean::new(scope, true),
+        access_policy = require_same_origin_window_receiver
+    )]
+    webkit_request_animation_frame: (),
+
+    #[webapi(
+        method = "webkitCancelAnimationFrame",
+        length = 1,
+        callback = window_host::window_cancel_animation_frame_callback,
+        data = v8::Boolean::new(scope, true),
+        access_policy = require_same_origin_window_receiver
+    )]
+    webkit_cancel_animation_frame: (),
+
+    #[webapi(
         method,
         length = 1,
         callback = window_host::window_request_idle_callback,
@@ -204,6 +222,12 @@ struct WindowSelectionTemplateMethodsDeclaration {
 struct WindowMediaTemplateMethodsDeclaration {
     #[webapi(method, length = 1, callback = window_match_media_callback)]
     match_media: (),
+    #[webapi(
+        accessor_property,
+        getter = window_style_media_getter,
+        access_policy = require_same_origin_window_receiver
+    )]
+    style_media: (),
 }
 
 #[derive(WebApiFunctionTemplate)]

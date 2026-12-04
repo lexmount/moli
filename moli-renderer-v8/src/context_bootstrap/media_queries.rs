@@ -1,4 +1,6 @@
 mod evaluation;
+mod legacy;
+pub(super) use self::legacy::window_style_media_getter;
 pub(in crate::context_bootstrap) use event::build_media_query_list_event_template;
 use moli_webapi::events::media_query_list_event as event;
 mod events;
