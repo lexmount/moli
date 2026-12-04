@@ -4,6 +4,7 @@ mod helpers;
 mod length;
 mod matrix;
 mod path;
+pub mod timing;
 mod transform;
 
 pub use conditional::{required_extension_tokens, system_language_tokens};
