@@ -552,6 +552,37 @@ impl DocumentRuntime {
         (effects, prepublished_removals)
     }
 
+    pub(crate) fn set_svg_base_value(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        handle: DomHandle,
+        property: moli_svg::SvgPropertyId,
+        value: &moli_svg::SvgValue,
+    ) -> Result<bool, moli_svg::SvgValueError> {
+        let serialized = self
+            .dom_host
+            .svg_element(handle)
+            .ok_or(moli_svg::SvgValueError::UnsupportedProperty)?
+            .serialize_base_value(property, value)?;
+        let name = property.name();
+        let (namespace, prefix, qualified_name) = if name.namespace == moli_svg::XLINK_NAMESPACE {
+            (Some(name.namespace), Some("xlink"), "xlink:href")
+        } else {
+            (None, None, name.local_name)
+        };
+        Ok(self.set_attribute_ns(
+            scope,
+            host_ptr,
+            handle,
+            namespace,
+            prefix,
+            name.local_name,
+            qualified_name,
+            &serialized,
+        ))
+    }
+
     pub(crate) fn set_attribute(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
