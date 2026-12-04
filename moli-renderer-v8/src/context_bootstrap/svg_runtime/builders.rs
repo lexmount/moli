@@ -1333,10 +1333,13 @@ fn svg_bbox_for_handle(
     }
 
     match local_name {
-        "text" => {
-            let text =
-                crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)?;
-            let bounds = text.bounds();
+        "text" | "tspan" => {
+            let Some(text) =
+                crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)
+            else {
+                return svg_text_bounding_box(runtime, handle, transform);
+            };
+            let bounds = text.bounds;
             let geometry = SvgGeometryElement::Rect {
                 x: bounds.x.into(),
                 y: bounds.y.into(),
@@ -1347,7 +1350,6 @@ fn svg_bbox_for_handle(
             };
             svg_geometry::bounding_box_for_transformed_element(&geometry, transform)
         }
-        "tspan" => svg_text_bounding_box(runtime, handle, transform),
         "image" => {
             let (width, height) = svg_image_dimensions(runtime, handle);
             let geometry = SvgGeometryElement::Rect {

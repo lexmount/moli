@@ -15,7 +15,6 @@ use style::{
         ComputedValues,
         generated::longhands::color_interpolation::computed_value::T as ColorInterpolation,
     },
-    values::computed::url::ComputedUrl,
 };
 
 use crate::{
@@ -24,16 +23,13 @@ use crate::{
 
 pub(super) fn gradient_brush(
     reads: &mut StyleObservation<'_>,
-    element: DomHandle,
-    reference: &ComputedUrl,
+    target: DomHandle,
     viewport: SvgViewport,
     geometry: &SvgGeometryElement,
     opacity: f32,
 ) -> Option<PaintBrush> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
-    let url = reference.url()?;
-    let target = svg_fragment_target(dom, element, url)?;
     let kind = dom.svg_element(target)?.descriptor().kind;
     if !matches!(
         kind,

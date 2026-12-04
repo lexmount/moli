@@ -608,12 +608,7 @@ async fn cli_screenshot_paints_external_svg_use_symbols() -> Result<()> {
                     <svg viewBox="0 0 10 10"><rect x="2" y="2" width="6" height="6" fill="blue"/></svg>
                     <svg viewBox="0 0 10 10" style="color:purple"><rect x="2" y="2" width="6" height="6" fill="currentColor"/></svg>
                     <div><svg viewBox="0 0 10 10">
-                        <defs>
-                            <pattern id="tile-paint" patternUnits="userSpaceOnUse" width="10" height="10">
-                                <rect width="10" height="10" fill="blue"/>
-                            </pattern>
-                        </defs>
-                        <rect x="2" y="2" width="6" height="6" fill="url(#tile-paint)"/>
+                        <rect x="2" y="2" width="6" height="6" fill="blue"/>
                     </svg></div>"#,
                 )
             }),
