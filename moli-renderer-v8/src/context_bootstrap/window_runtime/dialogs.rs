@@ -6,7 +6,8 @@ use crate::{
     context_bootstrap::{CHILD_BROWSING_CONTEXT_HANDLE_SLOT, is_window_receiver},
     document_runtime::{DocumentPolicyContainer, DomHandle},
     native_bridge::{
-        InputNavigationPolicy, OwnerDispatchScope, child_window_handle_from_marker_data,
+        InputNavigationPolicy, OwnerDispatchScope, WindowDocumentOwner, WindowOperationReceiver,
+        child_window_handle_from_marker_data,
         element::{
             SpecialBrowsingContextTarget, navigate_existing_browsing_context_target,
             navigate_named_iframe_target,
@@ -135,11 +136,33 @@ pub(crate) fn window_stop_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    let child = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
+        let host = unsafe { &*host_ptr };
+        let binding = WindowOperationReceiver::capture_and_authorize(scope, args.this(), host)
+            .ok()?
+            .resolve_live_binding(host)?;
+        let OwnerDispatchScope::Child(handle) = binding.dispatch_scope() else {
+            return None;
+        };
+        let target =
+            host.current_window_document_task_target_for_dispatch_scope(binding.dispatch_scope())?;
+        let WindowDocumentOwner::Frame(owner) = target.owner() else {
+            return None;
+        };
+        Some((host_ptr, binding, handle, owner))
+    });
     inform_about_canceled_navigation_for_window(
         scope,
         args.this(),
         super::super::NavigationCancellationReason::WindowStop,
     );
+    if let Some((host_ptr, binding, handle, owner)) = child
+        && binding.is_current(unsafe { &*host_ptr })
+    {
+        let context = binding.context(scope);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        unsafe { &mut *host_ptr }.stop_current_child_document_loading(scope, handle, owner);
+    }
 }
 
 pub(in crate::context_bootstrap) fn window_confirm_callback<'s>(
