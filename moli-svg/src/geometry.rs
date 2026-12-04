@@ -1,6 +1,6 @@
 use crate::helpers::svg_number_list;
 use crate::matrix::SvgMatrixComponents;
-use crate::path::parse_path_data;
+use crate::path::{SvgPath, parse_path_data};
 use kurbo::{
     Arc, BezPath, Circle, Ellipse, Line, ParamCurve, ParamCurveArclen, ParamCurveExtrema,
     ParamCurveNearest, PathEl, PathSeg, Point, Rect, Shape,
@@ -79,13 +79,11 @@ pub enum SvgGeometryElement {
         y2: f64,
     },
     Path {
-        d: String,
-    },
-    Polygon {
-        points: String,
+        path: SvgPath,
     },
     Polyline {
-        points: String,
+        points: Box<[(f64, f64)]>,
+        closed: bool,
     },
     Rect {
         x: f64,
@@ -95,6 +93,29 @@ pub enum SvgGeometryElement {
         rx: f64,
         ry: f64,
     },
+}
+
+impl SvgGeometryElement {
+    pub fn from_path_data(raw: &str) -> Self {
+        Self::Path {
+            path: parse_path_data(raw),
+        }
+    }
+
+    pub fn from_poly_points(raw: &str, closed: bool) -> Self {
+        let points = svg_number_list(raw)
+            .filter(|coordinates| coordinates.len().is_multiple_of(2))
+            .map(|coordinates| {
+                coordinates
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[x, y]| (x, y))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self::Polyline { points, closed }
+    }
 }
 
 pub fn segments_for_element(element: SvgGeometryElement) -> Vec<SvgGeometrySegment> {
@@ -212,18 +233,24 @@ pub fn is_point_in_fill_with_rule(
     }
     geometry_path(element).is_some_and(|path| {
         let path = close_subpaths_for_fill(&path);
-        let point = Point::new(point.x, point.y);
-        let winding = path.winding(point);
-        let inside = match fill_rule {
-            SvgFillRule::NonZero => winding != 0,
-            SvgFillRule::EvenOdd => winding % 2 != 0,
-        };
-        inside
-            || path.segments().any(|segment| {
-                segment.nearest(point, FILL_BOUNDARY_EPSILON).distance_sq
-                    <= FILL_BOUNDARY_EPSILON.powi(2)
-            })
+        path_contains(&path, Point::new(point.x, point.y), fill_rule)
     })
+}
+
+pub fn path_contains(path: &SvgPath, point: Point, fill_rule: SvgFillRule) -> bool {
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return false;
+    }
+    let winding = path.winding(point);
+    let inside = match fill_rule {
+        SvgFillRule::NonZero => winding != 0,
+        SvgFillRule::EvenOdd => winding % 2 != 0,
+    };
+    inside
+        || path.segments().any(|segment| {
+            segment.nearest(point, FILL_BOUNDARY_EPSILON).distance_sq
+                <= FILL_BOUNDARY_EPSILON.powi(2)
+        })
 }
 
 pub fn point_at_length(segments: &[SvgGeometrySegment], distance: f64) -> SvgGeometryPoint {
@@ -281,7 +308,7 @@ fn distance_query_path(element: &SvgGeometryElement) -> Option<BezPath> {
     }
 }
 
-fn geometry_path(element: &SvgGeometryElement) -> Option<BezPath> {
+pub fn geometry_path(element: &SvgGeometryElement) -> Option<SvgPath> {
     match element {
         SvgGeometryElement::Circle { cx, cy, r } => Some(if *r > 0.0 {
             Circle::new(Point::new(*cx, *cy), *r).to_path(SHAPE_PATH_TOLERANCE)
@@ -302,9 +329,10 @@ fn geometry_path(element: &SvgGeometryElement) -> Option<BezPath> {
             path.line_to((*x2, *y2));
             Some(path)
         }
-        SvgGeometryElement::Path { d } => Some(parse_path_data(d)),
-        SvgGeometryElement::Polygon { points } => poly_points_geometry_path(points, true),
-        SvgGeometryElement::Polyline { points } => poly_points_geometry_path(points, false),
+        SvgGeometryElement::Path { path } => Some(path.clone()),
+        SvgGeometryElement::Polyline { points, closed } => {
+            poly_points_geometry_path(points, *closed)
+        }
         SvgGeometryElement::Rect {
             x,
             y,
@@ -377,19 +405,14 @@ fn append_quarter_ellipse(
     );
 }
 
-fn poly_points_geometry_path(raw: &str, close: bool) -> Option<BezPath> {
-    let coordinates = svg_number_list(raw)?;
-    if coordinates.len() < 2 || !coordinates.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut coordinates = coordinates.as_chunks::<2>().0.iter();
-    let first = coordinates.next()?;
+fn poly_points_geometry_path(points: &[(f64, f64)], closed: bool) -> Option<BezPath> {
+    let (first, points) = points.split_first()?;
     let mut path = BezPath::new();
-    path.move_to((first[0], first[1]));
-    for pair in coordinates {
-        path.line_to((pair[0], pair[1]));
+    path.move_to(*first);
+    for point in points {
+        path.line_to(*point);
     }
-    if close {
+    if closed {
         path.close_path();
     }
     Some(path)
@@ -455,9 +478,7 @@ mod evenodd_fill_excludes_nested_interiors_but_includes_boundaries_tests {
     use super::*;
     #[test]
     fn evenodd_fill_excludes_nested_interiors_but_includes_boundaries() {
-        let rings = SvgGeometryElement::Path {
-            d: "M0 0H10V10H0Z M2 2H8V8H2Z".to_owned(),
-        };
+        let rings = SvgGeometryElement::from_path_data("M0 0H10V10H0Z M2 2H8V8H2Z");
         let center = SvgGeometryPoint::new(5.0, 5.0);
         assert!(is_point_in_fill(&rings, center));
         assert!(!is_point_in_fill_with_rule(

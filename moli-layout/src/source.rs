@@ -557,6 +557,7 @@ pub struct LayoutImageResource {
     pub intrinsic_height: f32,
     pub pixels: Option<Arc<moli_image::RgbaImage>>,
     pub svg: Option<Arc<moli_image::SvgImage>>,
+    pub svg_scene: Option<Arc<crate::svg::SvgPaintScene>>,
 }
 
 /// The state of a CSS image sampled for one paint projection.
@@ -719,29 +720,40 @@ pub trait LayoutSource {
     }
 }
 
-/// The original XML, element identities, and sampled styles of one SVG.
+/// One inline SVG's element identities and immutable paint input.
 pub struct InlineSvgInput<N> {
-    pub xml: String,
     pub elements: Vec<N>,
-    pub styles: Vec<Option<moli_image::SvgElementStyle>>,
-    pub style_bytes: usize,
+    pub scene: InlineSvgScene,
+}
+
+pub enum InlineSvgScene {
+    Native(crate::svg::SvgSceneInput),
+    Markup {
+        xml: String,
+        styles: Vec<Option<moli_image::SvgElementStyle>>,
+        style_bytes: usize,
+    },
 }
 
 impl<N> InlineSvgInput<N> {
     pub(crate) fn estimated_bytes(&self) -> usize {
-        self.xml
-            .capacity()
-            .saturating_add(
-                self.elements
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<N>()),
-            )
-            .saturating_add(
-                self.styles
-                    .capacity()
-                    .saturating_mul(std::mem::size_of::<Option<moli_image::SvgElementStyle>>()),
-            )
-            .saturating_add(self.style_bytes)
+        let elements = self.elements.capacity().saturating_mul(size_of::<N>());
+        let scene = match &self.scene {
+            InlineSvgScene::Native(scene) => scene.estimated_bytes(),
+            InlineSvgScene::Markup {
+                xml,
+                styles,
+                style_bytes,
+            } => xml
+                .capacity()
+                .saturating_add(
+                    styles
+                        .capacity()
+                        .saturating_mul(size_of::<Option<moli_image::SvgElementStyle>>()),
+                )
+                .saturating_add(*style_bytes),
+        };
+        elements.saturating_add(scene)
     }
 }
 

@@ -1,0 +1,714 @@
+use moli_css_parse::CssNumericContext;
+use moli_svg::{
+    SvgAlign, SvgAspectRatio, SvgFillRule, SvgGeometryElement, SvgGeometryPoint, SvgLengthUnit,
+    SvgPropertyId, SvgViewBox,
+};
+use style::{
+    properties::ComputedValues,
+    values::{
+        computed::{CSSPixelLength, LengthPercentage, SVGLength, SVGStrokeDashArray, SVGWidth},
+        generics::length::{LengthPercentageOrAuto, Size},
+    },
+};
+
+use crate::{
+    LayoutPoint, LayoutQuad, LayoutRect, LayoutSize, LayoutTransform2D, PaintBrush, PaintColor,
+    PaintFillRule, PaintFragment, PaintLineCap, PaintLineJoin, PaintPath, PaintPathElement,
+    PaintShape, PaintSnapshot, PaintStroke,
+};
+
+/// Filled SVG paths in viewport-local coordinates. DOM provenance stays with
+/// the layout pass, while the paint resource can be shared across snapshots.
+#[derive(Debug)]
+pub struct SvgPaintScene {
+    size: LayoutSize,
+    clips_overflow: bool,
+    overflow_clip: bool,
+    commands: Vec<SvgPaintCommand>,
+}
+
+#[derive(Debug)]
+enum SvgPaintCommand {
+    Shape(SvgPaintShape),
+    PushClip {
+        rect: LayoutRect,
+        transform: LayoutTransform2D,
+    },
+    PopClip,
+}
+
+#[derive(Debug)]
+struct SvgPaintShape {
+    path: PaintPath,
+    transform: LayoutTransform2D,
+    fill: PaintColor,
+    fill_rule: PaintFillRule,
+    stroke: Option<Box<SvgShapeStroke>>,
+}
+
+pub struct SvgShapeInput {
+    pub element_index: usize,
+    pub geometry: SvgGeometryElement,
+    pub transform: LayoutTransform2D,
+    pub fill: PaintColor,
+    pub fill_rule: PaintFillRule,
+    pub stroke: Option<Box<SvgShapeStroke>>,
+}
+
+/// Immutable styled SVG subtree in local SVG coordinates.
+pub struct SvgSceneInput {
+    pub transform: LayoutTransform2D,
+    pub clips_overflow: bool,
+    pub children: Vec<SvgSceneNode>,
+}
+
+pub enum SvgSceneNode {
+    Shape(SvgShapeInput),
+    Container {
+        element_index: usize,
+        transform: LayoutTransform2D,
+        clip: Option<(LayoutRect, LayoutTransform2D)>,
+        children: Vec<SvgSceneNode>,
+    },
+}
+
+impl SvgSceneInput {
+    pub fn estimated_bytes(&self) -> usize {
+        size_of::<Self>() + scene_children_bytes(&self.children)
+    }
+
+    pub fn project(
+        &self,
+        viewport: Option<LayoutSize>,
+        collect_geometry: bool,
+    ) -> (Option<SvgPaintScene>, Vec<(usize, LayoutQuad)>) {
+        let mut projection = SvgProjection {
+            paint: viewport.map(|size| SvgPaintScene {
+                size,
+                clips_overflow: self.clips_overflow,
+                overflow_clip: false,
+                commands: Vec::new(),
+            }),
+            objects: collect_geometry.then(Vec::new),
+        };
+        projection.project_children(&self.children, self.transform);
+        (projection.paint, projection.objects.unwrap_or_default())
+    }
+}
+
+fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
+    children.capacity() * size_of::<SvgSceneNode>()
+        + children
+            .iter()
+            .map(|child| match child {
+                SvgSceneNode::Shape(shape) => shape.retained_bytes(),
+                SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
+            })
+            .sum::<usize>()
+}
+
+struct SvgProjection {
+    paint: Option<SvgPaintScene>,
+    objects: Option<Vec<(usize, LayoutQuad)>>,
+}
+
+impl SvgProjection {
+    fn project_children(
+        &mut self,
+        children: &[SvgSceneNode],
+        parent: LayoutTransform2D,
+    ) -> Option<LayoutRect> {
+        children
+            .iter()
+            .filter_map(|child| self.project_child(child, parent))
+            .reduce(LayoutRect::union)
+    }
+
+    fn project_child(
+        &mut self,
+        child: &SvgSceneNode,
+        parent: LayoutTransform2D,
+    ) -> Option<LayoutRect> {
+        let (index, local, bounds) = match child {
+            SvgSceneNode::Shape(shape) => {
+                let bounds = geometry_bounds(&shape.geometry)?;
+                if let Some(paint) = &mut self.paint {
+                    paint.add_shape(shape, bounds, parent.concatenate(shape.transform));
+                }
+                (shape.element_index, shape.transform, bounds)
+            }
+            SvgSceneNode::Container {
+                element_index,
+                transform,
+                clip,
+                children,
+            } => {
+                if let Some(paint) = &mut self.paint
+                    && let Some((rect, local)) = clip
+                {
+                    paint.commands.push(SvgPaintCommand::PushClip {
+                        rect: *rect,
+                        transform: parent.concatenate(*local),
+                    });
+                }
+                let bounds = self.project_children(children, parent.concatenate(*transform));
+                if let Some(paint) = &mut self.paint
+                    && clip.is_some()
+                {
+                    paint.commands.push(SvgPaintCommand::PopClip);
+                }
+                (*element_index, *transform, bounds?)
+            }
+        };
+        if let Some(objects) = &mut self.objects {
+            objects.push((index, parent.concatenate(local).map_rect(bounds)));
+        }
+        Some(local.map_rect(bounds).bounding_rect())
+    }
+}
+
+impl SvgShapeInput {
+    pub fn retained_bytes(&self) -> usize {
+        let geometry_bytes = match &self.geometry {
+            SvgGeometryElement::Path { path } => size_of_val(path.elements()),
+            SvgGeometryElement::Polyline { points, .. } => size_of_val(points.as_ref()),
+            _ => 0,
+        };
+        geometry_bytes
+            + self.stroke.as_ref().map_or(0, |stroke| {
+                size_of::<SvgShapeStroke>()
+                    + stroke.style.dash_pattern.capacity() * size_of::<f64>()
+            })
+    }
+}
+
+impl PartialEq for SvgPaintScene {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl SvgPaintScene {
+    pub fn size(&self) -> LayoutSize {
+        self.size
+    }
+
+    fn add_shape(
+        &mut self,
+        input: &SvgShapeInput,
+        bounds: LayoutRect,
+        transform: LayoutTransform2D,
+    ) {
+        if input.fill.alpha > 0.0 || input.stroke.is_some() {
+            let Some(geometry_path) = moli_svg::geometry_path(&input.geometry) else {
+                return;
+            };
+            use kurbo::PathEl;
+            let point = |p: kurbo::Point| LayoutPoint::new(p.x as f32, p.y as f32);
+            let elements = geometry_path
+                .elements()
+                .iter()
+                .map(|element| match *element {
+                    PathEl::MoveTo(p) => PaintPathElement::MoveTo(point(p)),
+                    PathEl::LineTo(p) => PaintPathElement::LineTo(point(p)),
+                    PathEl::QuadTo(p1, p) => PaintPathElement::QuadTo(point(p1), point(p)),
+                    PathEl::CurveTo(p1, p2, p) => {
+                        PaintPathElement::CubicTo(point(p1), point(p2), point(p))
+                    }
+                    PathEl::ClosePath => PaintPathElement::Close,
+                })
+                .collect();
+            if self.clips_overflow && !self.overflow_clip {
+                let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
+                    (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
+                });
+                let paint_bounds = LayoutRect::new(
+                    bounds.x - outset,
+                    bounds.y - outset,
+                    bounds.width + 2.0 * outset,
+                    bounds.height + 2.0 * outset,
+                );
+                self.overflow_clip = transform.map_rect(paint_bounds).points.iter().any(|point| {
+                    point.x < 0.0
+                        || point.y < 0.0
+                        || point.x > self.size.width
+                        || point.y > self.size.height
+                });
+            }
+            self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
+                path: PaintPath { elements, bounds },
+                transform,
+                fill: input.fill,
+                fill_rule: input.fill_rule,
+                stroke: input.stroke.clone(),
+            }));
+        }
+    }
+
+    pub(crate) fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        if self.overflow_clip {
+            snapshot.push_fragment(PaintFragment::PushClip {
+                shape: PaintShape::rect(LayoutRect::new(
+                    0.0,
+                    0.0,
+                    self.size.width,
+                    self.size.height,
+                )),
+                transform,
+            });
+        }
+        for command in &self.commands {
+            match command {
+                SvgPaintCommand::Shape(shape) => shape.paint(snapshot, transform),
+                SvgPaintCommand::PushClip {
+                    rect,
+                    transform: local,
+                } => {
+                    snapshot.push_fragment(PaintFragment::PushClip {
+                        shape: PaintShape::rect(*rect),
+                        transform: transform.concatenate(*local),
+                    });
+                }
+                SvgPaintCommand::PopClip => snapshot.push_fragment(PaintFragment::PopLayer),
+            }
+        }
+        if self.overflow_clip {
+            snapshot.push_fragment(PaintFragment::PopLayer);
+        }
+    }
+}
+
+impl SvgPaintShape {
+    fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        let transform = transform.concatenate(self.transform);
+        let stroke = |stroke: &SvgShapeStroke| stroke.paint(self.path.clone(), transform);
+        if let Some(style) = &self.stroke
+            && style.paint_first
+        {
+            snapshot.push_fragment(stroke(style));
+        }
+        if self.fill.alpha > 0.0 {
+            snapshot.push_fragment(PaintFragment::Fill {
+                shape: PaintShape::Path(self.path.clone()),
+                brush: PaintBrush::Solid(self.fill),
+                transform,
+                fill_rule: self.fill_rule,
+            });
+        }
+        if let Some(style) = &self.stroke
+            && !style.paint_first
+        {
+            snapshot.push_fragment(stroke(style));
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SvgShapeStroke {
+    pub style: kurbo::Stroke,
+    pub color: PaintColor,
+    pub paint_first: bool,
+}
+
+impl SvgShapeStroke {
+    fn paint(&self, path: PaintPath, transform: LayoutTransform2D) -> PaintFragment {
+        let style = &self.style;
+        let cap = |cap| match cap {
+            kurbo::Cap::Butt => PaintLineCap::Butt,
+            kurbo::Cap::Round => PaintLineCap::Round,
+            kurbo::Cap::Square => PaintLineCap::Square,
+        };
+        PaintFragment::Stroke(PaintStroke {
+            path,
+            color: self.color,
+            width: style.width as f32,
+            join: match style.join {
+                kurbo::Join::Miter => PaintLineJoin::Miter,
+                kurbo::Join::Round => PaintLineJoin::Round,
+                kurbo::Join::Bevel => PaintLineJoin::Bevel,
+            },
+            start_cap: cap(style.start_cap),
+            end_cap: cap(style.end_cap),
+            miter_limit: style.miter_limit as f32,
+            dash_pattern: style
+                .dash_pattern
+                .iter()
+                .map(|value| *value as f32)
+                .collect(),
+            dash_offset: style.dash_offset as f32,
+            transform,
+        })
+    }
+}
+
+pub fn resolve_svg_stroke(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    geometry: &SvgGeometryElement,
+    path_length: Option<f64>,
+) -> Option<kurbo::Stroke> {
+    use kurbo::Shape;
+    use style::properties::generated::longhands::{
+        stroke_linecap::computed_value::T as LineCap,
+        stroke_linejoin::computed_value::T as LineJoin,
+    };
+
+    let SVGWidth::LengthPercentage(width) = style.clone_stroke_width() else {
+        return None;
+    };
+    let used_length = |value| viewport.resolve_computed_length(style, "stroke-width", value);
+    let width = used_length(&width.0);
+    if width <= 0.0 || !width.is_finite() {
+        return None;
+    }
+    let cap = match style.clone_stroke_linecap() {
+        LineCap::Butt => kurbo::Cap::Butt,
+        LineCap::Round => kurbo::Cap::Round,
+        LineCap::Square => kurbo::Cap::Square,
+    };
+    let join = match style.clone_stroke_linejoin() {
+        LineJoin::Miter => kurbo::Join::Miter,
+        LineJoin::Round => kurbo::Join::Round,
+        LineJoin::Bevel => kurbo::Join::Bevel,
+    };
+    let mut stroke = kurbo::Stroke::new(width)
+        .with_caps(cap)
+        .with_join(join)
+        .with_miter_limit(f64::from(style.clone_stroke_miterlimit().0));
+    let SVGStrokeDashArray::Values(dashes) = style.clone_stroke_dasharray() else {
+        return None;
+    };
+    let SVGLength::LengthPercentage(offset) = style.clone_stroke_dashoffset() else {
+        return None;
+    };
+    let dash_scale = if !dashes.is_empty()
+        && let Some(path_length) = path_length
+    {
+        let length = moli_svg::geometry_path(geometry).map_or(0.0, |path| path.perimeter(1e-6));
+        if length == 0.0 {
+            0.0
+        } else {
+            (length / path_length).min(f64::from(f32::MAX))
+        }
+    } else {
+        1.0
+    };
+    let dash_length =
+        |value| (used_length(value) * dash_scale).clamp(f64::from(f32::MIN), f64::from(f32::MAX));
+    stroke
+        .dash_pattern
+        .extend(dashes.iter().map(|entry| dash_length(&entry.0)));
+    if stroke.dash_pattern.iter().all(|length| *length == 0.0) {
+        stroke.dash_pattern.clear();
+    } else if !stroke.dash_pattern.len().is_multiple_of(2) {
+        stroke
+            .dash_pattern
+            .extend(dashes.iter().map(|entry| dash_length(&entry.0)));
+    }
+    stroke.dash_offset = dash_length(&offset);
+    stroke.is_finite().then_some(stroke)
+}
+
+pub fn svg_stroke_contains(
+    geometry: &SvgGeometryElement,
+    style: &kurbo::Stroke,
+    point: SvgGeometryPoint,
+    non_scaling_transform: Option<LayoutTransform2D>,
+) -> bool {
+    use kurbo::Shape;
+    if !point.x.is_finite() || !point.y.is_finite() {
+        return false;
+    }
+    let Some(mut path) = moli_svg::geometry_path(geometry) else {
+        return false;
+    };
+    let mut point = kurbo::Point::new(point.x, point.y);
+    if let Some(transform) = non_scaling_transform {
+        let [a, b, c, d, _, _] = transform.coefficients;
+        let transform = kurbo::Affine::new([a, b, c, d, 0.0, 0.0]);
+        path.apply_affine(transform);
+        point = transform * point;
+    }
+    if !style.dash_pattern.is_empty()
+        && path.perimeter(0.1) / style.dash_pattern.iter().sum::<f64>() > 65_536.0
+    {
+        // A small dash interval on a long path can expand to millions of outlines.
+        return false;
+    }
+    let outline = kurbo::stroke(path, style, &kurbo::StrokeOpts::default(), 0.1);
+    moli_svg::path_contains(&outline, point, SvgFillRule::NonZero)
+}
+
+fn geometry_bounds(geometry: &SvgGeometryElement) -> Option<LayoutRect> {
+    moli_svg::bounding_box_for_element(geometry).map(layout_rect)
+}
+
+fn layout_rect(bounds: moli_svg::SvgGeometryBox) -> LayoutRect {
+    LayoutRect::new(
+        bounds.x as f32,
+        bounds.y as f32,
+        bounds.width as f32,
+        bounds.height as f32,
+    )
+}
+
+/// Dimensions of the current SVG viewport in user units.
+#[derive(Clone, Copy, Debug)]
+pub struct SvgViewport {
+    pub width: f64,
+    pub height: f64,
+    origin: [f32; 2],
+}
+
+impl SvgViewport {
+    pub fn new(width: f64, height: f64) -> Self {
+        Self {
+            width,
+            height,
+            origin: [0.0, 0.0],
+        }
+    }
+
+    pub fn from_view_box(view_box: SvgViewBox) -> Option<Self> {
+        let [x, y, width, height] = view_box.0;
+        (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0).then_some(Self {
+            width: width.into(),
+            height: height.into(),
+            origin: [x, y],
+        })
+    }
+
+    /// Map viewBox user coordinates to this viewport's local coordinates.
+    pub fn view_box_transform(
+        self,
+        view_box: SvgViewBox,
+        aspect_ratio: SvgAspectRatio,
+    ) -> Option<LayoutTransform2D> {
+        let user_space = Self::from_view_box(view_box)?;
+        let [x, y, _, _] = view_box.0.map(f64::from);
+        let scale_x = self.width / user_space.width;
+        let scale_y = self.height / user_space.height;
+        let transform = if aspect_ratio.align == SvgAlign::None {
+            LayoutTransform2D::new([scale_x, 0.0, 0.0, scale_y, -x * scale_x, -y * scale_y])
+        } else {
+            let scale = if aspect_ratio.slice {
+                scale_x.max(scale_y)
+            } else {
+                scale_x.min(scale_y)
+            };
+            let spare_x = self.width - scale * user_space.width;
+            let spare_y = self.height - scale * user_space.height;
+            let (align_x, align_y) = match aspect_ratio.align {
+                SvgAlign::XMinYMin => (0.0, 0.0),
+                SvgAlign::XMidYMin => (0.5, 0.0),
+                SvgAlign::XMaxYMin => (1.0, 0.0),
+                SvgAlign::XMinYMid => (0.0, 0.5),
+                SvgAlign::XMidYMid => (0.5, 0.5),
+                SvgAlign::XMaxYMid => (1.0, 0.5),
+                SvgAlign::XMinYMax => (0.0, 1.0),
+                SvgAlign::XMidYMax => (0.5, 1.0),
+                SvgAlign::XMaxYMax => (1.0, 1.0),
+                SvgAlign::None => unreachable!(),
+            };
+            LayoutTransform2D::new([
+                scale,
+                0.0,
+                0.0,
+                scale,
+                spare_x * align_x - x * scale,
+                spare_y * align_y - y * scale,
+            ])
+        };
+        (self.width > 0.0 && self.height > 0.0 && transform.is_finite()).then_some(transform)
+    }
+
+    pub fn percentage_basis(self, attribute: &str) -> f64 {
+        match attribute {
+            "x" | "x1" | "x2" | "cx" | "rx" | "width" | "markerWidth" | "refX" => self.width,
+            "y" | "y1" | "y2" | "cy" | "ry" | "height" | "markerHeight" | "refY" => self.height,
+            _ => self.width.hypot(self.height) / std::f64::consts::SQRT_2,
+        }
+    }
+
+    fn resolve_computed_length(
+        self,
+        style: &ComputedValues,
+        attribute: &str,
+        value: &LengthPercentage,
+    ) -> f64 {
+        let zoom = style.effective_zoom;
+        let basis = zoom.zoom(self.percentage_basis(attribute) as f32);
+        f64::from(zoom.unzoom(value.resolve(CSSPixelLength::new(basis)).px()))
+    }
+}
+
+pub fn resolve_svg_transform(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    bounds: impl FnOnce() -> Option<moli_svg::SvgGeometryBox>,
+) -> Option<LayoutTransform2D> {
+    use style::values::computed::{Perspective, Rotate, Scale, TransformBox, Translate};
+    let box_style = style.get_box();
+    if box_style.transform.0.is_empty()
+        && matches!(box_style.translate, Translate::None)
+        && matches!(box_style.rotate, Rotate::None)
+        && matches!(box_style.scale, Scale::None)
+        && matches!(box_style.perspective, Perspective::None)
+    {
+        return Some(LayoutTransform2D::IDENTITY);
+    }
+    let reference = match style.clone_transform_box() {
+        TransformBox::ViewBox => LayoutRect::new(
+            viewport.origin[0],
+            viewport.origin[1],
+            viewport.width as f32,
+            viewport.height as f32,
+        ),
+        TransformBox::FillBox | TransformBox::ContentBox => layout_rect(bounds()?),
+        TransformBox::StrokeBox | TransformBox::BorderBox => return None,
+    };
+    let zoom = style.effective_zoom;
+    let resolved = crate::style::resolve_stylo_2d_transform(
+        box_style,
+        LayoutRect::new(
+            zoom.zoom(reference.x),
+            zoom.zoom(reference.y),
+            zoom.zoom(reference.width),
+            zoom.zoom(reference.height),
+        ),
+    );
+    if resolved.has_unsupported_3d {
+        return None;
+    }
+    let mut transform = resolved.transform;
+    let unzoom = f64::from(zoom.unzoom(1.0));
+    transform.coefficients[4] *= unzoom;
+    transform.coefficients[5] *= unzoom;
+    Some(transform)
+}
+
+#[test]
+fn svg_view_box_uses_the_same_origin_and_aspect_ratio_for_each_viewport_mapping() {
+    let viewport = SvgViewport::new(100.0, 100.0);
+    let view_box = SvgViewBox([10.0, 20.0, 100.0, 50.0]);
+    for (aspect_ratio, expected) in [
+        ("xMidYMid meet", [1.0, 0.0, 0.0, 1.0, -10.0, 5.0]),
+        ("xMaxYMin slice", [2.0, 0.0, 0.0, 2.0, -120.0, -40.0]),
+        ("none", [1.0, 0.0, 0.0, 2.0, -10.0, -40.0]),
+    ] {
+        let transform = viewport
+            .view_box_transform(view_box, aspect_ratio.parse().unwrap())
+            .unwrap();
+        assert_eq!(transform.coefficients, expected);
+    }
+    assert!(
+        viewport
+            .view_box_transform(SvgViewBox([0.0, 0.0, 0.0, 1.0]), SvgAspectRatio::default())
+            .is_none()
+    );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SvgUsedLength {
+    Length(f64),
+    Auto,
+}
+
+/// Returns the used CSS value for geometry properties supported by the
+/// cascade. Lengths with their own SVG attribute semantics use the caller's
+/// typed attribute input.
+pub fn resolve_svg_geometry_length(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    property: SvgPropertyId,
+) -> Option<SvgUsedLength> {
+    use SvgPropertyId::*;
+    let value = match property {
+        X => style.clone_x(),
+        Y => style.clone_y(),
+        Cx => style.clone_cx(),
+        Cy => style.clone_cy(),
+        R => style.clone_r().0,
+        Rx | Ry => {
+            let radius = if property == Rx {
+                style.clone_rx()
+            } else {
+                style.clone_ry()
+            };
+            let LengthPercentageOrAuto::LengthPercentage(radius) = radius else {
+                return Some(SvgUsedLength::Auto);
+            };
+            radius.0
+        }
+        Width | Height => {
+            let size = if property == Width {
+                style.clone_width()
+            } else {
+                style.clone_height()
+            };
+            let Size::LengthPercentage(length) = size else {
+                return Some(SvgUsedLength::Auto);
+            };
+            length.0
+        }
+        _ => return None,
+    };
+    Some(SvgUsedLength::Length(viewport.resolve_computed_length(
+        style,
+        property.name().local_name,
+        &value,
+    )))
+}
+
+pub fn resolve_absolute_svg_length(value: f64, unit: SvgLengthUnit) -> Option<f64> {
+    let pixels = match unit {
+        SvgLengthUnit::Number | SvgLengthUnit::Px => value,
+        SvgLengthUnit::Cm => value * 96.0 / 2.54,
+        SvgLengthUnit::Mm => value * 96.0 / 25.4,
+        SvgLengthUnit::Q => value * 96.0 / 101.6,
+        SvgLengthUnit::In => value * 96.0,
+        SvgLengthUnit::Pt => value * 96.0 / 72.0,
+        SvgLengthUnit::Pc => value * 16.0,
+        _ => return None,
+    };
+    Some(pixels)
+}
+
+pub fn resolve_svg_length(
+    value: f64,
+    unit: SvgLengthUnit,
+    basis: f64,
+    context: CssNumericContext,
+) -> Option<f64> {
+    if let Some(value) = resolve_absolute_svg_length(value, unit) {
+        return Some(value);
+    }
+    match unit {
+        SvgLengthUnit::Percentage => Some(value * basis / 100.0),
+        SvgLengthUnit::Ems | SvgLengthUnit::Ic => context.font_size_px.map(|basis| value * basis),
+        SvgLengthUnit::Exs | SvgLengthUnit::Ch => {
+            context.font_size_px.map(|basis| value * basis * 0.5)
+        }
+        SvgLengthUnit::Rem => context.root_font_size_px.map(|basis| value * basis),
+        SvgLengthUnit::Lh | SvgLengthUnit::Rlh => context.line_height_px.map(|basis| value * basis),
+        SvgLengthUnit::Cap => context.font_size_px.map(|basis| value * basis * 0.7),
+        SvgLengthUnit::Vw => context.viewport_width_px.map(|basis| value * basis / 100.0),
+        SvgLengthUnit::Vh => context
+            .viewport_height_px
+            .map(|basis| value * basis / 100.0),
+        SvgLengthUnit::Vmin => {
+            Some(value * context.viewport_width_px?.min(context.viewport_height_px?) / 100.0)
+        }
+        SvgLengthUnit::Vmax => {
+            Some(value * context.viewport_width_px?.max(context.viewport_height_px?) / 100.0)
+        }
+        SvgLengthUnit::Number
+        | SvgLengthUnit::Px
+        | SvgLengthUnit::Cm
+        | SvgLengthUnit::Mm
+        | SvgLengthUnit::Q
+        | SvgLengthUnit::In
+        | SvgLengthUnit::Pt
+        | SvgLengthUnit::Pc => unreachable!("absolute SVG length handled above"),
+    }
+}

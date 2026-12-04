@@ -252,8 +252,8 @@ const LINE: &[SvgAttributeSpec] = &[
 const PATH: &[SvgAttributeSpec] = &[spec(Property::D, Grammar::Path, Some(""), Some("d"))];
 const POINTS: &[SvgAttributeSpec] = &[spec(Property::Points, Grammar::Points, Some(""), None)];
 const SVG_ROOT: &[SvgAttributeSpec] = &[
-    length(Property::X, "0"),
-    length(Property::Y, "0"),
+    X,
+    Y,
     length(Property::Width, "100%"),
     length(Property::Height, "100%"),
 ];

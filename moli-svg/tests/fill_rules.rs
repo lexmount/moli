@@ -23,9 +23,7 @@ fn fill_containment_rejects_nonfinite_coordinates() {
 
 #[test]
 fn evenodd_fill_excludes_nested_interiors_but_includes_boundaries() {
-    let rings = SvgGeometryElement::Path {
-        d: "M0 0H10V10H0Z M2 2H8V8H2Z".to_owned(),
-    };
+    let rings = SvgGeometryElement::from_path_data("M0 0H10V10H0Z M2 2H8V8H2Z");
     let center = SvgGeometryPoint::new(5.0, 5.0);
     assert!(is_point_in_fill(&rings, center));
     assert!(!is_point_in_fill_with_rule(

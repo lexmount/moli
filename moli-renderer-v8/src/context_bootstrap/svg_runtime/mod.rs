@@ -45,7 +45,10 @@ use moli_webapi::svg_values::{
 mod animation;
 mod bindings;
 mod builders;
+pub(crate) use builders::svg_geometry_for_viewport;
 mod callbacks;
+mod coordinates;
+pub(crate) use coordinates::{svg_nested_viewport, svg_viewport_mapping};
 mod filters;
 mod path_data;
 mod rect;
