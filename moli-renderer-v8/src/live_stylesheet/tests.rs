@@ -1318,6 +1318,7 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
         shared_lock,
     );
     let second_text_before = serialized_stylesheet_text(&second);
+    let second_nested_before = native_rule_css_text(&second, &[5, 1]);
 
     reset_live_stylesheet_mutation_metrics_for_test();
     let revision = first.contents_revision();
@@ -1364,6 +1365,7 @@ fn rule_value_mutations_are_transactional_native_and_context_aware() {
     first
         .set_nested_declarations_rule_declarations(&[5, 1], "padding: 1px 2px;")
         .unwrap();
+    assert_eq!(native_rule_css_text(&second, &[5, 1]), second_nested_before);
 
     let metrics = live_stylesheet_mutation_metrics_for_test();
     assert_eq!(first.contents_revision(), revision + 9);
