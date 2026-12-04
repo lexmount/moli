@@ -11,7 +11,8 @@ use super::{
 use crate::{
     document_runtime::{DocumentRuntime, DomHandle},
     dom::native::{
-        DocumentReadyState, DomStylesheetOwnerChange, DomStylesheetOwnerChangeKind, Node,
+        DocumentReadyState, DomAttributeMutation, DomStylesheetOwnerChange,
+        DomStylesheetOwnerChangeKind, Node,
     },
     network::context::DocumentResourceLoader,
     style_engine::{
@@ -2636,12 +2637,31 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn note_element_inline_style_subtree_activity(&mut self, root: DomHandle) {
-        if self.dom_host().is_connected(root) {
+    pub(crate) fn note_element_inline_style_activity(
+        &mut self,
+        root: DomHandle,
+        attribute_mutations: &[DomAttributeMutation],
+    ) {
+        let connected = self.dom_host().is_connected(root);
+        if connected {
             self.dom_host().note_tracked_inline_style_target(root);
             self.request_realtime_rendering_opportunity();
         }
         self.clear_layout_rect_cache();
+        // The upcoming mutation notification refreshes the inline owner and
+        // replays selectors against the retained old attribute value.
+        if connected
+            && !attribute_mutations.is_empty()
+            && self.layout_policy().is_realtime()
+            && attribute_mutations.iter().any(|change| {
+                change.target() == root
+                    && change.namespace().is_none()
+                    && change.local_name() == "style"
+                    && change.old_value() != change.new_value()
+            })
+        {
+            return;
+        }
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_inline_style_subtree(unsafe { &*dom_host }, root);
@@ -2717,7 +2737,7 @@ impl PageScriptHost {
             state,
         );
         if changed {
-            self.note_element_inline_style_subtree_activity(handle);
+            self.note_element_inline_style_activity(handle, &[]);
         }
         changed
     }
@@ -2779,7 +2799,7 @@ impl PageScriptHost {
         self.dom_host_mut()
             .replace_style_attribute_source(handle, Box::new(source));
         if resolution_changed {
-            self.note_element_inline_style_subtree_activity(handle);
+            self.note_element_inline_style_activity(handle, &[]);
         }
     }
 

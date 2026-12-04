@@ -663,7 +663,8 @@ impl DocumentRuntime {
         style_input_changed: bool,
     ) -> bool {
         if style_input_changed {
-            self.note_inline_style_attribute_activity(host_ptr, handle, "style");
+            unsafe { &mut *host_ptr }
+                .note_element_inline_style_activity(handle, effects.style().attribute_mutations());
             // A deferred CSSOM write has no attribute effects to invalidate
             // the Mock policy's published frame viewport.
             if effects.style().attribute_mutations().is_empty()
@@ -2466,7 +2467,7 @@ impl DocumentRuntime {
         attribute_name: &str,
     ) {
         if attribute_name.eq_ignore_ascii_case("style") {
-            unsafe { &mut *host_ptr }.note_element_inline_style_subtree_activity(handle);
+            unsafe { &mut *host_ptr }.note_element_inline_style_activity(handle, &[]);
         }
     }
 }
