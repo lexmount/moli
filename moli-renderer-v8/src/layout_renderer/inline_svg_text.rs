@@ -169,37 +169,53 @@ pub(super) fn shape_inline_svg_text(
         )),
         ..Default::default()
     };
-    let position = |property: SvgPropertyId| match element.base_value(property)? {
-        SvgAttributeState::Missing => Some(0.0),
-        SvgAttributeState::Valid(SvgValue::LengthList(lengths)) => match lengths.as_ref() {
-            [] => Some(0.0),
-            [length] => resolve_svg_length(
-                length.value,
-                length.unit,
-                viewport.percentage_basis(match property {
-                    SvgPropertyId::Dx => "x",
-                    SvgPropertyId::Dy => "y",
-                    _ => property.name().local_name,
-                }),
-                context,
-            ),
+    let coordinates = |property: SvgPropertyId| -> Option<smallvec::SmallVec<[f32; 1]>> {
+        match element.base_value(property)? {
+            SvgAttributeState::Missing => Some(smallvec::SmallVec::new()),
+            SvgAttributeState::Valid(SvgValue::LengthList(values)) => values
+                .iter()
+                .map(|length| {
+                    let basis = viewport.percentage_basis(match property {
+                        SvgPropertyId::Dx => "x",
+                        SvgPropertyId::Dy => "y",
+                        _ => property.name().local_name,
+                    });
+                    let value =
+                        resolve_svg_length(length.value, length.unit, basis, context)? as f32;
+                    value.is_finite().then_some(value)
+                })
+                .collect(),
             _ => None,
-        },
-        _ => None,
+        }
     };
-    let x = position(SvgPropertyId::X)? + position(SvgPropertyId::Dx)?;
-    let mut y = position(SvgPropertyId::Dy)?;
-    if path_placement.is_none() {
-        y += position(SvgPropertyId::Y)?;
+    let xs = coordinates(SvgPropertyId::X)?;
+    let ys = coordinates(SvgPropertyId::Y)?;
+    let dxs = coordinates(SvgPropertyId::Dx)?;
+    let dys = coordinates(SvgPropertyId::Dy)?;
+    let multi = [xs.len(), ys.len(), dxs.len(), dys.len()]
+        .into_iter()
+        .any(|len| len > 1);
+    if multi && (path_placement.is_some() || desired_length.is_some()) {
+        return None;
     }
+    let first = |coordinates: &[f32]| coordinates.first().copied().unwrap_or_default();
+    let x = first(&xs) + first(&dxs);
+    let y = if path_placement.is_none() {
+        first(&ys)
+    } else {
+        0.0
+    } + first(&dys);
     let mut layout = SvgTextLayout::shape(
         services,
         Arc::from(input.text),
         &shape_style,
         &input.spans,
-        PaintPoint::new(x as f32, y as f32),
-        !input.ranges.is_empty() || rotation.is_some() || desired_length.is_some(),
+        PaintPoint::new(x, y),
+        !input.ranges.is_empty() || rotation.is_some() || desired_length.is_some() || multi,
     )?;
+    if multi {
+        layout.position_glyphs(&xs, &ys, &dxs, &dys, y, &shape_style);
+    }
     if let Some((path, offset)) = path_placement {
         layout.place_on_path(&path, offset);
     } else if let Some(length) = desired_length {
@@ -214,9 +230,9 @@ pub(super) fn shape_inline_svg_text(
             Some("spacingAndGlyphs") => true,
             _ => return None,
         };
-        layout.adjust_length(length as f32, stretch, x as f32, &shape_style);
+        layout.adjust_length(length as f32, stretch, x, &shape_style);
     } else if let Some(rotation) = rotation {
-        layout.rotate_glyphs(&rotation, y as f32);
+        layout.rotate_glyphs(&rotation);
     }
     Some(NativeSvgText {
         layout: Arc::new(layout),

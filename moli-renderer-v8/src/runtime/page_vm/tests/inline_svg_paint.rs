@@ -28,7 +28,7 @@ async fn basic_inline_svg_uses_one_typed_shape_for_paint_and_geometry() {
                 '<rect id="shape" x="4" y="3" width="10" height="6" fill="lime" style="width: 12px"/>' +
                 '</svg>';
         "#)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(220, 120, 1.0))?
@@ -49,7 +49,7 @@ async fn basic_inline_svg_uses_one_typed_shape_for_paint_and_geometry() {
             "#)?,
             "[8,6,24,12,12,10]"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -78,7 +78,7 @@ async fn inline_svg_gradients_use_native_source_color_and_geometry() {
                 '<rect x="30" width="30" height="20" fill="url(#radial)"/></svg>';
         "##,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 20, 1.0))?
@@ -100,7 +100,7 @@ async fn inline_svg_gradients_use_native_source_color_and_geometry() {
             center[0] > center[1] && edge[0] < edge[1],
             "{center:?} {edge:?}"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -116,7 +116,7 @@ async fn simple_inline_svg_text_shares_shaping_with_geometry_and_paint() {
             Vec::new(),
             Url::parse("https://example.com/svg-native-text.html")?,
         );
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         assert_eq!(
             page_vm.vm_mut().eval(
                 r#"
@@ -144,7 +144,7 @@ async fn simple_inline_svg_text_shares_shaping_with_geometry_and_paint() {
         assert!(pixels.contains(&[255, 0, 0, 255]));
         assert!(pixels.contains(&[0, 0, 255, 255]));
         assert!(!pixels.contains(&[0, 255, 0, 255]));
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -159,7 +159,7 @@ async fn inline_svg_text_spans_share_paint_and_range_geometry() {
             &loader, Vec::new(), Url::parse("https://example.com/svg-native-tspan.html")?,
         );
         let vm = page_vm.vm_mut();
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         assert_eq!(vm.eval(r##"
             document.body.style.cssText = 'margin:0;background:white';
             document.body.innerHTML = '<svg width="100" height="44" style="display:block;font:20px sans-serif">' +
@@ -181,7 +181,7 @@ async fn inline_svg_text_spans_share_paint_and_range_geometry() {
         let (pixels, _) = raster.rgba.as_chunks::<4>();
         assert!(pixels.contains(&[255, 0, 0, 255]));
         assert!(pixels.contains(&[0, 0, 255, 255]));
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG spans should share the native shaped text run with geometry");
 }
@@ -201,7 +201,7 @@ async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
                 '<rect id="target" x="10" y="8" width="15" height="16" fill="red" filter="url(#blur)"/>' +
                 '<rect x="31" y="8" width="15" height="16" fill="blue" filter="url(#blur)" style="filter:none"/></svg>';
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(50, 32, 1.0))?
             .expect("screenshot requests paint");
@@ -216,7 +216,7 @@ async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
         assert!(pixel(17, 15)[1] < 45);
         assert_eq!(pixel(35, 15), [0, 0, 255, 255]);
         assert_eq!(page_vm.vm_mut().eval("String(document.getElementById('target').getBBox().width)")?, "15");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG blur should use its filter region and native paint layers");
 }
@@ -247,7 +247,7 @@ async fn inline_svg_uses_native_drop_shadow_and_saturate_primitives() {
             </svg>`;
         "##,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 28, 1.0))?
@@ -263,7 +263,7 @@ async fn inline_svg_uses_native_drop_shadow_and_saturate_primitives() {
         let gray = pixel(36, 8);
         assert!((52..=56).contains(&gray[0]));
         assert_eq!(gray, [gray[0], gray[0], gray[0], 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -288,7 +288,7 @@ async fn inline_svg_luminance_mask_uses_the_composited_resource_scene() {
               <rect x="26" y="2" width="18" height="18" fill="blue" mask="url(#pane)" style="mask-mode:alpha"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 24, 1.0))?
             .expect("screenshot requests paint");
@@ -301,7 +301,7 @@ async fn inline_svg_luminance_mask_uses_the_composited_resource_scene() {
         assert_eq!(pixel(11, 11), [255, 255, 255, 255]);
         assert_eq!(pixel(29, 5), [0, 0, 255, 255]);
         assert_eq!(pixel(35, 11), [0, 0, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("luminance masks should convert the completed SVG resource to alpha");
 }
@@ -329,7 +329,7 @@ async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
                 <rect x="42" y="2" width="16" height="18" fill="blue" mask="url(#black)" style="mask-mode:alpha"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
             .expect("screenshot requests paint");
@@ -344,7 +344,7 @@ async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
         assert_eq!(pixel(45), [0, 0, 255, 255]);
         assert_eq!(pixel(54), [255, 255, 255, 255]);
         assert_eq!(page_vm.vm_mut().eval("String(document.getElementById('target').getBBox().width)")?, "16");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG mask units, inherited colors, and alpha mode should paint natively");
 }
@@ -372,7 +372,7 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
                 </foreignObject>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(80, 40, 1.0))?
             .expect("screenshot requests paint");
         let raster = moli_paint::raster_snapshot(&snapshot)?;
@@ -388,7 +388,7 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
         assert_eq!(vm.eval(r#"const {x,y,width,height} = document.getElementById('tile').getBoundingClientRect(); [x,y,width,height].join()"#)?, "6,4,20,20");
         assert_eq!(vm.eval(r#"String(document.getElementById('object').getBBox().width)"#)?, "20");
         assert_eq!(vm.eval(r#"const nested = document.getElementById('nested-shape').getBoundingClientRect(); [nested.x,nested.y,nested.width,nested.height].join()"#)?, "10,6,8,8");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("foreignObject should use native HTML layout and SVG viewport transforms");
 }
@@ -411,7 +411,7 @@ async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
                 <rect x="3" y="2" width="30" height="18" fill="url(#tile)"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(40, 24, 1.0))?
             .expect("screenshot requests paint");
@@ -425,7 +425,7 @@ async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
         assert_eq!(pixel(8), [255, 255, 255, 255]);
         assert_eq!(pixel(11), [255, 0, 0, 255]);
         assert_eq!(pixel(17), [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG patterns should tile the styled native resource scene");
 }
@@ -445,7 +445,7 @@ async fn inline_svg_applies_opacity_to_a_composited_group_and_shape() {
               <rect x="42" y="4" width="20" height="14" fill="red" stroke="red" stroke-width="4" opacity=".5"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(70, 24, 1.0))?
             .expect("screenshot requests paint");
@@ -460,7 +460,7 @@ async fn inline_svg_applies_opacity_to_a_composited_group_and_shape() {
         assert_eq!(single, pixel(50));
         assert!((126..=129).contains(&single[1]));
         assert_eq!(single, [255, single[1], single[1], 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG group painting should apply joint opacity to overlapping ink");
 }
@@ -486,7 +486,7 @@ async fn inline_svg_combines_clip_children_without_filling_even_odd_holes() {
             </svg>`;
         "##,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 28, 1.0))?
@@ -501,7 +501,7 @@ async fn inline_svg_combines_clip_children_without_filling_even_odd_holes() {
         assert_eq!(pixel(16, 12), [255, 0, 0, 255]);
         assert_eq!(pixel(27, 12), [255, 0, 0, 255]);
         assert_eq!(pixel(34, 12), [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -526,7 +526,7 @@ async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
                 '<path id="line" d="M30 10H56" fill="none" stroke="url(#paint)" stroke-width="4"/>' +
                 '</svg>';
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
             .expect("screenshot requests paint");
@@ -546,7 +546,7 @@ async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
                 document.getElementById('line').isPointInStroke({x:40,y:11}),
                 document.getElementById('line').isPointInStroke({x:40,y:13})]);
         "#)?, "[20,true,false]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG clips and stroke outlines use native geometry");
 }
@@ -569,7 +569,7 @@ async fn inline_svg_non_scaling_stroke_uses_the_root_viewport_for_paint_and_hits
                 <path d="M1 5H19" stroke="blue" stroke-width="2" vector-effect="non-scaling-stroke"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 90, 1.0))?
             .expect("screenshot requests paint");
         let raster = moli_paint::raster_snapshot(&snapshot)?;
@@ -583,7 +583,7 @@ async fn inline_svg_non_scaling_stroke_uses_the_root_viewport_for_paint_and_hits
         assert_eq!(scan(120, [0, 0, 255, 255]), vec![9, 10]);
         assert_eq!(vm.eval(r#"const line = document.getElementById('line'); JSON.stringify([5.4,5.6].map(y => line.isPointInStroke(new DOMPoint(5,y))))"#)?,
             "[true,false]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("non-scaling strokes should share the outer SVG viewport transform");
 }
@@ -610,7 +610,7 @@ async fn inline_svg_patterns_inherit_tiles_and_follow_the_fill_and_stroke_paths(
                 <rect x="42" y="8" width="24" height="16" fill="none" stroke="url(#tile)" stroke-width="6"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(80, 36, 1.0))?
             .expect("SVG pattern screenshot requests paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -624,7 +624,7 @@ async fn inline_svg_patterns_inherit_tiles_and_follow_the_fill_and_stroke_paths(
         assert_eq!(pixel(43, 7), [255, 0, 0, 255]);
         assert_eq!(pixel(47, 7), [0, 0, 255, 255]);
         assert_eq!(pixel(51, 15), [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("pattern templates should paint the fill and stroked outline");
 }
@@ -650,7 +650,7 @@ async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
                 <text font-family="Ahem" font-size="10" fill="blue"><textPath href="#vertical" startOffset="25%">XX</textPath></text>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(110, 50, 1.0))?
             .expect("SVG text path requests paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -670,7 +670,7 @@ async fn inline_svg_text_path_shares_glyph_placement_and_dom_geometry() {
             };
             JSON.stringify([out('row'),out('along')]);
         "#)?, "[[41,12,20,10,20],[41,12,20,10,20]]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("glyphs follow the path while the same positions answer SVG DOM queries");
 }
@@ -694,7 +694,7 @@ async fn inline_svg_markers_use_vertex_tangents_and_the_consumer_stroke() {
                       marker-start="url(#tip)" marker-mid="url(#tip)" marker-end="url(#tip)"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(55, 42, 1.0))?
             .expect("SVG vertex marker requests paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -707,7 +707,7 @@ async fn inline_svg_markers_use_vertex_tangents_and_the_consumer_stroke() {
         assert_eq!(pixel(35, 33), [255, 0, 0, 255]);
         assert_eq!(pixel(12, 16), [255, 255, 255, 255]);
         assert_eq!(vm.eval(r#"JSON.stringify((b=>[b.x,b.y,b.width,b.height])(document.getElementById('target').getBBox()))"#)?, "[14,13,22,19]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("vertex markers paint from path geometry without changing its object bounds");
 }
@@ -738,7 +738,7 @@ async fn inline_svg_filter_primitives_and_css_functions_keep_their_order() {
             </svg>`;
         "##,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(75, 25, 1.0))?
             .expect("SVG filter screenshot requests paint");
@@ -753,11 +753,48 @@ async fn inline_svg_filter_primitives_and_css_functions_keep_their_order() {
         assert_eq!(pixel(9, 8), [gray, gray, gray, 255]);
         assert_eq!(pixel(19, 8), [0, 255, 0, 255]);
         assert_eq!(pixel(56, 8), [0, 255, 0, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
     .expect("all sources use ordered native filter operations");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_resolves_position_lists_per_character() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-text-lists.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns font service");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="60" height="32" style="display:block" font-family="Ahem" font-size="10">
+                <text id="letters" x="4 25 46" y="12 24 16" fill="red">XXX</text>
+            </svg>`;
+        "##)?;
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 32, 1.0))?
+            .expect("positioned SVG text requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(6, 8), [255, 0, 0, 255]);
+        assert_eq!(pixel(27, 20), [255, 0, 0, 255]);
+        assert_eq!(pixel(48, 12), [255, 0, 0, 255]);
+        assert_eq!(pixel(18, 12), [255, 255, 255, 255]);
+        assert_eq!(vm.eval(r#"
+            const text = document.getElementById('letters'), b = text.getBBox();
+            JSON.stringify([b.x,b.y,b.width,b.height,text.getComputedTextLength()]);
+        "#)?, "[4,4,52,22,30]");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("per-character coordinates must come from the same layout in paint and geometry");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -781,7 +818,7 @@ async fn inline_svg_text_length_rotation_and_stroke_share_shaped_glyphs() {
                 <text id="stroke" x="90" y="18" fill="none" stroke="lime" stroke-width="2">X</text>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 50, 1.0))?
             .expect("SVG text positioning requests paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -804,7 +841,7 @@ async fn inline_svg_text_length_rotation_and_stroke_share_shaped_glyphs() {
             };
             JSON.stringify(['stretch','spacing','rotate','stroke'].map(out));
         "#)?, "[[10,10,30,10,30],[10,30,30,10,20],[58,18,10,10,10],[90,10,10,10,10]]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("text positioning should be visible in both shaped paint and DOM measurements");
 }
@@ -831,7 +868,7 @@ async fn inline_svg_root_clip_use_and_filter_offset_project_in_viewport_space() 
                 <rect x="4" y="3" width="10" height="10" fill="blue"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 36, 1.0))?
             .expect("SVG viewport effects request paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -844,7 +881,7 @@ async fn inline_svg_root_clip_use_and_filter_offset_project_in_viewport_space() 
         assert_eq!(pixel(26, 10), [255, 255, 255, 255]);
         assert_eq!(pixel(55, 10), [255, 255, 255, 255]);
         assert_eq!(pixel(72, 10), [0, 0, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("native root effects use the same projected viewport as their children");
 }
@@ -871,7 +908,7 @@ async fn inline_svg_root_mask_applies_to_the_css_background_and_svg_content() {
             </svg>`;
         "##,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(40, 20, 1.0))?
             .expect("SVG viewport mask requests paint");
@@ -883,7 +920,7 @@ async fn inline_svg_root_mask_applies_to_the_css_background_and_svg_content() {
         assert_eq!(pixel(5, 10), [255, 0, 0, 255]);
         assert_eq!(pixel(15, 10), [0, 0, 255, 255]);
         assert_eq!(pixel(25, 10), [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -916,7 +953,7 @@ async fn inline_svg_text_can_supply_shape_coverage_for_paint_and_clips() {
                 <rect width="50" y="24" height="20" fill="lime" clip-path="url(#words)"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 46, 1.0))?
             .expect("SVG glyph masks request paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -930,7 +967,7 @@ async fn inline_svg_text_can_supply_shape_coverage_for_paint_and_clips() {
         assert_eq!(pixel(13, 34), [0, 255, 0, 255]);
         assert_eq!(pixel(18, 34), [255, 255, 255, 255]);
         assert_eq!(pixel(23, 34), [0, 255, 0, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("text provides glyph coverage for both gradient fill and clip paths");
 }
@@ -955,7 +992,7 @@ async fn inline_svg_blends_shapes_and_selects_one_switch_branch() {
                 <rect x="40.4" y="5.4" width="12.4" height="12.5" fill="red" shape-rendering="crispEdges"/>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(64, 36, 1.0))?
             .expect("SVG blend and switch request paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -969,9 +1006,41 @@ async fn inline_svg_blends_shapes_and_selects_one_switch_branch() {
         assert_eq!(pixel(40, 5), [255, 0, 0, 255]);
         assert_eq!(pixel(52, 17), [255, 0, 0, 255]);
         assert_eq!(pixel(53, 17), [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("switch selection, device-snapped rectangle paint, and blending use the native scene");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_empty_nodes_and_missing_effects_keep_other_graphics() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-empty-nodes.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="60" height="20" style="display:block" clip-path="url(#missing-clip)">
+                <rect width="20" height="20" fill="red"/>
+                <text x="20" y="10"></text>
+                <rect id="middle" x="20" width="20" height="20" fill="lime" filter="url(#missing-filter)"/>
+                <rect x="40" width="20" height="20" fill="blue"/>
+            </svg>`;
+        "##)?;
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 20, 1.0))?
+            .expect("SVG viewport requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(10, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(30, 10), [0, 255, 0, 255]);
+        assert_eq!(pixel(50, 10), [0, 0, 255, 255]);
+        assert_eq!(vm.eval(r#"String(document.getElementById('middle').getBoundingClientRect().width)"#)?, "20");
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("empty nodes and missing local references must leave their neighboring graphics intact");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1005,7 +1074,7 @@ async fn inline_svg_group_effects_use_the_group_bounds() {
                 </g>
             </svg>`;
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 46, 1.0))?
             .expect("SVG group effects request paint");
         let raster = moli_paint::raster_snapshot(&screenshot)?;
@@ -1019,7 +1088,7 @@ async fn inline_svg_group_effects_use_the_group_bounds() {
         assert_eq!(pixel(73, 14), [0, 0, 255, 255]);
         assert_eq!(pixel(81, 14), [0, 255, 0, 255]);
         assert_eq!(vm.eval(r#"JSON.stringify((b => [b.x,b.y,b.width,b.height])(document.getElementById('group').getBBox()))"#)?, "[10,5,20,20]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("group effects must share a local reference box without changing geometry");
 }
@@ -1042,7 +1111,7 @@ async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
                 '</svg>';
         "#,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 60, 1.0))?
@@ -1065,7 +1134,7 @@ async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
             )?,
             "[40,true,false,false]"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -1095,7 +1164,7 @@ async fn inline_svg_coordinate_matrices_match_shape_pixels_and_boxes() {
                 '<rect id="shape" x="20" y="23" width="8" height="6" fill="red" transform="translate(6 4)"/>' +
                 '</svg></div>';
         "#)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(175, 110, 1.0))?
             .expect("screenshot requests paint");
@@ -1124,7 +1193,7 @@ async fn inline_svg_coordinate_matrices_match_shape_pixels_and_boxes() {
             "#)?,
             "[[2,0,0,2,-20,-40],[39,19,16,12],6]"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG coordinate queries should use the measured viewport and styled geometry");
 }
@@ -1148,7 +1217,7 @@ async fn inline_svg_nested_viewports_share_group_geometry_and_clip_paint() {
                 '<rect id="shape" x="2" y="1" width="18" height="8" fill="lime"/>' +
                 '</svg></g></svg>';
         "#)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 90, 1.0))?
             .expect("screenshot requests paint");
@@ -1174,7 +1243,7 @@ async fn inline_svg_nested_viewports_share_group_geometry_and_clip_paint() {
             nested.style.cssText = 'x:0px;y:0px;width:15px;height:10px';
             JSON.stringify([original, matrix(shape.getCTM()), rect(shape.getBoundingClientRect())]);
         "#)?, r#"[["10px","5px","auto","auto"],[2,0,0,2,10,5],[38,18,72,32]]"#);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         Ok::<_, anyhow::Error>(())
     }).await.expect("nested SVG shapes should use native geometry and viewport clipping");
 }
@@ -1201,7 +1270,7 @@ async fn inline_svg_use_matches_source_rules_on_private_instances_and_reuses_nod
                 '<use id="right" href="#icon" x="30" y="2" width="16" height="16" color="blue"/>' +
                 '</svg>';
         "##)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let paint = |page_vm: &mut PageVm| -> anyhow::Result<_> {
             let snapshot = page_vm.vm_mut()
                 .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
@@ -1233,7 +1302,7 @@ async fn inline_svg_use_matches_source_rules_on_private_instances_and_reuses_nod
         let styled = paint(&mut page_vm)?;
         assert_eq!(pixel(&styled, 6), [128, 0, 128, 255]);
         assert_eq!(pixel(&styled, 34), [128, 0, 128, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         assert_eq!(page_vm.vm().document_runtime.dom_host().svg_use_instance(left).unwrap().0, root);
         page_vm.vm_mut().eval("leftUse.remove()")?;
         assert!(page_vm.vm().document_runtime.dom_host().node(root).is_none());
@@ -1513,7 +1582,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
             "#,
             )?;
             let parsed = crate::layout_renderer::svg_scene_count();
-            let bridge_decodes = crate::layout_renderer::svg_parse_count();
+
             let shot = vm
                 .screenshot_layout_snapshot(viewport)?
                 .expect("viewport screenshot");
@@ -1522,7 +1591,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
                 parsed + 4,
                 "{policy:?}"
             );
-            assert_eq!(crate::layout_renderer::svg_parse_count(), bridge_decodes);
+
             let screen = moli_paint::raster_snapshot(&shot)?;
             let pixel = (20 * screen.width as usize + 55) * 4;
             assert_eq!(&screen.rgba[pixel..pixel + 4], [0, 255, 0, 255]);
@@ -2216,13 +2285,13 @@ async fn inline_svg_geometry_keeps_clipped_and_flattened_source_elements() {
             'installed'
         "##)?;
         page_vm.vm_mut().sync_live_document_style_sources();
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm.vm_mut().screenshot_layout_snapshot(moli_layout::PaintViewport::new(300, 150, 1.0))?
             .expect("paint projection requested");
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         let at = (21 * raster.width as usize + 11) * 4;
         assert_eq!(&raster.rgba[at..at + 4], [255, 255, 255, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+
         assert_eq!(page_vm.vm_mut().eval(r#"JSON.stringify(['#clipped','#group','#nested'].flatMap(s=>[...document.querySelectorAll(s)]).concat([...document.querySelectorAll('#same')]).map(e=>{const r=e.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}))"#)?,
             "[[10,20,30,40],[10,20,30,40],[12,23,48,40],[12,23,30,40],[50,23,10,40]]");
         Ok::<_, anyhow::Error>(())
@@ -2948,7 +3017,7 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
         ))?;
         let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
         page_vm.vm_mut().sync_live_document_style_sources();
-        let parsed = crate::layout_renderer::svg_parse_count();
+
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(
@@ -2957,11 +3026,7 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
                 1.0,
             ))?
             .unwrap();
-        assert_eq!(
-            crate::layout_renderer::svg_parse_count(),
-            parsed,
-            "inert HTML contents should remain in the native SVG scene"
-        );
+
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         for case in metadata["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();

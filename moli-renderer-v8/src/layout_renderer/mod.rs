@@ -14,12 +14,12 @@ pub(crate) use inline_svg_text::prepare_svg_text_geometry;
 mod screen_styles;
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::prepare_svg_paint;
-pub(crate) use inline_svg::{
-    SvgGeometry, decode_geometry as decode_frozen_svg_geometry, pending_svg_geometry,
-    prepare_svg_geometry,
-};
 #[cfg(test)]
-pub(crate) use inline_svg::{parse_count as svg_parse_count, scene_count as svg_scene_count};
+pub(crate) use inline_svg::scene_count as svg_scene_count;
+pub(crate) use inline_svg::{
+    SvgGeometry, pending_svg_geometry, prepare_svg_geometry,
+    project_geometry as project_frozen_svg_geometry,
+};
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
@@ -105,11 +105,11 @@ impl LayoutPassFeedback<'_> {
             && total.box_count <= moli_layout::MAX_RETAINED_LAYOUT_BOXES
             && total.fragment_count <= moli_layout::MAX_RETAINED_LAYOUT_FRAGMENTS
         {
-            tree.materialize_frozen_svg_geometry(&mut inline_svg::decode_geometry);
+            tree.materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
             for member in self.embedded.values_mut() {
                 member
                     .tree
-                    .materialize_frozen_svg_geometry(&mut inline_svg::decode_geometry);
+                    .materialize_frozen_svg_geometry(&mut inline_svg::project_geometry);
                 member.retention = member.tree.retention_metrics();
             }
             total = metrics(tree, &self.embedded);
@@ -390,7 +390,7 @@ fn finish_layout_with_svg_sources(
                      style: &moli_layout::ResolvedLayoutStyle,
                      size,
                      input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-        let decode = |input| inline_svg::decode_paint(node, input, size, publishes_geometry);
+        let decode = |input| inline_svg::project_paint(input, size, publishes_geometry);
         let decoded = if let Some(input) = input {
             decode(input)
         } else {
@@ -403,7 +403,7 @@ fn finish_layout_with_svg_sources(
             || (None, Vec::new()),
             |(image, objects)| (Some(image), objects),
         );
-        // A screen geometry query can reuse the scene parsed for paint.
+        // A screen geometry query can reuse the scene projected for paint.
         if publishes_geometry {
             paint_geometry.borrow_mut().push((node, objects));
         }
