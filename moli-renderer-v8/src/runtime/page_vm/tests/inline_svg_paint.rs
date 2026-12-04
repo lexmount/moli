@@ -850,6 +850,131 @@ async fn inline_svg_root_clip_use_and_filter_offset_project_in_viewport_space() 
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_root_mask_applies_to_the_css_background_and_svg_content() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-root-mask.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(
+            r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="40" height="20"
+                    style="display:block;background:red;mask:url(#half)">
+                <defs><mask id="half" maskUnits="userSpaceOnUse" x="0" y="0" width="40" height="20">
+                    <rect width="20" height="20" fill="white"/>
+                </mask></defs>
+                <rect x="10" width="30" height="20" fill="blue"/>
+            </svg>`;
+        "##,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(40, 20, 1.0))?
+            .expect("SVG viewport mask requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(5, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(15, 10), [0, 0, 255, 255]);
+        assert_eq!(pixel(25, 10), [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("the inline SVG's mask source belongs to the outer CSS box group");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_can_supply_shape_coverage_for_paint_and_clips() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-text-coverage.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns font service");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="60" height="46" style="display:block" font-family="Ahem" font-size="10">
+                <defs>
+                    <linearGradient id="glyphs">
+                        <stop offset="0" stop-color="red"/><stop offset=".5" stop-color="red"/>
+                        <stop offset=".5" stop-color="blue"/><stop offset="1" stop-color="blue"/>
+                    </linearGradient>
+                    <clipPath id="words"><text x="10" y="38" fill="none">XX</text></clipPath>
+                </defs>
+                <text x="10" y="18" fill="url(#glyphs)">XX</text>
+                <rect width="50" y="24" height="20" fill="lime" clip-path="url(#words)"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 46, 1.0))?
+            .expect("SVG glyph masks request paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(13, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(18, 14), [255, 255, 255, 255]);
+        assert_eq!(pixel(23, 14), [0, 0, 255, 255]);
+        assert_eq!(pixel(13, 34), [0, 255, 0, 255]);
+        assert_eq!(pixel(18, 34), [255, 255, 255, 255]);
+        assert_eq!(pixel(23, 34), [0, 255, 0, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("text provides glyph coverage for both gradient fill and clip paths");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_blends_shapes_and_selects_one_switch_branch() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-blending.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="64" height="36" style="display:block">
+                <switch>
+                    <rect systemLanguage="zh" width="20" height="20" fill="lime"/>
+                    <rect systemLanguage="en" width="20" height="20" fill="red"/>
+                    <rect width="20" height="20" fill="blue"/>
+                </switch>
+                <g style="mix-blend-mode:multiply"><rect x="12" y="5" width="20" height="12" fill="blue"/></g>
+                <rect x="40.4" y="5.4" width="12.4" height="12.5" fill="red" shape-rendering="crispEdges"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(64, 36, 1.0))?
+            .expect("SVG blend and switch request paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(5, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(15, 10), [0, 0, 0, 255]);
+        assert_eq!(pixel(25, 10), [0, 0, 255, 255]);
+        assert_eq!(pixel(40, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(52, 17), [255, 0, 0, 255]);
+        assert_eq!(pixel(53, 17), [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("switch selection, device-snapped rectangle paint, and blending use the native scene");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_group_effects_use_the_group_bounds() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

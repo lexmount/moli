@@ -76,6 +76,7 @@ pub(super) fn layout_svg_foreign_object(
             transform,
             clip: None,
             effects: None,
+            blend: moli_layout::PaintBlendMode::Normal,
             opacity: 1.0,
             children: Vec::new(),
         });
@@ -164,6 +165,7 @@ pub(super) fn layout_svg_foreign_object(
         snapshot: Arc::new(pass.take_paint_snapshot().ok()?),
         geometry,
         opacity: computed.clone_opacity(),
+        blend: moli_layout::svg::svg_blend_mode(computed),
     };
     Some(SvgSceneNode::Embedded {
         element_index,

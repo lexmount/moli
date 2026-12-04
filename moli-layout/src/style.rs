@@ -70,7 +70,7 @@ pub enum LayoutListMarkerType {
     Fallback,
 }
 
-fn stylo_blend_mode(mode: StyloMixBlendMode) -> PaintBlendMode {
+pub(crate) fn stylo_blend_mode(mode: StyloMixBlendMode) -> PaintBlendMode {
     match mode {
         StyloMixBlendMode::Normal => PaintBlendMode::Normal,
         StyloMixBlendMode::Multiply => PaintBlendMode::Multiply,

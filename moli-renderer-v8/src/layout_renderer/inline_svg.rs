@@ -12,12 +12,13 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad,
-    LayoutRect, LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics,
-    ResolvedLayoutStyle,
+    LayoutRect, LayoutSize, LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule,
+    ReplacedMetrics, ResolvedLayoutStyle,
     svg::{
         SvgBrush, SvgEffects, SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern,
         SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke, SvgViewport,
-        resolve_svg_stroke, resolve_svg_transform, svg_children_bounds, svg_css_filter,
+        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
+        svg_css_filter,
     },
 };
 use moli_svg::{
@@ -52,7 +53,7 @@ use super::{
     inline_svg_marker::svg_marker_layout,
     inline_svg_mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
     inline_svg_pattern::{svg_pattern_layout, svg_pattern_range},
-    inline_svg_text::shape_inline_svg_text,
+    inline_svg_text::{SvgTextPaintIntent, shape_inline_svg_text},
 };
 
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
@@ -323,9 +324,6 @@ fn collect_native_input(
     let dom = runtime.dom_host();
     let root_element = dom.svg_element(root)?;
     let computed = root_style.stylo_computed_values()?;
-    if has_mask(computed) {
-        return None;
-    }
     let (viewport, transform) = svg_viewport_mapping(
         root_element,
         SvgViewport::new(size.width.into(), size.height.into()),
@@ -345,6 +343,38 @@ fn collect_native_input(
         _ => None,
     };
     let filter = svg_filter_attribute(runtime, root, computed);
+    let root_mask = if let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice()
+        && {
+            let target = computed_svg_url_target(
+                &mut reads.borrow_mut(),
+                root,
+                computed,
+                reference,
+                LonghandId::MaskImage,
+            );
+            target
+                .and_then(|target| dom.element(target))
+                .is_some_and(|tag| tag.is_svg_element("mask"))
+        } {
+        let bounds = svg_children_bounds(&children).unwrap_or(moli_svg::SvgGeometryBox {
+            x: 0.0,
+            y: 0.0,
+            width: viewport.width,
+            height: viewport.height,
+        });
+        let mode = *computed.get_svg().mask_mode.0.first()?;
+        let layout = svg_mask_layout(
+            &mut reads.borrow_mut(),
+            root,
+            reference,
+            mode,
+            viewport,
+            bounds,
+        )?;
+        Some(collector.shape_mask(&layout, 1)?)
+    } else {
+        None
+    };
     // CSS box effects run outside this viewport. Only SVG document references
     // need the root SVG user space used by the typed scene.
     if clip.is_some() || filter.is_some() {
@@ -356,6 +386,7 @@ fn collect_native_input(
                 &reference,
                 viewport,
                 bounds,
+                text_services,
             )?),
             None => None,
         };
@@ -374,6 +405,7 @@ fn collect_native_input(
             transform: LayoutTransform2D::IDENTITY,
             clip: None,
             opacity: 1.0,
+            blend: PaintBlendMode::Normal,
             effects: Some(Box::new(SvgEffects {
                 clip,
                 filter,
@@ -387,6 +419,7 @@ fn collect_native_input(
         scene: InlineSvgScene::Native(SvgSceneInput {
             transform,
             clips_overflow: clips_svg_overflow(computed),
+            root_mask,
             children,
         }),
     })
@@ -422,7 +455,17 @@ impl NativeSvgCollector<'_, '_, '_> {
         }
         let dom = self.runtime.dom_host();
         let mut children = Vec::new();
+        let switch = dom
+            .element(parent)
+            .filter(|tag| tag.is_svg_element("switch"))
+            .map(|_| {
+                dom.child_handles(parent)
+                    .find(|&node| dom.element(node).is_some_and(svg_switch_accepts))
+            });
         for child in dom.child_handles(parent) {
+            if switch.is_some_and(|selected| selected != Some(child)) {
+                continue;
+            }
             if !dom.node(child)?.is_element() {
                 continue;
             }
@@ -439,7 +482,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 continue;
             }
             let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
-            let can_add_effects = is_geometry || matches!(descriptor.kind, G | A);
+            let can_add_effects = is_geometry || matches!(descriptor.kind, G | A | Switch);
             if !native_svg_paint_style(&computed)
                 || (!can_add_effects && self.has_svg_effects(child, &computed))
             {
@@ -483,6 +526,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                     &computed,
                     viewport,
                     &mut self.text_services?.borrow_mut(),
+                    SvgTextPaintIntent::Paint,
                 )?;
                 let transform = resolve_svg_transform(&computed, viewport, || {
                     let bounds = text.layout.bounds();
@@ -493,6 +537,27 @@ impl NativeSvgCollector<'_, '_, '_> {
                         height: bounds.height.into(),
                     })
                 })?;
+                let fill = if let Some(paint) = text.fill_server {
+                    let bounds = text.layout.bounds();
+                    let geometry = SvgGeometryElement::Rect {
+                        x: bounds.x.into(),
+                        y: bounds.y.into(),
+                        width: bounds.width.into(),
+                        height: bounds.height.into(),
+                        rx: 0.0,
+                        ry: 0.0,
+                    };
+                    let context = ShapePaintContext {
+                        element: child,
+                        computed: &computed,
+                        viewport,
+                        geometry: &geometry,
+                        depth,
+                    };
+                    Some(self.shape_brush(&context, paint, LonghandId::Fill, 1.0, 0.0)?)
+                } else {
+                    None
+                };
                 let mut spans = Vec::new();
                 for (handle, range) in text.ranges {
                     if let Some((bounds, _)) = text.layout.metrics_for_range(range) {
@@ -509,12 +574,14 @@ impl NativeSvgCollector<'_, '_, '_> {
                     element_index,
                     transform,
                     text: text.layout,
+                    fill,
                     spans: spans.into_boxed_slice(),
                     opacity: computed.clone_opacity(),
+                    blend: svg_blend_mode(&computed),
                 }
             } else if descriptor.kind == Use {
                 self.use_instance(child, &computed, viewport, depth + 1, element_index)?
-            } else if matches!(descriptor.kind, Svg | G | A) {
+            } else if matches!(descriptor.kind, Svg | G | A | Switch) {
                 let (child_viewport, mapping, clip) = if descriptor.kind == Svg {
                     let (child_viewport, mapping, rect) =
                         svg_nested_viewport(self.runtime, element, viewport)?;
@@ -540,6 +607,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                     transform: local.concatenate(mapping),
                     clip: clip.map(|rect| (rect, local)),
                     opacity: computed.clone_opacity(),
+                    blend: svg_blend_mode(&computed),
                     effects,
                     children,
                 }
@@ -570,6 +638,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 transform: local,
                 clip: None,
                 opacity: style.clone_opacity(),
+                blend: svg_blend_mode(style),
                 effects: None,
                 children: Vec::new(),
             });
@@ -601,6 +670,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             transform: local.concatenate(mapping),
             clip,
             opacity: style.clone_opacity(),
+            blend: svg_blend_mode(style),
             effects: None,
             children,
         })
@@ -718,6 +788,9 @@ impl NativeSvgCollector<'_, '_, '_> {
             fill,
             fill_rule,
             opacity,
+            blend: svg_blend_mode(computed),
+            crisp_edges: computed.clone_shape_rendering()
+                == style::computed_values::shape_rendering::T::Crispedges,
             stroke,
             markers,
         })
@@ -785,6 +858,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             let scene = SvgSceneInput {
                 transform: layout.mapping,
                 clips_overflow: layout.clip,
+                root_mask: None,
                 children,
             };
             definitions.push(SvgMarker::from_input(scene, layout.size, placements)?);
@@ -826,6 +900,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 &reference,
                 viewport,
                 bounds,
+                self.text_services,
             )?),
             _ => return None,
         };
@@ -939,6 +1014,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         let scene = SvgSceneInput {
             transform: layout.transform,
             clips_overflow: false,
+            root_mask: None,
             children,
         };
         let scene = SvgMaskScene::from_input(
@@ -978,6 +1054,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         let tile = SvgSceneInput {
             transform: pattern.content_to_tile,
             clips_overflow: true,
+            root_mask: None,
             children,
         };
         let pattern = SvgPattern::new(
@@ -1060,14 +1137,41 @@ fn has_markers(style: &ComputedValues) -> bool {
         || !style.clone_marker_end().is_none()
 }
 
-fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
-    use style::properties::generated::longhands::{
-        mix_blend_mode::computed_value::T as MixBlendMode,
-        shape_rendering::computed_value::T as ShapeRendering,
-    };
-    style.clone_mix_blend_mode() == MixBlendMode::Normal
-        && (style.clone_vector_effect() - VectorEffect::NON_SCALING_STROKE).is_empty()
-        && style.clone_shape_rendering() == ShapeRendering::Auto
+fn svg_switch_accepts(element: &Element) -> bool {
+    if element.namespace() != "http://www.w3.org/2000/svg" {
+        return false;
+    }
+    if ["requiredFeatures", "requiredExtensions"]
+        .into_iter()
+        .any(|name| {
+            element
+                .attribute_ns("", name)
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+    {
+        return false;
+    }
+    static LANGUAGES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        moli_browser_profile::parse_accept_language(moli_browser_profile::DEFAULT_ACCEPT_LANGUAGE)
+    });
+    element
+        .attribute_ns("", "systemLanguage")
+        .is_none_or(|value| {
+            value.split(',').map(str::trim).any(|range| {
+                !range.is_empty()
+                    && LANGUAGES.iter().any(|language| {
+                        language.eq_ignore_ascii_case(range)
+                            || language.get(..range.len()).is_some_and(|prefix| {
+                                prefix.eq_ignore_ascii_case(range)
+                                    && language.as_bytes().get(range.len()) == Some(&b'-')
+                            })
+                    })
+            })
+        })
+}
+
+fn native_svg_paint_style(style: &ComputedValues) -> bool {
+    (style.clone_vector_effect() - VectorEffect::NON_SCALING_STROKE).is_empty()
 }
 
 fn decode<T>(
