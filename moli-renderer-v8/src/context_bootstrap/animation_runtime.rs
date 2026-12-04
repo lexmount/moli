@@ -586,6 +586,27 @@ fn set_animation_effect_value<'s>(
     }
 }
 
+fn convert_animation_start_time<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+) -> Result<f64, webidl::WebIdlError> {
+    let context = webidl::Context::member("Animation", "startTime");
+    if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
+        && web_api_interfaces::CSSNumericValue::is_instance(scope, object)
+    {
+        let milliseconds = moli_webapi::css_values::css_unit_value_parts(scope, object)
+            .and_then(|(number, unit)| match unit.as_str() {
+                "ms" | "number" => Some(number),
+                "s" => Some(number * 1000.0),
+                _ => None,
+            })
+            .filter(|number| number.is_finite());
+        return milliseconds
+            .ok_or_else(|| webidl::WebIdlError::cannot_convert(context, "a finite time"));
+    }
+    webidl::convert::<webidl::Double>(scope, value, context).map(f64::from)
+}
+
 fn set_animation_start_time_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
@@ -593,10 +614,14 @@ fn set_animation_start_time_value<'s>(
 ) {
     let stored = if value.is_null_or_undefined() {
         v8::null(scope).into()
-    } else if let Some(number) = value.number_value(scope) {
-        v8::Number::new(scope, number).into()
     } else {
-        value
+        match convert_animation_start_time(scope, value) {
+            Ok(time) => v8::Number::new(scope, time).into(),
+            Err(error) => {
+                webidl::throw_error(scope, &error);
+                return;
+            }
+        }
     };
     set_private_value(scope, animation, ANIMATION_START_TIME_SLOT, stored);
     if !value.is_null_or_undefined() {
