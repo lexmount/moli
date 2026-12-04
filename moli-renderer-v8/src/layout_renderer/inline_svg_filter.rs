@@ -55,29 +55,45 @@ pub(super) fn svg_filter(
         viewport,
         bounds,
     )?;
-    let mut primitives = dom
-        .child_handles(source)
-        .filter_map(|child| dom.element(child).map(|tag| (child, tag)))
-        .filter(|(_, tag)| {
+    let primitives = dom.child_handles(source).filter(|&node| {
+        dom.element(node).is_some_and(|tag| {
             !tag.is_svg_element("title")
                 && !tag.is_svg_element("desc")
                 && !tag.is_svg_element("metadata")
-        });
-    let (primitive_handle, primitive) = primitives.next()?;
-    if primitives.next().is_some()
-        || primitive
-            .attribute_ns("", "in")
-            .is_some_and(|input| input != "SourceGraphic")
-        || primitive
-            .attribute_ns("", "edgeMode")
-            .is_some_and(|mode| mode != "none")
-        || ["x", "y", "width", "height"]
-            .into_iter()
-            .any(|property| primitive.attribute_ns("", property).is_some())
-    {
-        return None;
+        })
+    });
+    let mut effects = Vec::new();
+    let mut previous = Some("SourceGraphic");
+    for primitive_handle in primitives {
+        let primitive = dom.element(primitive_handle)?;
+        if effects.len() >= 32
+            || primitive
+                .attribute_ns("", "in")
+                .is_some_and(|input| Some(input.trim()) != previous)
+            || primitive
+                .attribute_ns("", "edgeMode")
+                .is_some_and(|mode| mode != "none")
+            || ["x", "y", "width", "height"]
+                .into_iter()
+                .any(|property| primitive.attribute_ns("", property).is_some())
+        {
+            return None;
+        }
+        effects.push(svg_filter_primitive(reads, primitive_handle, primitive)?);
+        previous = primitive.attribute_ns("", "result").map(str::trim);
     }
-    let effect = match primitive.local_name() {
+    (!effects.is_empty()).then(|| SvgFilter {
+        region,
+        effects: effects.into(),
+    })
+}
+
+fn svg_filter_primitive(
+    reads: &mut StyleObservation<'_>,
+    primitive_handle: DomHandle,
+    primitive: &Element,
+) -> Option<PaintFilter> {
+    Some(match primitive.local_name() {
         "feGaussianBlur" => PaintFilter::Blur(isotropic_deviation(primitive, 0.0)?),
         "feDropShadow" => {
             let computed = reads.svg_computed_values(primitive_handle)?;
@@ -116,8 +132,7 @@ pub(super) fn svg_filter(
             }
         }
         _ => return None,
-    };
-    Some(SvgFilter { region, effect })
+    })
 }
 
 fn filter_number(element: &Element, name: &str, initial: f32) -> Option<f32> {
