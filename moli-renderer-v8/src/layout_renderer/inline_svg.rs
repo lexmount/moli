@@ -667,7 +667,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 return None;
             }
             Some(svg_shape_filter(
-                self.runtime.dom_host(),
+                &mut self.reads.borrow_mut(),
                 element.handle(),
                 filter,
                 viewport,
