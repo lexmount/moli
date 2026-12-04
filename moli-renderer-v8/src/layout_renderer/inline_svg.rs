@@ -15,16 +15,19 @@ use moli_layout::{
     LayoutRect, LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics,
     ResolvedLayoutStyle,
     svg::{
-        SvgBrush, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneInput, SvgSceneNode,
-        SvgShapeEffects, SvgShapeInput, SvgShapeStroke, SvgViewport, resolve_svg_stroke,
-        resolve_svg_transform,
+        SvgBrush, SvgEffects, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern, SvgSceneInput,
+        SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport, resolve_svg_stroke,
+        resolve_svg_transform, svg_children_bounds,
     },
 };
 use moli_svg::{SvgCapabilities, SvgElementKind, SvgGeometryElement};
 use style::color::ColorSpace;
 use style::properties::{ComputedValues, LonghandId, PropertyId};
-use style::values::computed::{
-    Image, SVGPaint, SVGPaintKind, basic_shape::ClipPath as ComputedClipPath,
+use style::values::{
+    computed::{
+        Image, SVGPaint, SVGPaintKind, VectorEffect, basic_shape::ClipPath as ComputedClipPath,
+    },
+    generics::svg::SVGPaintFallback,
 };
 use style_traits::ToCss;
 
@@ -39,8 +42,8 @@ use crate::{
 };
 
 use super::{
-    inline_svg_clip::svg_shape_clip,
-    inline_svg_filter::svg_shape_filter,
+    inline_svg_clip::svg_clip,
+    inline_svg_filter::svg_filter,
     inline_svg_gradient::{computed_svg_color, gradient_brush, svg_fragment_target},
     inline_svg_html::layout_svg_foreign_object,
     inline_svg_image::svg_image_node,
@@ -385,22 +388,9 @@ impl NativeSvgCollector<'_, '_, '_> {
             let element = dom.svg_element(child)?;
             let descriptor = element.descriptor();
             use SvgElementKind::*;
-            if matches!(
-                descriptor.kind,
-                Defs | Symbol
-                    | Title
-                    | Desc
-                    | Metadata
-                    | Style
-                    | Script
-                    | ClipPath
-                    | LinearGradient
-                    | RadialGradient
-                    | Pattern
-                    | Marker
-                    | Mask
-                    | Filter
-            ) {
+            if !descriptor.capabilities.contains(SvgCapabilities::GRAPHICS)
+                || matches!(descriptor.kind, Defs | Symbol | Tspan | TextPath)
+            {
                 continue;
             }
             let computed = self.reads.borrow_mut().svg_computed_values(child)?;
@@ -408,12 +398,10 @@ impl NativeSvgCollector<'_, '_, '_> {
                 continue;
             }
             let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
+            let can_add_effects = is_geometry || matches!(descriptor.kind, G | A);
             if !native_svg_paint_style(&computed)
-                || (!is_geometry
-                    && (!matches!(computed.clone_clip_path(), ComputedClipPath::None)
-                        || !computed.clone_filter().0.is_empty()
-                        || has_mask(&computed)
-                        || svg_filter_attribute(self.runtime, child, &computed).is_some()))
+                || !computed.clone_filter().0.is_empty()
+                || (!can_add_effects && self.has_svg_effects(child, &computed))
             {
                 return None;
             }
@@ -487,24 +475,32 @@ impl NativeSvgCollector<'_, '_, '_> {
             } else if descriptor.kind == Use {
                 self.use_instance(child, &computed, viewport, depth + 1, element_index)?
             } else if matches!(descriptor.kind, Svg | G | A) {
-                let local = resolve_svg_transform(&computed, viewport, || None)?;
                 let (child_viewport, mapping, clip) = if descriptor.kind == Svg {
                     let (child_viewport, mapping, rect) =
                         svg_nested_viewport(self.runtime, element, viewport)?;
                     (
                         child_viewport,
                         mapping,
-                        clips_svg_overflow(&computed).then_some((rect, local)),
+                        clips_svg_overflow(&computed).then_some(rect),
                     )
                 } else {
                     (viewport, LayoutTransform2D::IDENTITY, None)
                 };
                 let children = self.children(child, child_viewport, depth + 1)?;
+                let local =
+                    resolve_svg_transform(&computed, viewport, || svg_children_bounds(&children))?;
+                let effects = self.effects(child, &computed, viewport, depth, || {
+                    svg_children_bounds(&children)
+                })?;
+                self.retained_bytes = self
+                    .retained_bytes
+                    .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
                 SvgSceneNode::Container {
                     element_index,
                     transform: local.concatenate(mapping),
-                    clip,
+                    clip: clip.map(|rect| (rect, local)),
                     opacity: computed.clone_opacity(),
+                    effects,
                     children,
                 }
             } else {
@@ -534,6 +530,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 transform: local,
                 clip: None,
                 opacity: style.clone_opacity(),
+                effects: None,
                 children: Vec::new(),
             });
         }
@@ -564,6 +561,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             transform: local.concatenate(mapping),
             clip,
             opacity: style.clone_opacity(),
+            effects: None,
             children,
         })
     }
@@ -618,6 +616,9 @@ impl NativeSvgCollector<'_, '_, '_> {
             computed.clone_stroke(),
             resolve_opacity(computed.clone_stroke_opacity())?,
         )?;
+        let non_scaling = computed
+            .clone_vector_effect()
+            .contains(VectorEffect::NON_SCALING_STROKE);
         if matches!(&stroke_brush, SvgBrush::Pattern(_))
             || (fill_rule == PaintFillRule::EvenOdd && matches!(&fill, SvgBrush::Pattern(_)))
         {
@@ -626,13 +627,13 @@ impl NativeSvgCollector<'_, '_, '_> {
         let transform = resolve_svg_transform(computed, viewport, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
-        let stroke = if stroke_brush.is_visible() {
-            let style = resolve_svg_stroke(
+        let stroke = if stroke_brush.is_visible()
+            && let Some(style) = resolve_svg_stroke(
                 computed,
                 viewport,
                 &geometry,
                 element.as_geometry()?.path_length(),
-            )?;
+            ) {
             let paint_order = computed.clone_paint_order();
             let paint_first = (0..3)
                 .map(|index| paint_order.order_at(index))
@@ -642,61 +643,14 @@ impl NativeSvgCollector<'_, '_, '_> {
                 style,
                 brush: stroke_brush,
                 paint_first,
+                non_scaling,
             }))
         } else {
             None
         };
-        let clip = match computed.clone_clip_path() {
-            ComputedClipPath::None => None,
-            ComputedClipPath::Url(reference) => Some(svg_shape_clip(
-                &mut self.reads.borrow_mut(),
-                element.handle(),
-                &reference,
-                viewport,
-                &geometry,
-            )?),
-            _ => return None,
-        };
-        if !computed.clone_filter().0.is_empty() {
-            return None;
-        }
-        let filter = svg_filter_attribute(self.runtime, element.handle(), computed);
-        // Stylo's Servo filter type currently excludes URLs. Presentation
-        // attributes can still supply an SVG reference when CSS does not
-        // provide the property.
-        let filter = if let Some(filter) = filter {
-            if !matches!(&fill, SvgBrush::Solid(_)) || stroke.is_some() {
-                return None;
-            }
-            Some(svg_shape_filter(
-                &mut self.reads.borrow_mut(),
-                element.handle(),
-                filter,
-                viewport,
-                &geometry,
-            )?)
-        } else {
-            None
-        };
-        let mask = if has_mask(computed) {
-            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
-                return None;
-            };
-            let mode = computed.get_svg().mask_mode.0.first()?;
-            let layout = svg_mask_layout(
-                &mut self.reads.borrow_mut(),
-                element.handle(),
-                reference,
-                *mode,
-                viewport,
-                &geometry,
-            )?;
-            Some(self.shape_mask(&layout, depth)?)
-        } else {
-            None
-        };
-        let effects = (clip.is_some() || filter.is_some() || mask.is_some())
-            .then(|| Box::new(SvgShapeEffects { clip, filter, mask }));
+        let effects = self.effects(element.handle(), computed, viewport, depth, || {
+            moli_svg::bounding_box_for_element(&geometry)
+        })?;
         Some(SvgShapeInput {
             element_index,
             effects,
@@ -707,6 +661,68 @@ impl NativeSvgCollector<'_, '_, '_> {
             opacity,
             stroke,
         })
+    }
+
+    fn has_svg_effects(&self, element: DomHandle, computed: &ComputedValues) -> bool {
+        !matches!(computed.clone_clip_path(), ComputedClipPath::None)
+            || has_mask(computed)
+            || svg_filter_attribute(self.runtime, element, computed).is_some()
+    }
+
+    fn effects(
+        &self,
+        element: DomHandle,
+        computed: &ComputedValues,
+        viewport: SvgViewport,
+        depth: usize,
+        bounds: impl FnOnce() -> Option<moli_svg::SvgGeometryBox>,
+    ) -> Option<Option<Box<SvgEffects>>> {
+        if !self.has_svg_effects(element, computed) {
+            return Some(None);
+        }
+        let bounds = bounds()?;
+        let clip = match computed.clone_clip_path() {
+            ComputedClipPath::None => None,
+            ComputedClipPath::Url(reference) => Some(svg_clip(
+                &mut self.reads.borrow_mut(),
+                element,
+                &reference,
+                viewport,
+                bounds,
+            )?),
+            _ => return None,
+        };
+        // Stylo's Servo filter type currently excludes URLs. Presentation
+        // attributes can still supply an SVG reference when CSS does not
+        // provide the property.
+        let filter = match svg_filter_attribute(self.runtime, element, computed) {
+            Some(reference) => Some(svg_filter(
+                &mut self.reads.borrow_mut(),
+                element,
+                reference,
+                viewport,
+                bounds,
+            )?),
+            None => None,
+        };
+        let mask = if has_mask(computed) {
+            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
+                return None;
+            };
+            let mode = computed.get_svg().mask_mode.0.first()?;
+            let layout = svg_mask_layout(
+                &mut self.reads.borrow_mut(),
+                element,
+                reference,
+                *mode,
+                viewport,
+                bounds,
+            )?;
+            Some(self.shape_mask(&layout, depth)?)
+        } else {
+            None
+        };
+        Some(Some(Box::new(SvgEffects { clip, filter, mask })))
     }
 
     fn shape_brush(
@@ -726,17 +742,34 @@ impl NativeSvgCollector<'_, '_, '_> {
                 opacity,
             ))),
             SVGPaintKind::PaintServer(reference) => {
-                let target = svg_fragment_target(dom, context.element, reference.url()?)?;
-                if dom.svg_element(target)?.descriptor().kind == SvgElementKind::Pattern {
-                    return self.pattern_brush(target, context, opacity);
+                let target = reference
+                    .url()
+                    .and_then(|url| svg_fragment_target(dom, context.element, url));
+                if let Some(target) = target.and_then(|target| dom.svg_element(target)) {
+                    match target.descriptor().kind {
+                        SvgElementKind::Pattern => {
+                            return self.pattern_brush(target.handle(), context, opacity);
+                        }
+                        SvgElementKind::LinearGradient | SvgElementKind::RadialGradient => {
+                            return gradient_brush(
+                                &mut self.reads.borrow_mut(),
+                                target.handle(),
+                                context.viewport,
+                                context.geometry,
+                                opacity,
+                            )
+                            .map(SvgBrush::from_gradient);
+                        }
+                        _ => {}
+                    }
                 }
-                Some(SvgBrush::from_gradient(gradient_brush(
-                    &mut self.reads.borrow_mut(),
-                    target,
-                    context.viewport,
-                    context.geometry,
-                    opacity,
-                )?))
+                let fallback = match paint.fallback {
+                    SVGPaintFallback::Color(color) => {
+                        computed_svg_color(context.computed, color, opacity)
+                    }
+                    SVGPaintFallback::None | SVGPaintFallback::Unset => PaintColor::TRANSPARENT,
+                };
+                Some(SvgBrush::Solid(fallback))
             }
             _ => None,
         }
@@ -859,7 +892,7 @@ fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
         && style.clone_marker_start().is_none()
         && style.clone_marker_mid().is_none()
         && style.clone_marker_end().is_none()
-        && style.clone_vector_effect().is_empty()
+        && (style.clone_vector_effect() - VectorEffect::NON_SCALING_STROKE).is_empty()
         && style.clone_shape_rendering() == ShapeRendering::Auto
 }
 
