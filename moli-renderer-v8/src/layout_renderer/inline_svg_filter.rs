@@ -95,6 +95,10 @@ fn svg_filter_primitive(
 ) -> Option<PaintFilter> {
     Some(match primitive.local_name() {
         "feGaussianBlur" => PaintFilter::Blur(isotropic_deviation(primitive, 0.0)?),
+        "feOffset" => PaintFilter::Offset(LayoutPoint::new(
+            filter_number(primitive, "dx", 0.0)?,
+            filter_number(primitive, "dy", 0.0)?,
+        )),
         "feDropShadow" => {
             let computed = reads.svg_computed_values(primitive_handle)?;
             let color = computed_svg_color(

@@ -323,13 +323,7 @@ fn collect_native_input(
     let dom = runtime.dom_host();
     let root_element = dom.svg_element(root)?;
     let computed = root_style.stylo_computed_values()?;
-    // The outer CSS box applies filter functions to the SVG and its box paint
-    // together, after projecting the SVG viewport.
-    if !native_svg_paint_style(computed)
-        || has_mask(computed)
-        || svg_filter_attribute(runtime, root, computed).is_some()
-        || !matches!(computed.clone_clip_path(), ComputedClipPath::None)
-    {
+    if has_mask(computed) {
         return None;
     }
     let (viewport, transform) = svg_viewport_mapping(
@@ -345,7 +339,49 @@ fn collect_native_input(
         resources: &[],
         context_paint: None,
     };
-    let children = collector.children(root, viewport, 1)?;
+    let mut children = collector.children(root, viewport, 1)?;
+    let clip = match computed.clone_clip_path() {
+        ComputedClipPath::Url(reference) => Some(reference),
+        _ => None,
+    };
+    let filter = svg_filter_attribute(runtime, root, computed);
+    // CSS box effects run outside this viewport. Only SVG document references
+    // need the root SVG user space used by the typed scene.
+    if clip.is_some() || filter.is_some() {
+        let bounds = svg_children_bounds(&children)?;
+        let clip = match clip {
+            Some(reference) => Some(svg_clip(
+                &mut reads.borrow_mut(),
+                root,
+                &reference,
+                viewport,
+                bounds,
+            )?),
+            None => None,
+        };
+        let filter = match filter {
+            Some(reference) => Some(svg_filter(
+                &mut reads.borrow_mut(),
+                root,
+                reference,
+                viewport,
+                bounds,
+            )?),
+            None => None,
+        };
+        children = vec![SvgSceneNode::Container {
+            element_index: 0,
+            transform: LayoutTransform2D::IDENTITY,
+            clip: None,
+            opacity: 1.0,
+            effects: Some(Box::new(SvgEffects {
+                clip,
+                filter,
+                mask: None,
+            })),
+            children,
+        }];
+    }
     Some(InlineSvgInput {
         elements: collector.elements,
         scene: InlineSvgScene::Native(SvgSceneInput {
@@ -1084,7 +1120,12 @@ fn native_object_quads(
 ) -> Vec<(DomHandle, LayoutQuad)> {
     objects
         .into_iter()
-        .filter_map(|(index, bounds)| Some((*input.elements.get(index)?, bounds)))
+        .filter_map(|(index, bounds)| {
+            if index == 0 {
+                return None;
+            }
+            Some((*input.elements.get(index)?, bounds))
+        })
         .collect()
 }
 

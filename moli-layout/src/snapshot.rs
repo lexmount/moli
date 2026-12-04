@@ -510,6 +510,7 @@ pub enum PaintFilter {
     Opacity(f32),
     Saturate(f32),
     Sepia(f32),
+    Offset(PaintPoint),
     LuminanceToAlpha {
         linear_rgb: bool,
     },

@@ -9,7 +9,7 @@ use style::{
 
 use crate::{
     DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintGlyph,
-    PaintGlyphRun, PaintPoint, PaintSnapshot, PaintTextSemantics,
+    PaintGlyphRun, PaintPoint, PaintSnapshot, PaintTextSemantics, PaintTextStroke,
     inline::glyph_cluster_ranges,
     stylo_to_parley::{svg_text_style, synthetic_embolden},
 };
@@ -21,12 +21,14 @@ pub struct SvgTextLayout {
     text: Arc<str>,
     runs: Vec<SvgGlyphs>,
     positions: Vec<SvgClusterPosition>,
+    glyph_transform: LayoutTransform2D,
 }
 
 pub struct SvgTextSpan {
     pub range: Range<usize>,
     pub style: ServoArc<ComputedValues>,
     pub color: PaintColor,
+    pub stroke: Option<PaintTextStroke>,
 }
 
 #[derive(Debug)]
@@ -40,13 +42,14 @@ struct SvgClusterPosition {
 struct SvgGlyphs {
     font: FontData,
     color: PaintColor,
+    stroke: Option<PaintTextStroke>,
     font_size: f32,
     normalized_coords: Vec<i16>,
     glyph_skew: Option<f32>,
     glyph_embolden: PaintPoint,
     glyphs: Vec<PaintGlyph>,
     clusters: Vec<std::ops::Range<usize>>,
-    path_transforms: Option<Vec<Option<LayoutTransform2D>>>,
+    glyph_transforms: Option<Vec<Option<LayoutTransform2D>>>,
 }
 
 /// Path segments and cumulative lengths shared by glyph and geometry placement.
@@ -118,6 +121,7 @@ impl SvgTextLayout {
         for input in input {
             let mut base_style = svg_text_style(&input.style);
             base_style.brush.color = input.color;
+            base_style.brush.stroke = input.stroke;
             for (relative_index, character) in text.get(input.range.clone())?.char_indices() {
                 let index = input.range.start + relative_index;
                 let mut style = base_style.clone();
@@ -183,6 +187,7 @@ impl SvgTextLayout {
                 Some(SvgGlyphs {
                     font: run.font().font.clone(),
                     color: brush.color,
+                    stroke: brush.stroke,
                     font_size: run.font_size(),
                     normalized_coords: run
                         .normalized_coords()
@@ -197,7 +202,7 @@ impl SvgTextLayout {
 
                     glyphs: positions,
                     clusters,
-                    path_transforms: None,
+                    glyph_transforms: None,
                 })
             })
             .collect::<Vec<_>>();
@@ -231,6 +236,7 @@ impl SvgTextLayout {
             text,
             runs,
             positions,
+            glyph_transform: LayoutTransform2D::IDENTITY,
         })
     }
 
@@ -244,7 +250,7 @@ impl SvgTextLayout {
             })
             .collect();
         for run in &mut self.runs {
-            run.path_transforms = Some(
+            run.glyph_transforms = Some(
                 run.clusters
                     .iter()
                     .map(|range| {
@@ -271,6 +277,143 @@ impl SvgTextLayout {
             .map(|position| position.rect)
             .reduce(LayoutRect::union)
             .unwrap_or_default();
+    }
+
+    pub fn adjust_length(
+        &mut self,
+        desired: f32,
+        stretch: bool,
+        anchor: f32,
+        style: &ComputedValues,
+    ) {
+        if self.advance <= 0.0 || !desired.is_finite() || desired < 0.0 {
+            return;
+        }
+        if stretch {
+            let scale = f64::from(desired) / f64::from(self.advance);
+            let translation = f64::from(anchor) * (1.0 - scale);
+            let transform = LayoutTransform2D::new([scale, 0.0, 0.0, 1.0, translation, 0.0]);
+            self.glyph_transform = transform;
+            self.bounds = transform.map_rect(self.bounds).bounding_rect();
+            for position in &mut self.positions {
+                position.rect = transform.map_rect(position.rect).bounding_rect();
+                position.advance = (f64::from(position.advance) * scale) as f32;
+            }
+            self.advance = desired;
+        } else {
+            let Some(gaps) = self
+                .positions
+                .len()
+                .checked_sub(1)
+                .filter(|&count| count > 0)
+            else {
+                return;
+            };
+            let difference = desired - self.advance;
+            let step = difference / gaps as f32;
+            let shift = -difference
+                * match style.clone_text_anchor() {
+                    TextAnchor::Start => 0.0,
+                    TextAnchor::Middle => 0.5,
+                    TextAnchor::End => 1.0,
+                };
+            let mut ranks: Vec<usize> = (0..self.positions.len()).collect();
+            ranks.sort_by(|&left, &right| {
+                self.positions[left]
+                    .rect
+                    .x
+                    .total_cmp(&self.positions[right].rect.x)
+            });
+            let mut adjustments = vec![0.0; self.positions.len()];
+            for (index, rank) in ranks.into_iter().enumerate() {
+                adjustments[rank] = shift + step * index as f32;
+            }
+            for run in &mut self.runs {
+                for (glyph, cluster) in run.glyphs.iter_mut().zip(&run.clusters) {
+                    let index = self
+                        .positions
+                        .partition_point(|position| position.range.end <= cluster.start);
+                    if let Some(adjustment) = adjustments.get(index) {
+                        glyph.x += adjustment;
+                    }
+                }
+            }
+            for (position, adjustment) in self.positions.iter_mut().zip(adjustments) {
+                position.rect.x += adjustment;
+            }
+            self.bounds = self
+                .positions
+                .iter()
+                .map(|position| position.rect)
+                .reduce(LayoutRect::union)
+                .unwrap_or_default();
+        }
+    }
+
+    pub fn rotate_glyphs(&mut self, degrees: &[f64], baseline: f32) {
+        if degrees.is_empty() {
+            return;
+        }
+        let characters = self
+            .text
+            .char_indices()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let placements: Vec<_> = self
+            .positions
+            .iter()
+            .map(|position| {
+                let index = characters.partition_point(|&offset| offset < position.range.start);
+                let angle = degrees[index.min(degrees.len() - 1)].to_radians();
+                let (sin, cos) = angle.sin_cos();
+                let (x, y) = (f64::from(position.rect.x), f64::from(baseline));
+                LayoutTransform2D::new([
+                    cos,
+                    sin,
+                    -sin,
+                    cos,
+                    x * (1.0 - cos) + y * sin,
+                    y * (1.0 - cos) - x * sin,
+                ])
+            })
+            .collect();
+        for run in &mut self.runs {
+            run.glyph_transforms = Some(
+                run.clusters
+                    .iter()
+                    .map(|range| {
+                        let index = self
+                            .positions
+                            .partition_point(|position| position.range.end <= range.start);
+                        placements.get(index).copied()
+                    })
+                    .collect(),
+            );
+        }
+        for (position, transform) in self.positions.iter_mut().zip(placements) {
+            position.rect = transform.map_rect(position.rect).bounding_rect();
+        }
+        self.bounds = self
+            .positions
+            .iter()
+            .map(|position| position.rect)
+            .reduce(LayoutRect::union)
+            .unwrap_or_default();
+    }
+
+    pub(super) fn ink_bounds(&self) -> LayoutRect {
+        let outset = self
+            .runs
+            .iter()
+            .filter_map(|run| run.stroke)
+            .map(|stroke| PaintTextStroke::ink_outset(stroke.width, 0.0))
+            .fold(0.0, f32::max);
+        LayoutRect::new(
+            self.bounds.x - outset,
+            self.bounds.y - outset,
+            self.bounds.width + 2.0 * outset,
+            self.bounds.height + 2.0 * outset,
+        )
     }
 
     pub const fn bounds(&self) -> LayoutRect {
@@ -304,7 +447,7 @@ impl SvgTextLayout {
                         + size_of_val(run.glyphs.as_slice())
                         + size_of_val(run.normalized_coords.as_slice())
                         + size_of_val(run.clusters.as_slice())
-                        + run.path_transforms.as_deref().map_or(0, size_of_val)
+                        + run.glyph_transforms.as_deref().map_or(0, size_of_val)
                 })
                 .sum::<usize>()
     }
@@ -312,13 +455,14 @@ impl SvgTextLayout {
     pub(super) fn paint_fragment_count(&self) -> usize {
         self.runs
             .iter()
-            .map(|run| run.path_transforms.as_ref().map_or(1, Vec::len))
+            .map(|run| run.glyph_transforms.as_ref().map_or(1, Vec::len))
             .sum()
     }
 
     pub(super) fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        let transform = transform.concatenate(self.glyph_transform);
         for run in &self.runs {
-            if run.color.alpha <= 0.0 {
+            if run.color.alpha <= 0.0 && run.stroke.is_none() {
                 continue;
             }
             let font = snapshot.intern_font(&run.font);
@@ -336,10 +480,10 @@ impl SvgTextLayout {
                         clusters,
                     }),
                     transform,
-                    stroke: None,
+                    stroke: run.stroke,
                 })
             };
-            if let Some(placements) = &run.path_transforms {
+            if let Some(placements) = &run.glyph_transforms {
                 for ((glyph, range), placement) in
                     run.glyphs.iter().zip(&run.clusters).zip(placements)
                 {

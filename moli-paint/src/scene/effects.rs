@@ -81,6 +81,10 @@ pub(crate) fn paint_box_shadow(
 pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
     let effect = match *filter {
         PaintFilter::Blur(radius) => FilterEffect::blur(finite_nonnegative(radius)),
+        PaintFilter::Offset(offset) => FilterEffect::Offset(peniko::kurbo::Vec2::new(
+            f64::from(finite_or_zero(offset.x)),
+            f64::from(finite_or_zero(offset.y)),
+        )),
         PaintFilter::DropShadow {
             offset,
             blur_radius,

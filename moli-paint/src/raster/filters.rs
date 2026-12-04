@@ -20,6 +20,7 @@ pub(super) fn is_software_color_filter(filter: &PaintFilter) -> bool {
 pub(super) fn filter_input_bounds(output: Rect, filter: &PaintFilter, transform: Affine) -> Rect {
     let (blur, x, y) = match *filter {
         PaintFilter::Blur(blur) => (blur, 0.0, 0.0),
+        PaintFilter::Offset(offset) => (0.0, finite_or_zero(offset.x), finite_or_zero(offset.y)),
         PaintFilter::DropShadow {
             offset,
             blur_radius,
@@ -64,7 +65,7 @@ pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter)
             apply_luminance_to_alpha(rgba, linear_rgb);
             return;
         }
-        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } => return,
+        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } | PaintFilter::Offset(_) => return,
     };
     apply_color_matrix(rgba, &matrix.0);
 }
