@@ -1160,6 +1160,59 @@ fn realtime_dirty_box_tree_skips_clean_sources_and_matches_fresh_layout() {
 }
 
 #[test]
+fn realtime_retains_unaffected_branches_when_inherited_styles_require_layout() {
+    let markup = format!(
+        "<!doctype html><style>
+           body {{ margin: 0 }}
+           #island {{ font: 13px/17px sans-serif; --indent: 4px }}
+           #island.active {{ font-size: 22px; line-height: 25px; --indent: 10px }}
+           #target {{ width: max-content; text-indent: var(--indent) }}
+           main > div {{ height: 5px }}
+         </style>
+         <section id=island><div id=target><span id=leaf>Text baseline</span></div></section>
+         <main>{}</main>",
+        "<div><b></b></div>".repeat(128),
+    );
+    let mut vm = realtime_vm(&markup);
+    let host = vm.context_host_weak_for_test().upgrade().unwrap();
+    let document = host.borrow().document_handle();
+    let viewport = host.borrow().layout_viewport_for_document(document);
+    vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+
+    assert_eq!(
+        vm.eval(concat!(
+            "document.getElementById('island').classList.add('active');",
+            "(() => { const leaf = document.getElementById('leaf');",
+            " const size = getComputedStyle(leaf).fontSize;",
+            " leaf.getBoundingClientRect(); return size; })()",
+        ))
+        .unwrap(),
+        "22px"
+    );
+    let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+    assert!(metrics.pruned_source_count >= 256, "{metrics:?}");
+
+    let incremental = vm.screenshot_layout_snapshot(viewport).unwrap().unwrap();
+    let host = host.borrow();
+    let fresh = host
+        .build_layout_pass_for_document(
+            document,
+            moli_layout::LayoutPassRequest::with_paint(
+                viewport,
+                moli_layout::LayoutFlushReason::Screenshot,
+            ),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(Some(&incremental), fresh.paint_snapshot());
+    let leaf = vm.document_runtime.get_element_by_id("leaf").unwrap();
+    let incremental = host
+        .with_latest_layout_tree_for_document(document, |tree| tree.client_rects_for_source(leaf))
+        .unwrap();
+    assert_eq!(incremental, fresh.client_rects_for_source(leaf));
+}
+
+#[test]
 fn realtime_retains_layout_children_of_dirty_display_contents() {
     let markup = format!(
         "<!doctype html><style>
