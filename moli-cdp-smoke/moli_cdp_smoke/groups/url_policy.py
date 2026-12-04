@@ -95,6 +95,16 @@ async def run_url_policy_group(
             blocked_endpoint = await wait_for_browser_endpoint(blocked)
             await _run_url_rejection_checks(blocked_endpoint, url, results)
             await _run_host_file_commands(blocked_endpoint, fixture, results, blocked=True)
+            async with async_playwright() as playwright:
+                browser = await playwright.chromium.connect_over_cdp(blocked_endpoint)
+                try:
+                    hosted_page = await browser.new_page()
+                    await hosted_page.set_content("<title>Hosted CDP</title>")
+                    title = await hosted_page.title()
+                    assert_equal(title, "Hosted CDP", "hosted Playwright page")
+                    record(results, "cdp_hosted_playwright_page", {"title": title})
+                finally:
+                    await browser.close()
         finally:
             await stop_browser(blocked)
 
@@ -184,7 +194,7 @@ async def _run_host_file_commands(
             expected: dict[str, Any] = {"id": command_id}
             if command_session is not None:
                 expected["sessionId"] = command_session
-            if blocked:
+            if blocked and method != "Browser.setDownloadBehavior":
                 expected["error"] = {"code": -32000, "message": HOST_FILE_POLICY_MESSAGE}
             else:
                 expected["result"] = {}

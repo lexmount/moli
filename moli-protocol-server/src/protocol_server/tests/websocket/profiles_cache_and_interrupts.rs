@@ -13,14 +13,23 @@ async fn websocket_cdp_host_file_policy_blocks_client_paths() {
     let context = cdp_create_browser_context(&mut socket, 1).await;
     let target = cdp_create_attached_target(&mut socket, 2, &context).await;
 
+    let messages = send_cdp_command(
+        &mut socket,
+        9,
+        "Browser.setDownloadBehavior",
+        None,
+        json!({
+            "behavior": "allowAndName",
+            "browserContextId": context,
+            "downloadPath": download_dir.path,
+            "eventsEnabled": true
+        }),
+    )
+    .await;
+    let reply = messages.iter().find(|reply| reply["id"] == 9).unwrap();
+    assert_eq!(reply, &json!({"id": 9, "result": {}}));
+
     let cases = [
-        (
-            "Browser.setDownloadBehavior",
-            None,
-            json!({
-                "behavior": "allow", "downloadPath": download_dir.path
-            }),
-        ),
         (
             "Page.setDownloadBehavior",
             Some(target.session_id.as_str()),

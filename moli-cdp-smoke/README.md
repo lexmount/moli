@@ -820,8 +820,10 @@ Covered well:
   hosted process runs with `MOLI_BLOCK_HOST_FILE_ACCESS=1` and
   `--disable-web-security`. Both processes exercise actual file fixtures through
   CDP file input, drag and drop, and the browser and page download directory
-  commands. The hosted process must reject those commands before files are
-  attached, drop events are delivered, or directories are created.
+  commands. The hosted process acknowledges `Browser.setDownloadBehavior`
+  with a client path and ignores its settings, so Playwright can initialize
+  and use a page. The remaining path-bearing commands return a policy error
+  before files are attached, drop events are delivered, or directories are created.
   With `--endpoint`, point the group at a Moli instance with host file access
   blocked for the URL rejection checks. These checks require an exact
   session-routed `Page.navigate`

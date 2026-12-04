@@ -423,10 +423,10 @@ pub(crate) fn set_download_behavior_command_output_plan(
     if !is_valid_download_behavior(params.behavior.as_str()) {
         return CommandOutputPlan::error(-32602, "InvalidParams");
     }
-    if params.download_path.is_some()
-        && let Err(error) = conn.local_file_policy().check_host_file_access()
-    {
-        return CommandOutputPlan::error(-32000, error.to_string());
+    if params.download_path.is_some() && conn.local_file_policy().blocks_host_file_access() {
+        // CDP clients configure downloads while attaching. Acknowledge the
+        // ignored request so initialization can proceed under the host policy.
+        return CommandOutputPlan::success();
     }
 
     match params.browser_context_id {
