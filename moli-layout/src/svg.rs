@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 mod text;
-pub use text::{SvgTextLayout, SvgTextSpan};
+pub use text::{SvgTextLayout, SvgTextPath, SvgTextSpan};
 
 use moli_css_parse::CssNumericContext;
 use moli_svg::{

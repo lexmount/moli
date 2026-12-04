@@ -44,7 +44,7 @@ use crate::{
 use super::{
     inline_svg_clip::svg_clip,
     inline_svg_filter::svg_filter,
-    inline_svg_gradient::{computed_svg_color, gradient_brush, svg_fragment_target},
+    inline_svg_gradient::{computed_svg_color, computed_svg_url_target, gradient_brush},
     inline_svg_html::layout_svg_foreign_object,
     inline_svg_image::svg_image_node,
     inline_svg_mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
@@ -609,6 +609,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         let fill = self.shape_brush(
             &paint_context,
             computed.clone_fill(),
+            LonghandId::Fill,
             resolve_opacity(computed.clone_fill_opacity())?,
             0.0,
         )?;
@@ -632,6 +633,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             let brush = self.shape_brush(
                 &paint_context,
                 stroke_paint,
+                LonghandId::Stroke,
                 stroke_opacity,
                 coverage_outset,
             )?;
@@ -735,6 +737,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         &self,
         context: &ShapePaintContext<'_>,
         paint: SVGPaint,
+        property: LonghandId,
         opacity: f32,
         coverage_outset: f32,
     ) -> Option<SvgBrush> {
@@ -749,9 +752,13 @@ impl NativeSvgCollector<'_, '_, '_> {
                 opacity,
             ))),
             SVGPaintKind::PaintServer(reference) => {
-                let target = reference
-                    .url()
-                    .and_then(|url| svg_fragment_target(dom, context.element, url));
+                let target = computed_svg_url_target(
+                    &mut self.reads.borrow_mut(),
+                    context.element,
+                    context.computed,
+                    &reference,
+                    property,
+                );
                 if let Some(target) = target.and_then(|target| dom.svg_element(target)) {
                     match target.descriptor().kind {
                         SvgElementKind::Pattern => {

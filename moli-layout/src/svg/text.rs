@@ -1,5 +1,6 @@
 use std::{ops::Range, sync::Arc};
 
+use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathSeg};
 use parley::{FontData, PositionedLayoutItem};
 use style::{
     computed_values::text_anchor::T as TextAnchor, properties::ComputedValues,
@@ -45,6 +46,59 @@ struct SvgGlyphs {
     glyph_embolden: PaintPoint,
     glyphs: Vec<PaintGlyph>,
     clusters: Vec<std::ops::Range<usize>>,
+    path_transforms: Option<Vec<Option<LayoutTransform2D>>>,
+}
+
+/// Path segments and cumulative lengths shared by glyph and geometry placement.
+pub struct SvgTextPath {
+    segments: Vec<(PathSeg, f64)>,
+    length: f64,
+}
+
+impl SvgTextPath {
+    pub fn new(path: &BezPath) -> Option<Self> {
+        let mut length = 0.0;
+        let segments = path
+            .segments()
+            .filter_map(|segment| {
+                let distance = segment.arclen(1e-4);
+                if !distance.is_finite() || distance <= 0.0 {
+                    return None;
+                }
+                length += distance;
+                Some((segment, length))
+            })
+            .collect();
+        (length.is_finite() && length > 0.0).then_some(Self { segments, length })
+    }
+
+    pub const fn length(&self) -> f64 {
+        self.length
+    }
+
+    fn glyph_transform(&self, x: f64, start_offset: f64) -> Option<LayoutTransform2D> {
+        let distance = x + start_offset;
+        if !(0.0..=self.length).contains(&distance) {
+            return None;
+        }
+        let index = self.segments.partition_point(|(_, end)| *end < distance);
+        let before = index
+            .checked_sub(1)
+            .map_or(0.0, |previous| self.segments[previous].1);
+        let (segment, _) = self.segments.get(index)?;
+        let progress = segment.inv_arclen((distance - before).max(0.0), 1e-4);
+        let point = segment.eval(progress);
+        let tangent =
+            segment.eval((progress + 1e-4).min(1.0)) - segment.eval((progress - 1e-4).max(0.0));
+        let angle = tangent.y.atan2(tangent.x);
+        let translation = |x, y| LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
+        let (sin, cos) = angle.sin_cos();
+        let rotation = LayoutTransform2D::new([cos, sin, -sin, cos, 0.0, 0.0]);
+        let mapping = translation(point.x, point.y)
+            .concatenate(rotation)
+            .concatenate(translation(-x, 0.0));
+        mapping.is_finite().then_some(mapping)
+    }
 }
 
 impl SvgTextLayout {
@@ -143,6 +197,7 @@ impl SvgTextLayout {
 
                     glyphs: positions,
                     clusters,
+                    path_transforms: None,
                 })
             })
             .collect::<Vec<_>>();
@@ -179,6 +234,45 @@ impl SvgTextLayout {
         })
     }
 
+    pub fn place_on_path(&mut self, path: &SvgTextPath, offset: f64) {
+        let transformations: Vec<_> = self
+            .positions
+            .iter()
+            .map(|position| {
+                let center = f64::from(position.rect.x) + f64::from(position.rect.width) * 0.5;
+                path.glyph_transform(center, offset)
+            })
+            .collect();
+        for run in &mut self.runs {
+            run.path_transforms = Some(
+                run.clusters
+                    .iter()
+                    .map(|range| {
+                        let index = self
+                            .positions
+                            .partition_point(|position| position.range.end <= range.start);
+                        transformations.get(index).copied().flatten()
+                    })
+                    .collect(),
+            );
+        }
+        let mut transformations = transformations.into_iter();
+        self.positions.retain_mut(|position| {
+            if let Some(transform) = transformations.next().flatten() {
+                position.rect = transform.map_rect(position.rect).bounding_rect();
+                true
+            } else {
+                false
+            }
+        });
+        self.bounds = self
+            .positions
+            .iter()
+            .map(|position| position.rect)
+            .reduce(LayoutRect::union)
+            .unwrap_or_default();
+    }
+
     pub const fn bounds(&self) -> LayoutRect {
         self.bounds
     }
@@ -210,12 +304,16 @@ impl SvgTextLayout {
                         + size_of_val(run.glyphs.as_slice())
                         + size_of_val(run.normalized_coords.as_slice())
                         + size_of_val(run.clusters.as_slice())
+                        + run.path_transforms.as_deref().map_or(0, size_of_val)
                 })
                 .sum::<usize>()
     }
 
     pub(super) fn paint_fragment_count(&self) -> usize {
-        self.runs.len()
+        self.runs
+            .iter()
+            .map(|run| run.path_transforms.as_ref().map_or(1, Vec::len))
+            .sum()
     }
 
     pub(super) fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
@@ -224,21 +322,42 @@ impl SvgTextLayout {
                 continue;
             }
             let font = snapshot.intern_font(&run.font);
-            snapshot.push_fragment(PaintFragment::GlyphRun(PaintGlyphRun {
-                font,
-                font_size: run.font_size,
-                normalized_coords: run.normalized_coords.clone(),
-                color: run.color,
-                glyph_skew_radians: run.glyph_skew,
-                glyph_embolden: run.glyph_embolden,
-                glyphs: run.glyphs.clone(),
-                text: (!run.clusters.is_empty()).then(|| PaintTextSemantics {
-                    text: self.text.clone(),
-                    clusters: run.clusters.clone(),
-                }),
-                transform,
-                stroke: None,
-            }));
+            let fragment = |glyphs, clusters: Vec<Range<usize>>, transform| {
+                PaintFragment::GlyphRun(PaintGlyphRun {
+                    font,
+                    font_size: run.font_size,
+                    normalized_coords: run.normalized_coords.clone(),
+                    color: run.color,
+                    glyph_skew_radians: run.glyph_skew,
+                    glyph_embolden: run.glyph_embolden,
+                    glyphs,
+                    text: (!clusters.is_empty()).then(|| PaintTextSemantics {
+                        text: self.text.clone(),
+                        clusters,
+                    }),
+                    transform,
+                    stroke: None,
+                })
+            };
+            if let Some(placements) = &run.path_transforms {
+                for ((glyph, range), placement) in
+                    run.glyphs.iter().zip(&run.clusters).zip(placements)
+                {
+                    if let Some(placement) = placement {
+                        snapshot.push_fragment(fragment(
+                            vec![*glyph],
+                            vec![range.clone()],
+                            transform.concatenate(*placement),
+                        ));
+                    }
+                }
+            } else {
+                snapshot.push_fragment(fragment(
+                    run.glyphs.clone(),
+                    run.clusters.clone(),
+                    transform,
+                ));
+            }
         }
     }
 }
