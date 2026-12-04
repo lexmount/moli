@@ -49,6 +49,13 @@ enum SvgPaintCommand {
         transform: LayoutTransform2D,
     },
     PopFilter,
+    Html {
+        snapshot: Arc<PaintSnapshot>,
+        transform: LayoutTransform2D,
+        clip: Option<LayoutRect>,
+        ink_bounds: LayoutRect,
+        opacity: f32,
+    },
     PushMask {
         region: LayoutRect,
         transform: LayoutTransform2D,
@@ -183,12 +190,38 @@ pub enum SvgSceneNode {
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
     },
+    Html {
+        element_index: usize,
+        transform: LayoutTransform2D,
+        content: Box<SvgEmbeddedHtml>,
+    },
     Container {
         element_index: usize,
         transform: LayoutTransform2D,
         clip: Option<(LayoutRect, LayoutTransform2D)>,
         children: Vec<SvgSceneNode>,
     },
+}
+
+/// Frozen paint and viewport-local geometry from an HTML layout subtree.
+pub struct SvgEmbeddedHtml {
+    pub bounds: LayoutRect,
+    pub clips_overflow: bool,
+    pub snapshot: Arc<PaintSnapshot>,
+    pub geometry: Vec<(usize, LayoutQuad)>,
+    pub opacity: f32,
+}
+
+impl SvgEmbeddedHtml {
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + size_of::<PaintSnapshot>()
+            + self.snapshot.fragments.capacity() * size_of::<PaintFragment>()
+            + self.snapshot.fonts.capacity() * size_of::<crate::PaintFontResource>()
+            + self.snapshot.images.capacity() * size_of::<crate::PaintImageResource>()
+            + self.snapshot.svg_images.capacity() * size_of::<crate::PaintSvgImageResource>()
+            + self.geometry.capacity() * size_of::<(usize, LayoutQuad)>()
+    }
 }
 
 impl SvgSceneInput {
@@ -222,6 +255,7 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
             .map(|child| match child {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
                 SvgSceneNode::Text { text, .. } => text.retained_bytes(),
+                SvgSceneNode::Html { content, .. } => content.retained_bytes(),
                 SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
             })
             .sum::<usize>()
@@ -278,6 +312,44 @@ impl SvgProjection {
                     });
                 }
                 (*element_index, *transform, text.bounds())
+            }
+            SvgSceneNode::Html {
+                element_index,
+                transform,
+                content,
+            } => {
+                let local_to_viewport = parent.concatenate(*transform);
+                if let Some(paint) = &mut self.paint {
+                    let clip = content.clips_overflow.then_some(content.bounds);
+                    let ink_bounds = clip.unwrap_or_else(|| {
+                        let size = content.snapshot.content_size;
+                        LayoutRect::new(
+                            0.0,
+                            0.0,
+                            size.width.max(content.bounds.width),
+                            size.height.max(content.bounds.height),
+                        )
+                    });
+                    paint.note_overflow_clip(ink_bounds, local_to_viewport);
+                    paint.commands.push(SvgPaintCommand::Html {
+                        snapshot: content.snapshot.clone(),
+                        transform: local_to_viewport,
+                        clip,
+                        ink_bounds,
+                        opacity: content.opacity,
+                    });
+                }
+                if let Some(objects) = &mut self.objects {
+                    objects.extend(content.geometry.iter().map(|(index, quad)| {
+                        (
+                            *index,
+                            LayoutQuad {
+                                points: quad.points.map(|point| local_to_viewport.map_point(point)),
+                            },
+                        )
+                    }));
+                }
+                (*element_index, *transform, content.bounds)
             }
             SvgSceneNode::Container {
                 element_index,
@@ -501,6 +573,29 @@ impl SvgPaintScene {
                 SvgPaintCommand::PopFilter => {
                     snapshot.push_fragment(PaintFragment::PopLayer);
                     snapshot.push_fragment(PaintFragment::PopLayer);
+                }
+                SvgPaintCommand::Html {
+                    snapshot: content,
+                    transform: local,
+                    clip,
+                    ink_bounds,
+                    opacity,
+                } => {
+                    let transform = transform.concatenate(*local);
+                    if *opacity < 1.0 {
+                        snapshot.push_fragment(PaintFragment::PushLayer {
+                            opacity: *opacity,
+                            blend_mode: crate::PaintBlendMode::Normal,
+                            composite: crate::PaintCompositeMode::SrcOver,
+                            clip: PaintShape::rect(*ink_bounds),
+                            transform,
+                            filter: None,
+                        });
+                    }
+                    snapshot.append_subtree_snapshot(content.as_ref().clone(), *clip, transform);
+                    if *opacity < 1.0 {
+                        snapshot.push_fragment(PaintFragment::PopLayer);
+                    }
                 }
                 SvgPaintCommand::PushMask {
                     region,
@@ -961,6 +1056,24 @@ pub fn resolve_svg_geometry_length(
         property.name().local_name,
         &value,
     )))
+}
+
+/// The used SVG positioning rectangle of embedded CSS content.
+pub fn svg_positioning_rect(style: &ComputedValues, viewport: SvgViewport) -> Option<LayoutRect> {
+    let used = |property| match resolve_svg_geometry_length(style, viewport, property)? {
+        SvgUsedLength::Length(value) => Some(value as f32),
+        SvgUsedLength::Auto => Some(0.0),
+    };
+    let [x, y, width, height] = [
+        used(SvgPropertyId::X)?,
+        used(SvgPropertyId::Y)?,
+        used(SvgPropertyId::Width)?,
+        used(SvgPropertyId::Height)?,
+    ];
+    [x, y, width, height]
+        .into_iter()
+        .all(f32::is_finite)
+        .then_some(LayoutRect::new(x, y, width.max(0.0), height.max(0.0)))
 }
 
 pub fn resolve_absolute_svg_length(value: f64, unit: SvgLengthUnit) -> Option<f64> {

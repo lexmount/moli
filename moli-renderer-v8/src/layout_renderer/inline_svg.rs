@@ -40,6 +40,7 @@ use super::{
     inline_svg_clip::svg_shape_clip,
     inline_svg_filter::svg_shape_filter,
     inline_svg_gradient::{computed_svg_color, gradient_brush},
+    inline_svg_html::layout_svg_foreign_object,
     inline_svg_mask::svg_shape_mask,
     inline_svg_text::shape_inline_svg_text,
 };
@@ -106,7 +107,8 @@ pub(crate) fn pending_svg_geometry(
     if !tree.has_svg_viewports() {
         return Vec::new();
     }
-    let dom = runtime.dom_host().dom();
+    let host = runtime.dom_host();
+    let dom = host.dom();
     let mut seen = HashSet::new();
     sources
         .filter_map(|source| {
@@ -115,6 +117,7 @@ pub(crate) fn pending_svg_geometry(
             dom.element(source)?;
             let mut node = source;
             while let Some(parent) = dom.parent_node(node) {
+                let parent = host.shadow_root_host(parent).unwrap_or(parent);
                 if dom
                     .element(parent)
                     .is_some_and(|element| element.is_svg_element("svg"))
@@ -408,6 +411,21 @@ impl NativeSvgCollector<'_, '_, '_> {
                 let shape = self.shape(element, &computed, viewport, element_index)?;
                 self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
                 SvgSceneNode::Shape(shape)
+            } else if descriptor.kind == ForeignObject {
+                let node = layout_svg_foreign_object(
+                    self.reads,
+                    child,
+                    &computed,
+                    viewport,
+                    &mut self.text_services?.borrow_mut(),
+                    element_index,
+                    &mut self.elements,
+                )?;
+                if let SvgSceneNode::Html { content, .. } = &node {
+                    self.retained_bytes =
+                        self.retained_bytes.saturating_add(content.retained_bytes());
+                }
+                node
             } else if descriptor.kind == Text {
                 let text = shape_inline_svg_text(
                     self.runtime,
@@ -681,7 +699,7 @@ impl NativeSvgCollector<'_, '_, '_> {
     }
 }
 
-fn clips_svg_overflow(style: &ComputedValues) -> bool {
+pub(super) fn clips_svg_overflow(style: &ComputedValues) -> bool {
     use style::properties::generated::longhands::overflow_x::computed_value::T as Overflow;
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }

@@ -1361,11 +1361,12 @@ fn svg_bbox_for_handle(
             svg_geometry::bounding_box_for_transformed_element(&geometry, transform)
         }
         "foreignObject" => {
+            let rect = moli_layout::svg::svg_positioning_rect(style.as_deref()?, viewport)?;
             let geometry = SvgGeometryElement::Rect {
-                x: svg_geometry_length_attribute_for_handle(runtime, handle, "x"),
-                y: svg_geometry_length_attribute_for_handle(runtime, handle, "y"),
-                width: svg_geometry_length_attribute_for_handle(runtime, handle, "width"),
-                height: svg_geometry_length_attribute_for_handle(runtime, handle, "height"),
+                x: f64::from(rect.x),
+                y: f64::from(rect.y),
+                width: f64::from(rect.width),
+                height: f64::from(rect.height),
                 rx: 0.0,
                 ry: 0.0,
             };
