@@ -406,6 +406,14 @@ fn svg_geometry_queries_use_computed_paths_live_tree_and_kurbo_bounds() {
           <text y="180" font-size="100" font-family="Ahem" transform="translate(0 -100)">X<tspan id="span">X</tspan></text>
         </svg>"##,
     );
+    vm._context_host.borrow().register_layout_test_font(
+        "Ahem",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf"
+        ))
+        .to_vec(),
+    );
 
     let result = vm
         .eval(
