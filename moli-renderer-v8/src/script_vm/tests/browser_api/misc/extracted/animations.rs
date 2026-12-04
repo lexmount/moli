@@ -521,3 +521,31 @@ fn css_animation_interfaces_have_realm_local_constructors_and_exposure() {
 "#).unwrap(), "passed", "{url}");
     }
 }
+
+#[test]
+fn animation_constructor_checks_effect_and_timeline_interfaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-constructor-interfaces.test/",
+        "<!doctype html><body><div></div>",
+    );
+    assert_eq!(
+        vm.eval(
+            r#"
+            const effect = new KeyframeEffect(document.querySelector('div'), []);
+            const timeline = document.timeline;
+            const rejects = make => {
+                try { make(); } catch (error) { return error instanceof TypeError; }
+                return false;
+            };
+            JSON.stringify([
+                rejects(() => new Animation({}, timeline)),
+                rejects(() => new Animation(effect, {})),
+                new Animation(effect).timeline === timeline,
+                new Animation(effect, null).timeline === null,
+            ]);
+            "#,
+        )
+        .unwrap(),
+        "[true,true,true,true]",
+    );
+}
