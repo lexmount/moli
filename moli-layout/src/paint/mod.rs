@@ -2,7 +2,7 @@ mod background;
 mod border;
 mod clip_path;
 mod cull;
-mod filters;
+pub(crate) mod filters;
 mod form_controls;
 mod geometry;
 mod image;

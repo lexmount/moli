@@ -5,6 +5,7 @@ mod inline_svg_filter;
 mod inline_svg_gradient;
 mod inline_svg_html;
 mod inline_svg_image;
+mod inline_svg_marker;
 mod inline_svg_mask;
 mod inline_svg_pattern;
 mod inline_svg_text;

@@ -10,15 +10,21 @@ use crate::{
     LayoutPoint, LayoutRect, PaintFilter, ResolvedLayoutStyle, style::absolute_paint_color,
 };
 
-pub(super) struct ProjectedFilters {
-    pub(super) effects: Vec<PaintFilter>,
+pub(crate) struct ProjectedFilters {
+    pub(crate) effects: Vec<PaintFilter>,
     pub(super) has_identity_effect: bool,
     pub(super) skipped_url: bool,
     pub(super) has_backdrop_filter: bool,
 }
 
-pub(super) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
-    let Some(computed) = style.stylo_computed_values() else {
+pub(crate) fn project_filters(style: &ResolvedLayoutStyle) -> ProjectedFilters {
+    project_computed_filters(style.stylo_computed_values().map(std::ops::Deref::deref))
+}
+
+pub(crate) fn project_computed_filters(
+    computed: Option<&style::properties::ComputedValues>,
+) -> ProjectedFilters {
+    let Some(computed) = computed else {
         return ProjectedFilters {
             effects: Vec::new(),
             has_identity_effect: false,

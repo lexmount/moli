@@ -4,6 +4,7 @@ mod descriptor;
 mod geometry;
 mod helpers;
 mod length;
+mod markers;
 mod matrix;
 mod path;
 mod transform;
@@ -26,6 +27,7 @@ pub use length::{
     SvgLength, SvgLengthUnit, parse_length, parse_length_list, parse_number, parse_number_list,
     parse_point_list,
 };
+pub use markers::{SvgMarkerVertex, SvgMarkerVertexKind, marker_vertices};
 pub use matrix::{SvgMatrixComponents, serialize_number};
 pub use path::{SvgPath, SvgPathCommand, parse_path_data, svg_path_from_commands};
 pub use svgtypes::{Align as SvgAlign, AspectRatio as SvgAspectRatio};

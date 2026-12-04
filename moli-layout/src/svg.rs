@@ -50,7 +50,9 @@ enum SvgPaintCommand {
         filter: SvgFilter,
         transform: LayoutTransform2D,
     },
-    PopFilter,
+    PopFilter {
+        effects: usize,
+    },
     PushOpacity {
         bounds: LayoutRect,
         opacity: f32,
@@ -81,6 +83,7 @@ struct SvgPaintShape {
     fill_rule: PaintFillRule,
     stroke: Option<Box<SvgShapeStroke>>,
     stroke_path: Option<Box<SvgStrokePaintPath>>,
+    markers: Option<Arc<SvgShapeMarkers>>,
 }
 
 #[derive(Debug)]
@@ -98,6 +101,74 @@ pub struct SvgShapeInput {
     pub opacity: f32,
     pub stroke: Option<Box<SvgShapeStroke>>,
     pub effects: Option<Box<SvgEffects>>,
+    pub markers: Option<Arc<SvgShapeMarkers>>,
+}
+
+#[derive(Debug)]
+pub struct SvgMarker {
+    scene: SvgPaintScene,
+    placements: Vec<LayoutTransform2D>,
+    retained_bytes: usize,
+    fragment_count: usize,
+}
+
+impl SvgMarker {
+    pub fn from_input(
+        scene: SvgSceneInput,
+        size: LayoutSize,
+        placements: Vec<LayoutTransform2D>,
+    ) -> Option<Self> {
+        let retained_bytes = scene
+            .estimated_bytes()
+            .saturating_add(size_of_val(placements.as_slice()));
+        let scene = scene.project(Some(size), false).0?;
+        let fragment_count = placements
+            .len()
+            .saturating_mul(scene.expanded_fragment_count());
+        if fragment_count.saturating_mul(size_of::<PaintFragment>())
+            > moli_image::MAX_ENCODED_SVG_BYTES
+        {
+            return None;
+        }
+        Some(Self {
+            scene,
+            placements,
+            retained_bytes,
+            fragment_count,
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct SvgShapeMarkers {
+    pub definitions: Vec<SvgMarker>,
+    pub order: [style::values::specified::svg::PaintOrder; 3],
+}
+
+impl SvgShapeMarkers {
+    fn retained_bytes(&self) -> usize {
+        self.definitions
+            .iter()
+            .map(|marker| marker.retained_bytes)
+            .sum()
+    }
+
+    fn fragment_count(&self) -> usize {
+        self.definitions
+            .iter()
+            .map(|marker| marker.fragment_count)
+            .sum()
+    }
+
+    fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        for marker in &self.definitions {
+            for placement in &marker.placements {
+                marker
+                    .scene
+                    .paint(snapshot, transform.concatenate(*placement));
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -119,6 +190,10 @@ impl SvgEffects {
                 SvgClip::Mask(mask) => mask.retained_bytes(),
             })
             + self.mask.as_ref().map_or(0, SvgMask::retained_bytes)
+            + self
+                .filter
+                .as_ref()
+                .map_or(0, |filter| size_of_val(filter.effects.as_ref()))
     }
 }
 
@@ -214,10 +289,59 @@ pub struct SvgMaskShape {
     pub fill_rule: PaintFillRule,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SvgFilter {
     pub region: LayoutRect,
-    pub effect: PaintFilter,
+    pub effects: Arc<[PaintFilter]>,
+}
+
+pub fn svg_css_filter(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    bounds: moli_svg::SvgGeometryBox,
+) -> Option<SvgFilter> {
+    let filters = crate::paint::filters::project_computed_filters(Some(style));
+    if filters.effects.is_empty() {
+        return None;
+    }
+    let bounds = LayoutRect::new(
+        bounds.x as f32,
+        bounds.y as f32,
+        bounds.width as f32,
+        bounds.height as f32,
+    );
+    // CSS filter functions operate on the ink, including strokes on paths
+    // whose object bounds have a zero dimension.
+    let viewport = LayoutRect::new(0.0, 0.0, viewport.width as f32, viewport.height as f32);
+    let region = filter_source_region(bounds.union(viewport), &filters.effects);
+    Some(SvgFilter {
+        region,
+        effects: filters.effects.into(),
+    })
+}
+
+fn filter_source_region(region: LayoutRect, effects: &[PaintFilter]) -> LayoutRect {
+    let outset = effects.iter().fold(0.0, |outset, effect| {
+        outset
+            + match *effect {
+                PaintFilter::Blur(radius) => radius * moli_image::GAUSSIAN_BLUR_OUTSET,
+                PaintFilter::DropShadow {
+                    offset,
+                    blur_radius,
+                    ..
+                } => {
+                    blur_radius * moli_image::GAUSSIAN_BLUR_OUTSET
+                        + offset.x.abs().max(offset.y.abs())
+                }
+                _ => 0.0,
+            }
+    });
+    LayoutRect::new(
+        region.x - outset,
+        region.y - outset,
+        region.width + outset * 2.0,
+        region.height + outset * 2.0,
+    )
 }
 
 /// Keep the common solid paint inline and allocate only for a paint server.
@@ -658,6 +782,10 @@ impl SvgShapeInput {
         geometry_bytes
             + self.fill.retained_bytes()
             + self
+                .markers
+                .as_deref()
+                .map_or(0, SvgShapeMarkers::retained_bytes)
+            + self
                 .effects
                 .as_deref()
                 .map_or(0, SvgEffects::retained_bytes)
@@ -692,12 +820,17 @@ impl SvgPaintScene {
         };
         self.commands.iter().fold(2usize, |total, command| {
             let fragments = match command {
-                SvgPaintCommand::Shape(shape) => brush_fragments(&shape.fill).saturating_add(
-                    shape
-                        .stroke
-                        .as_ref()
-                        .map_or(0, |stroke| brush_fragments(&stroke.brush)),
-                ),
+                SvgPaintCommand::Shape(shape) => shape
+                    .markers
+                    .as_deref()
+                    .map_or(0, SvgShapeMarkers::fragment_count)
+                    .saturating_add(brush_fragments(&shape.fill))
+                    .saturating_add(
+                        shape
+                            .stroke
+                            .as_ref()
+                            .map_or(0, |stroke| brush_fragments(&stroke.brush)),
+                    ),
                 SvgPaintCommand::Text { text, .. } => text.paint_fragment_count(),
                 SvgPaintCommand::Embedded { snapshot, .. } => {
                     snapshot.fragments.len().saturating_add(4)
@@ -709,7 +842,10 @@ impl SvgPaintScene {
                     };
                     fragments.saturating_add(3)
                 }
-                SvgPaintCommand::PushFilter { .. } | SvgPaintCommand::PopFilter => 2,
+                SvgPaintCommand::PushFilter { filter, .. } => {
+                    filter.effects.len().saturating_add(1)
+                }
+                SvgPaintCommand::PopFilter { effects } => effects.saturating_add(1),
                 _ => 1,
             };
             total.saturating_add(fragments)
@@ -722,7 +858,7 @@ impl SvgPaintScene {
         bounds: LayoutRect,
         transform: LayoutTransform2D,
     ) {
-        if input.fill.is_visible() || input.stroke.is_some() {
+        if input.fill.is_visible() || input.stroke.is_some() || input.markers.is_some() {
             let Some(geometry_path) = moli_svg::geometry_path(&input.geometry) else {
                 return;
             };
@@ -783,6 +919,15 @@ impl SvgPaintScene {
                 }
                 None => self.note_paint_bounds(expand_stroke_bounds(bounds, outset), transform),
             }
+            if let Some(markers) = &input.markers {
+                for marker in &markers.definitions {
+                    let size = marker.scene.size();
+                    let bounds = LayoutRect::new(0.0, 0.0, size.width, size.height);
+                    for placement in &marker.placements {
+                        self.note_paint_bounds(bounds, transform.concatenate(*placement));
+                    }
+                }
+            }
             self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
                 path,
                 transform,
@@ -790,6 +935,7 @@ impl SvgPaintScene {
                 fill_rule: input.fill_rule,
                 stroke: input.stroke.clone(),
                 stroke_path,
+                markers: input.markers.clone(),
             }));
         }
     }
@@ -816,16 +962,20 @@ impl SvgPaintScene {
                 },
             });
         }
-        if let Some(filter) = effects.filter {
+        if let Some(filter) = &effects.filter {
             self.note_paint_bounds(filter.region, transform);
-            self.commands
-                .push(SvgPaintCommand::PushFilter { filter, transform });
+            self.commands.push(SvgPaintCommand::PushFilter {
+                filter: filter.clone(),
+                transform,
+            });
         }
     }
 
     fn end_effects(&mut self, effects: &SvgEffects, transform: LayoutTransform2D) {
-        if effects.filter.is_some() {
-            self.commands.push(SvgPaintCommand::PopFilter);
+        if let Some(filter) = &effects.filter {
+            self.commands.push(SvgPaintCommand::PopFilter {
+                effects: filter.effects.len(),
+            });
         }
         if let Some(clip) = &effects.clip {
             self.commands.push(match clip {
@@ -945,36 +1095,22 @@ impl SvgPaintScene {
                         shape: PaintShape::rect(filter.region),
                         transform,
                     });
-                    let outset = match filter.effect {
-                        PaintFilter::Blur(radius) => radius * moli_image::GAUSSIAN_BLUR_OUTSET,
-                        PaintFilter::DropShadow {
-                            offset,
-                            blur_radius,
-                            ..
-                        } => {
-                            blur_radius * moli_image::GAUSSIAN_BLUR_OUTSET
-                                + offset.x.abs().max(offset.y.abs())
-                        }
-                        _ => 0.0,
-                    };
-                    let region = filter.region;
-                    snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0,
-                        blend_mode: crate::PaintBlendMode::Normal,
-                        composite: crate::PaintCompositeMode::SrcOver,
-                        clip: PaintShape::rect(LayoutRect::new(
-                            region.x - outset,
-                            region.y - outset,
-                            region.width + outset * 2.0,
-                            region.height + outset * 2.0,
-                        )),
-                        transform,
-                        filter: Some(filter.effect),
-                    });
+                    let source_region = filter_source_region(filter.region, &filter.effects);
+                    for effect in filter.effects.iter().rev() {
+                        snapshot.push_fragment(PaintFragment::PushLayer {
+                            opacity: 1.0,
+                            blend_mode: crate::PaintBlendMode::Normal,
+                            composite: crate::PaintCompositeMode::SrcOver,
+                            clip: PaintShape::rect(source_region),
+                            transform,
+                            filter: Some(*effect),
+                        });
+                    }
                 }
-                SvgPaintCommand::PopFilter => {
-                    snapshot.push_fragment(PaintFragment::PopLayer);
-                    snapshot.push_fragment(PaintFragment::PopLayer);
+                SvgPaintCommand::PopFilter { effects } => {
+                    for _ in 0..=*effects {
+                        snapshot.push_fragment(PaintFragment::PopLayer);
+                    }
                 }
                 SvgPaintCommand::PushOpacity { bounds, opacity } => {
                     snapshot.push_fragment(PaintFragment::PushLayer {
@@ -1088,25 +1224,46 @@ impl SvgPaintShape {
             }
             None => {}
         };
-        if let Some(style) = &self.stroke
-            && style.paint_first
-        {
-            stroke(snapshot, style);
-        }
-        if let SvgBrush::Pattern(pattern) = &self.fill {
-            pattern.paint(snapshot, &self.path, transform, self.fill_rule);
-        } else if self.fill.is_visible() {
-            snapshot.push_fragment(PaintFragment::Fill {
-                shape: PaintShape::Path(self.path.clone()),
-                brush: self.fill.snapshot_brush(),
-                transform,
-                fill_rule: self.fill_rule,
-            });
-        }
-        if let Some(style) = &self.stroke
-            && !style.paint_first
-        {
-            stroke(snapshot, style);
+        let fill = |snapshot: &mut PaintSnapshot| {
+            if let SvgBrush::Pattern(pattern) = &self.fill {
+                pattern.paint(snapshot, &self.path, transform, self.fill_rule);
+            } else if self.fill.is_visible() {
+                snapshot.push_fragment(PaintFragment::Fill {
+                    shape: PaintShape::Path(self.path.clone()),
+                    brush: self.fill.snapshot_brush(),
+                    transform,
+                    fill_rule: self.fill_rule,
+                });
+            }
+        };
+        if let Some(markers) = &self.markers {
+            use style::values::specified::svg::PaintOrder;
+            for phase in markers.order {
+                match phase {
+                    PaintOrder::Fill => fill(snapshot),
+                    PaintOrder::Stroke => {
+                        if let Some(style) = &self.stroke {
+                            stroke(snapshot, style);
+                        }
+                    }
+                    PaintOrder::Markers => markers.paint(snapshot, transform),
+                    PaintOrder::Normal => {
+                        unreachable!("normal SVG paint order is expanded before projection")
+                    }
+                }
+            }
+        } else {
+            if let Some(style) = &self.stroke
+                && style.paint_first
+            {
+                stroke(snapshot, style);
+            }
+            fill(snapshot);
+            if let Some(style) = &self.stroke
+                && !style.paint_first
+            {
+                stroke(snapshot, style);
+            }
         }
     }
 }
@@ -1174,6 +1331,14 @@ fn svg_stroke_outline(path: kurbo::BezPath, style: &kurbo::Stroke) -> kurbo::Bez
     kurbo::stroke(path, style, &kurbo::StrokeOpts::default(), 0.1)
 }
 
+pub fn svg_stroke_width(style: &ComputedValues, viewport: SvgViewport) -> Option<f64> {
+    let SVGWidth::LengthPercentage(width) = style.clone_stroke_width() else {
+        return None;
+    };
+    let width = viewport.resolve_computed_length(style, "stroke-width", &width.0);
+    (width.is_finite() && width > 0.0).then_some(width)
+}
+
 pub fn resolve_svg_stroke(
     style: &ComputedValues,
     viewport: SvgViewport,
@@ -1186,14 +1351,8 @@ pub fn resolve_svg_stroke(
         stroke_linejoin::computed_value::T as LineJoin,
     };
 
-    let SVGWidth::LengthPercentage(width) = style.clone_stroke_width() else {
-        return None;
-    };
     let used_length = |value| viewport.resolve_computed_length(style, "stroke-width", value);
-    let width = used_length(&width.0);
-    if width <= 0.0 || !width.is_finite() {
-        return None;
-    }
+    let width = svg_stroke_width(style, viewport)?;
     let cap = match style.clone_stroke_linecap() {
         LineCap::Butt => kurbo::Cap::Butt,
         LineCap::Round => kurbo::Cap::Round,

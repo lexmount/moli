@@ -149,7 +149,10 @@ pub(super) fn shape_inline_svg_text(
         _ => None,
     };
     let x = position(SvgPropertyId::X)? + position(SvgPropertyId::Dx)?;
-    let y = position(SvgPropertyId::Y)? + position(SvgPropertyId::Dy)?;
+    let mut y = position(SvgPropertyId::Dy)?;
+    if path_placement.is_none() {
+        y += position(SvgPropertyId::Y)?;
+    }
     let mut layout = SvgTextLayout::shape(
         services,
         Arc::from(input.text),
