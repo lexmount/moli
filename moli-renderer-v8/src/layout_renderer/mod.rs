@@ -1,14 +1,14 @@
 mod container_feedback;
 mod inline_svg;
 mod screen_styles;
-#[cfg(test)]
-pub(crate) use inline_svg::parse_count as svg_parse_count;
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::prepare_svg_paint;
 pub(crate) use inline_svg::{
     SvgGeometry, decode_geometry as decode_frozen_svg_geometry, pending_svg_geometry,
     prepare_svg_geometry,
 };
+#[cfg(test)]
+pub(crate) use inline_svg::{parse_count as svg_parse_count, scene_count as svg_scene_count};
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]

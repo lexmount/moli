@@ -47,10 +47,9 @@ pub(super) fn project_replaced_image<N>(
     ) {
         return;
     }
-    let Some(resource) = projection
-        .replaced_image(id)
-        .filter(|resource| resource.pixels.is_some() || resource.svg.is_some())
-    else {
+    let Some(resource) = projection.replaced_image(id).filter(|resource| {
+        resource.pixels.is_some() || resource.svg.is_some() || resource.svg_scene.is_some()
+    }) else {
         match kind {
             LayoutReplacedKind::Image => {
                 project_unavailable_image(projection, id, paint_space, snapshot)
@@ -156,6 +155,17 @@ pub(super) fn project_replaced_image<N>(
             destination,
             transform: image_transform,
         }));
+    } else if let Some(scene) = &resource.svg_scene {
+        let transform = image_transform
+            .concatenate(crate::LayoutTransform2D::translation(
+                destination.x,
+                destination.y,
+            ))
+            .concatenate(crate::LayoutTransform2D::scale(
+                f64::from(destination.width) / f64::from(object.width),
+                f64::from(destination.height) / f64::from(object.height),
+            ));
+        scene.paint(snapshot, transform);
     }
     if content_clip_needed {
         snapshot.push_fragment(PaintFragment::PopLayer);

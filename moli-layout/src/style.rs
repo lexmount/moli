@@ -1353,11 +1353,14 @@ impl ResolvedLayoutStyle {
                 establishes_property_space: true,
             };
         }
-        let mut resolved = self
-            .stylo_computed_values()
-            .map_or(ResolvedLayoutTransform::IDENTITY, |computed| {
-                resolve_stylo_2d_transform(computed.get_box(), width, height)
-            });
+        let mut resolved =
+            self.stylo_computed_values()
+                .map_or(ResolvedLayoutTransform::IDENTITY, |computed| {
+                    resolve_stylo_2d_transform(
+                        computed.get_box(),
+                        crate::LayoutRect::new(0.0, 0.0, width, height),
+                    )
+                });
         resolved.establishes_property_space = self.establishes_transform_containing_block;
         resolved
     }
@@ -2278,16 +2281,15 @@ fn stylo_overflow_clips(computed: &ComputedValues) -> bool {
 // layout-owned affine type so geometry/query consumers do not depend on a
 // paint library. Three-dimensional operations are diagnosed and conservatively
 // omitted until the 3D transform/paint phase rather than flattened silently.
-fn resolve_stylo_2d_transform(
+pub(crate) fn resolve_stylo_2d_transform(
     box_styles: &style::properties::generated::style_structs::Box,
-    width: f32,
-    height: f32,
+    reference: crate::LayoutRect,
 ) -> ResolvedLayoutTransform {
     let reference_box = euclid::default::Rect::new(
         euclid::default::Point2D::new(CSSPixelLength::new(0.0), CSSPixelLength::new(0.0)),
         euclid::default::Size2D::new(
-            CSSPixelLength::new(width.max(0.0)),
-            CSSPixelLength::new(height.max(0.0)),
+            CSSPixelLength::new(reference.width.max(0.0)),
+            CSSPixelLength::new(reference.height.max(0.0)),
         ),
     );
     let mut has_unsupported_3d = matches!(box_styles.perspective, GenericPerspective::Length(_));
@@ -2354,8 +2356,8 @@ fn resolve_stylo_2d_transform(
     }
     if resolved != LayoutTransform2D::IDENTITY {
         let origin = &box_styles.transform_origin;
-        let origin_x = origin.horizontal.resolve(reference_box.width()).px();
-        let origin_y = origin.vertical.resolve(reference_box.height()).px();
+        let origin_x = reference.x + origin.horizontal.resolve(reference_box.width()).px();
+        let origin_y = reference.y + origin.vertical.resolve(reference_box.height()).px();
         resolved = LayoutTransform2D::translation(origin_x, origin_y)
             .concatenate(resolved)
             .concatenate(LayoutTransform2D::translation(-origin_x, -origin_y));

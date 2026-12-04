@@ -62,6 +62,11 @@ impl<'a> SvgElementRef<'a> {
             .then_some(SvgGeometryRef(self))
     }
 
+    pub fn raw_attribute(self, property: SvgPropertyId) -> Option<&'a str> {
+        let name = self.descriptor.attribute(property)?.name();
+        self.element.attribute_ns(name.namespace, name.local_name)
+    }
+
     pub fn base_value(self, property: SvgPropertyId) -> Option<SvgAttributeState> {
         if let Some(value) = self.cached_value(property) {
             return Some(value.clone());
@@ -98,6 +103,17 @@ impl<'a> SvgGeometryRef<'a> {
     pub fn length(self, property: SvgPropertyId) -> Option<moli_svg::SvgLength> {
         match self.0.base_value(property)? {
             SvgAttributeState::Valid(SvgValue::Length(value)) if value.value.is_finite() => {
+                Some(value)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn path_length(self) -> Option<f64> {
+        match self.0.base_value(SvgPropertyId::PathLength)? {
+            SvgAttributeState::Valid(SvgValue::Number(value))
+                if value.is_finite() && value >= 0.0 =>
+            {
                 Some(value)
             }
             _ => None,

@@ -3605,18 +3605,51 @@ pub(super) fn svg_graphics_get_bbox_callback<'s>(
 
 pub(super) fn svg_graphics_get_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::null(scope).into());
+    rv.set(svg_graphics_matrix(scope, args.this(), false));
 }
 
 pub(super) fn svg_graphics_get_screen_ctm_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set(v8::null(scope).into());
+    rv.set(svg_graphics_matrix(scope, args.this(), true));
+}
+
+fn svg_graphics_matrix<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    element: v8::Local<'s, v8::Object>,
+    screen: bool,
+) -> v8::Local<'s, v8::Value> {
+    let element = moli_webapi_declare::web_api_object_target(scope, element)
+        .expect("SVGGraphicsElement receiver was validated");
+    let Ok((runtime, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, element)
+    else {
+        return v8::null(scope).into();
+    };
+    let Some(transform) =
+        super::coordinates::graphics_transform(unsafe { &*runtime }, handle, screen)
+    else {
+        return v8::null(scope).into();
+    };
+    let [a, b, c, d, e, f] = transform.coefficients;
+    super::super::geometry_runtime::build_dom_matrix_object(
+        scope,
+        moli_geometry::DomMatrixComponents {
+            m11: a,
+            m12: b,
+            m21: c,
+            m22: d,
+            m41: e,
+            m42: f,
+            ..moli_geometry::DomMatrixComponents::identity()
+        },
+    )
+    .into()
 }
 
 pub(super) fn svg_geometry_is_point_in_fill_callback<'s>(
@@ -3647,12 +3680,16 @@ pub(super) fn svg_geometry_is_point_in_stroke_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(_point) =
+    let receiver = moli_webapi_declare::web_api_object_target(scope, args.this())
+        .expect("SVGGeometryElement receiver was validated");
+    let Some(point) =
         optional_dom_point_init_arg(scope, &args, 0, "SVGGeometryElement.isPointInStroke")
     else {
         return;
     };
-    rv.set(v8::Boolean::new(scope, false).into());
+    let contains =
+        svg_geometry_stroke_contains(scope, receiver, SvgGeometryPoint::new(point.x, point.y));
+    rv.set(v8::Boolean::new(scope, contains).into());
 }
 
 pub(super) fn svg_geometry_get_total_length_callback<'s>(

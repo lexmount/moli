@@ -114,6 +114,7 @@ fn ready_for_paint(resource: &ReadyImageResource) -> LayoutCssImageState {
         intrinsic_height,
         pixels: resource.pixels.clone(),
         svg: resource.svg.clone(),
+        svg_scene: None,
     })
 }
 

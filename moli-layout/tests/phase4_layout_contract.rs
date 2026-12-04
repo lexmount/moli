@@ -1420,6 +1420,7 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
         intrinsic_height: 12.0,
         pixels: None,
         svg: Some(svg),
+        svg_scene: None,
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",
