@@ -1927,6 +1927,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     devtools_dom_mutations: Vec<super::devtools_mutations::DevToolsDomMutationFact>,
     runtime_script_start_candidates: Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>,
     removed_open_popovers: Vec<DomHandle>,
+    svg_use_mutations: super::svg_use::SvgUseMutations,
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
@@ -1963,6 +1964,7 @@ pub(super) fn finish_runtime_mutation_effects(
         devtools_dom_mutations,
         runtime_script_start_candidates,
         removed_open_popovers,
+        svg_use_mutations,
         changed_slots,
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
@@ -1970,6 +1972,9 @@ pub(super) fn finish_runtime_mutation_effects(
     } = result;
 
     runtime.queue_devtools_dom_mutations(devtools_dom_mutations);
+    for handle in runtime.reconcile_svg_use_mutations(svg_use_mutations) {
+        unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
+    }
 
     runtime.finish_meta_refresh_mutation_candidates(scope, host_ptr, meta_refresh_candidates);
 
@@ -2314,6 +2319,7 @@ pub(super) fn prepare_runtime_mutation_effects(
         devtools_dom_mutations,
         runtime_script_start_candidates: Vec::new(),
         removed_open_popovers: effects.tree().removed_open_popovers().to_vec(),
+        svg_use_mutations: super::svg_use::svg_use_mutations(dom_host, effects),
         changed_slots: effects.slots().changed_slots().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,

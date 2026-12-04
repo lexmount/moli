@@ -78,6 +78,7 @@ impl DomHost {
             connected_shadow_roots_cache: RefCell::new(None),
             manual_slot_assignments: RefCell::new(HashMap::new()),
             child_browsing_context_host_candidates: RefCell::new(Vec::new()),
+            svg_use_candidates: RefCell::new(None),
             shadow_disabled_custom_element_definitions: RefCell::new(HashSet::new()),
             element_focus: Cell::default(),
             hovered_elements: RefCell::new(IndexSet::new()),
@@ -85,7 +86,7 @@ impl DomHost {
             devtools_mutation_records_enabled: Cell::new(false),
         };
         host.update_all_document_targets_from_url();
-        host.rebuild_child_browsing_context_host_candidates();
+        host.initialize_element_candidates();
         host
     }
 
@@ -484,6 +485,12 @@ impl DomHost {
         self.element_query_index
             .borrow_mut()
             .record_materialized(handle, element);
+        if element.is_svg_element("use") {
+            self.svg_use_candidates
+                .borrow_mut()
+                .get_or_insert_with(Default::default)
+                .insert(handle);
+        }
     }
 
     pub(super) fn rekey_qualified_name_query_index_candidate(
@@ -1699,7 +1706,9 @@ impl DomHost {
             .borrow()
             .iter()
             .copied()
-            .filter(|handle| self.node(*handle).is_some())
+            .filter(|handle| {
+                self.node(*handle).is_some() && !self.is_svg_use_instance_member(*handle)
+            })
             .collect()
     }
 
@@ -1743,14 +1752,20 @@ impl DomHost {
             });
     }
 
-    fn rebuild_child_browsing_context_host_candidates(&self) {
-        *self.child_browsing_context_host_candidates.borrow_mut() = self
-            .dom
-            .nodes()
-            .iter()
-            .map(Node::id)
-            .filter(|handle| self.is_child_browsing_context_host_candidate(*handle))
-            .collect();
+    fn initialize_element_candidates(&self) {
+        let mut frames = self.child_browsing_context_host_candidates.borrow_mut();
+        let mut uses = self.svg_use_candidates.borrow_mut();
+        for node in self.dom.nodes() {
+            let Some(element) = node.as_element() else {
+                continue;
+            };
+            if is_html_frame_owner_candidate(element.local_name(), element.namespace()) {
+                frames.push(node.id());
+            }
+            if element.is_svg_element("use") {
+                uses.get_or_insert_with(Default::default).insert(node.id());
+            }
+        }
     }
 
     pub(super) fn record_child_browsing_context_host_candidate_if_needed(
@@ -1814,6 +1829,7 @@ impl DomHost {
             .is_some_and(|element| {
                 is_html_frame_owner_candidate(element.local_name(), element.namespace())
             })
+            && !self.is_svg_use_instance_member(handle)
     }
 
     pub fn create_text_node(&mut self, data: &str) -> DomHandle {

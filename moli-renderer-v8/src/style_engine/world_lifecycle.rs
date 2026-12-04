@@ -54,7 +54,10 @@ pub(super) fn retained_style_world_update_plan(
         let mut roots = host
             .snapshot_connected_shadow_roots()
             .into_iter()
-            .filter(|root| host.owner_document_handle(*root) == Some(document))
+            .filter(|root| {
+                host.owner_document_handle(*root) == Some(document)
+                    && host.author_shadow_root_host(*root).is_some()
+            })
             .collect::<Vec<_>>();
         roots.sort_by_key(|root| root.index());
         roots

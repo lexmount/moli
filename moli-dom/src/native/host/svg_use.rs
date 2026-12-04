@@ -6,6 +6,24 @@ use super::{
 };
 
 impl DomHost {
+    pub fn has_svg_use_candidates(&self) -> bool {
+        self.svg_use_candidates
+            .borrow()
+            .as_ref()
+            .is_some_and(|handles| !handles.is_empty())
+    }
+
+    pub fn svg_use_candidate_handles(&self) -> Vec<DomHandle> {
+        self.svg_use_candidates
+            .borrow()
+            .iter()
+            .flat_map(|handles| handles.iter().copied())
+            .filter(|&handle| {
+                self.node(handle).is_some() && !self.is_svg_use_instance_member(handle)
+            })
+            .collect()
+    }
+
     /// Create the private tree for one resolved SVG reference. Reusing the
     /// same binding preserves the instance identities. The caller retires an
     /// old binding before switching sources so it can also release its state.
@@ -71,6 +89,84 @@ impl DomHost {
         Some((state.handle, instance.clone()))
     }
 
+    pub fn is_svg_use_instance_member(&self, handle: DomHandle) -> bool {
+        self.containing_shadow_root(handle)
+            .and_then(|root| self.shadow_root_kind(root))
+            .is_some_and(|kind| !kind.is_author())
+    }
+
+    /// Synchronize values while the source and instance have the same topology.
+    /// Structural changes require a new binding with a new correspondence map.
+    pub fn synchronize_svg_use_instance(&mut self, host: DomHandle) -> Option<Vec<DomHandle>> {
+        let (_, binding) = self.svg_use_instance(host)?;
+        for (&instance, &source) in &binding.source_by_instance {
+            let source_node = self.node(source)?;
+            let instance_node = self.node(instance)?;
+            if source_node.node_type() != instance_node.node_type()
+                || !self.child_handles(source).map(Some).eq(self
+                    .child_handles(instance)
+                    .map(|child| binding.source_for_node(child)))
+            {
+                return None;
+            }
+        }
+
+        let mut changed = Vec::new();
+        for (&instance, &source) in &binding.source_by_instance {
+            let source_node = self.node(source)?;
+            let instance_node = self.node(instance)?;
+            if let (Some(source_element), Some(instance_element)) =
+                (source_node.as_element(), instance_node.as_element())
+            {
+                let source_attributes = source_element.attributes();
+                let instance_attributes = instance_element.attributes();
+                if source_attributes
+                    .iter()
+                    .map(attribute_identity)
+                    .eq(instance_attributes.iter().map(attribute_identity))
+                {
+                    continue;
+                }
+                let source_attributes = source_attributes.to_vec();
+                let removed_attributes = instance_attributes
+                    .iter()
+                    .filter(|attribute| {
+                        source_element
+                            .attribute_ns(attribute.namespace(), attribute.local_name())
+                            .is_none()
+                    })
+                    .map(|attribute| {
+                        (
+                            attribute.namespace().to_owned(),
+                            attribute.local_name().to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let instance_element = self.dom.node_mut(instance)?.data_mut().as_element_mut()?;
+                for (namespace, local_name) in removed_attributes {
+                    instance_element.remove_attribute_ns(&namespace, &local_name);
+                }
+                for attribute in source_attributes {
+                    instance_element.set_attribute_ns(
+                        attribute.local_name().to_owned(),
+                        attribute.namespace().to_owned(),
+                        attribute.prefix().map(str::to_owned),
+                        attribute.value().to_owned(),
+                    );
+                }
+                changed.push(instance);
+            } else if source_node.data_value() != instance_node.data_value() {
+                let data = source_node.data().clone();
+                *self.dom.node_mut(instance)?.data_mut() = data;
+                changed.push(instance);
+            }
+        }
+        if !changed.is_empty() {
+            self.record_mutation(MutationScope::QueryState, [host]);
+        }
+        Some(changed)
+    }
+
     /// Remove one private tree, including any nested instance bindings. The
     /// returned identities let the renderer release its style and task data.
     pub fn retire_svg_use_instance_root(&mut self, host: DomHandle) -> Vec<DomHandle> {
@@ -88,6 +184,21 @@ impl DomHost {
             pending.extend(instance.source_by_instance.keys().copied());
         }
         if !retired.is_empty() {
+            {
+                let mut index = self.element_query_index.borrow_mut();
+                if index.has_materialized_index() {
+                    for &handle in &retired {
+                        if let Some(element) = self.element(handle) {
+                            index.forget_materialized(handle, element);
+                        }
+                    }
+                }
+            }
+            if let Some(candidates) = self.svg_use_candidates.borrow_mut().as_mut() {
+                for handle in &retired {
+                    candidates.swap_remove(handle);
+                }
+            }
             self.dom.retire_private_nodes(&retired);
             self.record_shadow_root_binding_mutation();
             if let Some(document) = document {
@@ -97,6 +208,15 @@ impl DomHost {
         }
         retired
     }
+}
+
+fn attribute_identity(attribute: &crate::native::Attribute) -> (&str, &str, Option<&str>, &str) {
+    (
+        attribute.namespace(),
+        attribute.local_name(),
+        attribute.prefix(),
+        attribute.value(),
+    )
 }
 
 #[cfg(test)]

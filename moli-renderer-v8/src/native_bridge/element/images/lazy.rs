@@ -96,6 +96,7 @@ fn is_unadmitted_lazy_image(
             && node
                 .as_element()
                 .is_some_and(|element| !element.image_load_dispatched())
+            && !runtime.dom_host().is_svg_use_instance_member(handle)
             && runtime.pending_image_load_event(handle).is_none()
     })
 }

@@ -1,8 +1,12 @@
 use moli_layout::{
     LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutTransform2D,
-    svg::{SvgViewport, resolve_absolute_svg_length, resolve_svg_length, resolve_svg_transform},
+    svg::{
+        SvgUsedLength, SvgViewport, resolve_absolute_svg_length, resolve_svg_geometry_length,
+        resolve_svg_length, resolve_svg_transform,
+    },
 };
 use moli_svg::{SvgAttributeState, SvgElementKind, SvgLengthUnit, SvgPropertyId, SvgValue};
+use style::properties::ComputedValues;
 
 use crate::{
     document_runtime::DomHandle,
@@ -73,6 +77,51 @@ pub(crate) fn svg_nested_viewport(
     let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
     let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
     Some((viewport, offset.concatenate(view_box), clip))
+}
+
+pub(crate) fn svg_use_viewport(
+    style: &ComputedValues,
+    target: SvgElementRef<'_>,
+    parent: SvgViewport,
+) -> Option<(SvgViewport, LayoutTransform2D, Option<LayoutRect>)> {
+    let length = |property, fallback| match resolve_svg_geometry_length(style, parent, property) {
+        Some(SvgUsedLength::Length(value)) => value,
+        _ => fallback,
+    };
+    let x = length(SvgPropertyId::X, 0.0);
+    let y = length(SvgPropertyId::Y, 0.0);
+    let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
+    if !matches!(
+        target.descriptor().kind,
+        SvgElementKind::Svg | SvgElementKind::Symbol
+    ) {
+        return offset.is_finite().then_some((parent, offset, None));
+    }
+    let width = length(SvgPropertyId::Width, parent.width);
+    let height = length(SvgPropertyId::Height, parent.height);
+    if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
+        return None;
+    }
+    let (viewport, mapping) = svg_viewport_mapping(target, SvgViewport::new(width, height))?;
+    let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
+    Some((viewport, offset.concatenate(mapping), Some(clip)))
+}
+
+pub(crate) fn svg_use_instance_for_native_layout(
+    runtime: &PageScriptHost,
+    element: DomHandle,
+) -> Option<(DomHandle, DomHandle)> {
+    let dom = runtime.dom_host();
+    let (root, _) = dom.svg_use_instance(element)?;
+    // Inline declarations need the original element's style admission record.
+    // The native path currently samples admitted stylesheet rules.
+    if dom.shadow_including_subtree(root).any(|node| {
+        dom.element(node)
+            .is_some_and(|element| element.has_attribute_ns("", "style"))
+    }) {
+        return None;
+    }
+    Some((root, dom.first_child(root)?))
 }
 
 pub(super) fn used_svg_viewport(
