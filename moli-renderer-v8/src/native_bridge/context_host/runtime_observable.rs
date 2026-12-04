@@ -205,7 +205,7 @@ impl PageScriptHost {
         self.pending_service_worker_registrations.clear();
         self.pending_service_worker_unregisters.clear();
         self.pending_service_worker_ready.clear();
-        self.service_worker_container_observers.clear();
+        self.service_worker_window_environments.clear();
         self.pending_window_messages.clear();
         drop(std::mem::take(&mut self.file_reading_tasks));
         drop(std::mem::take(&mut self.misc_platform_api_tasks));

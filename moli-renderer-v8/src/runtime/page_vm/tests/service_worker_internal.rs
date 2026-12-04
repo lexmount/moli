@@ -84,22 +84,26 @@ navigator.serviceWorker.ready.then(registration => {
     })
 }
 
-fn send_updatefound(page_vm: &PageVm, target: &PreparedServiceWorkerLifecycleTarget) {
-    let root_document = page_vm.document_lifecycle.identity().document;
+fn send_updatefound(
+    page_vm: &PageVm,
+    target: &PreparedServiceWorkerLifecycleTarget,
+    root_document: crate::runtime::RendererDocumentToken,
+) {
     page_vm
         .service_worker_task_sender_for_root_for_test(root_document)
         .send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
-            document_owner: target.document_owner,
+            window: page_vm
+                .vm()
+                .service_worker_subscription_for_test(target.document_owner)
+                .unwrap(),
             storage_key: target.storage_key.clone(),
-            update: crate::types::ServiceWorkerLifecycleUpdate::Registration(
-                crate::types::ServiceWorkerRegistrationChange {
-                    registration_id: target.registration.registration_id(),
-                    attributes: Some(std::sync::Arc::new(target.registration.clone())),
-                    cleared: false,
-                    worker_states: Vec::new(),
-                    events: vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
-                },
-            ),
+            change: crate::types::ServiceWorkerRegistrationChange {
+                registration_id: target.registration.registration_id(),
+                attributes: Some(std::sync::Arc::new(target.registration.clone())),
+                cleared: false,
+                worker_states: Vec::new(),
+                events: vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
+            },
         })
         .expect("lifecycle notification should enter the stable internal source");
 }
@@ -234,12 +238,17 @@ __serviceWorkerInternalRegistration.addEventListener("updatefound", () => {
 "#,
         )?;
         page_vm.vm_mut().enqueue_test_pending_runtime_source_load();
-        send_updatefound(&page_vm, &target);
+        // The producer route may still carry the previous root after an
+        // initial navigation that kept this Window and its subscription.
+        let current_root = page_vm.document_lifecycle.identity().document;
+        let other_root = current_root.successor_for_testing();
+        send_updatefound(&page_vm, &target, other_root);
 
         let task = page_vm
             .take_service_worker_internal_body_task_for_test()
             .expect("one lifecycle callback task should be ready");
         let outcome = page_vm.apply_selected_page_service_worker_internal_turn(task)?;
+        assert_eq!(outcome.action.root_document, other_root);
         assert_eq!(
             outcome.action.task_kind,
             RendererServiceWorkerInternalTaskKind::Lifecycle
@@ -306,7 +315,11 @@ async fn service_worker_lifecycle_without_callback_is_checkpoint_only() {
             page_vm_with_bound_task_sources_and_owner_wake(&loader, document_url);
         let target = prepare_service_worker_lifecycle_target(&mut page_vm, &loader).await?;
         page_vm.vm_mut().enqueue_test_pending_runtime_source_load();
-        send_updatefound(&page_vm, &target);
+        send_updatefound(
+            &page_vm,
+            &target,
+            page_vm.document_lifecycle.identity().document,
+        );
 
         let task = page_vm
             .take_service_worker_internal_body_task_for_test()
@@ -430,7 +443,7 @@ __serviceWorkerInternalRegistration.addEventListener("updatefound", () => {
 "listener-ready"
 "#,
         )?;
-        send_updatefound(&page_vm, &target);
+        send_updatefound(&page_vm, &target, root_document);
         assert!(
             page_vm
                 .run_exact_selected_page_task_for_test(
@@ -496,6 +509,21 @@ fn service_worker_internal_task_rejects_a_real_root_document_replacement() {
                             result: false,
                         })
                         .expect("retired-root internal task should remain resident");
+                    page_vm.vm_mut().eval("void navigator.serviceWorker")?;
+                    let (document_owner, storage_key) = page_vm.vm()
+                        .service_worker_container_observer_for_test(crate::native_bridge::OwnerDispatchScope::Top)
+                        .expect("initial Window subscription");
+                    let retired_window = page_vm.vm().service_worker_subscription_for_test(document_owner)
+                        .and_then(|window| window.upgrade())
+                        .expect("keep the original Window identity alive while its task is queued");
+                    send_updatefound(&page_vm, &PreparedServiceWorkerLifecycleTarget {
+                        registration: ServiceWorkerRegistrationSnapshot::active_for_binding_test(
+                            Url::parse(&format!("{base_url}/")).unwrap(),
+                            Url::parse(&format!("{base_url}/worker.js")).unwrap(),
+                        ),
+                        document_owner,
+                        storage_key,
+                    }, retired_root);
 
                     let replacement_url = format!("{base_url}/replacement.html");
                     page_vm
@@ -518,6 +546,14 @@ fn service_worker_internal_task_rejects_a_real_root_document_replacement() {
 
                     let current_root = page_vm.document_lifecycle.identity().document;
                     assert_ne!(retired_root, current_root);
+                    page_vm.vm_mut().eval("void navigator.serviceWorker")?;
+                    let (document_owner, _) = page_vm.vm()
+                        .service_worker_container_observer_for_test(crate::native_bridge::OwnerDispatchScope::Top)
+                        .expect("replacement Window subscription");
+                    let current_window = page_vm.vm().service_worker_subscription_for_test(document_owner)
+                        .and_then(|window| window.upgrade())
+                        .expect("replacement Window identity");
+                    assert!(!std::sync::Arc::ptr_eq(&retired_window, &current_window));
                     page_vm
                         .vm_mut()
                         .eval_without_microtask_checkpoint_for_test(
@@ -535,6 +571,14 @@ Promise.resolve().then(() => {
                             PageSelectedTaskTestSelector::ServiceWorkerInternal,
                         )
                         .expect("retired-root internal task should remain a bounded stale turn");
+                    page_vm
+                        .run_claimed_selected_page_task_for_test(stale, &loader)
+                        .await?;
+                    let stale = page_vm
+                        .claim_exact_selected_page_task_for_test(
+                            PageSelectedTaskTestSelector::ServiceWorkerInternal,
+                        )
+                        .expect("the retired Window publication should remain queued");
                     page_vm
                         .run_claimed_selected_page_task_for_test(stale, &loader)
                         .await?;

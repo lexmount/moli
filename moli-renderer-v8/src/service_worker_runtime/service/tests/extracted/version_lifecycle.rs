@@ -1659,6 +1659,7 @@ fn update_install_waits_when_existing_active_version_has_not_been_skipped() {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -1833,6 +1834,7 @@ fn force_update_install_skips_waiting_even_with_active_controllee() {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
@@ -2159,6 +2161,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(client_queue.sender()),
                 focused: false,
             },
@@ -2271,10 +2274,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     else {
         panic!("publish the active worker before controllerchange");
     };
-    let crate::types::ServiceWorkerLifecycleUpdate::Registration(lifecycle) = lifecycle.update
-    else {
-        panic!("expected registration lifecycle change");
-    };
+    let lifecycle = lifecycle.change;
     assert_eq!(
         lifecycle
             .attributes
@@ -2307,10 +2307,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     else {
         panic!("dispatch statechange after controllerchange");
     };
-    let crate::types::ServiceWorkerLifecycleUpdate::Registration(lifecycle) = lifecycle.update
-    else {
-        panic!("expected registration lifecycle change");
-    };
+    let lifecycle = lifecycle.change;
     assert_eq!(lifecycle.registration_id, registration_id);
     assert!(lifecycle.attributes.is_none());
     assert!(lifecycle.worker_states.is_empty());

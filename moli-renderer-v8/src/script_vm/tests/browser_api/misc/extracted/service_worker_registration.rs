@@ -84,17 +84,21 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
             document.body.appendChild(blank);
             const child = blank.contentWindow;
             const childSw = child.navigator.serviceWorker;
-            const childRegistration = await sw.getRegistration.call(childSw, app.scope + 'page.html#fragment');
-            checks.push(childRegistration.scope === app.scope &&
-                        childRegistration instanceof child.ServiceWorkerRegistration);
-            checks.push(await childSw.getRegistration() === childRegistration);
+            const borrowedLookup = sw.getRegistration.call(childSw, app.scope + 'page.html#fragment');
+            checks.push(borrowedLookup instanceof Promise && (await borrowedLookup).scope === app.scope);
+            const childRegistration = await childSw.getRegistration();
+            checks.push(childRegistration instanceof child.ServiceWorkerRegistration &&
+                        childRegistration === await childSw.getRegistration());
             checks.push((await childSw.getRegistration('deep/page.html')).scope === app.scope);
             const childBase = setBase(child, other.scope);
             checks.push((await childSw.getRegistration()).scope === other.scope);
             checks.push((await sw.getRegistration.call(childSw, 'page.html')).scope === other.scope);
-            checks.push(await childSw.getRegistration.call(sw, 'page.html') === app);
-            const borrowedRegistrations = await childSw.getRegistrations.call(sw);
-            checks.push(borrowedRegistrations.includes(app) && borrowedRegistrations.includes(other));
+            const reverseLookup = childSw.getRegistration.call(sw, 'page.html');
+            checks.push(reverseLookup instanceof child.Promise && (await reverseLookup).scope === app.scope);
+            const borrowedLookups = childSw.getRegistrations.call(sw);
+            const borrowedScopes = (await borrowedLookups).map(registration => registration.scope);
+            checks.push(borrowedLookups instanceof child.Promise &&
+                        borrowedScopes.includes(app.scope) && borrowedScopes.includes(other.scope));
             childBase.href = 'https://different-origin.test/';
             checks.push((await childSw.getRegistration(app.scope + 'page.html')).scope === app.scope);
             checks.push(await childSw.getRegistration('page.html').then(() => 'resolved', error => error.name));

@@ -1397,6 +1397,7 @@ mod tests {
             crate::service_worker_runtime::ServiceWorkerClientFrameType::TopLevel,
             Some(crate::native_bridge::WindowDocumentOwner::for_test(1)),
             completion_queue.sender(),
+            None,
         );
         let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
         let wake_page_id = PageId::new_for_testing(77);

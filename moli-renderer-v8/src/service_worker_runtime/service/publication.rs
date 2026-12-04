@@ -1,8 +1,5 @@
 use super::*;
-use crate::types::{
-    ServiceWorkerLifecycleNotification, ServiceWorkerLifecycleUpdate,
-    ServiceWorkerRegistrationChange,
-};
+use crate::types::{ServiceWorkerLifecycleNotification, ServiceWorkerRegistrationChange};
 
 #[derive(Default)]
 pub(super) struct RegistrationLifecycleChange {
@@ -142,38 +139,43 @@ impl ServiceWorkerRuntimeState {
     }
 
     pub(super) fn publish_registration_lifecycle(
-        &self,
+        &mut self,
         registration_id: ServiceWorkerRegistrationId,
         attributes_changed: bool,
         cleared: bool,
         worker_states: &[(ServiceWorkerVersionId, &'static str)],
         events: &[ServiceWorkerLifecycleClientEvent],
     ) {
-        let (Some(registration), Some(subscriptions)) = (
-            self.registrations.get(&registration_id),
-            self.lifecycle_subscriptions.get(&registration_id),
-        ) else {
+        let Some(registration) = self.registrations.get(&registration_id) else {
             return;
         };
+        if !self.lifecycle_subscriptions.contains_key(&registration_id) {
+            return;
+        }
         let attributes = attributes_changed
             .then(|| Arc::new(service_worker_registration_snapshot(self, registration)));
-        for (sender, document_owner) in subscriptions
-            .iter()
-            .filter_map(|&subscription| self.registration_subscriber(subscription))
-        {
-            let _ = sender.send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
-                document_owner,
-                storage_key: registration.storage_key.clone(),
-                update: ServiceWorkerLifecycleUpdate::Registration(
-                    ServiceWorkerRegistrationChange {
+        let subscriptions = self
+            .lifecycle_subscriptions
+            .get_mut(&registration_id)
+            .unwrap();
+        subscriptions.retain(|subscription| {
+            let Some(window) = subscription.upgrade() else {
+                return false;
+            };
+            window
+                .sender
+                .send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
+                    window: Arc::downgrade(&window.window),
+                    storage_key: registration.storage_key.clone(),
+                    change: ServiceWorkerRegistrationChange {
                         registration_id,
                         attributes: attributes.clone(),
                         cleared,
                         worker_states: worker_states.to_vec(),
                         events: events.to_vec(),
                     },
-                ),
-            });
-        }
+                })
+                .is_ok()
+        });
     }
 }

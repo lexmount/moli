@@ -1138,6 +1138,7 @@ mod tests {
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(
                     crate::page_task_queue::RendererPageServiceWorkerTestHarness::new().sender(),
                 ),

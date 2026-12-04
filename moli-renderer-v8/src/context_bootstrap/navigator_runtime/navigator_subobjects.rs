@@ -110,7 +110,9 @@ pub(super) fn ensure_navigator_subobject<'s>(
         {
             // A lightweight popup can retain its navigator across Window replacement.
             let scope = &mut v8::ContextScope::new(scope, context);
-            super::super::window_runtime::initialize_service_worker_container(scope, container);
+            super::super::window_runtime::refresh_lightweight_popup_service_worker_container(
+                scope, container,
+            );
         }
         return Ok(value);
     }

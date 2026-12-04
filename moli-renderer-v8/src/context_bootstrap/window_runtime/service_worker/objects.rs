@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     rc::Rc,
     sync::{Arc, Weak},
 };
@@ -111,31 +111,14 @@ impl WindowObjects {
         self.storage_key.as_deref()
     }
 
-    pub(crate) fn observed_registrations(&self) -> Vec<ServiceWorkerRegistrationId> {
-        self.registrations.borrow().keys().copied().collect()
-    }
-
-    pub(crate) fn observed_workers(&self) -> Vec<ServiceWorkerVersionId> {
-        let mut observed = self
-            .workers
-            .borrow()
-            .iter()
-            .filter_map(|(&id, worker)| worker.views.has_live_view().then_some(id))
-            .collect::<HashSet<_>>();
-        for registration in self.registrations.borrow().values() {
-            let attributes = registration.attributes.borrow();
-            observed.extend(
-                [
-                    &attributes.installing,
-                    &attributes.waiting,
-                    &attributes.active,
-                ]
-                .into_iter()
-                .flatten()
-                .filter_map(|worker| worker.record.version_id()),
-            );
-        }
-        observed.into_iter().collect()
+    pub(crate) fn set_controller(&self, controller: Option<&ServiceWorkerVersionSnapshot>) {
+        *self.controller.borrow_mut() = controller.map(|version| {
+            self.initialize_worker(
+                version.version_id(),
+                version.script_url().as_str(),
+                version.state(),
+            )
+        });
     }
 
     pub(super) fn registration(&self, id: ServiceWorkerRegistrationId) -> Option<Rc<Registration>> {
@@ -237,10 +220,6 @@ impl WindowObjects {
 pub(super) struct Views(RefCell<Vec<Rc<v8::Weak<v8::Object>>>>);
 
 impl Views {
-    fn has_live_view(&self) -> bool {
-        self.0.borrow().iter().any(|view| !view.is_empty())
-    }
-
     pub(super) fn in_realm<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,

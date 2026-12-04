@@ -11,7 +11,7 @@ use crate::{
     page_task_queue::{
         PageServiceWorkerInternalTargetEffect, PageServiceWorkerInternalTurnAction,
         PageServiceWorkerInternalTurnOutcome, RendererPageServiceWorkerInternalTask,
-        ServiceWorkerInternalCallbackEffect,
+        RendererServiceWorkerInternalTaskKind, ServiceWorkerInternalCallbackEffect,
     },
     runtime::PageOwnerTurnOutcome,
     script_vm::{ServiceWorkerInternalBodyCallbackEffect, ServiceWorkerInternalBodyEffect},
@@ -66,8 +66,8 @@ impl IntoPageTaskCompletion for PageServiceWorkerInternalTurnAction {
     }
 }
 
-/// Proof that the Page arbiter matched the task's exact root Document before
-/// any pending request or Window-client state was inspected.
+/// Proof that the Page arbiter matched the task's root or its Page-owned
+/// lifecycle source before inspecting the exact target in ScriptVm.
 pub(crate) struct AuthorizedCurrentPageServiceWorkerInternalTask {
     task: RendererPageServiceWorkerInternalTask,
 }
@@ -86,9 +86,8 @@ impl PageVm {
     /// Apply one browser-context ServiceWorker task selected from the Page's
     /// internal-default source.
     ///
-    /// The Page envelope owns root-Document authorization; request ids,
-    /// Window-client generations, and event targets remain ScriptVm
-    /// authorities.
+    /// Request and client work is scoped to the root Document. Lifecycle
+    /// publications use the same Page FIFO and target a live Window subscription.
     pub(in crate::runtime) fn apply_selected_page_service_worker_internal_turn(
         &mut self,
         task: RendererPageServiceWorkerInternalTask,
@@ -96,7 +95,9 @@ impl PageVm {
         let root_document = task.root_document();
         let task_kind = task.kind();
         let current_root = self.document_lifecycle.identity().document;
-        let target_effect = if root_document != current_root {
+        let window_lifecycle = task_kind == RendererServiceWorkerInternalTaskKind::Lifecycle
+            && root_document.page_id == current_root.page_id;
+        let target_effect = if root_document != current_root && !window_lifecycle {
             PageServiceWorkerInternalTargetEffect::DiscardedStaleRoot { current_root }
         } else {
             self.vm_mut()

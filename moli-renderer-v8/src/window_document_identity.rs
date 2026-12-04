@@ -57,7 +57,20 @@ pub(crate) enum WindowDocumentOwner {
     LightweightPopup(LightweightPopupDocumentOwner),
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum WindowIdentity {
+    Frame(crate::frame_owner_model::LocalWindowId),
+    LightweightPopup(LightweightPopupDocumentOwner),
+}
+
 impl WindowDocumentOwner {
+    pub(crate) fn window_identity(self) -> WindowIdentity {
+        match self {
+            Self::Frame(owner) => WindowIdentity::Frame(owner.local_window_id),
+            Self::LightweightPopup(owner) => WindowIdentity::LightweightPopup(owner),
+        }
+    }
+
     /// A frame can replace its Document while retaining its script Window.
     /// Popup tasks continue to use their exact Document owner.
     pub(crate) fn same_window(self, other: Self) -> bool {

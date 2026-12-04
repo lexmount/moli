@@ -43,7 +43,8 @@ const SERVICE_WORKER_CONTAINER_ONMESSAGEERROR_SLOT: &str =
 const SERVICE_WORKER_CONTAINER_ONCONTROLLERCHANGE_SLOT: &str =
     "__moliServiceWorkerContainerOncontrollerchange";
 const SERVICE_WORKER_ACTIVE_VIEWS_SLOT: &str = "__moliServiceWorkerActiveViews";
-const SERVICE_WORKER_CONTAINER_READY_SLOT: &str = "__moliServiceWorkerContainerReady";
+const SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT: &str =
+    "__moliServiceWorkerContainerReadyResolver";
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::ServiceWorkerRegistration)]
@@ -526,86 +527,40 @@ impl ServiceWorkerInternalEventCallbackDispatchEffect {
 pub(crate) fn dispatch_service_worker_lifecycle_notification(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
-    notification: crate::types::ServiceWorkerLifecycleNotification,
+    window: crate::window_document_identity::WindowIdentity,
+    objects: Rc<ServiceWorkerWindowObjects>,
+    change: crate::types::ServiceWorkerRegistrationChange,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
-    use crate::types::{ServiceWorkerLifecycleClientEvent, ServiceWorkerLifecycleUpdate};
+    use crate::types::ServiceWorkerLifecycleClientEvent;
 
     let mut callback_effect =
         ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
-    let containers = unsafe { &*host_ptr }.service_worker_containers_for_window(
-        scope,
-        notification.document_owner,
-        Some(&notification.storage_key),
-    );
-    let Some(objects) = containers
-        .first()
-        .and_then(|(_, _, container)| objects::container_objects(scope, *container))
-    else {
-        return callback_effect;
-    };
-    let restoring = matches!(
-        &notification.update,
-        ServiceWorkerLifecycleUpdate::RetainedWindow { .. }
-    );
-    let (registration, cleared, worker_states, events) = match notification.update {
-        ServiceWorkerLifecycleUpdate::Registration(change) => {
-            let registration = objects.registration(change.registration_id);
-            if let Some(registration) = &registration
-                && (change.attributes.is_some() || change.cleared)
-            {
-                objects.refresh_registration(registration, change.attributes.as_deref());
-            }
-            let cleared = change
-                .cleared
-                .then_some(change.registration_id)
-                .into_iter()
-                .collect::<Vec<_>>();
-            (registration, cleared, change.worker_states, change.events)
-        }
-        ServiceWorkerLifecycleUpdate::RetainedWindow {
-            registrations,
-            worker_states,
-        } => {
-            let mut cleared = Vec::new();
-            for (id, attributes) in registrations {
-                if let Some(registration) = objects.registration(id) {
-                    objects.refresh_registration(&registration, attributes.as_ref());
-                    if attributes.is_none() {
-                        cleared.push(id);
-                    }
-                }
-            }
-            let events = worker_states
-                .iter()
-                .filter_map(|&(version_id, state)| {
-                    let worker = objects.worker(version_id)?;
-                    (worker.record.state() != state).then_some(
-                        ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id },
-                    )
-                })
-                .collect();
-            (None, cleared, worker_states, events)
-        }
-    };
-    for &(version_id, state) in &worker_states {
+    let registration = objects.registration(change.registration_id);
+    if let Some(registration) = &registration
+        && (change.attributes.is_some() || change.cleared)
+    {
+        objects.refresh_registration(registration, change.attributes.as_deref());
+    }
+    for &(version_id, state) in &change.worker_states {
         if let Some(worker) = objects.worker(version_id) {
             worker.record.set_state(state);
         }
     }
 
     // One publication updates all views before any author callback runs.
-    for (owner, realm, container) in containers {
-        if !unsafe { &*host_ptr }.service_worker_observation_is_current(owner, realm) {
+    let containers = unsafe { &*host_ptr }.service_worker_containers_for_window(scope, window);
+    for (realm, container) in containers {
+        if !unsafe { &*host_ptr }.window_execution_context_identity_is_current(realm) {
             continue;
         }
         let Some(context) = container.get_creation_context(scope) else {
             continue;
         };
         let scope = &mut v8::ContextScope::new(scope, context);
-        let owner = owner.dispatch_scope();
+        let owner = realm.dispatch_scope();
         let previous_owner_context = owner.enter(scope);
         let retained_views = retained_service_worker_views(scope, container);
-        for event in &events {
+        for event in &change.events {
             let (target, event_type, terminal) = match event {
                 ServiceWorkerLifecycleClientEvent::UpdateFound => (
                     registration
@@ -634,31 +589,18 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
                 }
             }
         }
-        if let Some(views) = retained_views {
-            for id in &cleared {
-                if let Some(target) = objects
-                    .registration(*id)
-                    .and_then(|registration| registration.views.in_realm(scope, context))
-                {
-                    let _ = views.delete(scope, target.into());
-                }
-            }
-            if restoring {
-                for &(id, state) in &worker_states {
-                    if state == "redundant"
-                        && let Some(target) = objects
-                            .worker(id)
-                            .and_then(|worker| worker.views.in_realm(scope, context))
-                    {
-                        let _ = views.delete(scope, target.into());
-                    }
-                }
-            }
+        if change.cleared
+            && let Some(views) = retained_views
+            && let Some(target) = registration
+                .as_ref()
+                .and_then(|registration| registration.views.in_realm(scope, context))
+        {
+            let _ = views.delete(scope, target.into());
         }
         owner.restore(scope, previous_owner_context);
     }
-    for id in cleared {
-        objects.forget_registration(id);
+    if change.cleared {
+        objects.forget_registration(change.registration_id);
     }
     objects.forget_unused_workers();
     callback_effect
@@ -849,16 +791,14 @@ pub(crate) fn dispatch_service_worker_controller_change(
     owner: crate::native_bridge::ServiceWorkerWindowOwner,
     controller: Option<&crate::service_worker_runtime::ServiceWorkerVersionSnapshot>,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
-    let containers = unsafe { &*host_ptr }.service_worker_containers_for_window(
-        scope,
-        owner.window_document_owner(),
-        None,
-    );
-    for (_, _, container) in &containers {
-        set_service_worker_container_controller(scope, *container, controller);
+    let window = owner.window_document_owner().window_identity();
+    let host = unsafe { &*host_ptr };
+    if let Some(objects) = host.service_worker_objects_for_window(window) {
+        objects.set_controller(controller);
     }
+    let containers = host.service_worker_containers_for_window(scope, window);
     let mut effect = ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
-    for (owner, realm, container) in containers {
+    for (realm, container) in containers {
         if !unsafe { &*host_ptr }.service_worker_observation_is_current(owner, realm) {
             continue;
         }
@@ -882,21 +822,6 @@ pub(crate) fn dispatch_worker_service_worker_controller_change(scope: &mut v8::P
     if let Some(container) = service_worker_container_for_owner(scope, OwnerDispatchScope::Top) {
         dispatch_service_worker_simple_event(scope, container, "controllerchange");
     }
-}
-
-pub(crate) fn set_service_worker_container_controller<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    container: v8::Local<'s, v8::Object>,
-    controller: Option<&crate::service_worker_runtime::ServiceWorkerVersionSnapshot>,
-) {
-    let objects = ensure_container_objects(scope, container);
-    *objects.controller.borrow_mut() = controller.map(|version| {
-        objects.initialize_worker(
-            version.version_id(),
-            version.script_url().as_str(),
-            version.state(),
-        )
-    });
 }
 
 fn service_worker_container_for_owner<'s>(
@@ -2478,7 +2403,9 @@ pub(crate) fn retire_service_worker_container<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
 ) {
-    set_service_worker_container_controller(scope, container, None);
+    if let Some(objects) = objects::container_objects(scope, container) {
+        objects.set_controller(None);
+    }
     let undefined = v8::undefined(scope);
     set_private_value(
         scope,
@@ -2527,50 +2454,116 @@ fn ensure_service_worker_constructor(scope: &mut v8::PinScope<'_, '_>, name: &'s
 
 pub(crate) fn initialize_service_worker_container<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    service_worker: v8::Local<'s, v8::Object>,
+    container: v8::Local<'s, v8::Object>,
 ) {
-    let initialized =
-        get_private_value(scope, service_worker, SERVICE_WORKER_CONTAINER_READY_SLOT).is_some();
-    let owner = service_worker_container_owner_scope(scope, service_worker);
-    let observation = context_host_ptr_from_global_bridge(scope).and_then(|host_ptr| {
-        let host = unsafe { &mut *host_ptr };
-        let context = host.service_worker_window_request_context(owner)?;
-        let retained = objects::container_objects(scope, service_worker);
-        let objects =
-            host.track_service_worker_container(scope, service_worker, &context, retained)?;
-        Some((host_ptr, context, objects))
-    });
-    if observation.is_none() && initialized {
+    if get_private_value(
+        scope,
+        container,
+        SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT,
+    )
+    .is_some()
+    {
         return;
     }
-    if !initialized {
-        ensure_service_worker_constructor(scope, "ServiceWorker");
-        ensure_service_worker_constructor(scope, "ServiceWorkerRegistration");
-    }
+    ensure_service_worker_constructor(scope, "ServiceWorker");
+    ensure_service_worker_constructor(scope, "ServiceWorkerRegistration");
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         return;
     };
-    if let Some((host_ptr, request_context, objects)) = observation {
-        objects::bind_container(scope, service_worker, objects);
-        let controller = unsafe { &*host_ptr }.published_service_worker_window_controller(owner);
-        set_service_worker_container_controller(scope, service_worker, controller.as_deref());
-        let host = unsafe { &mut *host_ptr };
-        host.install_pending_service_worker_ready(scope, resolver, request_context, service_worker);
-        host.watch_pending_service_worker_ready();
-    }
-    let promise = resolver.get_promise(scope);
     set_private_value(
         scope,
-        service_worker,
-        SERVICE_WORKER_CONTAINER_READY_SLOT,
-        promise.into(),
+        container,
+        SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT,
+        resolver.into(),
     );
-    let _ = service_worker.define_own_property(
+    let promise = resolver.get_promise(scope);
+    let _ = container.define_own_property(
         scope,
         v8str(scope, "ready").into(),
         promise.into(),
         v8::PropertyAttribute::NONE,
     );
+    attach_service_worker_container(scope, container, Some(resolver));
+}
+
+pub(crate) fn rebind_service_worker_container<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    container: v8::Local<'s, v8::Object>,
+) {
+    let resolver = get_private_value(
+        scope,
+        container,
+        SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT,
+    )
+    .map(|value| {
+        // SAFETY: initialization stores only the original PromiseResolver in this slot.
+        unsafe { v8::Local::<v8::PromiseResolver>::cast_unchecked(value) }
+    })
+    .filter(|resolver| resolver.get_promise(scope).state() == v8::PromiseState::Pending);
+    attach_service_worker_container(scope, container, resolver);
+}
+
+fn attach_service_worker_container<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    container: v8::Local<'s, v8::Object>,
+    ready: Option<v8::Local<'s, v8::PromiseResolver>>,
+) {
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let owner = service_worker_container_owner_scope(scope, container);
+    let host = unsafe { &mut *host_ptr };
+    let Some(context) = host.service_worker_window_request_context(owner) else {
+        return;
+    };
+    let Some(objects) = host.track_service_worker_container(scope, container, &context) else {
+        return;
+    };
+    let previous = objects::container_objects(scope, container);
+    if previous
+        .as_ref()
+        .is_none_or(|previous| !Rc::ptr_eq(previous, &objects))
+    {
+        retire_service_worker_container(scope, container);
+        let controller = host.published_service_worker_window_controller(owner);
+        objects.set_controller(controller.as_deref());
+        objects::bind_container(scope, container, objects);
+    }
+    if let Some(ready) = ready {
+        host.install_pending_service_worker_ready(scope, ready, context, container);
+        host.watch_pending_service_worker_ready();
+    }
+}
+
+pub(in crate::context_bootstrap) fn refresh_lightweight_popup_service_worker_container<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    container: v8::Local<'s, v8::Object>,
+) {
+    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+        return;
+    };
+    let host = unsafe { &mut *host_ptr };
+    let owner = service_worker_container_owner_scope(scope, container);
+    let Some(context) = host.service_worker_window_request_context(owner) else {
+        return;
+    };
+    let window = context.owner().window_document_owner().window_identity();
+    let Some(bound) = objects::container_objects(scope, container) else {
+        rebind_service_worker_container(scope, container);
+        return;
+    };
+    if host
+        .service_worker_objects_for_window(window)
+        .is_none_or(|current| !Rc::ptr_eq(&current, &bound))
+    {
+        set_private_value(
+            scope,
+            container,
+            SERVICE_WORKER_CONTAINER_READY_RESOLVER_SLOT,
+            v8::undefined(scope).into(),
+        );
+        initialize_service_worker_container(scope, container);
+    }
 }
 
 fn mark_service_worker_registration_event_target<'s>(

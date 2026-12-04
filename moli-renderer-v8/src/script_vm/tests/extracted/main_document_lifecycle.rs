@@ -774,17 +774,17 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
         .expect("the Window should observe its registration");
     vm.current_service_worker_task_sender_for_test()
         .send_service_worker_lifecycle(crate::types::ServiceWorkerLifecycleNotification {
-            document_owner: register_owner.window_document_owner(),
+            window: vm
+                .service_worker_subscription_for_test(register_owner.window_document_owner())
+                .unwrap(),
             storage_key,
-            update: crate::types::ServiceWorkerLifecycleUpdate::Registration(
-                crate::types::ServiceWorkerRegistrationChange {
-                    registration_id: registration_snapshot.registration_id(),
-                    attributes: Some(std::sync::Arc::new(registration_snapshot)),
-                    cleared: false,
-                    worker_states: Vec::new(),
-                    events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
-                },
-            ),
+            change: crate::types::ServiceWorkerRegistrationChange {
+                registration_id: registration_snapshot.registration_id(),
+                attributes: Some(std::sync::Arc::new(registration_snapshot)),
+                cleared: false,
+                worker_states: Vec::new(),
+                events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
+            },
         })
         .expect("queue a lifecycle notification before document.open()");
 

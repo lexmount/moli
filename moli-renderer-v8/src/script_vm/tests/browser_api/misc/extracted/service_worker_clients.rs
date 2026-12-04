@@ -63,6 +63,7 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                 const frame = document.createElement("iframe");
                 (document.body || document.documentElement || document).appendChild(frame);
                 const container = frame.contentWindow.navigator.serviceWorker;
+                const originalReady = container.ready;
                 const frameURL = new URL("frame.html", location.href).href;
                 const loaded = new Promise((resolve, reject) => {
                   frame.onload = () => {
@@ -73,6 +74,10 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                 frame.src = frameURL;
                 await loaded;
                 const controller = container.controller;
+                if (container.ready !== originalReady) throw new Error("ready Promise was replaced");
+                if ((await originalReady).active !== controller) {
+                  throw new Error("retained ready Promise did not resolve with the controller");
+                }
                 const sameContainer = container === frame.contentWindow.navigator.serviceWorker;
                 const channel = new MessageChannel();
                 const reply = new Promise(resolve => {

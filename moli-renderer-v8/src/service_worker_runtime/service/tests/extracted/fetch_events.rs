@@ -2835,6 +2835,7 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
                 window_document: Some(ServiceWorkerClientDocument::new(
                     crate::native_bridge::WindowDocumentOwner::for_test(0),
                 )),
+                window_subscription: None,
                 endpoint: ServiceWorkerClientEndpoint::Page(test_completion_sender()),
                 focused: false,
             },
