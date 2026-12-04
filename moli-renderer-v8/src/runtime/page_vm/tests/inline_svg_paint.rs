@@ -108,6 +108,50 @@ async fn inline_svg_gradients_use_native_source_color_and_geometry() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn simple_inline_svg_text_shares_shaping_with_geometry_and_paint() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-text.html")?,
+        );
+        let parsed = crate::layout_renderer::svg_parse_count();
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="100" height="52" style="font:20px sans-serif">' +
+                '<text id="wide" x="50" y="23" text-anchor="middle" fill="red">MMM</text>' +
+                '<text id="narrow" x="50" y="47" text-anchor="middle" fill="blue">iii</text>' +
+                '<text id="hidden" x="5" y="23" visibility="hidden" fill="lime">WWW</text></svg>';
+            const wide = document.getElementById('wide');
+            const narrow = document.getElementById('narrow');
+            const bounds = wide.getBBox();
+            JSON.stringify([wide.getComputedTextLength() > narrow.getComputedTextLength(),
+                Math.abs(bounds.x + bounds.width * 0.5 - 50) < 0.01,
+                Math.abs(bounds.width - wide.getComputedTextLength()) < 0.01]);
+        "#
+            )?,
+            "[true,true,true]"
+        );
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 52, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let (pixels, _) = raster.rgba.as_chunks::<4>();
+        assert!(pixels.contains(&[255, 0, 0, 255]));
+        assert!(pixels.contains(&[0, 0, 255, 255]));
+        assert!(!pixels.contains(&[0, 255, 0, 255]));
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG geometry and paint use the same shaped glyphs");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1758,9 +1802,11 @@ document.body.innerHTML = `
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(210, 50, 1.0))?
             .expect("inline SVG font fixture must retain a layout root");
         assert_eq!(
-            snapshot.svg_images.len(),
+            snapshot.fragments.iter()
+                .filter(|fragment| matches!(fragment, moli_layout::PaintFragment::GlyphRun(_)))
+                .count(),
             2,
-            "both inline SVGs must reach paint as vector resources",
+            "both inline SVGs must paint shaped text",
         );
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         let pixel = |x: u32, y: u32| {
@@ -1798,8 +1844,7 @@ document.body.innerHTML = `
             coverage_gap <= authored_lit / 50 + 2,
             "an inherited font must paint the same glyph coverage as the same \
              font authored inside the SVG; inherited={inherited_lit}, \
-             authored={authored_lit} means the serialized root lost the \
-             computed font or the quoted family broke its style attribute",
+             authored={authored_lit}",
         );
         // Glyph outlines, not just their count, must match: the same font at the
         // same size can only land on the same pixels up to antialiasing
@@ -1819,7 +1864,7 @@ document.body.innerHTML = `
     .expect("inline SVG inherited-font fixture should run");
 }
 
-// The SVG decoder caches system fonts process-wide. Give this Linux regression
+// The font collection caches system fonts process-wide. Give this Linux regression
 // a child-only Fontconfig containing checked-in, distinguishable faces;
 // neither host fonts nor other parallel tests can change the selected outlines.
 #[cfg(target_os = "linux")]
@@ -1959,7 +2004,11 @@ async fn screenshot_inline_svg_variant_faces_isolate_system_fonts() -> anyhow::R
         let snapshot = page_vm.vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(300, 350, 1.0))?
             .expect("variant layout root");
-        assert_eq!(snapshot.svg_images.len(), 15, "all font variants must reach vector paint");
+        assert_eq!(
+            snapshot.fragments.iter().filter(|fragment| matches!(fragment, moli_layout::PaintFragment::GlyphRun(_))).count(),
+            15,
+            "each font variant must paint its shaped glyph",
+        );
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         let pixel = |x: u32, y: u32| {
             let index = ((y * raster.width + x) * 4) as usize;

@@ -1333,7 +1333,20 @@ fn svg_bbox_for_handle(
     }
 
     match local_name {
-        "text" => None,
+        "text" => {
+            let text =
+                crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)?;
+            let bounds = text.bounds();
+            let geometry = SvgGeometryElement::Rect {
+                x: bounds.x.into(),
+                y: bounds.y.into(),
+                width: bounds.width.into(),
+                height: bounds.height.into(),
+                rx: 0.0,
+                ry: 0.0,
+            };
+            svg_geometry::bounding_box_for_transformed_element(&geometry, transform)
+        }
         "tspan" => svg_text_bounding_box(runtime, handle, transform),
         "image" => {
             let (width, height) = svg_image_dimensions(runtime, handle);
@@ -3897,7 +3910,7 @@ fn svg_viewport(
     SvgViewport::new(width, height)
 }
 
-fn svg_geometry_viewport(
+pub(super) fn svg_geometry_viewport(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> SvgViewport {

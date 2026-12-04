@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+mod text;
+pub use text::SvgTextLayout;
+
 use moli_css_parse::CssNumericContext;
 use moli_svg::{
     SvgAlign, SvgAspectRatio, SvgFillRule, SvgGeometryElement, SvgGeometryPoint, SvgLengthUnit,
@@ -32,6 +35,10 @@ pub struct SvgPaintScene {
 #[derive(Debug)]
 enum SvgPaintCommand {
     Shape(SvgPaintShape),
+    Text {
+        text: Arc<SvgTextLayout>,
+        transform: LayoutTransform2D,
+    },
     PushClip {
         shape: PaintShape,
         transform: LayoutTransform2D,
@@ -124,6 +131,11 @@ pub struct SvgSceneInput {
 
 pub enum SvgSceneNode {
     Shape(SvgShapeInput),
+    Text {
+        element_index: usize,
+        transform: LayoutTransform2D,
+        text: Arc<SvgTextLayout>,
+    },
     Container {
         element_index: usize,
         transform: LayoutTransform2D,
@@ -162,6 +174,7 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
             .iter()
             .map(|child| match child {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
+                SvgSceneNode::Text { text, .. } => text.retained_bytes(),
                 SvgSceneNode::Container { children, .. } => scene_children_bytes(children),
             })
             .sum::<usize>()
@@ -206,6 +219,21 @@ impl SvgProjection {
                     }
                 }
                 (shape.element_index, shape.transform, bounds)
+            }
+            SvgSceneNode::Text {
+                element_index,
+                transform,
+                text,
+            } => {
+                if let Some(paint) = &mut self.paint {
+                    let transform = parent.concatenate(*transform);
+                    paint.note_overflow_clip(text.bounds(), transform);
+                    paint.commands.push(SvgPaintCommand::Text {
+                        text: text.clone(),
+                        transform,
+                    });
+                }
+                (*element_index, *transform, text.bounds())
             }
             SvgSceneNode::Container {
                 element_index,
@@ -301,23 +329,18 @@ impl SvgPaintScene {
                         ),
                     )
                 });
-            if self.clips_overflow && !self.overflow_clip {
-                let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
-                    (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
-                });
-                let paint_bounds = LayoutRect::new(
+            let outset = input.stroke.as_ref().map_or(0.0, |stroke| {
+                (stroke.style.width * 0.5 * stroke.style.miter_limit.max(1.5)) as f32
+            });
+            self.note_overflow_clip(
+                LayoutRect::new(
                     bounds.x - outset,
                     bounds.y - outset,
                     bounds.width + 2.0 * outset,
                     bounds.height + 2.0 * outset,
-                );
-                self.overflow_clip = transform.map_rect(paint_bounds).points.iter().any(|point| {
-                    point.x < 0.0
-                        || point.y < 0.0
-                        || point.x > self.size.width
-                        || point.y > self.size.height
-                });
-            }
+                ),
+                transform,
+            );
             self.commands.push(SvgPaintCommand::Shape(SvgPaintShape {
                 path,
                 transform,
@@ -326,6 +349,17 @@ impl SvgPaintScene {
                 stroke: input.stroke.clone(),
                 gradient_stroke_path,
             }));
+        }
+    }
+
+    fn note_overflow_clip(&mut self, bounds: LayoutRect, transform: LayoutTransform2D) {
+        if self.clips_overflow && !self.overflow_clip {
+            self.overflow_clip = transform.map_rect(bounds).points.iter().any(|point| {
+                point.x < 0.0
+                    || point.y < 0.0
+                    || point.x > self.size.width
+                    || point.y > self.size.height
+            });
         }
     }
 
@@ -344,6 +378,12 @@ impl SvgPaintScene {
         for command in &self.commands {
             match command {
                 SvgPaintCommand::Shape(shape) => shape.paint(snapshot, transform),
+                SvgPaintCommand::Text {
+                    text,
+                    transform: local,
+                } => {
+                    text.paint(snapshot, transform.concatenate(*local));
+                }
                 SvgPaintCommand::PushClip {
                     shape,
                     transform: local,

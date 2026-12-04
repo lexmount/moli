@@ -2,6 +2,8 @@ mod container_feedback;
 mod inline_svg;
 mod inline_svg_clip;
 mod inline_svg_gradient;
+mod inline_svg_text;
+pub(crate) use inline_svg_text::prepare_svg_text_geometry;
 mod screen_styles;
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::prepare_svg_paint;
@@ -292,8 +294,9 @@ fn build_document_layout_pass<'host>(
                 container_feedback.reserve_rebuild(measured.box_count())?;
                 measured = measured.remeasure(services, &mut prepare)?;
             }
+            let svg_text_services = RefCell::new(services);
             let freeze_input = |node, style: &moli_layout::ResolvedLayoutStyle, size| {
-                source.svg_input(node, style, size)
+                source.svg_input(node, style, size, &svg_text_services)
             };
             let paint_geometry = RefCell::new(Vec::new());
             let publishes_geometry = freeze_svg_inputs || collect_screen_styles;
@@ -310,7 +313,7 @@ fn build_document_layout_pass<'host>(
                         decode(input)
                     } else {
                         source
-                            .svg_input(node, style, size)
+                            .svg_input(node, style, size, &svg_text_services)
                             .as_ref()
                             .and_then(decode)
                     };
