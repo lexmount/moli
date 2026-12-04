@@ -701,3 +701,8 @@ svg|svg:not(:root) {
   overflow: hidden;
   overflow-clip-margin: content-box;
 }
+
+svg|*:not(svg|svg),
+svg|* > svg|svg:not(svg|foreignObject > svg|svg) {
+  transform-origin: 0 0;
+}

@@ -7,6 +7,211 @@ const SVG_PUBLICATION_FIXTURE: &str = include_str!(concat!(
 ));
 
 #[tokio::test(flavor = "current_thread")]
+async fn basic_inline_svg_uses_one_typed_shape_for_paint_and_geometry() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-shape.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 220,
+            inner_height: 120,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))?;
+        page_vm.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="200" height="100" viewBox="0 0 100 50">' +
+                '<rect id="shape" x="4" y="3" width="10" height="6" fill="lime" style="width: 12px"/>' +
+                '</svg>';
+        "#)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(220, 120, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let pixel = (y * raster.width as usize + x) * 4;
+            &raster.rgba[pixel..pixel + 4]
+        };
+        assert_eq!(pixel(23, 10), [0, 255, 0, 255]);
+        assert_eq!(pixel(35, 10), [255, 255, 255, 255]);
+        assert_eq!(
+            page_vm.vm_mut().eval(r#"
+                const shape = document.getElementById('shape');
+                const client = shape.getBoundingClientRect();
+                JSON.stringify([client.x, client.y, client.width, client.height,
+                    shape.getBBox().width, shape.width.baseVal.value])
+            "#)?,
+            "[8,6,24,12,12,10]"
+        );
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("basic SVG paint and geometry should consume the typed native input");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_stroke_queries_and_paint_use_the_same_dash_lengths() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-stroke.html")?,
+        );
+        page_vm.vm_mut().eval(
+            r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="100" height="60" viewBox="0 0 50 30">' +
+                '<path id="shape" d="M5 10H45" pathLength="20" fill="none" stroke="blue" ' +
+                'stroke-width="1" stroke-dasharray="4 4" style="stroke-width:3px"/>' +
+                '</svg>';
+        "#,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 60, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize| {
+            let pixel = (22 * raster.width as usize + x) * 4;
+            &raster.rgba[pixel..pixel + 4]
+        };
+        assert_eq!(pixel(18), [0, 0, 255, 255]);
+        assert_eq!(pixel(34), [255, 255, 255, 255]);
+        assert_eq!(
+            page_vm.vm_mut().eval(
+                r#"
+                const shape = document.getElementById('shape');
+                JSON.stringify([shape.getTotalLength(),
+                    shape.isPointInStroke({x:9,y:11}), shape.isPointInStroke({x:17,y:11}),
+                    shape.isPointInStroke({x:9,y:12})])
+            "#
+            )?,
+            "[40,true,false,false]"
+        );
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("stroke paint and hit tests should use the computed native stroke");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_coordinate_matrices_match_shape_pixels_and_boxes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-coordinates.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 175,
+            inner_height: 110,
+            device_pixel_ratio: 1.0,
+            ..Default::default()
+        }))?;
+        page_vm.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<div style="position:absolute;left:14px;top:10px;transform:translate(5px,3px)">' +
+                '<svg width="120" height="80" viewBox="10 20 60 40" style="display:block">' +
+                '<rect id="shape" x="20" y="23" width="8" height="6" fill="red" transform="translate(6 4)"/>' +
+                '</svg></div>';
+        "#)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(175, 110, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let pixel = (y * raster.width as usize + x) * 4;
+            &raster.rgba[pixel..pixel + 4]
+        };
+        assert_eq!(pixel(53, 29), [255, 0, 0, 255]);
+        assert_eq!(pixel(48, 29), [255, 255, 255, 255]);
+        assert_eq!(
+            page_vm.vm_mut().eval(r#"
+                const shape = document.getElementById('shape');
+                const matrix = m => [m.a,m.b,m.c,m.d,m.e,m.f];
+                const rect = r => [r.x,r.y,r.width,r.height];
+                JSON.stringify([matrix(shape.getCTM()), matrix(shape.getScreenCTM()),
+                    rect(shape.getBoundingClientRect()), rect(shape.getBBox())]);
+            "#)?,
+            "[[2,0,0,2,-8,-32],[2,0,0,2,11,-19],[51,27,16,12],[20,23,8,6]]"
+        );
+        assert_eq!(
+            page_vm.vm_mut().eval(r#"
+                shape.style.transform = 'none';
+                JSON.stringify([matrix(shape.getCTM()), rect(shape.getBoundingClientRect()),
+                    shape.transform.baseVal.getItem(0).matrix.e]);
+            "#)?,
+            "[[2,0,0,2,-20,-40],[39,19,16,12],6]"
+        );
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG coordinate queries should use the measured viewport and styled geometry");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_nested_viewports_share_group_geometry_and_clip_paint() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-nested.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 160, inner_height: 90, device_pixel_ratio: 1.0, ..Default::default()
+        }))?;
+        page_vm.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(r#"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = '<svg width="160" height="90" viewBox="0 0 80 45" style="display:block">' +
+                '<g id="group" transform="translate(5,2)">' +
+                '<svg id="nested" x="10" y="5" width="30" height="20" viewBox="0 0 15 10">' +
+                '<rect id="shape" x="2" y="1" width="18" height="8" fill="lime"/>' +
+                '</svg></g></svg>';
+        "#)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(160, 90, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize| {
+            let pixel = (30 * raster.width as usize + x) * 4;
+            &raster.rgba[pixel..pixel + 4]
+        };
+        assert_eq!(pixel(80), [0, 255, 0, 255]);
+        assert_eq!(pixel(95), [255, 255, 255, 255]);
+        assert_eq!(page_vm.vm_mut().eval(r#"
+            const shape = document.getElementById('shape');
+            const group = document.getElementById('group');
+            const matrix = m => [m.a,m.b,m.c,m.d,m.e,m.f];
+            const rect = r => [r.x,r.y,r.width,r.height];
+            JSON.stringify([matrix(shape.getCTM()), matrix(shape.getScreenCTM()),
+                rect(group.getBBox()), rect(shape.getBoundingClientRect()), rect(group.getBoundingClientRect())]);
+        "#)?, "[[2,0,0,2,10,5],[4,0,0,4,30,14],[14,7,36,16],[38,18,72,32],[38,18,72,32]]");
+        assert_eq!(page_vm.vm_mut().eval(r#"
+            const nested = document.getElementById('nested');
+            const style = getComputedStyle(nested);
+            const original = [style.x,style.y,style.width,style.height];
+            nested.style.cssText = 'x:0px;y:0px;width:15px;height:10px';
+            JSON.stringify([original, matrix(shape.getCTM()), rect(shape.getBoundingClientRect())]);
+        "#)?, r#"[["10px","5px","auto","auto"],[2,0,0,2,10,5],[38,18,72,32]]"#);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("nested SVG shapes should use native geometry and viewport clipping");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -33,7 +238,7 @@ async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
             document.getElementById('scene').prepend(title);
         "#,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         let boxes = r#"
             JSON.stringify([
                 document.getElementById('html').getBoundingClientRect().width,
@@ -43,13 +248,13 @@ async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
             ])
         "#;
         assert_eq!(page_vm.vm_mut().eval(boxes)?, "[80,200,100,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed);
         assert_eq!(
             page_vm.vm_mut().eval("document.body.innerText")?,
             "Body text"
         );
         assert_eq!(
-            crate::layout_renderer::svg_parse_count(),
+            crate::layout_renderer::svg_scene_count(),
             parsed,
             "text nodes do not need SVG object quads"
         );
@@ -62,14 +267,14 @@ async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
         "#;
         assert_eq!(page_vm.vm_mut().eval(child_geometry)?, "[110,50,10,10]");
         assert_eq!(page_vm.vm_mut().eval(child_geometry)?, "[110,50,10,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
 
         page_vm.vm_mut().eval("mutateSvgLayoutPublication()")?;
         assert_eq!(page_vm.vm_mut().eval(boxes)?, "[300,200,100,100]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(page_vm.vm_mut().eval(child_geometry)?, "[330,50,100,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(500, 160, 1.0))?
@@ -78,7 +283,7 @@ async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
         let pixel = (55 * raster.width as usize + 335) * 4;
         assert_eq!(&raster.rgba[pixel..pixel + 4], [0, 255, 0, 255]);
         assert_eq!(page_vm.vm_mut().eval(child_geometry)?, "[330,50,100,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 3);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 3);
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -106,12 +311,12 @@ async fn realtime_inline_svg_geometry_decodes_only_the_queried_scene_in_a_frame(
                 '<rect x="2" y="3" width="25" height="15"/></svg></svg></svg>' +
                 '<svg width="5" height="5"><rect width="5" height="5"/></svg>'.repeat(499);
         "#)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         assert_eq!(
             page_vm.vm_mut().eval("child.getElementById('scene').getBoundingClientRect().width")?,
             "256"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed);
         let passes = page_vm.vm().layout_pass_observability_for_test().1;
         assert_eq!(
             page_vm.vm_mut().eval(r#"
@@ -121,7 +326,7 @@ async fn realtime_inline_svg_geometry_decodes_only_the_queried_scene_in_a_frame(
             "#)?,
             "[32,54,50,30]"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
         Ok::<_, anyhow::Error>(())
     })
@@ -158,13 +363,13 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
                 .map(r => [r.x, r.y, r.width, r.height]));
         "#,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         const INITIAL: &str = "[[10,20,10,10],[30,20,10,10],[10,80,10,10],[30,80,10,10]]";
         assert_eq!(page_vm.vm_mut().eval("readRects()")?, INITIAL);
         let passes = page_vm.vm().layout_pass_observability_for_test().1;
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(page_vm.vm_mut().eval("readRects()")?, INITIAL);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
 
         assert_eq!(
             page_vm
@@ -173,14 +378,14 @@ async fn realtime_inline_svg_range_geometry_follows_transform_and_scroll() {
             "[[27,43,10,10],[47,43,10,10],[27,103,10,10],[47,103,10,10]]"
         );
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
 
         assert_eq!(
             page_vm.vm_mut().eval("scrollTo(0,30);readRects()")?,
             "[[27,13,10,10],[47,13,10,10],[27,73,10,10],[47,73,10,10]]"
         );
         assert_eq!(page_vm.vm().layout_pass_observability_for_test().1, passes);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 4);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 4);
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -214,18 +419,18 @@ async fn ondemand_inline_svg_decodes_the_frozen_scene_after_a_live_move() {
             ));
         "#,
         )?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         assert_eq!(vm.eval("rect(other)")?, "[0,40,100,40]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed);
         let passes = vm.layout_pass_observability_for_test().1;
         vm.eval("shape.setAttribute('width','48'); other.append(shape)")?;
 
         assert_eq!(vm.eval("rect(shape)")?, "[10,5,12,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(vm.eval("rect(shape)")?, "[10,5,12,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(vm.eval("rect(neighbor)")?, "[5,47,10,10]");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(vm.layout_pass_observability_for_test().1, passes);
         Ok::<_, anyhow::Error>(())
     })
@@ -277,12 +482,12 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
                 install('far', icon(5, 'lime'));
             "#,
             )?;
-            let parsed = crate::layout_renderer::svg_parse_count();
+            let parsed = crate::layout_renderer::svg_scene_count();
             let shot = vm
                 .screenshot_layout_snapshot(viewport)?
                 .expect("viewport screenshot");
             assert_eq!(
-                crate::layout_renderer::svg_parse_count(),
+                crate::layout_renderer::svg_scene_count(),
                 parsed + 4,
                 "{policy:?}"
             );
@@ -303,7 +508,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
                 )?
                 .expect("clipped screenshot");
             assert_eq!(
-                crate::layout_renderer::svg_parse_count(),
+                crate::layout_renderer::svg_scene_count(),
                 parsed + 5,
                 "{policy:?}"
             );
@@ -323,7 +528,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
                 )?
                 .expect("full-page screenshot");
             assert_eq!(
-                crate::layout_renderer::svg_parse_count(),
+                crate::layout_renderer::svg_scene_count(),
                 parsed + 5 + 69,
                 "{policy:?}"
             );
@@ -339,13 +544,13 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
             {
                 vm.eval("document.querySelector('svg rect').id = 'cropTarget'")?;
                 let source = vm.document_runtime.get_element_by_id("cropTarget").unwrap();
-                let parsed = crate::layout_renderer::svg_parse_count();
+                let parsed = crate::layout_renderer::svg_scene_count();
                 let bounds = vm.node_screenshot_clip(source, viewport)?;
                 assert_eq!(
                     [bounds.x, bounds.y, bounds.width, bounds.height],
                     [0.0, 10.0, 20.0, 20.0]
                 );
-                assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+                assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
             }
         }
         Ok::<_, anyhow::Error>(())
@@ -382,20 +587,20 @@ async fn inline_svg_and_iframe_borders_paint_without_preparing_contents() {
                 child.body.style.margin = '0';
                 child.body.innerHTML = '<svg width="40" height="40"><rect width="40" height="40" fill="lime"/></svg>';
             "#)?;
-            let count = crate::layout_renderer::svg_parse_count();
+            let count = crate::layout_renderer::svg_scene_count();
             let clip = LayoutRect::new(0.0, 0.0, 180.0, 8.0);
             let border = vm.paint_layout_snapshot_with_capture(
                 viewport, LayoutFlushReason::Screenshot, PaintCaptureRequest::page_clip(clip, 1.0),
                 crate::native_bridge::LayoutPublicationRequest::Screen, None,
             )?.expect("border capture");
-            assert_eq!(crate::layout_renderer::svg_parse_count(), count, "{policy:?}");
+            assert_eq!(crate::layout_renderer::svg_scene_count(), count, "{policy:?}");
             let layouts = vm.layout_pass_observability_for_test().1;
             assert_eq!(vm.eval("child.querySelector('svg').getBoundingClientRect().width")?, "40");
             assert_eq!(vm.layout_pass_observability_for_test().1, layouts);
-            assert_eq!(crate::layout_renderer::svg_parse_count(), count);
+            assert_eq!(crate::layout_renderer::svg_scene_count(), count);
             let border = moli_paint::raster_snapshot(&border)?;
             let screen = vm.screenshot_layout_snapshot(viewport)?.expect("screen capture");
-            assert_eq!(crate::layout_renderer::svg_parse_count(), count + 2, "{policy:?}");
+            assert_eq!(crate::layout_renderer::svg_scene_count(), count + 2, "{policy:?}");
             let screen = moli_paint::raster_snapshot(&screen)?;
             assert_eq!(border.rgba, screen.rgba[..border.rgba.len()]);
             for (x, rgba) in [(35, [255, 0, 0, 255]), (120, [0, 255, 0, 255])] {
@@ -440,7 +645,7 @@ async fn realtime_screencast_decodes_new_svg_content_as_it_scrolls_into_view() {
             child.body.style.margin = '0';
             child.body.innerHTML = '<svg style="display:block" width="20" height="20"><rect width="20" height="20" fill="blue"/></svg>';
         "#)?;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         let session = crate::runtime::RendererScreencastPaintSession::default();
         let capture = |vm: &mut crate::script_vm::ScriptVm| -> anyhow::Result<_> {
             let frame = vm.paint_current_screen_layout(
@@ -454,25 +659,25 @@ async fn realtime_screencast_decodes_new_svg_content_as_it_scrolls_into_view() {
         let first = capture(vm)?;
         assert_eq!(&first.rgba[..4], [255, 0, 0, 255]);
         assert_eq!(vm.eval("document.getElementById('shape').getBoundingClientRect().width")?, "20");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         let passes = vm.layout_pass_observability_for_test().1;
         assert_eq!(capture(vm)?.rgba, first.rgba);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
 
         vm.eval("scrollTo(0, 300)")?;
         let scrolled = capture(vm)?;
         assert_eq!(&scrolled.rgba[..4], [0, 0, 255, 255]);
         assert_eq!(vm.eval("child.querySelector('rect').getBoundingClientRect().width")?, "20");
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(vm.layout_pass_observability_for_test().1, passes);
         vm.eval("scrollTo(0, 0)")?;
         assert_eq!(capture(vm)?.rgba, first.rgba);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(vm.layout_pass_observability_for_test().1, passes);
 
         vm.eval("document.getElementById('shape').setAttribute('fill','lime')")?;
         assert_eq!(&capture(vm)?.rgba[..4], [0, 255, 0, 255]);
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 3);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 3);
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -599,7 +804,7 @@ async fn inline_svg_zoom_preserves_font_and_stroke_user_units() {
                 1.0,
             ))?
             .unwrap();
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         for case in metadata["cases"].as_array().unwrap() {
             let name = case["name"].as_str().unwrap();
@@ -649,7 +854,7 @@ async fn inline_svg_zoom_preserves_font_and_stroke_user_units() {
             );
         }
         assert_eq!(
-            crate::layout_renderer::svg_parse_count(),
+            crate::layout_renderer::svg_scene_count(),
             parsed,
             "clean SVG reads must reuse the scene publication"
         );
@@ -701,7 +906,10 @@ async fn inline_svg_dense_source_keeps_its_original_input_budget() {
         "#)?;
         page_vm.vm_mut().sync_live_document_style_sources();
         let snapshot = page_vm.vm_mut().screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 100, 1.0))?.unwrap();
-        assert_eq!(snapshot.svg_images.len(), 1, "690 KB of original XML must remain a vector image");
+        assert!(snapshot.diagnostics.iter().all(|diagnostic| {
+            diagnostic.code != "replaced-content-placeholder"
+                && diagnostic.code != "svg-resource-unsupported"
+        }));
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         // The sampled quarter-circle edge is antialiased; repeated source-over
         // composition can round to 1 rather than exactly 0.
@@ -725,7 +933,7 @@ async fn inline_svg_batch_geometry_uses_one_frozen_scene() {
         ))?;
         page_vm.vm_mut().sync_live_document_style_sources();
         let before = page_vm.vm().layout_pass_observability_for_test().1;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         let initial = page_vm
             .vm_mut()
             .eval("JSON.stringify(readSvgLayoutPublication())")?;
@@ -741,7 +949,7 @@ async fn inline_svg_batch_geometry_uses_one_frozen_scene() {
             before + 1,
             "the first geometry demand must publish once, including all SVG sources"
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         let publications = page_vm
             .vm()
             .layout_snapshot_cache_observability_for_test()
@@ -777,7 +985,7 @@ async fn inline_svg_batch_geometry_uses_one_frozen_scene() {
             publications
         );
         assert_eq!(
-            crate::layout_renderer::svg_parse_count(),
+            crate::layout_renderer::svg_scene_count(),
             parsed + 1,
             "1000 dirty SVG sources must not be reparsed by geometry reads"
         );
@@ -813,7 +1021,7 @@ async fn inline_svg_batch_geometry_uses_one_frozen_scene() {
                 .2,
             publications + 1
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -882,7 +1090,7 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
             paint_session: Default::default(),
         };
         let before = page_vm.vm().layout_pass_observability_for_test().1;
-        let parsed = crate::layout_renderer::svg_parse_count();
+        let parsed = crate::layout_renderer::svg_scene_count();
         let Reply::Captured(first) = page_vm.capture_screencast_frame(request(None))? else {
             panic!("first screencast must capture");
         };
@@ -893,7 +1101,7 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
             page_vm.vm().layout_pass_observability_for_test().1,
             before + 1
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         assert_eq!(
             page_vm.capture_screencast_frame(request(Some(first.visual_state.clone())))?,
             Reply::Unchanged
@@ -914,7 +1122,7 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
             page_vm.vm().layout_pass_observability_for_test().1,
             before + 1
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 1);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 1);
         let Reply::Captured(second) =
             page_vm.capture_screencast_frame(request(Some(first.visual_state)))?
         else {
@@ -936,7 +1144,7 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
             page_vm.vm().layout_pass_observability_for_test().1,
             before + 2
         );
-        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed + 2);
+        assert_eq!(crate::layout_renderer::svg_scene_count(), parsed + 2);
         assert_eq!(
             page_vm.capture_screencast_frame(request(Some(second.visual_state)))?,
             Reply::Unchanged
@@ -946,7 +1154,7 @@ async fn inline_svg_screencast_publishes_changed_geometry_and_skips_clean_polls(
             before + 2
         );
         assert_eq!(
-            crate::layout_renderer::svg_parse_count(),
+            crate::layout_renderer::svg_scene_count(),
             parsed + 2,
             "clean screencast polls must not rebuild or reparse the scene"
         );

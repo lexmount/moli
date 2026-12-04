@@ -5335,6 +5335,7 @@ dependencies = [
  "kurbo",
  "moli-css-parse",
  "moli-image",
+ "moli-svg",
  "moli-system-fonts",
  "moli-trace",
  "parley 0.11.0",

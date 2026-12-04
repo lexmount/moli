@@ -84,6 +84,7 @@ pub(crate) fn native_replaced_image(
                 intrinsic_height: ready.intrinsic_height,
                 pixels: ready.pixels,
                 svg: ready.svg,
+                svg_scene: None,
             })
         }
         LayoutReplacedKind::Canvas => {
@@ -93,6 +94,7 @@ pub(crate) fn native_replaced_image(
                 intrinsic_height: pixels.height as f32,
                 pixels: Some(pixels),
                 svg: None,
+                svg_scene: None,
             })
         }
         #[cfg(all(
@@ -107,6 +109,7 @@ pub(crate) fn native_replaced_image(
                 intrinsic_height: pixels.height as f32,
                 pixels: Some(pixels),
                 svg: None,
+                svg_scene: None,
             })
         }
         _ => None,

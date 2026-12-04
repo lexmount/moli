@@ -1,13 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //
-// This is a narrow port of Blitz's inline-SVG replaced-element bridge. The
-// live SVG subtree remains owned by NativeDom; a geometry or paint consumer
-// serializes its original XML into one bounded, immutable `usvg::Tree`.
-// Geometry keeps object quads for the measured viewport; paint keeps the image.
-//
-// The isolated tree also needs document CSS: sample the computed SVG paint
-// and text inputs separately, after matching selectors on original attributes.
-// Geometry and paint share one decode and the same font shaping.
+// Freeze one NativeDom SVG root at a time for geometry and paint. Roots with
+// constructs that still use the image bridge freeze bounded XML and styles
+// matched against the original DOM. Basic shapes freeze typed used values.
 
 use std::{
     cell::RefCell,
@@ -16,17 +11,25 @@ use std::{
 };
 
 use moli_layout::{
-    InlineSvgInput, LayoutImageResource, LayoutQuad, LayoutSize, PaintColor, ReplacedMetrics,
-    ResolvedLayoutStyle,
+    InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad, LayoutSize, LayoutTransform2D,
+    PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
+    svg::{
+        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport,
+        resolve_svg_stroke, resolve_svg_transform,
+    },
 };
+use moli_svg::{SvgCapabilities, SvgElementKind};
 use style::color::ColorSpace;
-use style::properties::{LonghandId, PropertyId};
+use style::properties::{ComputedValues, LonghandId, PropertyId};
 use style::values::computed::{SVGPaint, SVGPaintKind};
 use style_traits::ToCss;
 
 use crate::{
+    context_bootstrap::svg_runtime::{
+        svg_geometry_for_viewport, svg_nested_viewport, svg_viewport_mapping,
+    },
     document_runtime::DomHandle,
-    dom::native::Element,
+    dom::native::{Element, SvgElementRef},
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
 
@@ -68,10 +71,17 @@ pub(crate) type SvgGeometry = Vec<(DomHandle, Vec<(DomHandle, LayoutQuad)>)>;
 
 #[cfg(test)]
 thread_local! { static PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { static SCENE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 pub(crate) fn parse_count() -> usize {
     PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn scene_count() -> usize {
+    SCENE_COUNT.with(std::cell::Cell::get)
 }
 
 pub(crate) fn pending_svg_geometry(
@@ -139,6 +149,9 @@ pub(super) fn collect_input(
 ) -> Option<InlineSvgInput<DomHandle>> {
     if viewport.width <= 0.0 || viewport.height <= 0.0 {
         return None;
+    }
+    if let Some(input) = collect_native_input(runtime, root, root_style, viewport, reads) {
+        return Some(input);
     }
     let host = runtime.dom_host();
     // Admit the original XML, before adding any embedding information.
@@ -255,11 +268,255 @@ pub(super) fn collect_input(
         })
         .sum();
     Some(InlineSvgInput {
-        xml: source,
         elements: elements.into_iter().map(|(node, _)| node).collect(),
-        styles,
-        style_bytes,
+        scene: InlineSvgScene::Markup {
+            xml: source,
+            styles,
+            style_bytes,
+        },
     })
+}
+
+fn collect_native_input(
+    runtime: &PageScriptHost,
+    root: DomHandle,
+    root_style: &ResolvedLayoutStyle,
+    size: LayoutSize,
+    reads: &RefCell<StyleObservation<'_>>,
+) -> Option<InlineSvgInput<DomHandle>> {
+    let dom = runtime.dom_host();
+    let root_element = dom.svg_element(root)?;
+    let computed = root_style.stylo_computed_values()?;
+    if !native_svg_paint_style(computed) {
+        return None;
+    }
+    let (viewport, transform) = svg_viewport_mapping(
+        root_element,
+        SvgViewport::new(size.width.into(), size.height.into()),
+    )?;
+    let mut collector = NativeSvgCollector {
+        runtime,
+        reads,
+        elements: vec![root],
+        retained_bytes: 0,
+    };
+    let children = collector.children(root, viewport, 1)?;
+    Some(InlineSvgInput {
+        elements: collector.elements,
+        scene: InlineSvgScene::Native(SvgSceneInput {
+            transform,
+            clips_overflow: clips_svg_overflow(computed),
+            children,
+        }),
+    })
+}
+
+struct NativeSvgCollector<'a, 'style> {
+    runtime: &'a PageScriptHost,
+    reads: &'a RefCell<StyleObservation<'style>>,
+    elements: Vec<DomHandle>,
+    retained_bytes: usize,
+}
+
+impl NativeSvgCollector<'_, '_> {
+    fn children(
+        &mut self,
+        parent: DomHandle,
+        viewport: SvgViewport,
+        depth: usize,
+    ) -> Option<Vec<SvgSceneNode>> {
+        if depth >= moli_image::MAX_SVG_ELEMENT_DEPTH {
+            return None;
+        }
+        let dom = self.runtime.dom_host();
+        let mut children = Vec::new();
+        for child in dom.child_handles(parent) {
+            if !dom.node(child)?.is_element() {
+                continue;
+            }
+            let element = dom.svg_element(child)?;
+            let descriptor = element.descriptor();
+            use SvgElementKind::*;
+            if matches!(descriptor.kind, Title | Desc | Metadata | Style | Script) {
+                continue;
+            }
+            let computed = self.reads.borrow_mut().read(child).computed_values()?;
+            if computed.clone_display().is_none() {
+                continue;
+            }
+            if !native_svg_paint_style(&computed) {
+                return None;
+            }
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_add(size_of::<DomHandle>() + size_of::<SvgSceneNode>());
+            let element_index = self.elements.len();
+            self.elements.push(child);
+            let node = if descriptor.capabilities.contains(SvgCapabilities::GEOMETRY) {
+                let shape = self.shape(element, &computed, viewport, element_index)?;
+                self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
+                SvgSceneNode::Shape(shape)
+            } else if matches!(descriptor.kind, Svg | G | A) && computed.clone_opacity() == 1.0 {
+                let local = resolve_svg_transform(&computed, viewport, || None)?;
+                let (child_viewport, mapping, clip) = if descriptor.kind == Svg {
+                    let (child_viewport, mapping, rect) =
+                        svg_nested_viewport(self.runtime, element, viewport)?;
+                    (
+                        child_viewport,
+                        mapping,
+                        clips_svg_overflow(&computed).then_some((rect, local)),
+                    )
+                } else {
+                    (viewport, LayoutTransform2D::IDENTITY, None)
+                };
+                let children = self.children(child, child_viewport, depth + 1)?;
+                SvgSceneNode::Container {
+                    element_index,
+                    transform: local.concatenate(mapping),
+                    clip,
+                    children,
+                }
+            } else {
+                return None;
+            };
+            if self.retained_bytes > moli_image::MAX_ENCODED_SVG_BYTES {
+                return None;
+            }
+            children.push(node);
+        }
+        Some(children)
+    }
+
+    fn shape(
+        &self,
+        element: SvgElementRef<'_>,
+        computed: &ComputedValues,
+        viewport: SvgViewport,
+        element_index: usize,
+    ) -> Option<SvgShapeInput> {
+        use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
+        use style::values::{computed::FillRule, specified::svg::PaintOrder};
+
+        let visible = computed.clone_visibility() == Visibility::Visible;
+        let opacity = if visible {
+            computed.clone_opacity()
+        } else {
+            0.0
+        };
+        let fill = native_svg_color(
+            computed,
+            computed.clone_fill(),
+            computed.clone_fill_opacity(),
+            opacity,
+        )?;
+        let stroke_color = native_svg_color(
+            computed,
+            computed.clone_stroke(),
+            computed.clone_stroke_opacity(),
+            opacity,
+        )?;
+        // Joint fill/stroke opacity requires an isolated group at the shape.
+        if opacity < 1.0 && fill.alpha > 0.0 && stroke_color.alpha > 0.0 {
+            return None;
+        }
+        let fill_rule = match computed.clone_fill_rule() {
+            FillRule::Nonzero => PaintFillRule::NonZero,
+            FillRule::Evenodd => PaintFillRule::EvenOdd,
+        };
+        let geometry =
+            svg_geometry_for_viewport(self.runtime, element.handle(), Some(computed), viewport)?;
+        if matches!(&geometry, moli_svg::SvgGeometryElement::Polyline { points, .. } if points.is_empty())
+            && element
+                .raw_attribute(moli_svg::SvgPropertyId::Points)
+                .is_some_and(|value| !value.trim().is_empty())
+        {
+            return None;
+        }
+        let transform = resolve_svg_transform(computed, viewport, || {
+            moli_svg::bounding_box_for_element(&geometry)
+        })?;
+        let stroke = if stroke_color.alpha > 0.0 {
+            let style = resolve_svg_stroke(
+                computed,
+                viewport,
+                &geometry,
+                element.as_geometry()?.path_length(),
+            )?;
+            let paint_order = computed.clone_paint_order();
+            let paint_first = (0..3)
+                .map(|index| paint_order.order_at(index))
+                .find(|part| matches!(part, PaintOrder::Fill | PaintOrder::Stroke))
+                == Some(PaintOrder::Stroke);
+            Some(Box::new(SvgShapeStroke {
+                style,
+                color: stroke_color,
+                paint_first,
+            }))
+        } else {
+            None
+        };
+        Some(SvgShapeInput {
+            element_index,
+            geometry,
+            transform,
+            fill,
+            fill_rule,
+            stroke,
+        })
+    }
+}
+
+fn clips_svg_overflow(style: &ComputedValues) -> bool {
+    use style::properties::generated::longhands::overflow_x::computed_value::T as Overflow;
+    style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
+}
+
+fn native_svg_color(
+    style: &style::properties::ComputedValues,
+    paint: SVGPaint,
+    opacity: style::values::computed::SVGOpacity,
+    shape_opacity: f32,
+) -> Option<PaintColor> {
+    use style::values::computed::SVGOpacity;
+    match (paint.kind, opacity) {
+        (SVGPaintKind::None, _) => Some(PaintColor::TRANSPARENT),
+        (SVGPaintKind::Color(color), SVGOpacity::Opacity(opacity)) => {
+            let color = color
+                .resolve_to_absolute(&style.clone_color())
+                .to_color_space(ColorSpace::Srgb);
+            let [red, green, blue, alpha] = *color.raw_components();
+            Some(PaintColor::new(
+                red,
+                green,
+                blue,
+                alpha * opacity * shape_opacity,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
+    use style::{
+        properties::generated::longhands::{
+            mix_blend_mode::computed_value::T as MixBlendMode,
+            shape_rendering::computed_value::T as ShapeRendering,
+        },
+        values::computed::{Image, basic_shape::ClipPath},
+    };
+    style.clone_filter().0.is_empty()
+        && matches!(style.clone_clip_path(), ClipPath::None)
+        && style
+            .clone_mask_image()
+            .0
+            .iter()
+            .all(|image| matches!(image, Image::None))
+        && style.clone_mix_blend_mode() == MixBlendMode::Normal
+        && style.clone_marker_start().is_none()
+        && style.clone_marker_mid().is_none()
+        && style.clone_marker_end().is_none()
+        && style.clone_vector_effect().is_empty()
+        && style.clone_shape_rendering() == ShapeRendering::Auto
 }
 
 fn decode<T>(
@@ -272,13 +529,12 @@ fn decode<T>(
         (f32, f32),
     ) -> Result<T, moli_image::SvgDecodeError>,
 ) -> Option<T> {
+    let InlineSvgScene::Markup { xml, styles, .. } = &input.scene else {
+        return None;
+    };
     #[cfg(test)]
     PARSE_COUNT.with(|count| count.set(count.get() + 1));
-    match decode(
-        input.xml.as_bytes(),
-        &input.styles,
-        (viewport.width, viewport.height),
-    ) {
+    match decode(xml.as_bytes(), styles, (viewport.width, viewport.height)) {
         Ok(value) => Some(value),
         Err(error) => {
             tracing::debug!(
@@ -296,10 +552,25 @@ pub(crate) fn decode_geometry(
     input: &InlineSvgInput<DomHandle>,
     viewport: LayoutSize,
 ) -> Vec<(DomHandle, LayoutQuad)> {
+    #[cfg(test)]
+    SCENE_COUNT.with(|count| count.set(count.get() + 1));
+    if let InlineSvgScene::Native(scene) = &input.scene {
+        return native_object_quads(input, scene.project(None, true).1);
+    }
     let Some(scene) = decode(root, input, viewport, moli_image::decode_inline_svg_scene) else {
         return Vec::new();
     };
     object_quads(input, scene.objects)
+}
+
+fn native_object_quads(
+    input: &InlineSvgInput<DomHandle>,
+    objects: Vec<(usize, LayoutQuad)>,
+) -> Vec<(DomHandle, LayoutQuad)> {
+    objects
+        .into_iter()
+        .filter_map(|(index, bounds)| Some((*input.elements.get(index)?, bounds)))
+        .collect()
 }
 
 fn object_quads(
@@ -337,6 +608,21 @@ pub(super) fn decode_paint(
     viewport: LayoutSize,
     collect_geometry: bool,
 ) -> Option<(LayoutImageResource, Vec<(DomHandle, LayoutQuad)>)> {
+    #[cfg(test)]
+    SCENE_COUNT.with(|count| count.set(count.get() + 1));
+    if let InlineSvgScene::Native(scene) = &input.scene {
+        let (paint, objects) = scene.project(Some(viewport), collect_geometry);
+        return Some((
+            LayoutImageResource {
+                intrinsic_width: viewport.width,
+                intrinsic_height: viewport.height,
+                pixels: None,
+                svg: None,
+                svg_scene: Some(Arc::new(paint?)),
+            },
+            native_object_quads(input, objects),
+        ));
+    }
     let (image, objects) = if collect_geometry {
         let scene = decode(root, input, viewport, moli_image::decode_inline_svg_scene)?;
         (scene.image, object_quads(input, scene.objects))
@@ -353,6 +639,7 @@ pub(super) fn decode_paint(
             intrinsic_height: size.height(),
             pixels: None,
             svg: Some(Arc::new(image)),
+            svg_scene: None,
         },
         objects,
     ))

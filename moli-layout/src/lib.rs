@@ -37,6 +37,7 @@ mod source;
 mod stacking;
 mod style;
 mod stylo_to_parley;
+pub mod svg;
 mod table;
 mod table_role;
 mod taffy_tree;
@@ -103,12 +104,13 @@ pub use snapshot::{
 };
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgImageLookup, InlineSvgInput, InlineSvgInputLookup,
-    LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageResource,
-    LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutListboxScope, LayoutNamespace,
-    LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver,
-    LayoutTableData, LayoutTableRole, LayoutTextSelection, ReplacedMetrics,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, html_display_contents_is_none,
+    InlineSvgScene, LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata,
+    LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink,
+    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListRole,
+    LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
+    LayoutSourceKind, LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection,
+    ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,

@@ -1045,10 +1045,12 @@ mod tests {
             .insert(
                 source,
                 crate::InlineSvgInput {
-                    xml: "<svg/>".into(),
                     elements: vec![source, source + 1],
-                    styles: Vec::new(),
-                    style_bytes,
+                    scene: crate::InlineSvgScene::Markup {
+                        xml: "<svg/>".into(),
+                        styles: Vec::new(),
+                        style_bytes,
+                    },
                 },
             );
     }
