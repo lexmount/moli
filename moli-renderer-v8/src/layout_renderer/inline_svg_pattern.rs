@@ -2,14 +2,17 @@ use moli_layout::{
     LayoutRect, LayoutSize, LayoutTransform2D,
     svg::{SvgViewport, resolve_svg_length, resolve_svg_transform},
 };
-use moli_svg::{SvgAttributeState, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue};
+use moli_svg::{
+    SvgAttributeState, SvgElementKind, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue,
+};
 use style::properties::LonghandId;
 
 use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
 
-use super::inline_svg::clips_svg_overflow;
+use super::{inline_svg::clips_svg_overflow, inline_svg_gradient::svg_paint_server_chain};
 
 pub(super) struct PatternLayout {
+    pub source: DomHandle,
     pub origin: [f64; 2],
     pub tile_size: LayoutSize,
     pub grid_to_user_space: LayoutTransform2D,
@@ -25,14 +28,30 @@ pub(super) fn svg_pattern_layout(
 ) -> Option<PatternLayout> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
-    let pattern = dom.svg_element(element)?;
-    let tag = dom
-        .element(element)
-        .filter(|tag| tag.is_svg_element("pattern"))?;
-    if tag.svg_href().is_some() {
-        return None;
-    }
-    let in_bbox = match tag.attribute_ns("", "patternUnits") {
+    let chain = svg_paint_server_chain(dom, element, |kind| kind == SvgElementKind::Pattern)?;
+    let raw = |name| {
+        chain
+            .iter()
+            .find_map(|&node| dom.element(node)?.attribute_ns("", name))
+    };
+    let value = |property| {
+        chain.iter().find_map(|&node| {
+            let element = dom.svg_element(node)?;
+            element.raw_attribute(property)?;
+            element.base_value(property)
+        })
+    };
+    let source = chain.iter().copied().find(|&node| {
+        dom.child_handles(node).any(|child| {
+            dom.svg_element(child).is_some_and(|element| {
+                element
+                    .descriptor()
+                    .capabilities
+                    .contains(moli_svg::SvgCapabilities::GRAPHICS)
+            })
+        })
+    })?;
+    let in_bbox = match raw("patternUnits") {
         None | Some("objectBoundingBox") => true,
         Some("userSpaceOnUse") => false,
         Some(_) => return None,
@@ -50,7 +69,7 @@ pub(super) fn svg_pattern_layout(
     };
     let style = reads.svg_computed_values(element)?;
     if !clips_svg_overflow(&style)
-        && (tag.attribute_ns("", "overflow") == Some("visible")
+        && (dom.element(element)?.attribute_ns("", "overflow") == Some("visible")
             || [LonghandId::OverflowX, LonghandId::OverflowY]
                 .into_iter()
                 .any(|property| {
@@ -59,7 +78,18 @@ pub(super) fn svg_pattern_layout(
     {
         return None;
     }
-    let transform = resolve_svg_transform(&style, grid_viewport, || None)?;
+    let transform_source = chain.iter().copied().find(|&node| {
+        dom.svg_element(node).is_some_and(|part| {
+            part.raw_attribute(SvgPropertyId::PatternTransform)
+                .is_some()
+        })
+    });
+    let transform_style = if let Some(node) = transform_source.filter(|&node| node != element) {
+        reads.svg_computed_values(node)?
+    } else {
+        style.clone()
+    };
+    let transform = resolve_svg_transform(&transform_style, grid_viewport, || None)?;
     let viewport_style = runtime.style_viewport();
     let numeric = moli_css_parse::CssNumericContext {
         font_size_px: Some(f64::from(
@@ -73,9 +103,9 @@ pub(super) fn svg_pattern_layout(
     };
     let length = |property: SvgPropertyId| {
         let basis = grid_viewport.percentage_basis(property.name().local_name);
-        match pattern.base_value(property)? {
-            SvgAttributeState::Missing => Some(0.0),
-            SvgAttributeState::Valid(SvgValue::Length(length)) => {
+        match value(property) {
+            None | Some(SvgAttributeState::Missing) => Some(0.0),
+            Some(SvgAttributeState::Valid(SvgValue::Length(length))) => {
                 if in_bbox
                     && !matches!(
                         length.unit,
@@ -103,9 +133,9 @@ pub(super) fn svg_pattern_layout(
 
     let (content_viewport, content_to_tile) =
         if let Some(SvgAttributeState::Valid(SvgValue::ViewBox(view_box))) =
-            pattern.base_value(SvgPropertyId::ViewBox)
+            value(SvgPropertyId::ViewBox)
         {
-            let ratio = match pattern.base_value(SvgPropertyId::PreserveAspectRatio) {
+            let ratio = match value(SvgPropertyId::PreserveAspectRatio) {
                 Some(SvgAttributeState::Valid(SvgValue::PreserveAspectRatio(value))) => value,
                 _ => Default::default(),
             };
@@ -114,7 +144,7 @@ pub(super) fn svg_pattern_layout(
                 SvgViewport::new(width, height).view_box_transform(view_box, ratio)?,
             )
         } else {
-            let in_bbox_content = match tag.attribute_ns("", "patternContentUnits") {
+            let in_bbox_content = match raw("patternContentUnits") {
                 None | Some("userSpaceOnUse") => false,
                 Some("objectBoundingBox") => true,
                 Some(_) => return None,
@@ -134,6 +164,7 @@ pub(super) fn svg_pattern_layout(
             (space, mapping)
         };
     Some(PatternLayout {
+        source,
         origin: [x, y],
         tile_size: size,
         grid_to_user_space: grid_mapping.concatenate(transform),

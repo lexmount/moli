@@ -339,7 +339,7 @@ fn collect_native_input(
         text_services,
         elements: vec![root],
         retained_bytes: 0,
-        resource_content: false,
+        resources: &[],
     };
     let children = collector.children(root, viewport, 1)?;
     Some(InlineSvgInput {
@@ -358,7 +358,7 @@ struct NativeSvgCollector<'a, 'style, 'services> {
     text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
     elements: Vec<DomHandle>,
     retained_bytes: usize,
-    resource_content: bool,
+    resources: &'a [DomHandle],
 }
 
 struct ShapePaintContext<'a> {
@@ -610,41 +610,47 @@ impl NativeSvgCollector<'_, '_, '_> {
             &paint_context,
             computed.clone_fill(),
             resolve_opacity(computed.clone_fill_opacity())?,
-        )?;
-        let stroke_brush = self.shape_brush(
-            &paint_context,
-            computed.clone_stroke(),
-            resolve_opacity(computed.clone_stroke_opacity())?,
+            0.0,
         )?;
         let non_scaling = computed
             .clone_vector_effect()
             .contains(VectorEffect::NON_SCALING_STROKE);
-        if matches!(&stroke_brush, SvgBrush::Pattern(_))
-            || (fill_rule == PaintFillRule::EvenOdd && matches!(&fill, SvgBrush::Pattern(_)))
-        {
-            return None;
-        }
+        let stroke_paint = computed.clone_stroke();
+        let stroke_opacity = resolve_opacity(computed.clone_stroke_opacity())?;
         let transform = resolve_svg_transform(computed, viewport, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
-        let stroke = if stroke_brush.is_visible()
+        let stroke = if stroke_opacity > 0.0
+            && !matches!(stroke_paint.kind, SVGPaintKind::None)
             && let Some(style) = resolve_svg_stroke(
                 computed,
                 viewport,
                 &geometry,
                 element.as_geometry()?.path_length(),
             ) {
+            let coverage_outset = (style.width * 0.5 * style.miter_limit.max(1.5)) as f32;
+            let brush = self.shape_brush(
+                &paint_context,
+                stroke_paint,
+                stroke_opacity,
+                coverage_outset,
+            )?;
+            if non_scaling && matches!(brush, SvgBrush::Pattern(_)) {
+                return None;
+            }
             let paint_order = computed.clone_paint_order();
             let paint_first = (0..3)
                 .map(|index| paint_order.order_at(index))
                 .find(|part| matches!(part, PaintOrder::Fill | PaintOrder::Stroke))
                 == Some(PaintOrder::Stroke);
-            Some(Box::new(SvgShapeStroke {
-                style,
-                brush: stroke_brush,
-                paint_first,
-                non_scaling,
-            }))
+            brush.is_visible().then(|| {
+                Box::new(SvgShapeStroke {
+                    style,
+                    brush,
+                    paint_first,
+                    non_scaling,
+                })
+            })
         } else {
             None
         };
@@ -730,6 +736,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         context: &ShapePaintContext<'_>,
         paint: SVGPaint,
         opacity: f32,
+        coverage_outset: f32,
     ) -> Option<SvgBrush> {
         if opacity <= 0.0 || matches!(paint.kind, SVGPaintKind::None) {
             return Some(SvgBrush::Solid(PaintColor::TRANSPARENT));
@@ -748,7 +755,12 @@ impl NativeSvgCollector<'_, '_, '_> {
                 if let Some(target) = target.and_then(|target| dom.svg_element(target)) {
                     match target.descriptor().kind {
                         SvgElementKind::Pattern => {
-                            return self.pattern_brush(target.handle(), context, opacity);
+                            return self.pattern_brush(
+                                target.handle(),
+                                context,
+                                opacity,
+                                coverage_outset,
+                            );
                         }
                         SvgElementKind::LinearGradient | SvgElementKind::RadialGradient => {
                             return gradient_brush(
@@ -801,6 +813,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         target: DomHandle,
         context: &ShapePaintContext<'_>,
         opacity: f32,
+        coverage_outset: f32,
     ) -> Option<SvgBrush> {
         let bounds = moli_svg::bounding_box_for_element(context.geometry)?;
         let pattern = svg_pattern_layout(
@@ -810,13 +823,14 @@ impl NativeSvgCollector<'_, '_, '_> {
             bounds,
         )?;
         let coverage = LayoutRect::new(
-            bounds.x as f32,
-            bounds.y as f32,
-            bounds.width as f32,
-            bounds.height as f32,
+            bounds.x as f32 - coverage_outset,
+            bounds.y as f32 - coverage_outset,
+            bounds.width as f32 + 2.0 * coverage_outset,
+            bounds.height as f32 + 2.0 * coverage_outset,
         );
         let (origin, tile_counts) = svg_pattern_range(&pattern, coverage)?;
-        let children = self.resource_children(target, pattern.content_viewport, context.depth)?;
+        let children =
+            self.resource_children(pattern.source, pattern.content_viewport, context.depth)?;
         let tile = SvgSceneInput {
             transform: pattern.content_to_tile,
             clips_overflow: true,
@@ -839,16 +853,18 @@ impl NativeSvgCollector<'_, '_, '_> {
         viewport: SvgViewport,
         depth: usize,
     ) -> Option<Vec<SvgSceneNode>> {
-        if self.resource_content {
+        if self.resources.contains(&target) || self.resources.len() >= 16 {
             return None;
         }
+        let mut resources = self.resources.to_vec();
+        resources.push(target);
         let mut content = NativeSvgCollector {
             runtime: self.runtime,
             reads: self.reads,
             text_services: self.text_services,
             elements: Vec::new(),
             retained_bytes: 0,
-            resource_content: true,
+            resources: &resources,
         };
         content.children(target, viewport, depth + 1)
     }

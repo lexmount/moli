@@ -589,6 +589,47 @@ async fn inline_svg_non_scaling_stroke_uses_the_root_viewport_for_paint_and_hits
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_patterns_inherit_tiles_and_follow_the_fill_and_stroke_paths() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-pattern-tiling.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="80" height="36" style="display:block">
+                <defs>
+                    <pattern id="base" width="8" height="8" patternUnits="userSpaceOnUse">
+                        <rect width="4" height="8" fill="red"/>
+                        <rect x="4" width="4" height="8" fill="blue"/>
+                    </pattern>
+                    <pattern id="tile" href="#base" x="2"/>
+                </defs>
+                <path d="M0 0 H32 V32 H0 Z M8 8 H24 V24 H8 Z" fill="url(#tile)" fill-rule="evenodd"/>
+                <rect x="42" y="8" width="24" height="16" fill="none" stroke="url(#tile)" stroke-width="6"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(80, 36, 1.0))?
+            .expect("SVG pattern screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(3, 3), [255, 0, 0, 255]);
+        assert_eq!(pixel(7, 3), [0, 0, 255, 255]);
+        assert_eq!(pixel(11, 11), [255, 255, 255, 255]);
+        assert_eq!(pixel(43, 7), [255, 0, 0, 255]);
+        assert_eq!(pixel(47, 7), [0, 0, 255, 255]);
+        assert_eq!(pixel(51, 15), [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("pattern templates should paint the fill and stroked outline");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_group_effects_use_the_group_bounds() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
