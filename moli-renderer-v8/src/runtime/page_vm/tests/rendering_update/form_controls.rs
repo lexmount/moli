@@ -1,5 +1,67 @@
 use super::*;
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn hover_reveals_inline_button_with_its_generated_icon() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/inline-button-icon.html")?,
+        );
+        let vm = page.vm_mut();
+        vm.eval(
+            r#"
+document.head.innerHTML = `<style>
+html,body{margin:0;background:white}
+h1{margin:0 20px;font:bold 28px/42px sans-serif}
+button{display:none;appearance:none;font-size:inherit;background:transparent;
+       padding:0;border:0;margin-left:8px;vertical-align:middle}
+h1:hover>button{display:inline}
+button::before{content:"";display:block;width:1em;height:1em;max-width:100%;
+               margin:auto;background:red}
+</style>`;
+document.body.innerHTML = '<h1 id=heading>Heading<button title="Open contents"></button></h1>';
+window.button = document.querySelector('button');
+"#,
+        )?;
+        vm.publish_layout_for_test()?;
+        assert_eq!(vm.eval("String(button.getClientRects().length)")?, "0");
+
+        vm.dispatch_mouse_event_at_point(25.0, 20.0, "mousemove", -1, Some(0), 0.0, 0.0)?;
+        let viewport = moli_layout::PaintViewport::new(240, 100, 1.0);
+        let snapshot = vm
+            .screenshot_layout_snapshot(viewport)?
+            .expect("inline button layout");
+        assert_eq!(vm.eval("getComputedStyle(button).display")?, "inline");
+        let [x, y, width, height, gap, heading_height]: [f64; 6] =
+            serde_json::from_str(&vm.eval(
+                r#"
+const text = document.createRange();
+text.selectNode(heading.firstChild);
+const rect = button.getBoundingClientRect();
+JSON.stringify([rect.left, rect.top, rect.width, rect.height,
+                rect.left - text.getBoundingClientRect().right,
+                heading.getBoundingClientRect().height])
+"#,
+            )?)?;
+        assert_eq!((width, height), (28.0, 28.0));
+        assert!((gap - 8.0).abs() < 0.1, "button gap was {gap}px");
+        assert_eq!(heading_height, 42.0);
+        assert!(y >= 0.0 && y + height <= heading_height);
+
+        let image = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel_x = (x + width * 0.5) as usize;
+        let pixel_y = (y + height * 0.5) as usize;
+        let offset = (pixel_y * image.width as usize + pixel_x) * 4;
+        assert_eq!(&image.rgba[offset..offset + 4], &[255, 0, 0, 255]);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("hovered inline button should paint its generated icon beside the heading");
+}
+
 #[test]
 fn realtime_textarea_default_value_changes_repaint_through_reset() {
     run_page_vm_large_stack_async_test("textarea-default-value-paint", || async move {

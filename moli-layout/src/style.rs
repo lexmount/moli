@@ -1959,6 +1959,11 @@ impl ResolvedLayoutStyle {
         } else if semantics.category
             == crate::LayoutElementCategory::FormControl(crate::LayoutFormControlKind::Button)
         {
+            // An inline button lays out its children in its own formatting
+            // context. Resolve its used display before block-in-inline repair.
+            if self.display == LayoutDisplay::Inline {
+                self.force_layout_display(LayoutDisplay::InlineBlock);
+            }
             self.mark_intrinsic_form_control_container();
         }
     }
@@ -1990,10 +1995,7 @@ impl ResolvedLayoutStyle {
         // containers retain their own align-content behavior.
         if matches!(
             self.display,
-            LayoutDisplay::Block
-                | LayoutDisplay::FlowRoot
-                | LayoutDisplay::Inline
-                | LayoutDisplay::InlineBlock
+            LayoutDisplay::Block | LayoutDisplay::FlowRoot | LayoutDisplay::InlineBlock
         ) {
             self.numeric
                 .set_align_content(taffy::AlignContent::SAFE_CENTER);
