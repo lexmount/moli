@@ -1,10 +1,6 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
-};
+use std::collections::HashMap;
 
 use indexmap::IndexSet;
-use moli_image::SvgUseDocument;
 use url::Url;
 
 use super::{
@@ -24,9 +20,7 @@ const MAX_RETAINED_SVG_BYTES: usize = moli_image::MAX_ENCODED_SVG_BYTES;
 
 struct SvgUseSource {
     document: DomHandle,
-    encoded: Arc<[u8]>,
-    // Shared only by roots that still need the old renderer during migration.
-    legacy: OnceLock<Option<Arc<SvgUseDocument>>>,
+    source_bytes: usize,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -142,33 +136,6 @@ impl PageScriptHost {
         self.current_window_document_task_target_for_dispatch_scope(
             self.owner_dispatch_scope_for_node(element)?,
         )
-    }
-
-    pub(crate) fn legacy_svg_use_reference(
-        &self,
-        element: DomHandle,
-    ) -> Option<(Arc<SvgUseDocument>, String)> {
-        let client = self.svg_use_resources.clients.get(&element)?;
-        if !matches!(
-            client.state,
-            SvgUseClientState::EventQueued(SvgUseTerminal::Load)
-                | SvgUseClientState::Finished(SvgUseTerminal::Load)
-        ) {
-            return None;
-        }
-        if !self.svg_use_client_is_current(element, client) {
-            return None;
-        }
-        match self.svg_use_resources.slots.get(&client.key)? {
-            SvgUseResource::Ready(source) => {
-                let document = source
-                    .legacy
-                    .get_or_init(|| SvgUseDocument::from_bytes(&source.encoded).map(Arc::new))
-                    .as_ref()?;
-                Some((document.clone(), client.fragment.clone()))
-            }
-            SvgUseResource::Pending { .. } | SvgUseResource::Failed => None,
-        }
     }
 
     /// A change of fragment in the same fetched document keeps the element's
@@ -310,7 +277,7 @@ impl PageScriptHost {
         let elements = std::mem::take(elements);
         let source = response.and_then(|(url, bytes)| self.parse_svg_use_source(url, bytes));
         let terminal = if let Some(source) = source {
-            self.svg_use_resources.retained_bytes += source.encoded.len();
+            self.svg_use_resources.retained_bytes += source.source_bytes;
             self.svg_use_resources
                 .slots
                 .insert(load.key.clone(), SvgUseResource::Ready(source));
@@ -345,8 +312,7 @@ impl PageScriptHost {
         )?;
         Some(SvgUseSource {
             document,
-            encoded: Arc::from(bytes),
-            legacy: OnceLock::new(),
+            source_bytes: bytes.len(),
         })
     }
 
@@ -552,7 +518,7 @@ impl PageScriptHost {
             })
             .collect::<Vec<_>>();
         for source in sources {
-            self.svg_use_resources.retained_bytes -= source.encoded.len();
+            self.svg_use_resources.retained_bytes -= source.source_bytes;
             self.style_engine
                 .retire_document_style_world(source.document);
             let runtime = unsafe { &mut *self.document_runtime };

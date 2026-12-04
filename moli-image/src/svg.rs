@@ -5,33 +5,9 @@
 // 300x150 default concrete-object-size algorithm follow Blink's
 // LayoutSVGRoot::UnscaledNaturalSizingInfo and ConcreteObjectSize.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock},
-};
+use std::sync::{Arc, LazyLock};
 
 use roxmltree::{Document, Node, ParsingOptions};
-
-mod external_use;
-
-pub use external_use::{SvgUseDocument, SvgUseTargets, expand_external_svg_uses};
-pub use usvg::ElementStyleProperty as SvgStyleProperty;
-/// Shared final style profile, applied after matching the original SVG XML.
-pub type SvgElementStyle = Arc<[SvgStyleProperty]>;
-
-/// Numeric object geometry associated with an original serialized element.
-#[derive(Clone, Debug)]
-pub struct SvgObjectGeometry {
-    pub element_index: usize,
-    pub bounds: [f32; 4],
-    pub transform: [f32; 6],
-}
-
-/// Paint and source geometry produced by one bounded inline SVG parse.
-pub struct SvgScene {
-    pub image: SvgImage,
-    pub objects: Vec<SvgObjectGeometry>,
-}
 
 /// Maximum encoded SVG body admitted to the static image decoder.
 ///
@@ -292,8 +268,6 @@ pub enum SvgDecodeError {
     MissingRoot,
     #[error("SVG concrete object size must be finite and positive")]
     InvalidConcreteSize,
-    #[error("SVG style profile count {actual} does not match {expected} serialized elements")]
-    StyleElementCount { actual: usize, expected: usize },
     #[error("SVG element nesting exceeds the supported depth of {limit}")]
     ElementNestingDepthExceeded { limit: usize },
     #[error("SVG conversion worker failed: {0}")]
@@ -351,89 +325,6 @@ pub fn svg_image_metadata_from_root_attributes(
 pub fn decode_svg_image(bytes: &[u8]) -> Result<SvgImage, SvgDecodeError> {
     let metadata = probe_svg_image(bytes)?;
     decode_svg_image_with_metadata(bytes, metadata)
-}
-
-/// Decodes an original XML input with an embedding document's final styles.
-/// Generated properties do not count towards the encoded user-input budget,
-/// never become selector-visible XML attributes, and share their value storage.
-pub fn decode_inline_svg_scene(
-    bytes: &[u8],
-    styles: &[Option<SvgElementStyle>],
-    viewport: (f32, f32),
-) -> Result<SvgScene, SvgDecodeError> {
-    decode_inline_svg(bytes, styles, viewport, true)
-}
-
-/// Decodes the paint resource without collecting per-element geometry.
-pub fn decode_inline_svg_image(
-    bytes: &[u8],
-    styles: &[Option<SvgElementStyle>],
-    viewport: (f32, f32),
-) -> Result<SvgImage, SvgDecodeError> {
-    decode_inline_svg(bytes, styles, viewport, false).map(|scene| scene.image)
-}
-
-fn decode_inline_svg(
-    bytes: &[u8],
-    styles: &[Option<SvgElementStyle>],
-    viewport: (f32, f32),
-    collect_object_geometry: bool,
-) -> Result<SvgScene, SvgDecodeError> {
-    let (xml, depth) = parse_svg_xml(bytes)?;
-    let elements = xml
-        .descendants()
-        .filter(Node::is_element)
-        .collect::<Vec<_>>();
-    if elements.len() != styles.len() {
-        return Err(SvgDecodeError::StyleElementCount {
-            actual: styles.len(),
-            expected: elements.len(),
-        });
-    }
-    let default_size =
-        usvg::Size::from_wh(viewport.0, viewport.1).ok_or(SvgDecodeError::InvalidConcreteSize)?;
-    let overrides = elements
-        .iter()
-        .zip(styles)
-        .filter_map(|(node, style)| style.clone().map(|style| (node.id(), style)))
-        .collect();
-    let sources = collect_object_geometry.then(|| {
-        elements
-            .iter()
-            .enumerate()
-            .map(|(index, node)| (node.id(), index))
-            .collect::<HashMap<_, _>>()
-    });
-    let options = usvg::Options {
-        element_styles: Some(Arc::new(overrides)),
-        collect_object_geometry,
-        ..SVG_FONTS.options(default_size)
-    };
-    let mut tree = convert_svg_tree(&xml, &options, depth)?;
-    let objects = tree
-        .take_object_geometry()
-        .into_iter()
-        .filter_map(|geometry| {
-            let rect = geometry.bounding_box;
-            let t = geometry.transform;
-            Some(SvgObjectGeometry {
-                element_index: *sources.as_ref()?.get(&geometry.source)?,
-                bounds: [rect.x(), rect.y(), rect.width(), rect.height()],
-                transform: [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty],
-            })
-        })
-        .collect();
-    let metadata = SvgImageMetadata {
-        intrinsic_width: Some(viewport.0),
-        intrinsic_height: Some(viewport.1),
-        intrinsic_ratio: Some(viewport.0 / viewport.1),
-        concrete_width: viewport.0,
-        concrete_height: viewport.1,
-    };
-    Ok(SvgScene {
-        image: SvgImage { tree, metadata },
-        objects,
-    })
 }
 
 /// Parses SVG after the caller has already admitted the immutable byte buffer.
@@ -656,10 +547,6 @@ mod tests {
             decode_svg_image(deep.as_bytes()),
             Err(SvgDecodeError::ElementNestingDepthExceeded { .. })
         ));
-        assert!(matches!(
-            decode_inline_svg_scene(deep.as_bytes(), &[], (100.0, 100.0)),
-            Err(SvgDecodeError::ElementNestingDepthExceeded { .. })
-        ));
     }
 
     #[test]
@@ -677,24 +564,12 @@ mod tests {
 
         let groups = 768;
         let deep_renderable = svg(groups);
-        let styles = vec![None; groups + 2];
         let image = decode_svg_image(deep_renderable.as_bytes()).unwrap();
         assert!(image.tree().node_by_id("shape").is_some());
-        let scene =
-            decode_inline_svg_scene(deep_renderable.as_bytes(), &styles, (10.0, 10.0)).unwrap();
-        assert!(scene.image.tree().node_by_id("shape").is_some());
 
         let over_limit = svg(4_999);
         assert!(matches!(
             decode_svg_image(over_limit.as_bytes()),
-            Err(SvgDecodeError::ElementNestingDepthExceeded { limit: 5_000 })
-        ));
-        assert!(matches!(
-            decode_inline_svg_scene(over_limit.as_bytes(), &[], (10.0, 10.0)),
-            Err(SvgDecodeError::ElementNestingDepthExceeded { limit: 5_000 })
-        ));
-        assert!(matches!(
-            decode_inline_svg_image(over_limit.as_bytes(), &[], (10.0, 10.0)),
             Err(SvgDecodeError::ElementNestingDepthExceeded { limit: 5_000 })
         ));
     }
@@ -719,45 +594,10 @@ mod tests {
         assert_eq!(texts[0].chunks()[0].text(), "M");
         assert!(!texts[0].flattened().children().is_empty());
 
-        let styles = vec![None; MAX_SVG_ELEMENT_DEPTH];
-        decode_inline_svg_scene(bytes, &styles, (32.0, 32.0))
-            .expect("inline text at the SVG XML depth limit must convert");
-
         let over_limit = svg(4_999);
-        for result in [
-            decode_svg_image(over_limit.as_bytes()).map(|_| ()),
-            decode_inline_svg_scene(over_limit.as_bytes(), &[], (32.0, 32.0)).map(|_| ()),
-        ] {
-            assert!(matches!(
-                result,
-                Err(SvgDecodeError::ElementNestingDepthExceeded { limit: 5_000 })
-            ));
-        }
-    }
-
-    #[test]
-    fn inline_scene_keeps_xml_identity_without_retaining_geometry_in_the_paint_tree() {
-        let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs><clipPath id="empty"/></defs><rect x="10" y="20" width="30" height="40" clip-path="url(#empty)"/></svg>"##;
-        let profile: SvgElementStyle = Arc::from([SvgStyleProperty::new("fill", "red")]);
-        let styles = [None, None, None, Some(profile)];
-        let mut scene = decode_inline_svg_scene(source, &styles, (100.0, 100.0)).unwrap();
-        let shape = scene
-            .objects
-            .iter()
-            .find(|object| object.element_index == 3)
-            .unwrap();
-        assert_eq!(shape.bounds, [10.0, 20.0, 30.0, 40.0]);
-        assert!(
-            scene.image.tree.root().children().is_empty(),
-            "the clipped shape has no paint node"
-        );
-        assert!(
-            scene.image.tree.take_object_geometry().is_empty(),
-            "numeric geometry is moved out, never duplicated in the retained paint tree"
-        );
         assert!(matches!(
-            decode_inline_svg_scene(source, &[], (100.0, 100.0)),
-            Err(SvgDecodeError::StyleElementCount { .. })
+            decode_svg_image(over_limit.as_bytes()),
+            Err(SvgDecodeError::ElementNestingDepthExceeded { limit: 5_000 })
         ));
     }
 

@@ -9,7 +9,7 @@ use moli_layout::{
 };
 use style::{
     computed_values::visibility,
-    values::computed::{FillRule, basic_shape::ClipPath, url::ComputedUrl},
+    values::computed::{FillRule, url::ComputedUrl},
 };
 
 use crate::{
@@ -55,9 +55,6 @@ pub(super) fn svg_clip(
         Some(_) => return None,
     };
     let clip_style = reads.svg_computed_values(clip)?;
-    if !matches!(clip_style.clone_clip_path(), ClipPath::None) {
-        return None;
-    }
     let mapping = mapping.concatenate(resolve_svg_transform(&clip_style, space, || None)?);
     let mut paths = Vec::new();
     let mut region = None;
@@ -75,9 +72,6 @@ pub(super) fn svg_clip(
         let style = reads.svg_computed_values(child)?;
         if style.clone_display().is_none() || style.clone_visibility() != visibility::T::Visible {
             continue;
-        }
-        if !matches!(style.clone_clip_path(), ClipPath::None) {
-            return None;
         }
         let mut target = child;
         let mut clip_geometry_space = space;

@@ -723,37 +723,13 @@ pub trait LayoutSource {
 /// One inline SVG's element identities and immutable paint input.
 pub struct InlineSvgInput<N> {
     pub elements: Vec<N>,
-    pub scene: InlineSvgScene,
-}
-
-pub enum InlineSvgScene {
-    Native(crate::svg::SvgSceneInput),
-    Markup {
-        xml: String,
-        styles: Vec<Option<moli_image::SvgElementStyle>>,
-        style_bytes: usize,
-    },
+    pub scene: crate::svg::SvgSceneInput,
 }
 
 impl<N> InlineSvgInput<N> {
     pub(crate) fn estimated_bytes(&self) -> usize {
         let elements = self.elements.capacity().saturating_mul(size_of::<N>());
-        let scene = match &self.scene {
-            InlineSvgScene::Native(scene) => scene.estimated_bytes(),
-            InlineSvgScene::Markup {
-                xml,
-                styles,
-                style_bytes,
-            } => xml
-                .capacity()
-                .saturating_add(
-                    styles
-                        .capacity()
-                        .saturating_mul(size_of::<Option<moli_image::SvgElementStyle>>()),
-                )
-                .saturating_add(*style_bytes),
-        };
-        elements.saturating_add(scene)
+        elements.saturating_add(self.scene.estimated_bytes())
     }
 }
 

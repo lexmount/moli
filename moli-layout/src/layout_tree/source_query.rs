@@ -1031,7 +1031,7 @@ mod tests {
         )
     }
 
-    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, style_bytes: usize) {
+    fn add_frozen_svg(tree: &mut FrozenLayoutTree<u8>, source: u8, scene_bytes: usize) {
         tree.svg_viewports.insert(
             source,
             crate::pass::InlineSvgViewport {
@@ -1046,10 +1046,13 @@ mod tests {
                 source,
                 crate::InlineSvgInput {
                     elements: vec![source, source + 1],
-                    scene: crate::InlineSvgScene::Markup {
-                        xml: "<svg/>".into(),
-                        styles: Vec::new(),
-                        style_bytes,
+                    scene: crate::svg::SvgSceneInput {
+                        transform: crate::LayoutTransform2D::IDENTITY,
+                        clips_overflow: false,
+                        root_mask: None,
+                        children: Vec::with_capacity(
+                            scene_bytes / size_of::<crate::svg::SvgSceneNode>(),
+                        ),
                     },
                 },
             );
@@ -1060,7 +1063,7 @@ mod tests {
         let mut tree = inline_fragment_tree();
         let limit = crate::layout_tree::MAX_RETAINED_LAYOUT_TREE_BYTES;
         let base = tree.retention_metrics().estimated_geometry_bytes;
-        // Account for a large SVG stylesheet without allocating it in the test.
+        // Exercise the retained capacity of a typed SVG scene.
         add_frozen_svg(&mut tree, 1, limit - base - 4096);
         add_frozen_svg(&mut tree, 3, 0);
         tree.validate_retention_budget().unwrap();
@@ -1099,7 +1102,7 @@ mod tests {
     fn oversized_frozen_svg_inputs_fall_back_to_eager_geometry() {
         let mut tree = inline_fragment_tree();
         add_frozen_svg(&mut tree, 1, 0);
-        tree.validate_retention_budget_with_svg_fallback(|_, _, _| panic!("inputs fit"))
+        tree.validate_retention_budget_with_svg_fallback(|_| panic!("inputs fit"))
             .unwrap();
         assert!(tree.pending_frozen_svg_input(2).is_some());
 
@@ -1113,9 +1116,9 @@ mod tests {
             Err(crate::LayoutError::TreeRetentionBudgetExceeded { .. })
         ));
         let quad = LayoutTransform2D::IDENTITY.map_rect(LayoutRect::new(1.0, 2.0, 10.0, 20.0));
-        tree.validate_retention_budget_with_svg_fallback(|root, input, size| {
+        tree.validate_retention_budget_with_svg_fallback(|input| {
+            let root = input.elements[0];
             assert_eq!(input.elements, [root, root + 1]);
-            assert_eq!(size, crate::LayoutSize::new(100.0, 100.0));
             vec![(root + 1, quad)]
         })
         .unwrap();

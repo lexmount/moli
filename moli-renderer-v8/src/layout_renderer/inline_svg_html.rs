@@ -12,7 +12,7 @@ use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservatio
 
 use super::{
     finish_layout_with_svg_sources,
-    inline_svg::{clips_svg_overflow, decode_geometry},
+    inline_svg::{clips_svg_overflow, project_geometry},
     source_view::NativeLayoutSourceView,
     style_resolver::with_layout_style_observation,
 };
@@ -138,7 +138,7 @@ pub(super) fn layout_svg_foreign_object(
     )
     .ok()?;
     pass.tree
-        .materialize_frozen_svg_geometry(&mut decode_geometry);
+        .materialize_frozen_svg_geometry(&mut project_geometry);
     pass.tree.validate_retention_budget().ok()?;
     let query = descendants
         .iter()
