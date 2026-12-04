@@ -1436,10 +1436,8 @@ fn page_set_download_behavior_command_output_plan(
         return CommandOutputPlan::error(-32000, "Could not fetch browser context");
     }
 
-    if params.download_path.is_some()
-        && let Err(error) = conn.local_file_policy().check_host_file_access()
-    {
-        return CommandOutputPlan::error(-32000, error.to_string());
+    if params.download_path.is_some() && conn.local_file_policy().blocks_host_file_access() {
+        return CommandOutputPlan::success();
     }
 
     conn.download_behavior.set_browser_context_policy(

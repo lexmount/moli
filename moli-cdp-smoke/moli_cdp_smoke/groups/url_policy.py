@@ -194,7 +194,7 @@ async def _run_host_file_commands(
             expected: dict[str, Any] = {"id": command_id}
             if command_session is not None:
                 expected["sessionId"] = command_session
-            if blocked and method != "Browser.setDownloadBehavior":
+            if blocked and method not in ("Browser.setDownloadBehavior", "Page.setDownloadBehavior"):
                 expected["error"] = {"code": -32000, "message": HOST_FILE_POLICY_MESSAGE}
             else:
                 expected["result"] = {}
