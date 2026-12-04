@@ -49,6 +49,14 @@ enum SvgPaintCommand {
         transform: LayoutTransform2D,
     },
     PopFilter,
+    PushMask {
+        region: LayoutRect,
+        transform: LayoutTransform2D,
+    },
+    ApplyMask {
+        mask: SvgMask,
+        transform: LayoutTransform2D,
+    },
 }
 
 #[derive(Debug)]
@@ -68,13 +76,40 @@ pub struct SvgShapeInput {
     pub fill: SvgBrush,
     pub fill_rule: PaintFillRule,
     pub stroke: Option<Box<SvgShapeStroke>>,
-    pub clip: Option<Box<SvgClip>>,
-    pub filter: Option<Box<SvgFilter>>,
+    pub effects: Option<Box<SvgShapeEffects>>,
+}
+
+#[derive(Default)]
+pub struct SvgShapeEffects {
+    pub clip: Option<SvgClip>,
+    pub filter: Option<SvgFilter>,
+    pub mask: Option<SvgMask>,
+}
+
+impl SvgShapeEffects {
+    fn retained_bytes(&self) -> usize {
+        let path_bytes = |shape: &PaintShape| match shape {
+            PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
+            _ => 0,
+        };
+        size_of::<Self>()
+            + self.clip.as_ref().map_or(0, |clip| path_bytes(&clip.shape))
+            + self.mask.as_ref().map_or(0, |mask| path_bytes(&mask.shape))
+    }
 }
 
 pub struct SvgClip {
     pub shape: PaintShape,
     pub transform: LayoutTransform2D,
+}
+
+#[derive(Clone, Debug)]
+pub struct SvgMask {
+    pub shape: PaintShape,
+    pub region: LayoutRect,
+    pub transform: LayoutTransform2D,
+    pub alpha: f32,
+    pub fill_rule: PaintFillRule,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,25 +254,12 @@ impl SvgProjection {
                 let bounds = geometry_bounds(&shape.geometry)?;
                 if let Some(paint) = &mut self.paint {
                     let transform = parent.concatenate(shape.transform);
-                    if let Some(clip) = &shape.clip {
-                        paint.commands.push(SvgPaintCommand::PushClip {
-                            shape: clip.shape.clone(),
-                            transform: transform.concatenate(clip.transform),
-                        });
-                    }
-                    if let Some(filter) = shape.filter.as_deref() {
-                        paint.note_overflow_clip(filter.region, transform);
-                        paint.commands.push(SvgPaintCommand::PushFilter {
-                            filter: *filter,
-                            transform,
-                        });
+                    if let Some(effects) = shape.effects.as_deref() {
+                        paint.begin_shape_effects(effects, transform);
                     }
                     paint.add_shape(shape, bounds, transform);
-                    if shape.filter.is_some() {
-                        paint.commands.push(SvgPaintCommand::PopFilter);
-                    }
-                    if shape.clip.is_some() {
-                        paint.commands.push(SvgPaintCommand::PopClip);
+                    if let Some(effects) = shape.effects.as_deref() {
+                        paint.end_shape_effects(effects, transform);
                     }
                 }
                 (shape.element_index, shape.transform, bounds)
@@ -296,14 +318,10 @@ impl SvgShapeInput {
         };
         geometry_bytes
             + self.fill.retained_bytes()
-            + self.filter.as_ref().map_or(0, |_| size_of::<SvgFilter>())
-            + self.clip.as_ref().map_or(0, |clip| {
-                size_of::<SvgClip>()
-                    + match &clip.shape {
-                        PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
-                        _ => 0,
-                    }
-            })
+            + self
+                .effects
+                .as_deref()
+                .map_or(0, SvgShapeEffects::retained_bytes)
             + self.stroke.as_ref().map_or(0, |stroke| {
                 size_of::<SvgShapeStroke>()
                     + stroke.brush.retained_bytes()
@@ -372,6 +390,41 @@ impl SvgPaintScene {
                 stroke: input.stroke.clone(),
                 gradient_stroke_path,
             }));
+        }
+    }
+
+    fn begin_shape_effects(&mut self, effects: &SvgShapeEffects, transform: LayoutTransform2D) {
+        if let Some(mask) = &effects.mask {
+            self.commands.push(SvgPaintCommand::PushMask {
+                region: mask.region,
+                transform,
+            });
+        }
+        if let Some(clip) = &effects.clip {
+            self.commands.push(SvgPaintCommand::PushClip {
+                shape: clip.shape.clone(),
+                transform: transform.concatenate(clip.transform),
+            });
+        }
+        if let Some(filter) = effects.filter {
+            self.note_overflow_clip(filter.region, transform);
+            self.commands
+                .push(SvgPaintCommand::PushFilter { filter, transform });
+        }
+    }
+
+    fn end_shape_effects(&mut self, effects: &SvgShapeEffects, transform: LayoutTransform2D) {
+        if effects.filter.is_some() {
+            self.commands.push(SvgPaintCommand::PopFilter);
+        }
+        if effects.clip.is_some() {
+            self.commands.push(SvgPaintCommand::PopClip);
+        }
+        if let Some(mask) = &effects.mask {
+            self.commands.push(SvgPaintCommand::ApplyMask {
+                mask: mask.clone(),
+                transform,
+            });
         }
     }
 
@@ -446,6 +499,41 @@ impl SvgPaintScene {
                     });
                 }
                 SvgPaintCommand::PopFilter => {
+                    snapshot.push_fragment(PaintFragment::PopLayer);
+                    snapshot.push_fragment(PaintFragment::PopLayer);
+                }
+                SvgPaintCommand::PushMask {
+                    region,
+                    transform: local,
+                } => {
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: 1.0 - f32::EPSILON,
+                        blend_mode: crate::PaintBlendMode::Normal,
+                        composite: crate::PaintCompositeMode::SrcOver,
+                        clip: PaintShape::rect(*region),
+                        transform: transform.concatenate(*local),
+                        filter: None,
+                    });
+                }
+                SvgPaintCommand::ApplyMask {
+                    mask,
+                    transform: local,
+                } => {
+                    let transform = transform.concatenate(*local);
+                    snapshot.push_fragment(PaintFragment::PushLayer {
+                        opacity: 1.0,
+                        blend_mode: crate::PaintBlendMode::Normal,
+                        composite: crate::PaintCompositeMode::DestIn,
+                        clip: PaintShape::rect(mask.region),
+                        transform,
+                        filter: None,
+                    });
+                    snapshot.push_fragment(PaintFragment::Fill {
+                        shape: mask.shape.clone(),
+                        brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, mask.alpha)),
+                        transform: transform.concatenate(mask.transform),
+                        fill_rule: mask.fill_rule,
+                    });
                     snapshot.push_fragment(PaintFragment::PopLayer);
                     snapshot.push_fragment(PaintFragment::PopLayer);
                 }
