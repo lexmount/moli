@@ -1,5 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
+use moli_webapi::animation::animation_creation_order;
 pub(super) use moli_webapi::animation::{
     ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
     ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
@@ -257,10 +258,7 @@ fn element_get_animations_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let mut animations = element_registry::for_element(scope, args.this())
-        .into_iter()
-        .map(v8::Local::<v8::Value>::from)
-        .collect::<Vec<_>>();
+    let mut animations = Vec::new();
     if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
         let runtime = unsafe { &*runtime_ptr };
         if crate::native_bridge::element::css_animation_start_applies(runtime, handle)
@@ -275,6 +273,9 @@ fn element_get_animations_callback<'s>(
             animations.push(animation.into());
         }
     }
+    let mut scripted = element_registry::for_element(scope, args.this());
+    scripted.sort_by_cached_key(|animation| animation_creation_order(scope, *animation));
+    animations.extend(scripted.into_iter().map(v8::Local::<v8::Value>::from));
     rv.set(v8::Array::new_with_elements(scope, &animations).into());
 }
 
