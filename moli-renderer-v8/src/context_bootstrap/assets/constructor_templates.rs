@@ -946,10 +946,12 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             let Some(constructor_name) = v8_string(scope, spec.interface.name()) else {
                 return Err(anyhow!("failed to allocate HTML element constructor name"));
             };
-            v8::FunctionTemplate::builder(html_element_constructor_callback)
+            let template = v8::FunctionTemplate::builder(html_element_constructor_callback)
                 .data(constructor_name.into())
                 .length(0)
-                .build(scope)
+                .build(scope);
+            template.require_construct_check();
+            template
         }
         ConstructorKind::Option => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(

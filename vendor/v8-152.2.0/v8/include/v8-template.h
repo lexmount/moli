@@ -663,6 +663,13 @@ class V8_EXPORT FunctionTemplate : public Template {
   void SetAcceptAnyReceiver(bool value);
 
   /**
+   * Require the isolate's constructor check before allocating a receiver.
+   * Mark the template before publishing it. Construction fails if no check is
+   * installed on the isolate.
+   */
+  void RequireConstructCheck();
+
+  /**
    * Sets the ReadOnly flag in the attributes of the 'prototype' property
    * of functions created from this FunctionTemplate to true.
    */

@@ -161,9 +161,10 @@ const DIRECT_V8_CALL_ALLOWLIST: &[AllowedDirectCallFile] = &[
         3,
         DirectCallOwner::NativeForwardingOrScript,
     ),
+    // Native HTML construction no longer forwards through Reflect.construct.
     allowed(
         "context_bootstrap/constructors/elements.rs",
-        6,
+        5,
         DirectCallOwner::NativeForwardingOrScript,
     ),
     allowed(

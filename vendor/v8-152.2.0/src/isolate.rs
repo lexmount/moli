@@ -629,6 +629,24 @@ pub type ModifyCodeGenerationFromStringsCallback =
     is_code_like: bool,
   ) -> ModifyCodeGenerationFromStringsResult<'s>;
 
+/// Decide whether an opted-in API constructor can proceed before it reads
+/// new.target.prototype. The callback may throw an exception and return false.
+pub type FunctionTemplateConstructCheckCallback =
+  for<'s, 'i> fn(
+    scope: &mut PinScope<'s, 'i>,
+    new_target: Local<'s, Value>,
+    data: Local<'s, Value>,
+  ) -> bool;
+
+/// Determine trust from the original dynamic Function argument and the string
+/// V8 obtained from it. The callback must not execute JavaScript.
+pub type DynamicFunctionArgumentTrustCallback =
+  for<'s, 'i> fn(
+    scope: &mut PinScope<'s, 'i>,
+    original: Local<'s, Value>,
+    converted: Local<'s, String>,
+  ) -> bool;
+
 // The layout that V8 actually sees. It matches
 // `v8::ModifyCodeGenerationFromStringsResult`, with the `MaybeLocal<String>`
 // spelled as a nullable raw pointer so that the `improper_ctypes` lints — which
@@ -840,6 +858,22 @@ unsafe extern "C" {
   fn v8__Isolate__SetFailedAccessCheckCallbackFunction(
     isolate: *mut RealIsolate,
     callback: FailedAccessCheckCallback,
+  );
+  fn v8__Isolate__SetFunctionTemplateConstructCheckCallback(
+    isolate: *mut RealIsolate,
+    callback: for<'s> unsafe extern "C" fn(
+      Local<'s, Context>,
+      Local<'s, Value>,
+      Local<'s, Value>,
+    ) -> bool,
+  );
+  fn v8__Isolate__SetDynamicFunctionArgumentTrustCallback(
+    isolate: *mut RealIsolate,
+    callback: for<'s> unsafe extern "C" fn(
+      Local<'s, Context>,
+      Local<'s, Value>,
+      Local<'s, String>,
+    ) -> bool,
   );
   fn v8__Isolate__RequestInterrupt(
     isolate: *const RealIsolate,
@@ -1957,6 +1991,64 @@ impl Isolate {
         v8__Isolate__SetModifyCodeGenerationFromStringsCallback(
           self.as_real_ptr(),
           rust_modify_code_generation_callback,
+        );
+      }
+    }
+  }
+
+  /// Install the check used by opted-in FunctionTemplates.
+  pub fn set_function_template_construct_check_callback(
+    &mut self,
+    callback: FunctionTemplateConstructCheckCallback,
+  ) {
+    unsafe extern "C" fn check<'s>(
+      context: Local<'s, Context>,
+      new_target: Local<'s, Value>,
+      data: Local<'s, Value>,
+    ) -> bool {
+      let scope = pin!(unsafe { CallbackScope::new(context) });
+      let mut scope = scope.init();
+      let callback = *scope
+        .as_ref()
+        .get_slot::<FunctionTemplateConstructCheckCallback>()
+        .unwrap();
+      callback(&mut scope, new_target, data)
+    }
+
+    if self.set_slot(callback) {
+      unsafe {
+        v8__Isolate__SetFunctionTemplateConstructCheckCallback(
+          self.as_real_ptr(),
+          check,
+        );
+      }
+    }
+  }
+
+  /// Install the check used by dynamic Function constructors after ToString.
+  pub fn set_dynamic_function_argument_trust_callback(
+    &mut self,
+    callback: DynamicFunctionArgumentTrustCallback,
+  ) {
+    unsafe extern "C" fn check<'s>(
+      context: Local<'s, Context>,
+      original: Local<'s, Value>,
+      converted: Local<'s, String>,
+    ) -> bool {
+      let scope = pin!(unsafe { CallbackScope::new(context) });
+      let mut scope = scope.init();
+      let callback = *scope
+        .as_ref()
+        .get_slot::<DynamicFunctionArgumentTrustCallback>()
+        .unwrap();
+      callback(&mut scope, original, converted)
+    }
+
+    if self.set_slot(callback) {
+      unsafe {
+        v8__Isolate__SetDynamicFunctionArgumentTrustCallback(
+          self.as_real_ptr(),
+          check,
         );
       }
     }

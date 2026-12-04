@@ -2,9 +2,7 @@ use std::collections::HashMap;
 
 use anyhow::{Result, anyhow};
 
-use crate::context_bootstrap::specs::{
-    ConstructorKind, ConstructorPrototypeProperty, ConstructorSpec,
-};
+use crate::context_bootstrap::specs::{ConstructorPrototypeProperty, ConstructorSpec};
 
 pub(in crate::context_bootstrap) const STORAGE_INTERFACE_NAMES: &[&str] = &[
     "StorageManager",
@@ -363,7 +361,6 @@ pub(super) enum ResolvedPrototypeProperty {
 pub(super) struct ExposedInterfaceMetadata {
     pub(super) id: InterfaceId,
     pub(super) name: &'static str,
-    pub(super) kind: ConstructorKind,
     pub(super) parent: Option<InterfaceId>,
     pub(super) exposure: ExposureSet,
     pub(super) secure_context_only: bool,
@@ -444,7 +441,6 @@ impl ExposedInterfaceMetadataTable {
             entries.push(ExposedInterfaceMetadata {
                 id: InterfaceId::from_index(index)?,
                 name: spec.interface.name(),
-                kind: spec.kind,
                 parent,
                 exposure,
                 secure_context_only: is_storage

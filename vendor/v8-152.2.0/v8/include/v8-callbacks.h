@@ -295,6 +295,23 @@ using ModifyCodeGenerationFromStringsCallback2 =
                                               Local<Value> source,
                                               bool is_code_like);
 
+/**
+ * Validate a marked API constructor's new.target before V8 allocates its
+ * receiver or reads new.target.prototype. Return false to reject construction.
+ * The callback may throw a more specific exception.
+ */
+using FunctionTemplateConstructCheckCallback =
+    bool (*)(Local<Context> context, Local<Value> new_target, Local<Value> data);
+
+/**
+ * Decide whether a dynamic Function argument remains trusted after ToString.
+ * This callback must not execute JavaScript. Its result contributes to the
+ * is_code_like flag passed to ModifyCodeGenerationFromStringsCallback2.
+ */
+using DynamicFunctionArgumentTrustCallback =
+    bool (*)(Local<Context> context, Local<Value> original,
+             Local<String> converted);
+
 // --- Failed Access Check Callback ---
 
 /**

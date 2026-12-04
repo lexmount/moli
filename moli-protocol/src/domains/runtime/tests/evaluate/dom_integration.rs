@@ -1,6 +1,75 @@
 // Tests grouped by behavior. Shared fixtures live in the parent module.
 use super::*;
 
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_reports_native_dom_and_function_constructors() {
+    let mut ctx = TestContext::new();
+    with_loaded_document_async(&mut ctx, "<html><body></body></html>").await;
+    let execution_context_id =
+        enable_runtime_and_take_execution_context_id_async(&mut ctx, 160).await;
+    ctx.sent.clear();
+
+    for (id, constructor) in [(161, "HTMLAnchorElement"), (162, "Function")] {
+        ctx.process_async(json!({
+            "id": id,
+            "method": "Runtime.evaluate",
+            "params": { "expression": constructor }
+        }))
+        .await;
+        let response = take_response_by_id(&mut ctx, id);
+        let remote = &response["result"]["result"];
+        assert_eq!(remote["type"], "function");
+        assert_eq!(
+            remote["description"],
+            format!("function {constructor}() {{ [native code] }}")
+        );
+    }
+
+    ctx.process_async(json!({
+        "id": 163,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": r#"
+                console.log(HTMLAnchorElement, Function);
+                [
+                    Function.prototype.toString.call(HTMLAnchorElement),
+                    Function.prototype.toString.call(Function)
+                ]
+            "#,
+            "returnByValue": true
+        }
+    }))
+    .await;
+    let response = take_response_by_id(&mut ctx, 163);
+    let native_sources = json!([
+        "function HTMLAnchorElement() { [native code] }",
+        "function Function() { [native code] }"
+    ]);
+    assert_eq!(response["result"]["result"]["value"], native_sources);
+
+    let is_console_event = |message: &serde_json::Value| {
+        message["method"] == "Runtime.consoleAPICalled"
+            && message["params"]["executionContextId"] == json!(execution_context_id)
+    };
+    wait_until_message(
+        &mut ctx,
+        None,
+        "native constructor console event",
+        is_console_event,
+    )
+    .await;
+    let log = ctx
+        .sent
+        .iter()
+        .find(|message| is_console_event(message))
+        .expect("console.log should emit an inspector event");
+    for index in 0..2 {
+        let arg = &log["params"]["args"][index];
+        assert_eq!(arg["type"], "function");
+        assert_eq!(arg["description"], native_sources[index]);
+    }
+}
+
 #[tokio::test]
 async fn runtime_evaluate_detached_document_xpath_returns_iterator_results() {
     let mut ctx = TestContext::new();

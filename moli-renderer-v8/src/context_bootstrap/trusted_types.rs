@@ -7,7 +7,6 @@ use crate::webidl;
 use moli_webapi::trusted_values::*;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
-mod function_constructors;
 mod policy_callbacks;
 mod realm_state;
 
@@ -91,7 +90,21 @@ pub(crate) fn install_trusted_types_runtime_state<'s>(
     global: v8::Local<'s, v8::Object>,
 ) -> Result<()> {
     realm_state::install_lazy_trusted_types_runtime_state(scope, global)?;
-    function_constructors::install_function_constructor_argument_conversion(scope, global)
+    scope
+        .as_mut()
+        .set_dynamic_function_argument_trust_callback(dynamic_function_argument_is_trusted);
+    Ok(())
+}
+
+fn dynamic_function_argument_is_trusted<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    original: v8::Local<'s, v8::Value>,
+    converted: v8::Local<'s, v8::String>,
+) -> bool {
+    trusted_type_string16(scope, original, TrustedTypeKind::Script).is_some_and(|trusted| {
+        let converted = crate::util::v8_string_to_u16_string(scope, converted);
+        trusted.as_slice() == converted.as_slice()
+    })
 }
 
 pub(crate) fn trusted_script_url_string_or_throw<'s>(
