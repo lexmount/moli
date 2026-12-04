@@ -1,4 +1,6 @@
+mod attributes;
 mod conditional;
+mod descriptor;
 mod geometry;
 mod helpers;
 mod length;
@@ -6,7 +8,14 @@ mod matrix;
 mod path;
 mod transform;
 
+pub use attributes::{
+    SVG_NAMESPACE, SvgAnimationKind, SvgAttributeGrammar, SvgAttributeName, SvgAttributeSpec,
+    SvgAttributeState, SvgPropertyId, SvgValue, SvgValueError, SvgViewBox, XLINK_NAMESPACE,
+};
 pub use conditional::{required_extension_tokens, system_language_tokens};
+pub use descriptor::{
+    SvgCapabilities, SvgElementDescriptor, SvgElementKind, svg_descriptor, svg_descriptor_by_name,
+};
 pub use geometry::{
     SvgFillRule, SvgGeometryBox, SvgGeometryElement, SvgGeometryPoint, SvgGeometrySegment,
     bounding_box_for_element, bounding_box_for_segments, bounding_box_for_transformed_element,
