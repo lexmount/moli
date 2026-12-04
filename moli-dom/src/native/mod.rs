@@ -19,7 +19,8 @@ use std::sync::Arc;
 
 use document::DocumentKind;
 pub use document::{
-    Document, DocumentFragment, DocumentReadyState, DocumentTitleSetterTarget, DocumentType,
+    Document, DocumentDomain, DocumentDomainOverride, DocumentFragment, DocumentReadyState,
+    DocumentTitleSetterTarget, DocumentType,
 };
 pub use element::{
     Attribute, CustomElementState, Element, InlineStyleAttribute, SelectedFile,
