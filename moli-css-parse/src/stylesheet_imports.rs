@@ -5,10 +5,10 @@ use style::{
     context::QuirksMode,
     media_queries::MediaList,
     servo_arc::Arc,
-    shared_lock::{Locked, SharedRwLock},
+    shared_lock::{DeepCloneWithLock, Locked, SharedRwLock, SharedRwLockReadGuard},
     stylesheets::{
-        AllowImportRules, CssRule, Origin, Stylesheet, StylesheetContents, StylesheetInDocument,
-        StylesheetLoader, UrlExtraData,
+        AllowImportRules, CssRule, NestedDeclarationsRule, Origin, Stylesheet, StylesheetContents,
+        StylesheetInDocument, StylesheetLoader, UrlExtraData,
         import_rule::{ImportLayer, ImportRule, ImportSheet, ImportSupportsCondition},
     },
     values::CssUrl,
@@ -84,17 +84,17 @@ pub fn parse_detached_author_stylesheet_with_stylo(
     ))
 }
 
-/// Copies a parsed response into the installing author's lock domain. Its
-/// import placeholders have media lists of their own, so they must move with
-/// the rules rather than retaining locks from the background parse.
+/// Copies a parsed response into the installing author's lock domain, including
+/// the import placeholders and nested declaration blocks that Stylo's clone
+/// can leave attached to the background parse lock.
 pub fn clone_detached_stylesheet_contents_with_stylo(
     stylesheet: &Stylesheet,
     lock: &SharedRwLock,
 ) -> Arc<StylesheetContents> {
-    let (contents, imports) = {
+    let (contents, imports, nested_declarations) = {
         let guard = stylesheet.shared_lock.read();
-        let contents = stylesheet.contents(&guard);
-        let imports = native_stylesheet_import_rules(contents.rules(&guard))
+        let original = stylesheet.contents(&guard);
+        let imports = native_stylesheet_import_rules(original.rules(&guard))
             .filter_map(|(index, rule)| {
                 let rule = rule.read_with(&guard);
                 let child = rule.stylesheet.as_sheet()?;
@@ -118,16 +118,64 @@ pub fn clone_detached_stylesheet_contents_with_stylo(
                 ))
             })
             .collect::<Vec<_>>();
-        (contents.deep_clone(lock, None, &guard), imports)
+        let contents = original.deep_clone(lock, None, &guard);
+        let target_guard = lock.read();
+        let mut nested_declarations = Vec::new();
+        collect_nested_declaration_copies(
+            original.rules(&guard),
+            contents.rules(&target_guard),
+            &guard,
+            &target_guard,
+            lock,
+            &mut nested_declarations,
+        );
+        (contents, imports, nested_declarations)
     };
-    if !imports.is_empty() {
+    if !imports.is_empty() || !nested_declarations.is_empty() {
         let mut guard = lock.write();
         let rules = &mut contents.rules.write_with(&mut guard).0;
         for (index, rule) in imports {
             rules[index] = rule;
         }
+        for (rule, declaration) in nested_declarations {
+            *rule.write_with(&mut guard) = declaration;
+        }
     }
     contents
+}
+
+fn collect_nested_declaration_copies(
+    original: &[CssRule],
+    copied: &[CssRule],
+    original_guard: &SharedRwLockReadGuard<'_>,
+    copied_guard: &SharedRwLockReadGuard<'_>,
+    lock: &SharedRwLock,
+    replacements: &mut Vec<(Arc<Locked<NestedDeclarationsRule>>, NestedDeclarationsRule)>,
+) {
+    for (original, copied) in original.iter().zip(copied) {
+        match (original, copied) {
+            (CssRule::NestedDeclarations(original), CssRule::NestedDeclarations(copied)) => {
+                let original = original.read_with(original_guard);
+                // Stylo clones the rule wrapper but can share its declaration block.
+                if Arc::ptr_eq(&original.block, &copied.read_with(copied_guard).block) {
+                    replacements.push((
+                        copied.clone(),
+                        original.deep_clone_with_lock(lock, original_guard),
+                    ));
+                }
+            }
+            // Detached imports are empty placeholders and are replaced separately.
+            (CssRule::Import(_), _) => {}
+            _ => collect_nested_declaration_copies(
+                original.children(original_guard),
+                copied.children(copied_guard),
+                original_guard,
+                copied_guard,
+                lock,
+                replacements,
+            ),
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -192,6 +240,53 @@ pub fn stylesheet_import_urls_with_stylo(css_text: &str, base_url: &Url) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use style::shared_lock::ToCssWithGuard;
+
+    #[test]
+    fn detached_stylesheet_clone_preserves_nested_declarations() {
+        let base = Url::parse("https://example.test/").unwrap();
+        let stylesheet = parse_detached_author_stylesheet_with_stylo(
+            r#"@import "child.css" screen;
+               @layer theme {
+                   .target {
+                       & .child { color: blue; }
+                       color: red;
+                   }
+               }"#,
+            &base,
+            QuirksMode::NoQuirks,
+        );
+        let lock = SharedRwLock::new();
+        let copy = clone_detached_stylesheet_contents_with_stylo(&stylesheet, &lock);
+        let (original, copied) = {
+            let original_guard = stylesheet.shared_lock.read();
+            let guard = lock.read();
+            let original = &stylesheet.contents(&original_guard).rules(&original_guard)[1];
+            let copied = &copy.rules(&guard)[1];
+            assert_eq!(
+                copied.to_css_string(&guard),
+                original.to_css_string(&original_guard)
+            );
+            let declaration_block = |rule: &CssRule, guard: &_| {
+                let style_rule = &rule.children(guard)[0];
+                let CssRule::NestedDeclarations(rule) = &style_rule.children(guard)[1] else {
+                    panic!("expected a nested declarations rule");
+                };
+                rule.read_with(guard).block.clone()
+            };
+            (
+                declaration_block(original, &original_guard),
+                declaration_block(copied, &guard),
+            )
+        };
+        *copied.write_with(&mut lock.write()) = Default::default();
+        assert!(copied.read_with(&lock.read()).is_empty());
+        assert!(
+            !original
+                .read_with(&stylesheet.shared_lock.read())
+                .is_empty()
+        );
+    }
 
     #[test]
     fn discovers_native_imports_in_rule_order_and_resolves_the_parser_base() {
