@@ -1,6 +1,38 @@
 use super::*;
 
 #[tokio::test]
+async fn shared_array_buffer_constructor_follows_worker_isolation() {
+    ensure_v8();
+    for isolated in [false, true] {
+        let mut handle = spawn_test_worker_with_options(
+            WorkerSpawnOptions::new(
+                r#"
+                const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'SharedArrayBuffer');
+                postMessage([crossOriginIsolated, typeof SharedArrayBuffer, Boolean(descriptor),
+                    descriptor ? new SharedArrayBuffer(8).byteLength : null]);
+                close();
+                "#
+                .into(),
+                "https://shared-memory-worker.test/exposure.js".into(),
+            )
+            .with_policy_context(crate::types::SubresourcePolicyContext {
+                cross_origin_isolated: isolated,
+                ..Default::default()
+            }),
+        );
+        let message = timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            expect_post_json(message),
+            if isolated {
+                r#"[true,"function",true,8]"#
+            } else {
+                r#"[false,"undefined",false,null]"#
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn worker_compression_streams_roundtrip_all_formats() {
     ensure_v8();
     let mut handle = spawn_worker(

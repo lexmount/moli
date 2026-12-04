@@ -40,6 +40,7 @@ impl ScriptVmDefaultWorldBootstrap {
             None,
             env.top_level_storage_key.clone(),
             None,
+            None,
             Some(ScriptVmInitialDocumentEnvironment {
                 security_token: None,
                 opaque_origin,
