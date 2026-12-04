@@ -187,6 +187,49 @@ async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-mask.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="60" height="24" style="display:block">
+                <defs color="white">
+                    <mask id="light" maskContentUnits="objectBoundingBox">
+                        <rect width=".5" height="1" fill="currentColor"/>
+                    </mask>
+                    <mask id="black" maskContentUnits="objectBoundingBox">
+                        <rect width=".5" height="1" fill="black"/>
+                    </mask>
+                </defs>
+                <rect id="target" x="2" y="2" width="16" height="18" fill="red" mask="url(#light)"/>
+                <rect x="22" y="2" width="16" height="18" fill="green" mask="url(#black)"/>
+                <rect x="42" y="2" width="16" height="18" fill="blue" mask="url(#black)" style="mask-mode:alpha"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize| {
+            let at = (10 * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(5), [255, 0, 0, 255]);
+        assert_eq!(pixel(14), [255, 255, 255, 255]);
+        assert_eq!(pixel(25), [255, 255, 255, 255]);
+        assert_eq!(pixel(45), [0, 0, 255, 255]);
+        assert_eq!(pixel(54), [255, 255, 255, 255]);
+        assert_eq!(page_vm.vm_mut().eval("String(document.getElementById('target').getBBox().width)")?, "16");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG mask units, inherited colors, and alpha mode should paint natively");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

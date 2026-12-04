@@ -14,14 +14,16 @@ use moli_layout::{
     DocumentLayoutServices, InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad,
     LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
     svg::{
-        SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport,
-        resolve_svg_stroke, resolve_svg_transform,
+        SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeEffects, SvgShapeInput, SvgShapeStroke,
+        SvgViewport, resolve_svg_stroke, resolve_svg_transform,
     },
 };
 use moli_svg::{SvgCapabilities, SvgElementKind};
 use style::color::ColorSpace;
 use style::properties::{ComputedValues, LonghandId, PropertyId};
-use style::values::computed::{SVGPaint, SVGPaintKind, basic_shape::ClipPath as ComputedClipPath};
+use style::values::computed::{
+    Image, SVGPaint, SVGPaintKind, basic_shape::ClipPath as ComputedClipPath,
+};
 use style_traits::ToCss;
 
 use crate::{
@@ -38,6 +40,7 @@ use super::{
     inline_svg_clip::svg_shape_clip,
     inline_svg_filter::svg_shape_filter,
     inline_svg_gradient::{computed_svg_color, gradient_brush},
+    inline_svg_mask::svg_shape_mask,
     inline_svg_text::shape_inline_svg_text,
 };
 
@@ -309,6 +312,7 @@ fn collect_native_input(
     let computed = root_style.stylo_computed_values()?;
     if !native_svg_paint_style(computed)
         || !computed.clone_filter().0.is_empty()
+        || has_mask(computed)
         || svg_filter_attribute(runtime, root, computed).is_some()
         || !matches!(computed.clone_clip_path(), ComputedClipPath::None)
     {
@@ -390,6 +394,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 || (!is_geometry
                     && (!matches!(computed.clone_clip_path(), ComputedClipPath::None)
                         || !computed.clone_filter().0.is_empty()
+                        || has_mask(&computed)
                         || svg_filter_attribute(self.runtime, child, &computed).is_some()))
             {
                 return None;
@@ -485,6 +490,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             if !native_svg_paint_style(&style)
                 || !matches!(style.clone_clip_path(), ComputedClipPath::None)
                 || !style.clone_filter().0.is_empty()
+                || has_mask(&style)
                 || svg_filter_attribute(self.runtime, target, &style).is_some()
                 || style.clone_opacity() != 1.0
             {
@@ -587,13 +593,13 @@ impl NativeSvgCollector<'_, '_, '_> {
         };
         let clip = match computed.clone_clip_path() {
             ComputedClipPath::None => None,
-            ComputedClipPath::Url(reference) => Some(Box::new(svg_shape_clip(
+            ComputedClipPath::Url(reference) => Some(svg_shape_clip(
                 &mut self.reads.borrow_mut(),
                 element.handle(),
                 &reference,
                 viewport,
                 &geometry,
-            )?)),
+            )?),
             _ => return None,
         };
         if !computed.clone_filter().0.is_empty() {
@@ -607,20 +613,37 @@ impl NativeSvgCollector<'_, '_, '_> {
             if !matches!(&fill, SvgBrush::Solid(_)) || stroke.is_some() {
                 return None;
             }
-            Some(Box::new(svg_shape_filter(
+            Some(svg_shape_filter(
                 self.runtime.dom_host(),
                 element.handle(),
                 filter,
                 viewport,
                 &geometry,
-            )?))
+            )?)
         } else {
             None
         };
+        let mask = if has_mask(computed) {
+            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
+                return None;
+            };
+            let mode = computed.get_svg().mask_mode.0.first()?;
+            Some(svg_shape_mask(
+                &mut self.reads.borrow_mut(),
+                element.handle(),
+                reference,
+                *mode,
+                viewport,
+                &geometry,
+            )?)
+        } else {
+            None
+        };
+        let effects = (clip.is_some() || filter.is_some() || mask.is_some())
+            .then(|| Box::new(SvgShapeEffects { clip, filter, mask }));
         Some(SvgShapeInput {
             element_index,
-            filter,
-            clip,
+            effects,
             geometry,
             transform,
             fill,
@@ -663,7 +686,7 @@ fn clips_svg_overflow(style: &ComputedValues) -> bool {
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }
 
-fn svg_filter_attribute<'a>(
+pub(super) fn svg_filter_attribute<'a>(
     runtime: &'a PageScriptHost,
     handle: DomHandle,
     computed: &ComputedValues,
@@ -678,20 +701,21 @@ fn svg_filter_attribute<'a>(
         })
 }
 
-fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
-    use style::{
-        properties::generated::longhands::{
-            mix_blend_mode::computed_value::T as MixBlendMode,
-            shape_rendering::computed_value::T as ShapeRendering,
-        },
-        values::computed::Image,
-    };
+pub(super) fn has_mask(style: &ComputedValues) -> bool {
     style
-        .clone_mask_image()
+        .get_svg()
+        .mask_image
         .0
         .iter()
-        .all(|image| matches!(image, Image::None))
-        && style.clone_mix_blend_mode() == MixBlendMode::Normal
+        .any(|image| !matches!(image, Image::None))
+}
+
+fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
+    use style::properties::generated::longhands::{
+        mix_blend_mode::computed_value::T as MixBlendMode,
+        shape_rendering::computed_value::T as ShapeRendering,
+    };
+    style.clone_mix_blend_mode() == MixBlendMode::Normal
         && style.clone_marker_start().is_none()
         && style.clone_marker_mid().is_none()
         && style.clone_marker_end().is_none()
