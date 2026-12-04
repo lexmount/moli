@@ -427,3 +427,6 @@ fn resource_timing_initiator_url_stays_readonly_and_is_omitted_from_json() {
 })()
 "#).unwrap(), r#"["get initiatorUrl",0,true,true,true,false,"",false,false,3]"#);
 }
+
+#[path = "../performance_measurement_interfaces.rs"]
+mod performance_measurement_interfaces;
