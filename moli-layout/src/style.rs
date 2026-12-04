@@ -1747,7 +1747,11 @@ impl ResolvedLayoutStyle {
         });
     }
 
-    pub(crate) fn prepare_element_overflow(&mut self) {
+    pub(crate) fn prepare_element_overflow(&mut self, overflow: [LayoutOverflowMode; 2]) {
+        if overflow != self.overflow_modes() {
+            [self.overflow_x, self.overflow_y] = overflow;
+            self.overflow_clips = overflow != [LayoutOverflowMode::Visible; 2];
+        }
         self.numeric.set_numeric_overflow(taffy::Point {
             x: self.overflow_x.numeric_overflow(),
             y: self.overflow_y.numeric_overflow(),

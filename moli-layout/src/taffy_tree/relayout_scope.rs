@@ -485,9 +485,10 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         let graph_us = graph_started.map(|started| started.elapsed().as_micros());
         world.begin_numeric_layout_tracking();
         for &id in members {
-            world.boxes[id].style.prepare_element_overflow();
+            let layout_box = &mut world.boxes[id];
+            layout_box.prepare_element_overflow();
             if id != self.root {
-                world.boxes[id].inline_static_position = None;
+                layout_box.inline_static_position = None;
             }
             world.clear_layout_caches(id);
         }
