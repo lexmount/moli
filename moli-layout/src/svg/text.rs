@@ -36,6 +36,7 @@ struct SvgClusterPosition {
     range: Range<usize>,
     rect: LayoutRect,
     advance: f32,
+    baseline: f32,
 }
 
 #[derive(Debug)]
@@ -225,6 +226,7 @@ impl SvgTextLayout {
                     range: cluster.text_range(),
                     rect: LayoutRect::new(offset.min(next), top, advance.abs(), height),
                     advance,
+                    baseline: position.y,
                 });
                 offset = next;
             }
@@ -271,6 +273,80 @@ impl SvgTextLayout {
                 false
             }
         });
+        self.bounds = self
+            .positions
+            .iter()
+            .map(|position| position.rect)
+            .reduce(LayoutRect::union)
+            .unwrap_or_default();
+    }
+
+    pub fn position_glyphs(
+        &mut self,
+        x: &[f32],
+        y: &[f32],
+        dx: &[f32],
+        dy: &[f32],
+        baseline: f32,
+        style: &ComputedValues,
+    ) {
+        let characters = self
+            .text
+            .char_indices()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let mut offsets = Vec::with_capacity(self.positions.len());
+        let mut chunks = Vec::new();
+        let (mut current_x, mut current_y) = (0.0, 0.0);
+        let mut chunk_start = (0, 0.0);
+        let anchor = match style.clone_text_anchor() {
+            TextAnchor::Start => 0.0,
+            TextAnchor::Middle => 0.5,
+            TextAnchor::End => 1.0,
+        };
+        for (index, position) in self.positions.iter().enumerate() {
+            let character = characters.partition_point(|&offset| offset < position.range.start);
+            let absolute_x = x.get(character).copied();
+            let absolute_y = y.get(character).copied();
+            if index != 0 && (absolute_x.is_some() || absolute_y.is_some()) {
+                chunks.push((chunk_start.0..index, (current_x - chunk_start.1) * anchor));
+            }
+            current_x = absolute_x.unwrap_or(current_x) + dx.get(character).copied().unwrap_or(0.0);
+            current_y = absolute_y.unwrap_or(current_y) + dy.get(character).copied().unwrap_or(0.0);
+            if index == 0 || absolute_x.is_some() || absolute_y.is_some() {
+                chunk_start = (index, current_x);
+            }
+            offsets.push(PaintPoint::new(
+                current_x - position.rect.x,
+                current_y - baseline,
+            ));
+            current_x += position.advance;
+        }
+        chunks.push((
+            chunk_start.0..offsets.len(),
+            (current_x - chunk_start.1) * anchor,
+        ));
+        for (span, shift) in chunks {
+            for offset in &mut offsets[span] {
+                offset.x -= shift;
+            }
+        }
+        for run in &mut self.runs {
+            for (glyph, cluster) in run.glyphs.iter_mut().zip(&run.clusters) {
+                let index = self
+                    .positions
+                    .partition_point(|position| position.range.end <= cluster.start);
+                if let Some(offset) = offsets.get(index) {
+                    glyph.x += offset.x;
+                    glyph.y += offset.y;
+                }
+            }
+        }
+        for (position, offset) in self.positions.iter_mut().zip(offsets) {
+            position.rect.x += offset.x;
+            position.rect.y += offset.y;
+            position.baseline += offset.y;
+        }
         self.bounds = self
             .positions
             .iter()
@@ -350,7 +426,7 @@ impl SvgTextLayout {
         }
     }
 
-    pub fn rotate_glyphs(&mut self, degrees: &[f64], baseline: f32) {
+    pub fn rotate_glyphs(&mut self, degrees: &[f64]) {
         if degrees.is_empty() {
             return;
         }
@@ -366,7 +442,7 @@ impl SvgTextLayout {
                 let index = characters.partition_point(|&offset| offset < position.range.start);
                 let angle = degrees[index.min(degrees.len() - 1)].to_radians();
                 let (sin, cos) = angle.sin_cos();
-                let (x, y) = (f64::from(position.rect.x), f64::from(baseline));
+                let (x, y) = (f64::from(position.rect.x), f64::from(position.baseline));
                 LayoutTransform2D::new([
                     cos,
                     sin,

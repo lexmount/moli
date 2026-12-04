@@ -573,6 +573,7 @@ pub enum SvgSceneNode {
         spans: Box<[(usize, LayoutRect)]>,
         opacity: f32,
         blend: PaintBlendMode,
+        effects: Option<Box<SvgEffects>>,
     },
     Embedded {
         element_index: usize,
@@ -648,11 +649,16 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
             .map(|child| match child {
                 SvgSceneNode::Shape(shape) => shape.retained_bytes(),
                 SvgSceneNode::Text {
-                    text, fill, spans, ..
+                    text,
+                    fill,
+                    spans,
+                    effects,
+                    ..
                 } => {
                     text.retained_bytes()
                         + size_of_val(spans.as_ref())
                         + fill.as_ref().map_or(0, SvgBrush::retained_bytes)
+                        + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
                 }
                 SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
                 SvgSceneNode::Container {
@@ -727,6 +733,7 @@ impl SvgProjection {
                 spans,
                 opacity,
                 blend,
+                effects,
             } => {
                 let local_to_viewport = parent.concatenate(*transform);
                 if let Some(objects) = &mut self.objects {
@@ -739,12 +746,18 @@ impl SvgProjection {
                 if let Some(paint) = &mut self.paint {
                     let transform = local_to_viewport;
                     let layer = paint.begin_opacity_group(*opacity, *blend);
+                    if let Some(effects) = effects.as_deref() {
+                        paint.begin_effects(effects, transform);
+                    }
                     paint.note_paint_bounds(text.ink_bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
                         fill: fill.clone(),
                         transform,
                     });
+                    if let Some(effects) = effects.as_deref() {
+                        paint.end_effects(effects, transform);
+                    }
                     paint.end_opacity_group(layer);
                 }
                 (*element_index, *transform, text.bounds())

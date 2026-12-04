@@ -271,13 +271,11 @@ where
     }
 
     /// Locate a scene by the descendant identity from the sampled DOM.
-    pub fn pending_frozen_svg_input(
-        &self,
-        element: N,
-    ) -> Option<(N, LayoutSize, &crate::InlineSvgInput<N>)> {
+    pub fn pending_frozen_svg_input(&self, element: N) -> Option<(N, &crate::InlineSvgInput<N>)> {
         let frozen = self.frozen_inline_svg.as_ref()?;
         let root = *frozen.owners.get(&element)?;
-        Some((root, self.pending_svg_viewport(root)?, frozen.input(root)?))
+        self.pending_svg_viewport(root)?;
+        Some((root, frozen.input(root)?))
     }
 
     /// Publish object quads in the exact layout member that measured the SVG.
@@ -524,13 +522,13 @@ where
     /// budget, materialize their quads before admitting the publication.
     pub fn validate_retention_budget_with_svg_fallback(
         &mut self,
-        mut decode: impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<(N, LayoutQuad)>,
+        mut project: impl FnMut(&crate::InlineSvgInput<N>) -> Vec<(N, LayoutQuad)>,
     ) -> Result<(), LayoutError> {
         let mut metrics = self.retention_metrics();
         if metrics.estimated_geometry_bytes > MAX_RETAINED_LAYOUT_TREE_BYTES
             && metrics.box_count <= MAX_RETAINED_LAYOUT_BOXES
             && metrics.fragment_count <= MAX_RETAINED_LAYOUT_FRAGMENTS
-            && self.materialize_frozen_svg_geometry(&mut decode)
+            && self.materialize_frozen_svg_geometry(&mut project)
         {
             metrics = self.retention_metrics();
         }
@@ -539,7 +537,7 @@ where
 
     pub fn materialize_frozen_svg_geometry(
         &mut self,
-        decode: &mut impl FnMut(N, &crate::InlineSvgInput<N>, LayoutSize) -> Vec<(N, LayoutQuad)>,
+        project: &mut impl FnMut(&crate::InlineSvgInput<N>) -> Vec<(N, LayoutQuad)>,
     ) -> bool {
         let mut materialized = false;
         if let Some(frozen) = self.frozen_inline_svg.take() {
@@ -547,8 +545,8 @@ where
                 .inputs
                 .into_iter()
                 .filter_map(|(root, input)| {
-                    let size = self.pending_svg_viewport(root)?;
-                    Some((root, decode(root, &input, size)))
+                    self.pending_svg_viewport(root)?;
+                    Some((root, project(&input)))
                 })
                 .collect();
             self.record_painted_svg_geometry(scenes);

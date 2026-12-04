@@ -1055,11 +1055,11 @@ impl PageScriptHost {
                 let mut seen = std::collections::HashSet::new();
                 let geometry = sources
                     .filter_map(|source| tree.pending_frozen_svg_input(source))
-                    .filter(|(root, _, _)| seen.insert(*root))
-                    .map(|(root, size, input)| {
+                    .filter(|(root, _)| seen.insert(*root))
+                    .map(|(root, input)| {
                         (
                             root,
-                            crate::layout_renderer::decode_frozen_svg_geometry(root, input, size),
+                            crate::layout_renderer::project_frozen_svg_geometry(input),
                         )
                     })
                     .collect();
