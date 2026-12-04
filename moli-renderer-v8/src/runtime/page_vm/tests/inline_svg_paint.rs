@@ -271,6 +271,42 @@ async fn inline_svg_uses_native_drop_shadow_and_saturate_primitives() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_luminance_mask_uses_the_composited_resource_scene() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-mask-scene.html")?,
+        );
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="48" height="24" style="display:block">
+              <defs><mask id="pane" maskContentUnits="objectBoundingBox">
+                <g><rect width="1" height="1" fill="white"/>
+                   <rect x=".3" y=".3" width=".4" height=".4" fill="black"/></g>
+              </mask></defs>
+              <rect x="2" y="2" width="18" height="18" fill="red" mask="url(#pane)"/>
+              <rect x="26" y="2" width="18" height="18" fill="blue" mask="url(#pane)" style="mask-mode:alpha"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm.vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 24, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(5, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(11, 11), [255, 255, 255, 255]);
+        assert_eq!(pixel(29, 5), [0, 0, 255, 255]);
+        assert_eq!(pixel(35, 11), [0, 0, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("luminance masks should convert the completed SVG resource to alpha");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -1004,6 +1040,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
             "#,
             )?;
             let parsed = crate::layout_renderer::svg_scene_count();
+            let bridge_decodes = crate::layout_renderer::svg_parse_count();
             let shot = vm
                 .screenshot_layout_snapshot(viewport)?
                 .expect("viewport screenshot");
@@ -1012,6 +1049,7 @@ async fn inline_svg_capture_decodes_only_the_effective_paint_region() {
                 parsed + 4,
                 "{policy:?}"
             );
+            assert_eq!(crate::layout_renderer::svg_parse_count(), bridge_decodes);
             let screen = moli_paint::raster_snapshot(&shot)?;
             let pixel = (20 * screen.width as usize + 55) * 4;
             assert_eq!(&screen.rgba[pixel..pixel + 4], [0, 255, 0, 255]);

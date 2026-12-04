@@ -510,6 +510,9 @@ pub enum PaintFilter {
     Opacity(f32),
     Saturate(f32),
     Sepia(f32),
+    LuminanceToAlpha {
+        linear_rgb: bool,
+    },
     DropShadow {
         offset: PaintPoint,
         blur_radius: f32,
