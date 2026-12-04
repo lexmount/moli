@@ -2115,6 +2115,7 @@ where
         if layout_box.is_replaced() {
             return self.compute_leaf(id, inputs);
         }
+        let needs_complete_measurement = self.measure_baselines || measured_sizes.is_some();
         let inputs = if let Some(axes) = layout_box.size_query_axes() {
             let contains_requested_axes = match inputs.axis {
                 taffy::RequestedAxis::Horizontal => axes.width,
@@ -2122,7 +2123,7 @@ where
                 taffy::RequestedAxis::Both => axes.width && axes.height,
             };
             if inputs.run_mode == RunMode::ComputeSize
-                && !self.measure_baselines
+                && !needs_complete_measurement
                 && inputs.sizing_purpose != SizingPurpose::Layout
                 && contains_requested_axes
             {
@@ -2142,7 +2143,7 @@ where
             );
         }
 
-        if self.measure_baselines
+        if needs_complete_measurement
             && inputs.run_mode == RunMode::ComputeSize
             && !kind.is_table_wrapper()
         {
@@ -2398,17 +2399,23 @@ where
         let style = numeric.view();
         // The 0.15 leaf contract takes space after margins. Both the native
         // block parent and the IFC float parent already supply that space.
-        let leaf_inputs = inputs;
-        // The leaf adapter's size-only shortcut drops the line baselines.
-        // Only the adapter needs full measurement: the original inputs still
-        // keep Parley on its measurement path without final paint fragments.
-        let leaf_inputs = if self.measure_baselines && inputs.run_mode == RunMode::ComputeSize {
+        let needs_inline_child_sizes = measured_sizes.is_some()
+            && self.boxes[id]
+                .inline_layout
+                .as_ref()
+                .is_some_and(|context| !context.objects.is_empty());
+        // A fixed-size leaf can skip its measure callback. Baselines and
+        // inline child sizes need that callback, while the original inputs
+        // keep Parley on its measurement path.
+        let leaf_inputs = if (self.measure_baselines || needs_inline_child_sizes)
+            && inputs.run_mode == RunMode::ComputeSize
+        {
             LayoutInput {
                 run_mode: RunMode::PerformLayout,
-                ..leaf_inputs
+                ..inputs
             }
         } else {
-            leaf_inputs
+            inputs
         };
         let mut inline_context = self.boxes[id]
             .inline_layout
