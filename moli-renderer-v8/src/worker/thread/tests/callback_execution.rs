@@ -37,6 +37,27 @@ async fn worker_performance_observer_delivery_follows_registration_order_after_r
 }
 
 #[tokio::test]
+async fn worker_performance_observer_callbacks_complete_microtasks_before_next_observer() {
+    ensure_v8();
+    let source = format!(
+        "({}).then(result => {{ postMessage(result); close(); }});",
+        include_str!("../../../../tests/fixtures/performance-observer-callback-cleanup.js"),
+    );
+    let mut handle = spawn_worker(
+        source,
+        "https://performance-observer-cleanup.test/worker.js".into(),
+    );
+    let message = timeout(TIMEOUT, handle.recv())
+        .await
+        .expect("observer callbacks timed out")
+        .expect("worker closed before reporting callback order");
+    assert_eq!(
+        expect_post_json(message),
+        r#"[["A","microtask"],["A","error","next error listener","microtask","error microtask"]]"#,
+    );
+}
+
+#[tokio::test]
 async fn worker_webidl_callback_execution_preserves_api_exception_policies() {
     ensure_v8();
     let source = format!(

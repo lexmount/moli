@@ -36,6 +36,7 @@ mod owner_sources;
 mod parse_time;
 mod parser_async_module_admission;
 mod parser_owned_module_continuation;
+mod performance_timeline;
 mod popup_load_event;
 mod post_domcontentloaded_runtime;
 mod post_parse_owner_work;
@@ -386,6 +387,10 @@ pub(crate) use self::parser_async_module_admission::{
 pub(crate) use self::parser_owned_module_continuation::{
     PageParserOwnedModuleContinuationBodyActivity, PageParserOwnedModuleContinuationTargetEffect,
     PageParserOwnedModuleContinuationTurnAction,
+};
+pub(crate) use self::performance_timeline::{
+    RendererPagePerformanceTimelineSender, RendererPagePerformanceTimelineTask,
+    RendererPagePerformanceTimelineTaskId,
 };
 pub(crate) use self::popup_load_event::{
     PagePopupLoadEventTargetEffect, PagePopupLoadEventTurnAction, PagePopupLoadEventTurnOutcome,

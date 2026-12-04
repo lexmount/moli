@@ -1,41 +1,65 @@
 use super::observer::{
     array_contains_string, performance_observer_active, performance_observer_entry_types,
     performance_observer_observed_type, performance_observer_pending,
-    performance_observer_scheduled, set_performance_observer_pending,
-    set_performance_observer_scheduled,
+    set_performance_observer_pending,
 };
 use super::registration::{
     PerformanceObserverRegistration, active_performance_observers,
     performance_observer_callback_is_current,
 };
 use super::*;
+use crate::{
+    script_execution::perform_callback_cleanup_microtask_checkpoint,
+    v8_execution_watchdog::V8ExecutionWatchdog,
+};
 use moli_webapi::performance::observer::build_performance_observer_callback_options;
 
-fn performance_observer_flush_callback<'s>(
+pub(crate) fn clear_performance_observer_task_queued(scope: &mut v8::PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
+    let queued = v8::Boolean::new(scope, false);
+    set_private_value(
+        scope,
+        global,
+        PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT,
+        queued.into(),
+    );
+}
+
+pub(crate) fn deliver_performance_observer_task(scope: &mut v8::PinScope<'_, '_>) -> bool {
+    let context = scope.get_current_context();
+    clear_performance_observer_task_queued(scope);
+    let mut invoked = false;
+    for observer in active_performance_observers(scope, context) {
+        if scope.is_execution_terminating()
+            || V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
+            || crate::worker::worker_termination_requested(scope)
+        {
+            break;
+        }
+        invoked |= deliver_performance_observer(scope, observer);
+    }
+    invoked
+}
+
+fn deliver_performance_observer<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    _args: v8::FunctionCallbackArguments<'s>,
-    _rv: v8::ReturnValue<'_, v8::Value>,
-) {
-    let Some(observer) = pop_first_object_from_global_queue(scope, PERFORMANCE_OBSERVER_QUEUE_SLOT)
-    else {
-        return;
-    };
-    set_performance_observer_scheduled(scope, observer, false);
+    observer: v8::Local<'s, v8::Object>,
+) -> bool {
     if !performance_observer_active(scope, observer) {
-        return;
+        return false;
     }
     let Some(pending) = performance_observer_pending(scope, observer) else {
-        return;
+        return false;
     };
     if pending.length() == 0 {
-        return;
+        return false;
     }
     let next_pending = v8::Array::new(scope, 0);
     set_performance_observer_pending(scope, observer, next_pending);
     let Some(delivery) = PerformanceObserverRegistration::from_observer(scope, observer)
         .and_then(|registration| registration.prepare_delivery(scope))
     else {
-        return;
+        return false;
     };
     let dropped_entries_count =
         super::observer::take_performance_observer_dropped_entries_count(scope, observer);
@@ -50,13 +74,18 @@ fn performance_observer_flush_callback<'s>(
         (list, options)
     };
     let observer_value: v8::Local<'_, v8::Value> = observer.into();
-    delivery.invoke_and_report(
+    let invoked = delivery.invoke_and_report(
         scope,
         "performanceobserver",
         "PerformanceObserver callback",
         observer_value,
         &[list.into(), observer_value, options.into()],
     );
+    // Include microtasks queued while reporting an exception from this callback.
+    if invoked {
+        perform_callback_cleanup_microtask_checkpoint(scope);
+    }
+    invoked
 }
 
 pub(super) fn enqueue_buffered_performance_entries<'s>(
@@ -94,6 +123,7 @@ pub(in crate::context_bootstrap) fn queue_matching_performance_observers<'s>(
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, timeline_context);
+    let mut appended = false;
     for observer in active_performance_observers(scope, timeline_context) {
         if !performance_observer_callback_is_current(scope, observer) {
             let pending = v8::Array::new(scope, 0);
@@ -110,32 +140,41 @@ pub(in crate::context_bootstrap) fn queue_matching_performance_observers<'s>(
             continue;
         };
         let _ = pending.set_index(scope, pending.length(), entry.into());
-        queue_performance_observer_delivery(scope, observer);
+        appended = true;
+    }
+    if appended {
+        queue_performance_observer_delivery(scope);
     }
 }
 
-pub(super) fn queue_performance_observer_delivery<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) {
-    let Some(context) = observer.get_creation_context(scope) else {
+pub(super) fn queue_performance_observer_delivery(scope: &mut v8::PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
+    if get_private_value(scope, global, PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT)
+        .is_some_and(|value| value.is_true())
+    {
         return;
+    }
+    let queued = if let Some(host_ptr) = crate::util::context_host_ptr_from_global_bridge(scope) {
+        unsafe { &mut *host_ptr }.queue_performance_observer_task(scope)
+    } else {
+        crate::worker::get_worker_state(scope).is_some_and(|state| {
+            let state = state.borrow();
+            state.callback_task_delivery_allowed()
+                && state
+                    .worker_wake_tx
+                    .send(crate::worker::WorkerMessage::PerformanceObserver)
+                    .is_ok()
+        })
     };
-    // The queue and native flush trampoline belong to the observer's global,
-    // even when observe() was borrowed from another Realm. Callback Realm
-    // entry remains the shared Web IDL execution layer's responsibility.
-    let scope = &mut v8::ContextScope::new(scope, context);
-    if performance_observer_scheduled(scope, observer) {
-        return;
+    if queued {
+        let queued = v8::Boolean::new(scope, true);
+        set_private_value(
+            scope,
+            global,
+            PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT,
+            queued.into(),
+        );
     }
-    if !performance_observer_callback_is_current(scope, observer) {
-        let pending = v8::Array::new(scope, 0);
-        set_performance_observer_pending(scope, observer, pending);
-        return;
-    }
-    set_performance_observer_scheduled(scope, observer, true);
-    push_object_to_global_queue(scope, PERFORMANCE_OBSERVER_QUEUE_SLOT, observer);
-    schedule_scope_callback(scope, performance_observer_flush_callback, None);
 }
 
 fn performance_observer_matches_entry_type<'s>(

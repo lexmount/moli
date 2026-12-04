@@ -513,6 +513,9 @@ pub(crate) use self::notification_runtime::{
     build_notification_object_from_snapshot, notification_get_options_tag,
     notification_options_payload,
 };
+pub(crate) use self::performance_observer_runtime::{
+    clear_performance_observer_task_queued, deliver_performance_observer_task,
+};
 pub(crate) use self::performance_runtime::{
     FetchResourceTiming, ResourcePerformanceEntry, bind_document_performance,
     bind_window_performance_seed, current_performance_time_origin,

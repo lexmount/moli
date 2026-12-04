@@ -32,8 +32,6 @@ struct PerformanceObserverObjectDeclaration<'s> {
     entry_types: (),
     #[webapi(slot = PERFORMANCE_OBSERVER_ACTIVE_SLOT, init = false)]
     active: (),
-    #[webapi(slot = PERFORMANCE_OBSERVER_SCHEDULED_SLOT, init = false)]
-    scheduled: (),
     #[webapi(slot = PERFORMANCE_OBSERVER_REQUIRES_DROPPED_ENTRIES_SLOT, init = false)]
     requires_dropped_entries: (),
 }
@@ -233,7 +231,7 @@ pub(in crate::context_bootstrap) fn performance_observer_observe_callback<'s>(
         if let Some(performance) = performance {
             enqueue_buffered_performance_entries(scope, performance, args.this());
         }
-        queue_performance_observer_delivery(scope, args.this());
+        queue_performance_observer_delivery(scope);
     }
     rv.set_undefined();
 }
@@ -439,27 +437,6 @@ fn set_performance_observer_active(
     active: bool,
 ) {
     set_performance_observer_bool_slot(scope, observer, PERFORMANCE_OBSERVER_ACTIVE_SLOT, active);
-}
-
-pub(super) fn performance_observer_scheduled<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    observer: v8::Local<'s, v8::Object>,
-) -> bool {
-    performance_observer_slot_bool(scope, observer, PERFORMANCE_OBSERVER_SCHEDULED_SLOT)
-        .unwrap_or(false)
-}
-
-pub(super) fn set_performance_observer_scheduled(
-    scope: &mut v8::PinScope<'_, '_>,
-    observer: v8::Local<'_, v8::Object>,
-    scheduled: bool,
-) {
-    set_performance_observer_bool_slot(
-        scope,
-        observer,
-        PERFORMANCE_OBSERVER_SCHEDULED_SLOT,
-        scheduled,
-    );
 }
 
 fn performance_observer_slot_value<'s>(

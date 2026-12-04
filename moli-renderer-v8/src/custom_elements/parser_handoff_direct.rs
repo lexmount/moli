@@ -1,6 +1,5 @@
 use super::construction_invocation::{
-    CustomElementConstructorInvocation, can_perform_custom_element_microtask_checkpoint,
-    invoke_custom_element_constructor,
+    CustomElementConstructorInvocation, invoke_custom_element_constructor,
 };
 use super::parser_handoff_attributes::append_parser_custom_element_token_attributes;
 use super::parser_handoff_definition::ParserCustomElementDefinitionMatch;
@@ -15,6 +14,7 @@ use crate::{
     document_runtime::DomHandle,
     dom::native::Attribute,
     native_bridge::{PageScriptHost, document::XHTML_NS},
+    script_execution::can_perform_script_cleanup_microtask_checkpoint,
     script_vm::perform_window_microtask_checkpoint,
 };
 
@@ -75,7 +75,7 @@ pub(super) fn construct_parser_created_custom_element_direct(
     let _dynamic_markup = enter_upgrade_dynamic_markup_insertion(host_ptr, handle);
     let _parser_pause = unsafe { &mut *host_ptr }.enter_parser_pause();
     if unsafe { &*host_ptr }.should_checkpoint_before_parser_custom_element_constructor()
-        && can_perform_custom_element_microtask_checkpoint(scope)
+        && can_perform_script_cleanup_microtask_checkpoint(scope)
     {
         perform_window_microtask_checkpoint(scope);
     }

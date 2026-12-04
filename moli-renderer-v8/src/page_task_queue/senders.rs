@@ -33,6 +33,7 @@ use crate::page_task_queue::RendererPageMessagePortDeliverySender;
 use crate::page_task_queue::RendererPageMiscPlatformApiSender;
 use crate::page_task_queue::RendererPageModuleReactionSender;
 use crate::page_task_queue::RendererPageOpfsTaskSender;
+use crate::page_task_queue::RendererPagePerformanceTimelineSender;
 use crate::page_task_queue::RendererPageServiceWorkerTaskSender;
 use crate::page_task_queue::RendererPageSharedWorkerClientEventSender;
 use crate::page_task_queue::RendererPageStylesheetTaskSender;
@@ -76,6 +77,7 @@ pub(crate) struct RendererPageJsContextTaskSenders {
     file_reading: RendererPageFileReadingSender,
     misc_platform_api: RendererPageMiscPlatformApiSender,
     intersection_observer: RendererPageIntersectionObserverSender,
+    performance_timeline: RendererPagePerformanceTimelineSender,
     font_loading: RendererPageFontLoadingSender,
     navigation_and_traversal: RendererPageNavigationAndTraversalSender,
     rendering_update: RendererPageRenderingUpdateSender,
@@ -146,6 +148,10 @@ impl RendererPageJsContextTaskSenders {
     pub(crate) fn misc_platform_api(&self) -> &RendererPageMiscPlatformApiSender {
         &self.misc_platform_api
     }
+    pub(crate) fn performance_timeline(&self) -> &RendererPagePerformanceTimelineSender {
+        &self.performance_timeline
+    }
+
     pub(crate) fn intersection_observer(&self) -> &RendererPageIntersectionObserverSender {
         &self.intersection_observer
     }
@@ -355,6 +361,7 @@ impl PageRuntimeTaskSource {
                 file_reading: routes.file_reading_sender(root_document),
                 misc_platform_api: routes.misc_platform_api_sender(root_document),
                 intersection_observer: routes.intersection_observer_sender(root_document),
+                performance_timeline: routes.performance_timeline_sender(root_document),
                 font_loading: routes.font_loading_sender(root_document),
                 navigation_and_traversal: routes.navigation_and_traversal_sender(root_document),
                 rendering_update: routes.rendering_update_sender(root_document),

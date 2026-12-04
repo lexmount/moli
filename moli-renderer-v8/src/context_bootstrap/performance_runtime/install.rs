@@ -61,8 +61,8 @@ struct WorkerPerformanceObjectDeclaration {
 #[derive(Default, WebApiObject)]
 #[webapi(fragment)]
 struct PerformanceObserverRuntimeStateDeclaration {
-    #[webapi(slot = PERFORMANCE_OBSERVER_QUEUE_SLOT, init = "array")]
-    queue: (),
+    #[webapi(slot = PERFORMANCE_OBSERVER_TASK_QUEUED_SLOT, init = false)]
+    task_queued: bool,
 }
 
 #[derive(WebApiFunctionTemplate)]

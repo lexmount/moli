@@ -37,6 +37,32 @@ pub(crate) fn construct<'s>(
     run(scope, |scope| constructor.new_instance(scope, arguments))
 }
 
+pub(crate) fn can_perform_script_cleanup_microtask_checkpoint(
+    scope: &v8::PinScope<'_, '_>,
+) -> bool {
+    !scope.is_execution_terminating()
+        && scope
+            .get_current_context()
+            .get_microtask_queue()
+            .is_some_and(|queue| {
+                queue.get_microtasks_scope_depth() == 0 && !queue.is_running_microtasks()
+            })
+}
+
+/// Clean up after a callback has exited its script and incumbent scopes.
+pub(crate) fn perform_callback_cleanup_microtask_checkpoint(scope: &mut v8::PinScope<'_, '_>) {
+    if scope.get_microtasks_policy() != v8::MicrotasksPolicy::Explicit
+        || !can_perform_script_cleanup_microtask_checkpoint(scope)
+        || V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope)
+        || crate::worker::worker_termination_requested(scope)
+    {
+        return;
+    }
+    if !crate::worker::perform_callback_cleanup_checkpoint_if_worker(scope) {
+        crate::script_vm::perform_window_microtask_checkpoint(scope);
+    }
+}
+
 // Page and worker isolates use Explicit policy: this records native nesting,
 // while the script owner still chooses when to checkpoint. Inspector's Scoped
 // policy checkpoints on the outermost scope exit. Auto keeps V8's API behavior.
