@@ -240,14 +240,9 @@ pub fn tokenize_window_features(features: &str) -> WindowFeatures {
 
 /// Parses the value of a boolean window feature according to the HTML Standard.
 pub fn parse_boolean_feature_value(value: &str) -> bool {
-    feature_integer_value(value) != 0
-}
-
-fn feature_integer_value(value: &str) -> i32 {
-    if value.is_empty() || matches!(value, "yes" | "true") {
-        return 1;
-    }
-    parse_integer(value.chars()).unwrap_or(0)
+    value.is_empty()
+        || matches!(value, "yes" | "true")
+        || parse_integer(value.chars()).is_ok_and(|value| value != 0)
 }
 
 fn is_feature_separator(c: char) -> bool {
@@ -457,6 +452,19 @@ mod tests {
                 "background",
                 "persistent",
             ]
+        );
+    }
+
+    #[test]
+    fn window_dimensions_do_not_coerce_boolean_feature_values() {
+        let features = WindowOpenFeatures::parse(
+            "screenx=yes, screeny=-10px, width=true, height, popup=yes, noopener=yes",
+        );
+        assert!(features.is_popup());
+        assert!(features.suppresses_opener());
+        assert_eq!(
+            &features.enabled_feature_strings()[..4],
+            ["left=0", "top=-10", "width=0", "height=0"]
         );
     }
 
