@@ -103,6 +103,19 @@ impl Fixture {
         fixture
     }
 
+    fn in_flow_panel(display: LayoutDisplay) -> Self {
+        let mut fixture = Self::panel(false);
+        let (panel_display, style) = fixture.styles.get_mut(&3).unwrap();
+        *panel_display = display;
+        if matches!(display, LayoutDisplay::Flex | LayoutDisplay::Grid) {
+            style.overflow = taffy::Point {
+                x: Overflow::Visible,
+                y: Overflow::Visible,
+            };
+        }
+        fixture
+    }
+
     fn set_size(&mut self, node: u8, width: f32, height: f32) {
         self.styles
             .entry(node)
@@ -252,12 +265,13 @@ fn relayout(
         NumericLayoutPlan::Subtree(scope) => Some(scope.root),
         NumericLayoutPlan::Document(_) => None,
     };
-    if let ExpectedLayout::Subtree(node) | ExpectedLayout::SubtreeFallback(node) = expected {
-        assert_eq!(
+    match expected {
+        ExpectedLayout::Document => assert_eq!(planned_root, None),
+        ExpectedLayout::Subtree(node) | ExpectedLayout::SubtreeFallback(node) => assert_eq!(
             planned_root,
             prepared.world.source_box(node),
             "selected root for node {node}"
-        );
+        ),
     }
     let measured = measure_prepared_layout_pass(prepared, services).unwrap();
     let actual_root = measured.numeric_metrics.relayout_root.map(|id| {
@@ -424,6 +438,173 @@ fn root_child_insertion_and_removal_replay_the_absolute_boundary() {
 }
 
 #[test]
+fn fixed_size_scrolling_block_replays_descendant_and_child_list_edits() {
+    check_fixed_size_in_flow_edits(LayoutDisplay::Block);
+}
+
+#[test]
+fn fixed_size_flex_replays_descendant_and_child_list_edits() {
+    check_fixed_size_in_flow_edits(LayoutDisplay::Flex);
+}
+
+#[test]
+fn fixed_size_grid_replays_descendant_and_child_list_edits() {
+    check_fixed_size_in_flow_edits(LayoutDisplay::Grid);
+}
+
+fn check_fixed_size_in_flow_edits(display: LayoutDisplay) {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let mut before = Fixture::in_flow_panel(display);
+    if display == LayoutDisplay::Grid {
+        before.styles.get_mut(&3).unwrap().1.grid_template_columns =
+            vec![taffy::style_helpers::length(48.0); 2];
+    }
+    let mut initial = before.cold(&mut services, request);
+    let outside = initial.box_model_for_source(2).unwrap();
+    let panel = initial.box_model_for_source(3).unwrap();
+
+    let mut wider = before.clone();
+    wider.set_size(4, 32.0, 20.0);
+    let mut retained = relayout(
+        &before,
+        &wider,
+        &mut initial,
+        &[LayoutSourceChange::ElementStyle(4)],
+        request,
+        &mut services,
+        ExpectedLayout::Subtree(3),
+    );
+    assert!(retained.metrics.retained_numeric_tree);
+    assert!(retained.metrics.reused_overflow_projection);
+    assert_eq!(
+        retained
+            .element_metrics_for_source(4)
+            .unwrap()
+            .offset_size
+            .width,
+        32.0
+    );
+
+    let mut inserted = wider.clone();
+    inserted.children.get_mut(&3).unwrap().push(5);
+    inserted.set_size(5, 28.0, 20.0);
+    for (from, to, has_inserted_child) in [(&wider, &inserted, true), (&inserted, &wider, false)] {
+        retained = relayout(
+            from,
+            to,
+            &mut retained,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Subtree(3),
+        );
+        assert!(!retained.metrics.retained_numeric_tree);
+        assert_eq!(retained.source_output(5).is_some(), has_inserted_child);
+        assert_eq!(retained.box_model_for_source(2), Some(outside));
+        assert_eq!(retained.box_model_for_source(3), Some(panel));
+    }
+}
+
+#[test]
+fn ordinary_block_requires_an_independent_formatting_context() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for overflow in [Overflow::Visible, Overflow::Clip] {
+        let mut before = Fixture::in_flow_panel(LayoutDisplay::Block);
+        before.styles.get_mut(&3).unwrap().1.overflow = taffy::Point {
+            x: overflow,
+            y: overflow,
+        };
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.set_size(4, 32.0, 20.0);
+        relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[LayoutSourceChange::ElementStyle(4)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+    }
+}
+
+#[test]
+fn in_flow_scrollbar_boundaries_keep_document_reuse() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        let mut before = Fixture::in_flow_panel(display);
+        before.styles.get_mut(&3).unwrap().1.overflow.y = Overflow::Scroll;
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.children.get_mut(&3).unwrap().push(5);
+        after.set_size(5, 28.0, 20.0);
+        relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::Document,
+        );
+    }
+}
+
+#[test]
+fn in_flow_boundaries_require_fixed_sizes_on_both_axes() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    let fixed = size(160.0, 80.0);
+    for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        for panel_size in [
+            Size {
+                width: Dimension::auto(),
+                ..fixed
+            },
+            Size {
+                height: Dimension::auto(),
+                ..fixed
+            },
+            Size {
+                width: Dimension::percent(0.5),
+                ..fixed
+            },
+            Size {
+                width: Dimension::min_content(),
+                ..fixed
+            },
+        ] {
+            let mut before = Fixture::in_flow_panel(display);
+            before.styles.get_mut(&3).unwrap().1.size = panel_size;
+            let mut initial = before.cold(&mut services, request);
+            let mut after = before.clone();
+            after.set_size(4, 32.0, 20.0);
+            relayout(
+                &before,
+                &after,
+                &mut initial,
+                &[LayoutSourceChange::ElementStyle(4)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+        }
+    }
+}
+
+#[test]
 fn document_refresh_rebuilds_mixed_flow_when_absolute_box_enters_flow() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
@@ -456,8 +637,9 @@ fn document_refresh_reuses_nested_absolute_boxes_and_updates_their_owner() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     let mut before = Fixture::panel(true);
-    // Keep the containing block dependent on its formatting children so these
-    // edits exercise the document refresh path.
+    // Keep the containing block and the outside Grid ineligible for replay so
+    // these edits exercise the document refresh path.
+    before.styles.get_mut(&2).unwrap().1.size.height = Dimension::auto();
     before.styles.get_mut(&3).unwrap().1.size.width = Dimension::auto();
     before.children.insert(4, vec![5]);
     before.children.insert(5, vec![6]);
@@ -745,7 +927,7 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
         &[LayoutSourceChange::Node(10)],
         request,
         &mut services,
-        ExpectedLayout::Subtree(3),
+        ExpectedLayout::Subtree(4),
     );
     assert_ne!(
         retained.used_grid_tracks_for_source(4),
@@ -760,6 +942,7 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
     let mut inserted = longer.clone();
     inserted.children.get_mut(&4).unwrap().push(11);
     inserted.set_size(11, 12.0, 12.0);
+    // Adding and removing the implicit row changes the Grid's last baseline.
     let mut retained = relayout(
         &longer,
         &inserted,
@@ -767,7 +950,7 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
         &[LayoutSourceChange::Node(4)],
         request,
         &mut services,
-        ExpectedLayout::Subtree(3),
+        ExpectedLayout::SubtreeFallback(4),
     );
     let mut retained = relayout(
         &inserted,
@@ -776,7 +959,7 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
         &[LayoutSourceChange::Node(4)],
         request,
         &mut services,
-        ExpectedLayout::Subtree(3),
+        ExpectedLayout::SubtreeFallback(4),
     );
     assert!(retained.source_output(11).is_none());
 
@@ -829,9 +1012,18 @@ fn ordinary_grid_rebuilds_tracks_and_out_of_flow_geometry_across_passes() {
 
 #[test]
 fn clipped_flow_root_republishes_its_scroll_extent_and_keeps_parent_geometry() {
+    check_clipped_block_scroll_extent(LayoutDisplay::FlowRoot);
+}
+
+#[test]
+fn clipped_block_bfc_republishes_its_scroll_extent_and_keeps_parent_geometry() {
+    check_clipped_block_scroll_extent(LayoutDisplay::Block);
+}
+
+fn check_clipped_block_scroll_extent(display: LayoutDisplay) {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
-    let before = Fixture::panel(false);
+    let before = Fixture::in_flow_panel(display);
     let mut initial = before.cold(&mut services, request);
     let original_panel = initial.box_model_for_source(3).unwrap();
     let original_parent = initial.element_metrics_for_source(1).unwrap();
@@ -882,6 +1074,55 @@ fn clipped_flow_root_republishes_its_scroll_extent_and_keeps_parent_geometry() {
 }
 
 #[test]
+fn fixed_size_flex_and_grid_retry_when_visible_overflow_changes() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for display in [LayoutDisplay::Flex, LayoutDisplay::Grid] {
+        for overflow in [
+            taffy::Point {
+                x: Overflow::Visible,
+                y: Overflow::Visible,
+            },
+            taffy::Point {
+                x: Overflow::Visible,
+                y: Overflow::Clip,
+            },
+            taffy::Point {
+                x: Overflow::Clip,
+                y: Overflow::Clip,
+            },
+        ] {
+            let mut before = Fixture::in_flow_panel(display);
+            before.styles.get_mut(&3).unwrap().1.overflow = overflow;
+            before.styles.get_mut(&4).unwrap().1.flex_shrink = 0.0;
+            let mut initial = before.cold(&mut services, request);
+            let parent = initial.element_metrics_for_source(1).unwrap();
+            let mut after = before.clone();
+            after.set_size(4, 240.0, 20.0);
+            let retained = relayout(
+                &before,
+                &after,
+                &mut initial,
+                &[LayoutSourceChange::ElementStyle(4)],
+                request,
+                &mut services,
+                if overflow.x == Overflow::Clip {
+                    ExpectedLayout::Subtree(3)
+                } else {
+                    ExpectedLayout::SubtreeFallback(3)
+                },
+            );
+            let updated_parent = retained.element_metrics_for_source(1).unwrap();
+            if overflow.x == Overflow::Clip {
+                assert_eq!(updated_parent, parent);
+            } else {
+                assert!(updated_parent.scroll_size.width > parent.scroll_size.width);
+            }
+        }
+    }
+}
+
+#[test]
 fn verifies_flow_root_baselines_before_accepting_a_numeric_trial() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
@@ -922,6 +1163,28 @@ fn verifies_flow_root_baselines_before_accepting_a_numeric_trial() {
         &mut services,
         ExpectedLayout::Subtree(3),
     );
+}
+
+#[test]
+fn fixed_size_flex_and_grid_retry_when_child_baselines_change() {
+    let request = request(false);
+    let mut services = DocumentLayoutServices::default();
+    for display in [LayoutDisplay::Flex, LayoutDisplay::Grid] {
+        let before = Fixture::in_flow_panel(display);
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.children.insert(4, vec![12]);
+        after.text.insert(12, "first line");
+        relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[LayoutSourceChange::Node(4)],
+            request,
+            &mut services,
+            ExpectedLayout::SubtreeFallback(3),
+        );
+    }
 }
 
 #[test]
@@ -1103,7 +1366,7 @@ fn flow_root_checks_parent_viewport_fonts_and_overlay_scrollbars() {
         &[LayoutSourceChange::Node(4)],
         hidden,
         &mut services,
-        ExpectedLayout::Document,
+        ExpectedLayout::SubtreeFallback(3),
     );
     let shown = relayout(
         &after,
@@ -1119,28 +1382,37 @@ fn flow_root_checks_parent_viewport_fonts_and_overlay_scrollbars() {
 }
 
 #[test]
-fn flow_root_does_not_replay_as_a_flex_or_grid_item() {
+fn in_flow_boundaries_do_not_replay_as_flex_grid_or_inline_items() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
     for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::FlowRoot,
         LayoutDisplay::Flex,
         LayoutDisplay::Grid,
-        LayoutDisplay::Inline,
     ] {
-        let mut before = Fixture::panel(false);
-        before.styles.get_mut(&1).unwrap().0 = display;
-        let mut initial = before.cold(&mut services, request);
-        let mut after = before.clone();
-        after.set_size(4, 50.0, 20.0);
-        let _ = relayout(
-            &before,
-            &after,
-            &mut initial,
-            &[LayoutSourceChange::ElementStyle(4)],
-            request,
-            &mut services,
-            ExpectedLayout::Document,
-        );
+        for parent_display in [
+            LayoutDisplay::Flex,
+            LayoutDisplay::Grid,
+            LayoutDisplay::Inline,
+        ] {
+            let mut before = Fixture::in_flow_panel(display);
+            let (display, style) = before.styles.get_mut(&1).unwrap();
+            *display = parent_display;
+            style.size.height = Dimension::auto();
+            let mut initial = before.cold(&mut services, request);
+            let mut after = before.clone();
+            after.set_size(4, 50.0, 20.0);
+            relayout(
+                &before,
+                &after,
+                &mut initial,
+                &[LayoutSourceChange::ElementStyle(4)],
+                request,
+                &mut services,
+                ExpectedLayout::Document,
+            );
+        }
     }
 }
 
@@ -1148,22 +1420,29 @@ fn flow_root_does_not_replay_as_a_flex_or_grid_item() {
 fn a_new_positioned_descendant_with_an_outside_containing_block_forces_full_layout() {
     let request = request(false);
     let mut services = DocumentLayoutServices::default();
-    let before = Fixture::panel(false);
-    let mut initial = before.cold(&mut services, request);
-    let mut after = before.clone();
-    after.children.get_mut(&3).unwrap().push(5);
-    after
-        .styles
-        .insert(5, (LayoutDisplay::Block, absolute(40.0, 40.0)));
+    for display in [
+        LayoutDisplay::Block,
+        LayoutDisplay::FlowRoot,
+        LayoutDisplay::Flex,
+        LayoutDisplay::Grid,
+    ] {
+        let before = Fixture::in_flow_panel(display);
+        let mut initial = before.cold(&mut services, request);
+        let mut after = before.clone();
+        after.children.get_mut(&3).unwrap().push(5);
+        after
+            .styles
+            .insert(5, (LayoutDisplay::Block, absolute(40.0, 40.0)));
 
-    let retained = relayout(
-        &before,
-        &after,
-        &mut initial,
-        &[LayoutSourceChange::Node(3)],
-        request,
-        &mut services,
-        ExpectedLayout::SubtreeFallback(3),
-    );
-    assert!(retained.used_size_for_source(5).is_some());
+        let retained = relayout(
+            &before,
+            &after,
+            &mut initial,
+            &[LayoutSourceChange::Node(3)],
+            request,
+            &mut services,
+            ExpectedLayout::SubtreeFallback(3),
+        );
+        assert!(retained.used_size_for_source(5).is_some());
+    }
 }

@@ -409,6 +409,88 @@ fn unchanged_markers_keep_direct_item_paragraphs_and_rebuild_changed_text() {
 }
 
 #[test]
+fn realtime_fixed_size_formatting_contexts_replay_child_edits() {
+    use moli_layout::{LayoutFlushReason, LayoutPassRequest};
+
+    for (display, follower_x, tracks) in [
+        ("display:block;overflow:hidden", 0, "none"),
+        ("display:flex", 42, "none"),
+        (
+            "display:grid;grid-template-columns:auto 1fr 30px;grid-template-rows:40px",
+            42,
+            "42px 88px 30px",
+        ),
+    ] {
+        let mut vm = realtime_vm(&format!(
+            concat!(
+                "<!doctype html><style>body{{margin:0}}",
+                "#panel{{width:160px;height:80px;{display}}}",
+                "#child{{width:24px;height:20px}}",
+                "#follower,#extra{{width:12px;height:20px}}</style>",
+                "<div id=panel><div id=child></div><div id=follower></div></div>",
+                "<div id=outside style='height:10px'></div>",
+            ),
+            display = display
+        ));
+        assert_eq!(vm.eval("child.offsetWidth").unwrap(), "24");
+        let host = vm.context_host_weak_for_test().upgrade().unwrap();
+        let document = host.borrow().document_handle();
+        let viewport = host.borrow().layout_viewport_for_document(document);
+        let sample = concat!(
+            "[child.offsetWidth,follower.getBoundingClientRect().x,panel.scrollWidth,",
+            "getComputedStyle(panel).gridTemplateColumns,",
+            "Number(!!document.getElementById('extra'))].join('|')",
+        );
+
+        for (edit, extra, reused_tree) in [
+            ("child.style.width='42px'", 0, true),
+            (
+                "const added=document.createElement('div');added.id='extra';panel.append(added)",
+                1,
+                false,
+            ),
+            ("document.getElementById('extra').remove()", 0, false),
+        ] {
+            assert_eq!(
+                vm.eval(&format!("{edit};{sample}")).unwrap(),
+                format!("42|{follower_x}|160|{tracks}|{extra}"),
+                "{display}: {edit}",
+            );
+            let metrics = vm.layout_pass_observability_for_test().3.unwrap();
+            assert_eq!(metrics.subtree_layout_root_count, 1, "{display}: {edit}");
+            assert_eq!(
+                metrics.retained_numeric_tree, reused_tree,
+                "{display}: {edit}"
+            );
+            let host = host.borrow();
+            let fresh = host
+                .build_layout_pass_for_document(
+                    document,
+                    LayoutPassRequest::new(viewport, LayoutFlushReason::Test),
+                )
+                .unwrap()
+                .unwrap();
+            host.with_latest_layout_tree_for_document(document, |tree| {
+                for id in ["panel", "child", "follower", "outside"] {
+                    let node = vm.document_runtime.get_element_by_id(id).unwrap();
+                    assert_eq!(
+                        tree.element_metrics_for_source(node),
+                        fresh.element_metrics_for_source(node),
+                        "{display}: {edit}: {id}",
+                    );
+                    assert_eq!(
+                        tree.used_grid_tracks_for_source(node),
+                        fresh.used_grid_tracks_for_source(node),
+                        "{display}: {edit}: {id}",
+                    );
+                }
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn realtime_flow_root_keeps_grid_cssom_and_dom_geometry_in_sync() {
     use moli_layout::{LayoutFlushReason, LayoutPassRequest};
 
