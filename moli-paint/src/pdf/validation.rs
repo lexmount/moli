@@ -191,6 +191,7 @@ fn valid_filter(f: PaintFilter) -> bool {
         | PaintFilter::Saturate(v)
         | PaintFilter::Sepia(v) => v.is_finite(),
         PaintFilter::LuminanceToAlpha { .. } => true,
+        PaintFilter::Offset(offset) => point(offset),
         PaintFilter::DropShadow {
             offset,
             blur_radius,
