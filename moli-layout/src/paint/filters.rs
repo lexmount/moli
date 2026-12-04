@@ -80,7 +80,9 @@ fn is_identity_color_filter(filter: PaintFilter) -> bool {
         | PaintFilter::HueRotate(amount)
         | PaintFilter::Invert(amount)
         | PaintFilter::Sepia(amount) => amount == 0.0,
-        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } => false,
+        PaintFilter::Blur(_)
+        | PaintFilter::DropShadow { .. }
+        | PaintFilter::LuminanceToAlpha { .. } => false,
     }
 }
 
@@ -116,7 +118,8 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
             | PaintFilter::Invert(_)
             | PaintFilter::Opacity(_)
             | PaintFilter::Saturate(_)
-            | PaintFilter::Sepia(_) => (0.0, 0.0, 0.0, 0.0),
+            | PaintFilter::Sepia(_)
+            | PaintFilter::LuminanceToAlpha { .. } => (0.0, 0.0, 0.0, 0.0),
         };
         left = left.min(effect_left);
         top = top.min(effect_top);

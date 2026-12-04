@@ -1,7 +1,7 @@
 use moli_layout::{
     LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
     svg::{
-        SvgClip, SvgMask, SvgMaskShape, SvgViewport, paint_path_for_svg_geometry,
+        SvgClip, SvgMask, SvgMaskShape, SvgMaskSource, SvgViewport, paint_path_for_svg_geometry,
         resolve_svg_transform,
     },
 };
@@ -113,7 +113,7 @@ pub(super) fn svg_shape_clip(
     } else {
         Some(SvgClip::Mask(SvgMask {
             region: region?,
-            shapes: paths.into(),
+            source: SvgMaskSource::Paths(paths.into()),
         }))
     }
 }

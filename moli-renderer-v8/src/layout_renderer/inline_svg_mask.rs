@@ -1,6 +1,9 @@
 use moli_layout::{
-    LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
-    svg::{SvgMask, SvgMaskShape, SvgViewport, paint_path_for_svg_geometry, resolve_svg_transform},
+    LayoutRect, LayoutTransform2D, PaintFillRule, PaintFilter, PaintShape,
+    svg::{
+        SvgMask, SvgMaskShape, SvgMaskSource, SvgViewport, paint_path_for_svg_geometry,
+        resolve_svg_transform,
+    },
 };
 use style::{
     color::ColorSpace,
@@ -21,14 +24,22 @@ use crate::{
     native_bridge::element::StyleObservation,
 };
 
-pub(super) fn svg_shape_mask(
+pub(super) struct MaskLayout {
+    pub source: DomHandle,
+    pub region: LayoutRect,
+    pub viewport: SvgViewport,
+    pub transform: LayoutTransform2D,
+    pub filter: Option<PaintFilter>,
+}
+
+pub(super) fn svg_mask_layout(
     reads: &mut StyleObservation<'_>,
     element: DomHandle,
     reference: &ComputedUrl,
     mode: mask_mode::single_value::T,
     viewport: SvgViewport,
     geometry: &moli_svg::SvgGeometryElement,
-) -> Option<SvgMask> {
+) -> Option<MaskLayout> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
     let mask = svg_fragment_target(dom, element, reference.url()?)?;
@@ -70,7 +81,24 @@ pub(super) fn svg_shape_mask(
                     ))
         }
     };
-    let mut children = dom.child_handles(mask).filter(|&node| {
+    let linear_rgb = mask_style.clone_color_interpolation() == color_interpolation::T::Linearrgb;
+    let filter = use_luminance.then_some(PaintFilter::LuminanceToAlpha { linear_rgb });
+    Some(MaskLayout {
+        source: mask,
+        region,
+        viewport: space,
+        transform: mapping,
+        filter,
+    })
+}
+
+pub(super) fn simple_svg_mask(
+    reads: &mut StyleObservation<'_>,
+    layout: &MaskLayout,
+) -> Option<SvgMask> {
+    let runtime = reads.runtime();
+    let dom = runtime.dom_host();
+    let mut children = dom.child_handles(layout.source).filter(|&node| {
         dom.element(node)
             .is_some_and(|tag| !tag.is_svg_element("title") && !tag.is_svg_element("desc"))
     });
@@ -94,9 +122,10 @@ pub(super) fn svg_shape_mask(
             match (style.clone_fill().kind, style.clone_fill_opacity()) {
                 (SVGPaintKind::None, _) => 0.0,
                 (SVGPaintKind::Color(fill), SVGOpacity::Opacity(opacity)) => {
-                    let space = if mask_style.clone_color_interpolation()
-                        == color_interpolation::T::Linearrgb
-                    {
+                    let space = if matches!(
+                        layout.filter,
+                        Some(PaintFilter::LuminanceToAlpha { linear_rgb: true })
+                    ) {
                         ColorSpace::SrgbLinear
                     } else {
                         ColorSpace::Srgb
@@ -106,7 +135,7 @@ pub(super) fn svg_shape_mask(
                         .to_color_space(space);
                     let [r, g, b, alpha] = *color.raw_components();
                     let alpha = alpha * opacity * style.clone_opacity();
-                    if use_luminance {
+                    if layout.filter.is_some() {
                         alpha * (0.2126 * r + 0.7152 * g + 0.0722 * b)
                     } else {
                         alpha
@@ -115,8 +144,8 @@ pub(super) fn svg_shape_mask(
                 _ => return None,
             }
         };
-    let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), space)?;
-    let transform = resolve_svg_transform(&style, space, || {
+    let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), layout.viewport)?;
+    let transform = resolve_svg_transform(&style, layout.viewport, || {
         moli_svg::bounding_box_for_element(&geometry)
     })?;
     let bounds = moli_svg::bounding_box_for_element(&geometry)?;
@@ -131,17 +160,19 @@ pub(super) fn svg_shape_mask(
         ),
     ));
     Some(SvgMask {
-        region,
-        shapes: [SvgMaskShape {
-            shape,
-            transform: mapping.concatenate(transform),
-            alpha,
-            fill_rule: if style.clone_fill_rule() == FillRule::Evenodd {
-                PaintFillRule::EvenOdd
-            } else {
-                PaintFillRule::NonZero
-            },
-        }]
-        .into(),
+        region: layout.region,
+        source: SvgMaskSource::Paths(
+            [SvgMaskShape {
+                shape,
+                transform: layout.transform.concatenate(transform),
+                alpha,
+                fill_rule: if style.clone_fill_rule() == FillRule::Evenodd {
+                    PaintFillRule::EvenOdd
+                } else {
+                    PaintFillRule::NonZero
+                },
+            }]
+            .into(),
+        ),
     })
 }

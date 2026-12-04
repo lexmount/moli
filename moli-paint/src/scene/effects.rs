@@ -98,7 +98,8 @@ pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
         | PaintFilter::Invert(_)
         | PaintFilter::Opacity(_)
         | PaintFilter::Saturate(_)
-        | PaintFilter::Sepia(_) => return None,
+        | PaintFilter::Sepia(_)
+        | PaintFilter::LuminanceToAlpha { .. } => return None,
     };
     Some(Filter::single(effect))
 }
