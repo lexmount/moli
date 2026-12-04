@@ -12,8 +12,8 @@ use taffy::{
 
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory, LayoutError, LayoutNamespace,
-    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, overflow::OverflowProjection,
-    style::LayoutOverflowMode, world::LayoutBoxes,
+    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, ResolvedLayoutStyle,
+    overflow::OverflowProjection, style::LayoutOverflowMode, world::LayoutBoxes,
 };
 
 use super::{
@@ -25,7 +25,7 @@ use crate::LAYOUT_SUBPIXELS_PER_CSS_PIXEL;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BoundaryKind {
     IndependentPositioned,
-    FixedSizeFlowRoot,
+    FixedSizeInFlow,
 }
 
 #[derive(Clone, Debug)]
@@ -157,7 +157,17 @@ fn boundary_candidate<N>(item: &LayoutBox<N>) -> Option<BoundaryKind> {
         {
             Some(BoundaryKind::IndependentPositioned)
         }
-        LayoutBoxKind::PrincipalFlowRoot => Some(BoundaryKind::FixedSizeFlowRoot),
+        LayoutBoxKind::PrincipalBlock
+            if item
+                .style
+                .overflow_modes()
+                .contains(&LayoutOverflowMode::Hidden) =>
+        {
+            Some(BoundaryKind::FixedSizeInFlow)
+        }
+        LayoutBoxKind::PrincipalFlowRoot
+        | LayoutBoxKind::PrincipalFlex
+        | LayoutBoxKind::PrincipalGrid => Some(BoundaryKind::FixedSizeInFlow),
         _ => None,
     }
 }
@@ -193,21 +203,25 @@ impl BoundaryKind {
             Self::IndependentPositioned => {
                 !item.style.has_auto_inset_axis() && has_independent_size(&item.style.numeric())
             }
-            Self::FixedSizeFlowRoot => {
+            Self::FixedSizeInFlow => {
                 matches!(
                     item.style.numeric().position(),
                     taffy::Position::Static | taffy::Position::Relative
                 ) && !item.style.is_floated()
                     && !world.is_viewport_defining_body(id)
+                    // Auto and scroll roots use the retained document path, which
+                    // can keep paragraph results when the child list changes.
+                    && item
+                        .style
+                        .overflow_modes()
+                        .into_iter()
+                        .all(|mode| !mode.allows_user_scroll())
                     && item.inline_context_owner.is_none()
                     && item.parent == item.structural_parent
                     && item.parent == item.layout_parent
                     && item.layout_parent.is_some_and(|parent| {
                         world.boxes[parent].style.uses_horizontal_writing_mode()
                             && original_parent_uses_block_layout(world, parent)
-                    })
-                    && item.style.overflow_modes().into_iter().all(|mode| {
-                        matches!(mode, LayoutOverflowMode::Hidden | LayoutOverflowMode::Clip)
                     })
                     && has_fixed_size(&item.style.numeric())
             }
@@ -479,11 +493,11 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         }
         let solve_started = profile.then(Instant::now);
         let output = world.compute_child_layout(self.root.to_taffy(), self.snapshot.inputs);
-        if !self
-            .snapshot
-            .kind
-            .same_outer_layout(&self.snapshot.output, &output)
-        {
+        if !self.snapshot.kind.same_outer_layout(
+            &self.snapshot.output,
+            &output,
+            &world.boxes[self.root].style,
+        ) {
             let touched = world.finish_numeric_layout_tracking();
             if touched.iter().any(|id| !members.contains(id)) {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -603,17 +617,28 @@ fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: 
 }
 
 impl BoundaryKind {
-    fn same_outer_layout(self, previous: &LayoutOutput, current: &LayoutOutput) -> bool {
+    fn same_outer_layout(
+        self,
+        previous: &LayoutOutput,
+        current: &LayoutOutput,
+        style: &ResolvedLayoutStyle,
+    ) -> bool {
         if previous == current {
             return true;
         }
+        // A scroll container or two clipped axes isolate changes to overflow
+        // in a normal-flow boundary. Visible overflow may reach the parent.
+        let clips_overflow = self == Self::FixedSizeInFlow
+            && (style.establishes_scroll_container()
+                || style.overflow_modes() == [LayoutOverflowMode::Clip; 2]);
+        if previous.scrollable_overflow_rect != current.scrollable_overflow_rect
+            && !clips_overflow
+            && (!inside_border_box(previous) || !inside_border_box(current))
+        {
+            return false;
+        }
         let mut current = current.clone();
         if self == Self::IndependentPositioned {
-            if previous.scrollable_overflow_rect != current.scrollable_overflow_rect
-                && (!inside_border_box(previous) || !inside_border_box(&current))
-            {
-                return false;
-            }
             // An out-of-flow box does not supply a baseline to its
             // containing block or to the inline static-position probe.
             current.baselines = previous.baselines;
@@ -621,8 +646,6 @@ impl BoundaryKind {
         }
         // Only the table adapter consumes the internal flow content edge.
         current.block_content_end = previous.block_content_end;
-        // Fixed flow roots clip their contribution to the parent in both
-        // Taffy and publication. Positioned roots passed the check above.
         current.scrollable_overflow_rect = previous.scrollable_overflow_rect;
         *previous == current
     }
@@ -637,7 +660,7 @@ impl BoundaryKind {
             }
             // The authored lengths prove the size in normal block layout
             // even if the caller omits one or both known dimensions.
-            Self::FixedSizeFlowRoot => {
+            Self::FixedSizeInFlow => {
                 inputs.sizing_mode == SizingMode::InherentSize
                     && inputs.sizing_purpose == SizingPurpose::Layout
             }
@@ -754,13 +777,13 @@ mod tests {
     }
 
     #[test]
-    fn fixed_flow_root_can_replay_without_parent_assigned_dimensions() {
+    fn fixed_size_in_flow_boundary_can_replay_without_parent_assigned_dimensions() {
         let inputs = taffy::LayoutInput {
             run_mode: taffy::RunMode::PerformLayout,
             sizing_mode: taffy::SizingMode::InherentSize,
             ..taffy::LayoutInput::HIDDEN
         };
-        assert!(BoundaryKind::FixedSizeFlowRoot.can_replay(inputs));
+        assert!(BoundaryKind::FixedSizeInFlow.can_replay(inputs));
         assert!(!BoundaryKind::IndependentPositioned.can_replay(inputs));
     }
 
