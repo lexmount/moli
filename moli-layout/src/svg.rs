@@ -282,6 +282,7 @@ pub struct SvgPattern {
     counts: [u32; 2],
     opacity: f32,
     retained_bytes: usize,
+    fragment_count: usize,
 }
 
 impl SvgPattern {
@@ -298,11 +299,12 @@ impl SvgPattern {
         let tile = tile?;
         let [columns, rows] = counts;
         let placements = (columns as usize).saturating_mul(rows as usize);
-        let fragment_bytes = tile
-            .commands
-            .len()
-            .saturating_mul(2 * size_of::<PaintFragment>());
-        if placements.saturating_mul(fragment_bytes) > moli_image::MAX_ENCODED_SVG_BYTES {
+        // Include paint emitted by any resource nested in this tile before
+        // admitting a repeated vector scene.
+        let fragment_count = placements.saturating_mul(tile.expanded_fragment_count());
+        if fragment_count.saturating_mul(size_of::<PaintFragment>())
+            > moli_image::MAX_ENCODED_SVG_BYTES
+        {
             return None;
         }
         Some(Self {
@@ -312,23 +314,40 @@ impl SvgPattern {
             counts,
             opacity,
             retained_bytes,
+            fragment_count: fragment_count.saturating_add(5),
         })
     }
 
-    fn paint(&self, snapshot: &mut PaintSnapshot, path: &PaintPath, transform: LayoutTransform2D) {
+    fn paint(
+        &self,
+        snapshot: &mut PaintSnapshot,
+        path: &PaintPath,
+        transform: LayoutTransform2D,
+        fill_rule: PaintFillRule,
+    ) {
         let stencil = PaintShape::Path(path.clone());
-        if self.opacity < 1.0 {
+        let even_odd = fill_rule == PaintFillRule::EvenOdd;
+        let inking_bounds = PaintShape::rect(path.bounds);
+        if even_odd || self.opacity < 1.0 {
             snapshot.push_fragment(PaintFragment::PushLayer {
-                opacity: self.opacity,
+                opacity: if even_odd {
+                    self.opacity.min(1.0 - f32::EPSILON)
+                } else {
+                    self.opacity
+                },
                 blend_mode: crate::PaintBlendMode::Normal,
                 composite: crate::PaintCompositeMode::SrcOver,
-                clip: stencil,
+                clip: if even_odd {
+                    inking_bounds.clone()
+                } else {
+                    stencil.clone()
+                },
                 transform,
                 filter: None,
             });
         } else {
             snapshot.push_fragment(PaintFragment::PushClip {
-                shape: stencil,
+                shape: stencil.clone(),
                 transform,
             });
         }
@@ -342,6 +361,23 @@ impl SvgPattern {
                 let translation = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
                 self.tile.paint(snapshot, grid.concatenate(translation));
             }
+        }
+        if even_odd {
+            snapshot.push_fragment(PaintFragment::PushLayer {
+                opacity: 1.0,
+                blend_mode: crate::PaintBlendMode::Normal,
+                composite: crate::PaintCompositeMode::DestIn,
+                clip: inking_bounds,
+                transform,
+                filter: None,
+            });
+            snapshot.push_fragment(PaintFragment::Fill {
+                shape: stencil,
+                brush: PaintBrush::Solid(PaintColor::new(1.0, 1.0, 1.0, 1.0)),
+                transform,
+                fill_rule,
+            });
+            snapshot.push_fragment(PaintFragment::PopLayer);
         }
         snapshot.push_fragment(PaintFragment::PopLayer);
     }
@@ -649,6 +685,37 @@ impl SvgPaintScene {
         self.size
     }
 
+    fn expanded_fragment_count(&self) -> usize {
+        let brush_fragments = |brush: &SvgBrush| match brush {
+            SvgBrush::Pattern(pattern) => pattern.fragment_count,
+            _ => 1,
+        };
+        self.commands.iter().fold(2usize, |total, command| {
+            let fragments = match command {
+                SvgPaintCommand::Shape(shape) => brush_fragments(&shape.fill).saturating_add(
+                    shape
+                        .stroke
+                        .as_ref()
+                        .map_or(0, |stroke| brush_fragments(&stroke.brush)),
+                ),
+                SvgPaintCommand::Text { text, .. } => text.paint_fragment_count(),
+                SvgPaintCommand::Embedded { snapshot, .. } => {
+                    snapshot.fragments.len().saturating_add(4)
+                }
+                SvgPaintCommand::ApplyMask { mask, .. } => {
+                    let fragments = match &mask.source {
+                        SvgMaskSource::Paths(shapes) => shapes.len(),
+                        SvgMaskSource::Scene(scene) => scene.scene.expanded_fragment_count(),
+                    };
+                    fragments.saturating_add(3)
+                }
+                SvgPaintCommand::PushFilter { .. } | SvgPaintCommand::PopFilter => 2,
+                _ => 1,
+            };
+            total.saturating_add(fragments)
+        })
+    }
+
     fn add_shape(
         &mut self,
         input: &SvgShapeInput,
@@ -663,7 +730,7 @@ impl SvgPaintScene {
             let stroke_path = input.stroke.as_ref().and_then(|stroke| {
                 use kurbo::Shape;
                 let viewport_space = kurbo::Affine::new(transform.coefficients);
-                if matches!(stroke.brush, SvgBrush::Gradient(_)) {
+                if !matches!(stroke.brush, SvgBrush::Solid(_)) {
                     let outline = if stroke.non_scaling {
                         let inverse = transform.inverse()?;
                         kurbo::Affine::new(inverse.coefficients)
@@ -997,29 +1064,37 @@ fn expand_stroke_bounds(bounds: LayoutRect, outset: f32) -> LayoutRect {
 impl SvgPaintShape {
     fn paint(&self, snapshot: &mut PaintSnapshot, viewport_to_surface: LayoutTransform2D) {
         let transform = viewport_to_surface.concatenate(self.transform);
-        let stroke = |stroke: &SvgShapeStroke| match self.stroke_path.as_deref() {
-            Some(SvgStrokePaintPath::Outline(outline)) => Some(PaintFragment::Fill {
-                shape: PaintShape::Path(outline.clone()),
-                brush: stroke.brush.snapshot_brush(),
-                transform,
-                fill_rule: PaintFillRule::NonZero,
-            }),
+        let stroke = |snapshot: &mut PaintSnapshot, stroke: &SvgShapeStroke| match self
+            .stroke_path
+            .as_deref()
+        {
+            Some(SvgStrokePaintPath::Outline(outline)) => {
+                if let SvgBrush::Pattern(pattern) = &stroke.brush {
+                    pattern.paint(snapshot, outline, transform, PaintFillRule::NonZero);
+                } else {
+                    snapshot.push_fragment(PaintFragment::Fill {
+                        shape: PaintShape::Path(outline.clone()),
+                        brush: stroke.brush.snapshot_brush(),
+                        transform,
+                        fill_rule: PaintFillRule::NonZero,
+                    });
+                }
+            }
             Some(SvgStrokePaintPath::Viewport(path)) => {
-                Some(stroke.paint_solid(path.clone(), viewport_to_surface))
+                snapshot.push_fragment(stroke.paint_solid(path.clone(), viewport_to_surface));
             }
             None if matches!(stroke.brush, SvgBrush::Solid(_)) => {
-                Some(stroke.paint_solid(self.path.clone(), transform))
+                snapshot.push_fragment(stroke.paint_solid(self.path.clone(), transform));
             }
-            None => None,
+            None => {}
         };
         if let Some(style) = &self.stroke
             && style.paint_first
-            && let Some(fragment) = stroke(style)
         {
-            snapshot.push_fragment(fragment);
+            stroke(snapshot, style);
         }
         if let SvgBrush::Pattern(pattern) = &self.fill {
-            pattern.paint(snapshot, &self.path, transform);
+            pattern.paint(snapshot, &self.path, transform, self.fill_rule);
         } else if self.fill.is_visible() {
             snapshot.push_fragment(PaintFragment::Fill {
                 shape: PaintShape::Path(self.path.clone()),
@@ -1030,9 +1105,8 @@ impl SvgPaintShape {
         }
         if let Some(style) = &self.stroke
             && !style.paint_first
-            && let Some(fragment) = stroke(style)
         {
-            snapshot.push_fragment(fragment);
+            stroke(snapshot, style);
         }
     }
 }

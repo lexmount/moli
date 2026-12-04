@@ -214,6 +214,10 @@ impl SvgTextLayout {
                 .sum::<usize>()
     }
 
+    pub(super) fn paint_fragment_count(&self) -> usize {
+        self.runs.len()
+    }
+
     pub(super) fn paint(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
         for run in &self.runs {
             if run.color.alpha <= 0.0 {

@@ -37,7 +37,12 @@ pub(super) fn gradient_brush(
     ) {
         return None;
     }
-    let chain = gradient_chain(dom, target)?;
+    let chain = svg_paint_server_chain(dom, target, |kind| {
+        matches!(
+            kind,
+            SvgElementKind::LinearGradient | SvgElementKind::RadialGradient
+        )
+    })?;
     let raw = |name| {
         chain
             .iter()
@@ -217,7 +222,11 @@ fn finite_point(x: f64, y: f64) -> Option<LayoutPoint> {
     (x.is_finite() && y.is_finite()).then_some(LayoutPoint::new(x, y))
 }
 
-fn gradient_chain(dom: &DomHost, start: DomHandle) -> Option<Vec<DomHandle>> {
+pub(super) fn svg_paint_server_chain(
+    dom: &DomHost,
+    start: DomHandle,
+    supports: impl Fn(SvgElementKind) -> bool,
+) -> Option<Vec<DomHandle>> {
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut current = start;
@@ -225,30 +234,35 @@ fn gradient_chain(dom: &DomHost, start: DomHandle) -> Option<Vec<DomHandle>> {
         if !visited.insert(current) || chain.len() >= 128 {
             return None;
         }
-        let gradient = dom.svg_element(current)?;
-        if !matches!(
-            gradient.descriptor().kind,
-            SvgElementKind::LinearGradient | SvgElementKind::RadialGradient
-        ) {
+        if !supports(dom.svg_element(current)?.descriptor().kind) {
             return None;
         }
         chain.push(current);
         let element = dom.element(current)?;
-        let Some(href) = element.svg_href() else {
-            return Some(chain);
-        };
-        let document = dom.owner_document_handle(current)?;
-        let url = dom
-            .node(document)?
-            .as_document()?
-            .base_url()
-            .join(href)
-            .ok()?;
-        let Some(next) = svg_fragment_target(dom, current, &url) else {
+        let Some(next) = element
+            .svg_href()
+            .and_then(|href| svg_href_target(dom, current, href))
+        else {
             return Some(chain);
         };
         current = next;
     }
+}
+
+pub(super) fn svg_href_target(dom: &DomHost, element: DomHandle, href: &str) -> Option<DomHandle> {
+    let owner = dom
+        .svg_use_source_for_node(element)
+        .map(|(document, _)| document)
+        .or_else(|| dom.owner_document_handle(element))?;
+    let document = dom.node(owner)?.as_document()?;
+    let href = href.trim();
+    let base = if href.starts_with('#') {
+        document.url()
+    } else {
+        document.base_url()
+    };
+    let url = base.join(href).ok()?;
+    svg_fragment_target(dom, element, &url)
 }
 
 fn gradient_stops(
