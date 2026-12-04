@@ -1083,6 +1083,27 @@ impl MoliStyleEngine {
         )
     }
 
+    pub(crate) fn computed_style_overrides_presentation_attribute(
+        &self,
+        computed: &style::properties::ComputedValues,
+        property: style::properties::LonghandId,
+    ) -> bool {
+        let guard = self.dom_adapter.shared_lock().read();
+        computed
+            .rules()
+            .self_and_ancestors()
+            .filter(|rule| {
+                let level = rule.cascade_level();
+                level.is_important() || level.origin() > style::rule_tree::CascadeOrigin::PresHints
+            })
+            .filter_map(|rule| rule.style_source())
+            .any(|source| {
+                source
+                    .read(&guard)
+                    .contains(style::properties::PropertyDeclarationId::Longhand(property))
+            })
+    }
+
     pub(crate) fn style_world_update_plan_for_observation(
         &self,
         host: &DomHost,
