@@ -4,6 +4,32 @@ use crate::conn::BrowserContext;
 
 use super::*;
 
+#[tokio::test]
+async fn browser_acknowledges_blocked_download_settings_without_applying_them() {
+    let mut fetch = moli_fetch::FetchConfig::default();
+    fetch.set_local_file_policy(moli_fetch::LocalFilePolicy::BlockHostFileAccess);
+    let mut ctx =
+        crate::testing::TestContext::from_conn(CdpConnection::new_with_fetch_config(fetch));
+    ctx.process_async(json!({
+        "id": 1,
+        "method": "Browser.setDownloadBehavior",
+        "params": {
+            "behavior": "allowAndName",
+            "downloadPath": "/tmp/client-downloads",
+            "eventsEnabled": true
+        }
+    }))
+    .await;
+
+    assert_eq!(ctx.take_response_by_id(1), json!({"id": 1, "result": {}}));
+    ctx.with_fixture(|conn| {
+        assert_eq!(
+            conn.download_behavior.effective_for_browser_context(None),
+            crate::conn::BrowserDownloadBehaviorSettings::default()
+        );
+    });
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_version_ignores_runtime_identity_changes() {
     use crate::testing::TestContext;
