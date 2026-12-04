@@ -742,7 +742,7 @@ def _counter_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str]
 @lru_cache(maxsize=None)
 def _common_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
     references = []
-    for resource in ("common/echo.py", "common/slow.py"):
+    for resource in ("common/echo.py", "common/slow.py", "common/redirect.py"):
         relative = posixpath.relpath(resource, directory)
         references.extend(("/" + resource, relative, "./" + relative))
     return tuple(
@@ -1078,14 +1078,17 @@ def _has_unsupported_server_feature(
 
 @lru_cache(maxsize=None)
 def _eventsource_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
-    resource = "eventsource/resources/message.py"
-    relative = posixpath.relpath(resource, directory)
+    references = []
+    for name in ("message.py", "last-event-id.py"):
+        resource = f"eventsource/resources/{name}"
+        relative = posixpath.relpath(resource, directory)
+        references.extend(("/" + resource, relative, "./" + relative))
     return tuple(
         re.compile(
             rf"(?<![A-Za-z0-9_./-]){re.escape(reference)}"
             rf"{WPTSERVE_HANDLER_TRAILING_BOUNDARY}"
         )
-        for reference in ("/" + resource, relative, "./" + relative)
+        for reference in references
     )
 
 
