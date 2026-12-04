@@ -222,6 +222,55 @@ async fn inline_svg_gaussian_blur_uses_the_native_filter_region() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_uses_native_drop_shadow_and_saturate_primitives() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-primitives.html")?,
+        );
+        page_vm.vm_mut().eval(
+            r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="48" height="28" style="display:block">
+              <defs color="lime">
+                <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="26">
+                  <feDropShadow dx="8" dy="3" stdDeviation="1" flood-color="currentColor"/>
+                </filter>
+                <filter id="gray" color-interpolation-filters="sRGB">
+                  <feColorMatrix type="saturate" values="0"/>
+                </filter>
+              </defs>
+              <rect x="2" y="2" width="12" height="14" fill="red" filter="url(#shadow)"/>
+              <rect x="30" y="2" width="14" height="14" fill="red" filter="url(#gray)"/>
+            </svg>`;
+        "##,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 28, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(5, 6), [255, 0, 0, 255]);
+        let shadow = pixel(18, 12);
+        assert!(shadow[1] > 240 && shadow[0] < 15 && shadow[2] < 15);
+        let gray = pixel(36, 8);
+        assert!((52..=56).contains(&gray[0]));
+        assert_eq!(gray, [gray[0], gray[0], gray[0], 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG filter primitives should sample typed source styles and region geometry");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -280,6 +329,9 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
                                style="x:3px;width:20px;overflow:hidden">
                     <div class="tile" id="tile" style="width:50%;height:100%">
                         <div style="background:blue;position:absolute;left:15px;top:3px;width:10px;height:4px"></div>
+                        <svg width="4" height="4" style="position:absolute;left:2px;top:1px">
+                            <rect id="nested-shape" width="4" height="4" fill="lime"/>
+                        </svg>
                     </div>
                 </foreignObject>
             </svg>`;
@@ -293,11 +345,13 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
             &raster.rgba[at..at + 4]
         };
         assert_eq!(pixel(9, 6), [255, 0, 0, 255]);
+        assert_eq!(pixel(12, 8), [0, 255, 0, 255]);
         assert_eq!(pixel(32, 13), [255, 255, 255, 255]);
         assert_eq!(pixel(42, 13), [0, 0, 255, 255]);
         assert_eq!(pixel(48, 13), [255, 255, 255, 255]);
         assert_eq!(vm.eval(r#"const {x,y,width,height} = document.getElementById('tile').getBoundingClientRect(); [x,y,width,height].join()"#)?, "6,4,20,20");
         assert_eq!(vm.eval(r#"String(document.getElementById('object').getBBox().width)"#)?, "20");
+        assert_eq!(vm.eval(r#"const nested = document.getElementById('nested-shape').getBoundingClientRect(); [nested.x,nested.y,nested.width,nested.height].join()"#)?, "10,6,8,8");
         assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         Ok::<_, anyhow::Error>(())
     }).await.expect("foreignObject should use native HTML layout and SVG viewport transforms");
@@ -373,6 +427,49 @@ async fn inline_svg_applies_opacity_to_a_composited_group_and_shape() {
         assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG group painting should apply joint opacity to overlapping ink");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_combines_clip_children_without_filling_even_odd_holes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/svg-native-clip-union.html")?,
+        );
+        page_vm.vm_mut().eval(
+            r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="48" height="28" style="display:block">
+              <defs><clipPath id="window">
+                <path d="M3 3H23V23H3Z M7 7H19V19H7Z" clip-rule="evenodd"/>
+                <rect x="14" y="10" width="17" height="9"/>
+              </clipPath></defs>
+              <rect x="1" y="1" width="40" height="25" fill="red" clip-path="url(#window)"/>
+            </svg>`;
+        "##,
+        )?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = page_vm
+            .vm_mut()
+            .screenshot_layout_snapshot(moli_layout::PaintViewport::new(48, 28, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(5, 6), [255, 0, 0, 255]);
+        assert_eq!(pixel(10, 12), [255, 255, 255, 255]);
+        assert_eq!(pixel(16, 12), [255, 0, 0, 255]);
+        assert_eq!(pixel(27, 12), [255, 0, 0, 255]);
+        assert_eq!(pixel(34, 12), [255, 255, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG clip children should form the union of their own filled silhouettes");
 }
 
 #[tokio::test(flavor = "current_thread")]

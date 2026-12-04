@@ -77,8 +77,8 @@ pub use normalize_source::{
 };
 pub use pass::{
     EmbeddedFramePaintRequest, EmbeddedFrameRenderer, EmbeddedFrameSnapshot, LayoutFrameCoverage,
-    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, PreparedLayoutPass,
-    RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
+    LayoutPassRequest, LayoutSourceChange, MeasuredLayoutPass, NoEmbeddedFrames,
+    PreparedLayoutPass, RetainedLayoutWorld, ScreenshotLayoutRequest, build_layout_pass,
     build_layout_pass_with_embedded_frames, build_screenshot_snapshot, finish_measured_layout_pass,
     finish_prepared_layout_pass, measure_prepared_layout_pass, prepare_layout_pass,
     prepare_layout_pass_reusing,

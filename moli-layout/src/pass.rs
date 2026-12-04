@@ -70,7 +70,8 @@ where
     ) -> Result<Option<EmbeddedFrameSnapshot<N>>, LayoutError>;
 }
 
-struct NoEmbeddedFrames;
+/// Resolves a subtree in its owning Document without crossing frame boundaries.
+pub struct NoEmbeddedFrames;
 
 impl<N> EmbeddedFrameRenderer<N> for NoEmbeddedFrames
 where

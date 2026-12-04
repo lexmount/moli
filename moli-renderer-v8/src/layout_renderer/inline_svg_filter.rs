@@ -1,23 +1,25 @@
 use cssparser::Parser;
 use moli_layout::{
-    LayoutRect, PaintFilter,
+    LayoutPoint, LayoutRect, PaintFilter,
     svg::{SvgFilter, SvgViewport, resolve_svg_length},
 };
 use moli_svg::{SvgAttributeState, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue};
 
-use super::inline_svg_gradient::svg_fragment_target;
+use super::inline_svg_gradient::{computed_svg_color, svg_fragment_target};
 use crate::{
     document_runtime::DomHandle,
-    dom::native::{DomHost, SvgElementRef},
+    dom::native::{Element, SvgElementRef},
+    native_bridge::element::StyleObservation,
 };
 
 pub(super) fn svg_shape_filter(
-    dom: &DomHost,
+    reads: &mut StyleObservation<'_>,
     consumer: DomHandle,
     raw: &str,
     viewport: SvgViewport,
     geometry: &moli_svg::SvgGeometryElement,
 ) -> Option<SvgFilter> {
+    let dom = reads.runtime().dom_host();
     let mut parser = Parser::new(raw);
     let reference = parser.expect_url().ok()?;
     if !parser.is_exhausted() {
@@ -55,11 +57,13 @@ pub(super) fn svg_shape_filter(
     )?;
     let mut primitives = dom
         .child_handles(source)
-        .filter_map(|child| dom.element(child))
-        .filter(|tag| !tag.is_svg_element("title") && !tag.is_svg_element("desc"));
-    let primitive = primitives
-        .next()
-        .filter(|tag| tag.is_svg_element("feGaussianBlur"))?;
+        .filter_map(|child| dom.element(child).map(|tag| (child, tag)))
+        .filter(|(_, tag)| {
+            !tag.is_svg_element("title")
+                && !tag.is_svg_element("desc")
+                && !tag.is_svg_element("metadata")
+        });
+    let (primitive_handle, primitive) = primitives.next()?;
     if primitives.next().is_some()
         || primitive
             .attribute_ns("", "in")
@@ -73,21 +77,68 @@ pub(super) fn svg_shape_filter(
     {
         return None;
     }
-    let radius = primitive
-        .attribute_ns("", "stdDeviation")
-        .map_or_else(|| Some(vec![0.0]), moli_svg::parse_number_list)?;
+    let effect = match primitive.local_name() {
+        "feGaussianBlur" => PaintFilter::Blur(isotropic_deviation(primitive, 0.0)?),
+        "feDropShadow" => {
+            let computed = reads.svg_computed_values(primitive_handle)?;
+            let color = computed_svg_color(
+                &computed,
+                computed.clone_flood_color(),
+                computed.clone_flood_opacity(),
+            );
+            PaintFilter::DropShadow {
+                offset: LayoutPoint::new(
+                    filter_number(primitive, "dx", 2.0)?,
+                    filter_number(primitive, "dy", 2.0)?,
+                ),
+                blur_radius: isotropic_deviation(primitive, 2.0)?,
+                color,
+            }
+        }
+        "feColorMatrix" => {
+            use style::computed_values::color_interpolation_filters::T;
+            let computed = reads.svg_computed_values(primitive_handle)?;
+            if computed.clone_color_interpolation_filters() != T::Srgb {
+                return None;
+            }
+            match primitive.attribute_ns("", "type")? {
+                "saturate" => {
+                    let amount = filter_number(primitive, "values", 1.0)?;
+                    if amount < 0.0 {
+                        return None;
+                    }
+                    PaintFilter::Saturate(amount)
+                }
+                "hueRotate" => {
+                    PaintFilter::HueRotate(filter_number(primitive, "values", 0.0)?.to_radians())
+                }
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some(SvgFilter { region, effect })
+}
+
+fn filter_number(element: &Element, name: &str, initial: f32) -> Option<f32> {
+    let Some(raw) = element.attribute_ns("", name) else {
+        return Some(initial);
+    };
+    let number = moli_svg::parse_number(raw)? as f32;
+    number.is_finite().then_some(number)
+}
+
+fn isotropic_deviation(primitive: &Element, initial: f32) -> Option<f32> {
+    let Some(raw) = primitive.attribute_ns("", "stdDeviation") else {
+        return Some(initial);
+    };
+    let radius = moli_svg::parse_number_list(raw)?;
     let radius = match radius.as_slice() {
         [radius] => *radius,
         [x, y] if x == y => *x,
         _ => return None,
     } as f32;
-    if !radius.is_finite() || radius < 0.0 {
-        return None;
-    }
-    Some(SvgFilter {
-        region,
-        effect: PaintFilter::Blur(radius),
-    })
+    (radius.is_finite() && radius >= 0.0).then_some(radius)
 }
 
 pub(super) fn svg_effect_region(

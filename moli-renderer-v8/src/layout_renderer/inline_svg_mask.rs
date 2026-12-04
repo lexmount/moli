@@ -1,6 +1,6 @@
 use moli_layout::{
     LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
-    svg::{SvgMask, SvgViewport, paint_path_for_svg_geometry, resolve_svg_transform},
+    svg::{SvgMask, SvgMaskShape, SvgViewport, paint_path_for_svg_geometry, resolve_svg_transform},
 };
 use style::{
     color::ColorSpace,
@@ -131,14 +131,17 @@ pub(super) fn svg_shape_mask(
         ),
     ));
     Some(SvgMask {
-        shape,
         region,
-        transform: mapping.concatenate(transform),
-        alpha,
-        fill_rule: if style.clone_fill_rule() == FillRule::Evenodd {
-            PaintFillRule::EvenOdd
-        } else {
-            PaintFillRule::NonZero
-        },
+        shapes: [SvgMaskShape {
+            shape,
+            transform: mapping.concatenate(transform),
+            alpha,
+            fill_rule: if style.clone_fill_rule() == FillRule::Evenodd {
+                PaintFillRule::EvenOdd
+            } else {
+                PaintFillRule::NonZero
+            },
+        }]
+        .into(),
     })
 }

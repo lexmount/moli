@@ -1,8 +1,14 @@
 use moli_layout::{
-    LayoutRect, LayoutTransform2D, PaintShape,
-    svg::{SvgClip, SvgViewport, paint_path_for_svg_geometry, resolve_svg_transform},
+    LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
+    svg::{
+        SvgClip, SvgMask, SvgMaskShape, SvgViewport, paint_path_for_svg_geometry,
+        resolve_svg_transform,
+    },
 };
-use style::values::computed::{FillRule, basic_shape::ClipPath, url::ComputedUrl};
+use style::{
+    computed_values::visibility,
+    values::computed::{FillRule, basic_shape::ClipPath, url::ComputedUrl},
+};
 
 use crate::{
     context_bootstrap::svg_runtime::svg_geometry_for_viewport, document_runtime::DomHandle,
@@ -39,52 +45,75 @@ pub(super) fn svg_shape_clip(
     if !matches!(clip_style.clone_clip_path(), ClipPath::None) {
         return None;
     }
-    let clip_transform = resolve_svg_transform(&clip_style, space, || None)?;
-    let mut children = dom.child_handles(clip).filter(|&node| {
-        dom.element(node).is_some_and(|tag| {
-            !tag.is_svg_element("title")
-                && !tag.is_svg_element("desc")
-                && !tag.is_svg_element("metadata")
-        })
-    });
-    let empty = || {
-        Some(SvgClip {
-            shape: PaintShape::rect(LayoutRect::ZERO),
-            transform: LayoutTransform2D::IDENTITY,
-        })
-    };
-    let Some(child) = children.next() else {
-        return empty();
-    };
-    if children.next().is_some() {
-        return None;
-    }
-    let style = reads.svg_computed_values(child)?;
-    if style.clone_display().is_none() {
-        return empty();
-    }
-    if style.clone_clip_rule() != FillRule::Nonzero
-        || !matches!(style.clone_clip_path(), ClipPath::None)
-    {
-        return None;
-    }
-    let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), space)?;
-    let transform = resolve_svg_transform(&style, space, || {
-        moli_svg::bounding_box_for_element(&geometry)
-    })?;
-    let bounds = moli_svg::bounding_box_for_element(&geometry)?;
-    let path = moli_svg::geometry_path(&geometry)?;
-    let shape = PaintShape::Path(paint_path_for_svg_geometry(
-        &path,
-        LayoutRect::new(
+    let mapping = mapping.concatenate(resolve_svg_transform(&clip_style, space, || None)?);
+    let mut paths = Vec::new();
+    let mut region = None;
+    let mut retained_path_elements = 0usize;
+    for child in dom.child_handles(clip) {
+        let Some(tag) = dom.element(child) else {
+            continue;
+        };
+        if tag.is_svg_element("title")
+            || tag.is_svg_element("desc")
+            || tag.is_svg_element("metadata")
+        {
+            continue;
+        }
+        let style = reads.svg_computed_values(child)?;
+        if style.clone_display().is_none() || style.clone_visibility() != visibility::T::Visible {
+            continue;
+        }
+        if !matches!(style.clone_clip_path(), ClipPath::None) {
+            return None;
+        }
+        let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), space)?;
+        let transform = resolve_svg_transform(&style, space, || {
+            moli_svg::bounding_box_for_element(&geometry)
+        })?;
+        let bounds = moli_svg::bounding_box_for_element(&geometry)?;
+        let path = moli_svg::geometry_path(&geometry)?;
+        retained_path_elements = retained_path_elements.saturating_add(path.elements().len());
+        if retained_path_elements
+            > moli_image::MAX_ENCODED_SVG_BYTES / size_of::<moli_layout::PaintPathElement>()
+        {
+            return None;
+        }
+        let bounds = LayoutRect::new(
             bounds.x as f32,
             bounds.y as f32,
             bounds.width as f32,
             bounds.height as f32,
-        ),
-    ));
-    Some(SvgClip {
-        shape,
-        transform: mapping.concatenate(clip_transform).concatenate(transform),
-    })
+        );
+        let transform = mapping.concatenate(transform);
+        let corners = transform.map_rect(bounds).bounding_rect();
+        region = Some(region.map_or(corners, |region: LayoutRect| region.union(corners)));
+        paths.push(SvgMaskShape {
+            shape: PaintShape::Path(paint_path_for_svg_geometry(&path, bounds)),
+            transform,
+            alpha: 1.0,
+            fill_rule: if style.clone_clip_rule() == FillRule::Evenodd {
+                PaintFillRule::EvenOdd
+            } else {
+                PaintFillRule::NonZero
+            },
+        });
+    }
+    if paths.is_empty() {
+        Some(SvgClip::Path {
+            shape: PaintShape::rect(LayoutRect::ZERO),
+            transform: LayoutTransform2D::IDENTITY,
+        })
+    } else if let [path] = paths.as_slice()
+        && path.fill_rule == PaintFillRule::NonZero
+    {
+        Some(SvgClip::Path {
+            shape: path.shape.clone(),
+            transform: path.transform,
+        })
+    } else {
+        Some(SvgClip::Mask(SvgMask {
+            region: region?,
+            shapes: paths.into(),
+        }))
+    }
 }
