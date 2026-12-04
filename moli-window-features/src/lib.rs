@@ -282,6 +282,18 @@ mod tests {
     }
 
     #[test]
+    fn parses_geometry_as_integers_and_boolean_features_as_flags() {
+        let features =
+            WindowOpenFeatures::parse("left=yes,top=-12,width=true,height=480,popup=yes,noopener");
+        assert_eq!(features.x, Some(0));
+        assert_eq!(features.y, Some(-12));
+        assert_eq!(features.width, Some(0));
+        assert_eq!(features.height, Some(480));
+        assert!(features.is_popup());
+        assert!(features.suppresses_opener());
+    }
+
+    #[test]
     fn normalizes_legacy_geometry_aliases() {
         let features =
             tokenize_window_features("screenX=1,screenY=2,innerWidth=3,innerHeight=4,left=5");
