@@ -321,6 +321,17 @@ impl<'a> StyleObservation<'a> {
         self.runtime
     }
 
+    pub(crate) fn for_layout_subtree(&self) -> Self {
+        let mut observation = Self::new_with_fixed_context(
+            self.runtime,
+            self.fixed_context,
+            self.tracks_persistent_world,
+            None,
+        );
+        observation.environment_override = self.environment_override;
+        observation
+    }
+
     /// Prepare the retained document world before borrowing its Stylo state.
     /// The callback runs synchronously with fixed DOM and style inputs.
     pub(crate) fn with_resolution_pass<R>(

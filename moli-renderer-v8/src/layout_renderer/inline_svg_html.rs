@@ -3,7 +3,7 @@ use std::{cell::RefCell, sync::Arc};
 use moli_layout::{
     DocumentLayoutServices, LayoutFlushReason, LayoutPassRequest, LayoutQuad, LayoutQuery,
     LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutSize, LayoutSource, LayoutTransform2D,
-    LayoutViewport, PaintCaptureRequest, PaintColor,
+    LayoutViewport, NoEmbeddedFrames, PaintCaptureRequest, PaintColor,
     svg::{SvgEmbeddedContent, SvgSceneNode, SvgViewport, svg_positioning_rect},
 };
 use style::properties::ComputedValues;
@@ -11,7 +11,9 @@ use style::properties::ComputedValues;
 use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
 
 use super::{
-    inline_svg::clips_svg_overflow, source_view::NativeLayoutSourceView,
+    finish_layout_with_svg_sources,
+    inline_svg::{clips_svg_overflow, decode_geometry},
+    source_view::NativeLayoutSourceView,
     style_resolver::with_layout_style_observation,
 };
 
@@ -27,6 +29,21 @@ pub(super) fn layout_svg_foreign_object(
     let runtime = reads.borrow().runtime();
     let dom = runtime.dom_host();
     if dom.svg_use_resource_source_for_node(root).is_some() {
+        return None;
+    }
+    const MAX_EMBEDDED_SVG_LAYOUTS: usize = 16;
+    let ancestors = std::iter::successors(Some(root), |&node| {
+        let parent = dom.parent_node(node)?;
+        Some(dom.shadow_root_host(parent).unwrap_or(parent))
+    });
+    let too_deep = ancestors
+        .filter(|&node| {
+            dom.element(node)
+                .is_some_and(|tag| tag.is_svg_element("foreignObject"))
+        })
+        .nth(MAX_EMBEDDED_SVG_LAYOUTS)
+        .is_some();
+    if too_deep {
         return None;
     }
     let document = dom.owner_document_handle(root)?;
@@ -70,17 +87,14 @@ pub(super) fn layout_svg_foreign_object(
     let source = NativeLayoutSourceView::with_paint_resources(
         runtime,
         root,
-        StyleObservation::new(runtime),
+        reads.borrow().for_layout_subtree(),
         true,
         Some(&css_images),
     );
     let mut descendants = Vec::new();
     let mut pending = source.flat_children(root).collect::<Vec<_>>();
     while let Some(node) = pending.pop() {
-        if let Some(element) = dom.element(node) {
-            if element.is_svg_element("svg") {
-                return None;
-            }
+        if dom.element(node).is_some() {
             descendants.push(node);
             if descendants.len()
                 > moli_image::MAX_ENCODED_SVG_BYTES / size_of::<(DomHandle, LayoutQuad)>()
@@ -105,12 +119,25 @@ pub(super) fn layout_svg_foreign_object(
         }
     };
     let request = LayoutPassRequest::with_capture(viewport, LayoutFlushReason::Screenshot, capture);
-    let mut pass =
+    let prepared =
         with_layout_style_observation(&mut reads.borrow_mut(), document, None, |resolver| {
             resolver.set_svg_embedded_root(root, size);
-            moli_layout::build_layout_pass(&source, resolver, services, request)
+            moli_layout::prepare_layout_pass(&source, resolver, request)
         })
         .ok()?;
+    let measured = moli_layout::measure_prepared_layout_pass(prepared, services).ok()?;
+    let mut pass = finish_layout_with_svg_sources(
+        measured,
+        &source,
+        services,
+        &mut NoEmbeddedFrames,
+        true,
+        true,
+    )
+    .ok()?;
+    pass.tree
+        .materialize_frozen_svg_geometry(&mut decode_geometry);
+    pass.tree.validate_retention_budget().ok()?;
     let query = descendants
         .iter()
         .copied()
