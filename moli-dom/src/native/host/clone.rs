@@ -20,6 +20,12 @@ enum LocalCloneMode<'a> {
     SvgUse(&'a mut HashMap<DomHandle, DomHandle>),
 }
 
+#[derive(Clone, Copy)]
+enum CloneShellKind {
+    Author { allow_document: bool },
+    SvgUse,
+}
+
 impl<'a> ForeignCloneSource<'a> {
     fn dom(self) -> &'a NativeDom {
         match self {
@@ -253,6 +259,13 @@ impl DomHost {
         }
 
         let mut root_clone = None;
+        let shell = if matches!(mode, LocalCloneMode::Author) {
+            CloneShellKind::Author {
+                allow_document: true,
+            }
+        } else {
+            CloneShellKind::SvgUse
+        };
         let mut stack = vec![LocalCloneFrame {
             source: handle,
             document_handle,
@@ -265,13 +278,12 @@ impl DomHost {
                 return None;
             }
             let node = self.node(frame.source)?.clone();
-            let clone = self.clone_node_shell_for_document(
-                frame.document_handle,
-                &node,
-                matches!(mode, LocalCloneMode::Author),
-            )?;
+            let clone = self.clone_node_shell_for_document(frame.document_handle, &node, shell)?;
             if let LocalCloneMode::SvgUse(correspondence) = &mut mode {
                 correspondence.insert(clone, frame.source);
+                if node.as_element().is_some_and(Element::is_script_element) {
+                    self.set_script_already_started(clone, true);
+                }
             }
             match frame.attach {
                 LocalCloneAttach::Root => root_clone = Some(clone),
@@ -419,7 +431,13 @@ impl DomHost {
         }];
         while let Some(frame) = stack.pop() {
             let node = foreign_dom.node(frame.source)?.clone();
-            let clone = self.clone_node_shell_for_document(frame.document_handle, &node, false)?;
+            let clone = self.clone_node_shell_for_document(
+                frame.document_handle,
+                &node,
+                CloneShellKind::Author {
+                    allow_document: false,
+                },
+            )?;
             cloned_handles.insert(frame.source, clone);
             if let Some(source_owner) = node
                 .as_element()
@@ -524,11 +542,16 @@ impl DomHost {
         &mut self,
         document_handle: DomHandle,
         node: &Node,
-        allow_document: bool,
+        shell: CloneShellKind,
     ) -> Option<DomHandle> {
         let clone = match node.data() {
             super::NodeData::Document(document) => {
-                if !allow_document {
+                if !matches!(
+                    shell,
+                    CloneShellKind::Author {
+                        allow_document: true
+                    }
+                ) {
                     return None;
                 }
                 let document = document.clone_for_node();
@@ -555,12 +578,22 @@ impl DomHost {
                 // Copy an existing identity without HTML name normalization or
                 // reparsing it as a new qualified name. Template contents must
                 // also be created for the receiving Document from the outset.
-                let clone = self.create_element_without_attributes_for_document(
-                    document_handle,
-                    element.local_name().to_owned(),
-                    element.namespace().to_owned(),
-                    element.prefix().map(str::to_owned),
-                );
+                let local_name = element.local_name().to_owned();
+                let namespace = element.namespace().to_owned();
+                let prefix = element.prefix().map(str::to_owned);
+                let clone = match shell {
+                    CloneShellKind::Author { .. } => self
+                        .create_element_without_attributes_for_document(
+                            document_handle,
+                            local_name,
+                            namespace,
+                            prefix,
+                        ),
+                    CloneShellKind::SvgUse => self.dom.allocate_element_for_document(
+                        document_handle,
+                        Element::new(local_name, namespace, prefix, Vec::new()),
+                    ),
+                };
                 self.copy_element_state(node, clone);
                 clone
             }

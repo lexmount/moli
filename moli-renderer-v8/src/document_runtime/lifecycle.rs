@@ -521,6 +521,10 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) {
+        let document = self.dom_host.document_handle();
+        for handle in self.reconcile_local_svg_uses(&[document], None) {
+            unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
+        }
         let handles = self
             .dom_host
             .dom()
@@ -539,7 +543,10 @@ impl DocumentRuntime {
             let Some(element) = node.as_element() else {
                 continue;
             };
-            if !element.is_image_resource_element() || element.image_load_dispatched() {
+            if !element.is_image_resource_element()
+                || element.image_load_dispatched()
+                || self.dom_host.is_svg_use_instance_member(handle)
+            {
                 continue;
             }
             native_bridge::element::queue_image_load_event_if_needed_with_initiator(
@@ -568,6 +575,7 @@ impl DocumentRuntime {
             };
             if !node.is_connected()
                 || node.owner_document() != Some(self.dom_host.document_handle())
+                || self.dom_host.is_svg_use_instance_member(handle)
             {
                 continue;
             }

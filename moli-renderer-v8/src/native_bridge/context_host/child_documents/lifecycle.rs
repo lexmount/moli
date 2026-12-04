@@ -124,6 +124,7 @@ impl PageScriptHost {
                         .node(*handle)
                         .and_then(crate::dom::native::Node::as_element)
                         .is_some_and(|element| element.is_image_resource_element())
+                    && !self.dom_host().is_svg_use_instance_member(*handle)
             })
             .collect::<Vec<_>>();
         let host_ptr = self as *mut PageScriptHost;
@@ -162,6 +163,7 @@ impl PageScriptHost {
                 self.dom_host().is_connected(*handle)
                     && self.dom_host().owner_document_handle(*handle)
                         == Some(snapshot.document_handle)
+                    && !self.dom_host().is_svg_use_instance_member(*handle)
             })
             .collect::<Vec<_>>();
         let host_ptr = self as *mut PageScriptHost;

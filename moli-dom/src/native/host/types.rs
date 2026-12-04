@@ -189,6 +189,7 @@ pub struct DomHost {
     pub(super) connected_shadow_roots_cache: RefCell<Option<CachedConnectedShadowRoots>>,
     pub(super) manual_slot_assignments: RefCell<HashMap<DomHandle, Vec<DomHandle>>>,
     pub(super) child_browsing_context_host_candidates: RefCell<Vec<DomHandle>>,
+    pub(super) svg_use_candidates: RefCell<Option<Box<IndexSet<DomHandle>>>>,
     pub(super) shadow_disabled_custom_element_definitions: RefCell<HashSet<String>>,
     pub(super) element_focus: Cell<super::focus::ElementFocus>,
     pub(super) hovered_elements: RefCell<IndexSet<DomHandle>>,

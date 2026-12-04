@@ -31,6 +31,7 @@ mod script_scheduling;
 mod security_policy;
 #[path = "stylesheet_runtime/mod.rs"]
 mod stylesheet_runtime;
+mod svg_use;
 mod timing;
 pub(crate) use timing::{DocumentLifecycleTiming, DocumentTimingSnapshot};
 
