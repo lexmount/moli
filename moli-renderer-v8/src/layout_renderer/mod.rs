@@ -1,5 +1,6 @@
 mod container_feedback;
 mod inline_svg;
+mod inline_svg_clip;
 mod inline_svg_gradient;
 mod screen_styles;
 #[cfg(feature = "devtools")]

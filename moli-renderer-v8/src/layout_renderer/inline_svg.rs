@@ -21,7 +21,7 @@ use moli_layout::{
 use moli_svg::{SvgCapabilities, SvgElementKind};
 use style::color::ColorSpace;
 use style::properties::{ComputedValues, LonghandId, PropertyId};
-use style::values::computed::{SVGPaint, SVGPaintKind};
+use style::values::computed::{SVGPaint, SVGPaintKind, basic_shape::ClipPath as ComputedClipPath};
 use style_traits::ToCss;
 
 use crate::{
@@ -34,7 +34,10 @@ use crate::{
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
 
-use super::inline_svg_gradient::{computed_svg_color, gradient_brush};
+use super::{
+    inline_svg_clip::svg_shape_clip,
+    inline_svg_gradient::{computed_svg_color, gradient_brush},
+};
 
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
 const SERIALIZED_SOURCE_FIXED_INJECTION_RESERVE: usize = 512;
@@ -295,7 +298,9 @@ fn collect_native_input(
     let dom = runtime.dom_host();
     let root_element = dom.svg_element(root)?;
     let computed = root_style.stylo_computed_values()?;
-    if !native_svg_paint_style(computed) {
+    if !native_svg_paint_style(computed)
+        || !matches!(computed.clone_clip_path(), ComputedClipPath::None)
+    {
         return None;
     }
     let (viewport, transform) = svg_viewport_mapping(
@@ -347,7 +352,19 @@ impl NativeSvgCollector<'_, '_> {
             use SvgElementKind::*;
             if matches!(
                 descriptor.kind,
-                Defs | Symbol | Title | Desc | Metadata | Style | Script
+                Defs | Symbol
+                    | Title
+                    | Desc
+                    | Metadata
+                    | Style
+                    | Script
+                    | ClipPath
+                    | LinearGradient
+                    | RadialGradient
+                    | Pattern
+                    | Marker
+                    | Mask
+                    | Filter
             ) {
                 continue;
             }
@@ -355,7 +372,10 @@ impl NativeSvgCollector<'_, '_> {
             if computed.clone_display().is_none() {
                 continue;
             }
-            if !native_svg_paint_style(&computed) {
+            let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
+            if !native_svg_paint_style(&computed)
+                || (!is_geometry && !matches!(computed.clone_clip_path(), ComputedClipPath::None))
+            {
                 return None;
             }
             self.retained_bytes = self
@@ -363,7 +383,7 @@ impl NativeSvgCollector<'_, '_> {
                 .saturating_add(size_of::<DomHandle>() + size_of::<SvgSceneNode>());
             let element_index = self.elements.len();
             self.elements.push(child);
-            let node = if descriptor.capabilities.contains(SvgCapabilities::GEOMETRY) {
+            let node = if is_geometry {
                 let shape = self.shape(element, &computed, viewport, element_index)?;
                 self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
                 SvgSceneNode::Shape(shape)
@@ -423,7 +443,10 @@ impl NativeSvgCollector<'_, '_> {
         let (viewport, mapping, clip) = svg_use_viewport(style, target_element, viewport)?;
         let (children, clip) = if let Some(rect) = clip {
             let style = self.reads.borrow_mut().svg_computed_values(target)?;
-            if !native_svg_paint_style(&style) || style.clone_opacity() != 1.0 {
+            if !native_svg_paint_style(&style)
+                || !matches!(style.clone_clip_path(), ComputedClipPath::None)
+                || style.clone_opacity() != 1.0
+            {
                 return None;
             }
             let children = self.children(target, viewport, depth)?;
@@ -450,7 +473,10 @@ impl NativeSvgCollector<'_, '_> {
         element_index: usize,
     ) -> Option<SvgShapeInput> {
         use style::properties::generated::longhands::visibility::computed_value::T as Visibility;
-        use style::values::{computed::FillRule, specified::svg::PaintOrder};
+        use style::values::{
+            computed::{FillRule, SVGOpacity},
+            specified::svg::PaintOrder,
+        };
 
         let visible = computed.clone_visibility() == Visibility::Visible;
         let opacity = if visible {
@@ -471,45 +497,34 @@ impl NativeSvgCollector<'_, '_> {
         {
             return None;
         }
-        let fill_input = computed.clone_fill();
-        let fill = match &fill_input.kind {
-            SVGPaintKind::PaintServer(reference) if opacity > 0.0 => {
-                let style::values::computed::SVGOpacity::Opacity(fill_opacity) =
-                    computed.clone_fill_opacity()
-                else {
-                    return None;
-                };
-                SvgBrush::from_gradient(gradient_brush(
-                    &mut self.reads.borrow_mut(),
-                    element.handle(),
-                    reference,
-                    viewport,
-                    &geometry,
-                    opacity * fill_opacity,
-                )?)
-            }
-            SVGPaintKind::PaintServer(_) => SvgBrush::Solid(PaintColor::TRANSPARENT),
-            _ => SvgBrush::Solid(native_svg_color(
-                computed,
-                fill_input,
-                computed.clone_fill_opacity(),
-                opacity,
-            )?),
+        let resolve_opacity = |component| match component {
+            SVGOpacity::Opacity(component) => Some(component * opacity),
+            _ => None,
         };
-        let stroke_color = native_svg_color(
+        let fill = self.shape_brush(
+            element.handle(),
+            computed,
+            computed.clone_fill(),
+            resolve_opacity(computed.clone_fill_opacity())?,
+            viewport,
+            &geometry,
+        )?;
+        let stroke_brush = self.shape_brush(
+            element.handle(),
             computed,
             computed.clone_stroke(),
-            computed.clone_stroke_opacity(),
-            opacity,
+            resolve_opacity(computed.clone_stroke_opacity())?,
+            viewport,
+            &geometry,
         )?;
         // Joint fill/stroke opacity requires an isolated group at the shape.
-        if opacity < 1.0 && fill.is_visible() && stroke_color.alpha > 0.0 {
+        if opacity < 1.0 && fill.is_visible() && stroke_brush.is_visible() {
             return None;
         }
         let transform = resolve_svg_transform(computed, viewport, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
-        let stroke = if stroke_color.alpha > 0.0 {
+        let stroke = if stroke_brush.is_visible() {
             let style = resolve_svg_stroke(
                 computed,
                 viewport,
@@ -523,20 +538,60 @@ impl NativeSvgCollector<'_, '_> {
                 == Some(PaintOrder::Stroke);
             Some(Box::new(SvgShapeStroke {
                 style,
-                color: stroke_color,
+                brush: stroke_brush,
                 paint_first,
             }))
         } else {
             None
         };
+        let clip = match computed.clone_clip_path() {
+            ComputedClipPath::None => None,
+            ComputedClipPath::Url(reference) => Some(Box::new(svg_shape_clip(
+                &mut self.reads.borrow_mut(),
+                element.handle(),
+                &reference,
+                viewport,
+                &geometry,
+            )?)),
+            _ => return None,
+        };
         Some(SvgShapeInput {
             element_index,
+            clip,
             geometry,
             transform,
             fill,
             fill_rule,
             stroke,
         })
+    }
+
+    fn shape_brush(
+        &self,
+        element: DomHandle,
+        computed: &ComputedValues,
+        paint: SVGPaint,
+        opacity: f32,
+        viewport: SvgViewport,
+        geometry: &moli_svg::SvgGeometryElement,
+    ) -> Option<SvgBrush> {
+        if opacity <= 0.0 || matches!(paint.kind, SVGPaintKind::None) {
+            return Some(SvgBrush::Solid(PaintColor::TRANSPARENT));
+        }
+        match paint.kind {
+            SVGPaintKind::Color(color) => Some(SvgBrush::Solid(computed_svg_color(
+                computed, color, opacity,
+            ))),
+            SVGPaintKind::PaintServer(reference) => Some(SvgBrush::from_gradient(gradient_brush(
+                &mut self.reads.borrow_mut(),
+                element,
+                &reference,
+                viewport,
+                geometry,
+                opacity,
+            )?)),
+            _ => None,
+        }
     }
 }
 
@@ -545,32 +600,15 @@ fn clips_svg_overflow(style: &ComputedValues) -> bool {
     style.clone_overflow_x() != Overflow::Visible || style.clone_overflow_y() != Overflow::Visible
 }
 
-fn native_svg_color(
-    style: &style::properties::ComputedValues,
-    paint: SVGPaint,
-    opacity: style::values::computed::SVGOpacity,
-    shape_opacity: f32,
-) -> Option<PaintColor> {
-    use style::values::computed::SVGOpacity;
-    match (paint.kind, opacity) {
-        (SVGPaintKind::None, _) => Some(PaintColor::TRANSPARENT),
-        (SVGPaintKind::Color(color), SVGOpacity::Opacity(opacity)) => {
-            Some(computed_svg_color(style, color, opacity * shape_opacity))
-        }
-        _ => None,
-    }
-}
-
 fn native_svg_paint_style(style: &style::properties::ComputedValues) -> bool {
     use style::{
         properties::generated::longhands::{
             mix_blend_mode::computed_value::T as MixBlendMode,
             shape_rendering::computed_value::T as ShapeRendering,
         },
-        values::computed::{Image, basic_shape::ClipPath},
+        values::computed::Image,
     };
     style.clone_filter().0.is_empty()
-        && matches!(style.clone_clip_path(), ClipPath::None)
         && style
             .clone_mask_image()
             .0
