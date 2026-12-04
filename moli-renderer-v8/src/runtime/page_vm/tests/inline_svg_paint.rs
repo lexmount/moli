@@ -761,6 +761,95 @@ async fn inline_svg_filter_primitives_and_css_functions_keep_their_order() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_text_length_rotation_and_stroke_share_shaped_glyphs() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-text-positioning.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        let host = vm.context_host_weak_for_test().upgrade().expect("page owns font service");
+        host.borrow().register_layout_test_font("Ahem", include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../moli-layout/tests/fixtures/moli-ahem-wide.ttf",
+        )).to_vec());
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.body.innerHTML = `<svg width="120" height="50" style="display:block" font-family="Ahem" font-size="10">
+                <text id="stretch" x="10" y="18" textLength="30" lengthAdjust="spacingAndGlyphs" fill="red">XX</text>
+                <text id="spacing" x="10" y="38" textLength="30" fill="red">XX</text>
+                <text id="rotate" x="60" y="18" rotate="90" fill="blue">X</text>
+                <text id="stroke" x="90" y="18" fill="none" stroke="lime" stroke-width="2">X</text>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 50, 1.0))?
+            .expect("SVG text positioning requests paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(17, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(22, 14), [255, 255, 255, 255]);
+        assert_eq!(pixel(28, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(25, 34), [255, 255, 255, 255]);
+        assert_eq!(pixel(32, 34), [255, 0, 0, 255]);
+        assert_eq!(pixel(64, 21), [0, 0, 255, 255]);
+        assert_eq!(pixel(89, 14), [0, 255, 0, 255]);
+        assert_eq!(pixel(92, 14), [255, 255, 255, 255]);
+        assert_eq!(vm.eval(r#"
+            const out = id => {
+                const node = document.getElementById(id), b = node.getBBox();
+                return [b.x,b.y,b.width,b.height,node.getComputedTextLength()];
+            };
+            JSON.stringify(['stretch','spacing','rotate','stroke'].map(out));
+        "#)?, "[[10,10,30,10,30],[10,30,30,10,20],[58,18,10,10,10],[90,10,10,10,10]]");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("text positioning should be visible in both shaped paint and DOM measurements");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_root_clip_use_and_filter_offset_project_in_viewport_space() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-root-effects.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white;display:flex';
+            document.body.innerHTML = `<svg width="50" height="36" viewBox="0 0 25 18" clip-path="url(#cut)">
+                <defs><rect id="strip" width="6" height="16"/>
+                      <clipPath id="cut"><use href="#strip" x="5"/></clipPath></defs>
+                <rect width="25" height="18" fill="red"/>
+            </svg>
+            <svg width="50" height="36" filter="url(#offset)">
+                <defs><filter id="offset" x="0" y="0" width="50" height="36" filterUnits="userSpaceOnUse">
+                    <feOffset dx="15" dy="3"/>
+                </filter></defs>
+                <rect x="4" y="3" width="10" height="10" fill="blue"/>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let screenshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(100, 36, 1.0))?
+            .expect("SVG viewport effects request paint");
+        let raster = moli_paint::raster_snapshot(&screenshot)?;
+        let pixel = |x: usize, y: usize| {
+            let start = (y * raster.width as usize + x) * 4;
+            &raster.rgba[start..start + 4]
+        };
+        assert_eq!(pixel(5, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(15, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(26, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(55, 10), [255, 255, 255, 255]);
+        assert_eq!(pixel(72, 10), [0, 0, 255, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("native root effects use the same projected viewport as their children");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_group_effects_use_the_group_bounds() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

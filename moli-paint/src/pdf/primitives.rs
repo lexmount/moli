@@ -892,6 +892,7 @@ fn filter_padding(fragments: &[PaintFragment]) -> f64 {
             };
             let radius = match filter {
                 moli_layout::PaintFilter::Blur(radius) => radius * 3.0,
+                moli_layout::PaintFilter::Offset(offset) => offset.x.abs().max(offset.y.abs()),
                 moli_layout::PaintFilter::DropShadow {
                     offset,
                     blur_radius,

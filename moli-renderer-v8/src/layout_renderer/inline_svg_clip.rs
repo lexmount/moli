@@ -11,11 +11,14 @@ use style::{
 };
 
 use crate::{
-    context_bootstrap::svg_runtime::svg_geometry_for_viewport, document_runtime::DomHandle,
+    context_bootstrap::svg_runtime::{
+        svg_geometry_for_viewport, svg_use_instance_for_native_layout, svg_use_viewport,
+    },
+    document_runtime::DomHandle,
     native_bridge::element::StyleObservation,
 };
 
-use super::inline_svg_gradient::computed_svg_url_target;
+use super::inline_svg_gradient::{computed_svg_url_target, svg_href_target};
 
 pub(super) fn svg_clip(
     reads: &mut StyleObservation<'_>,
@@ -70,10 +73,39 @@ pub(super) fn svg_clip(
         if !matches!(style.clone_clip_path(), ClipPath::None) {
             return None;
         }
-        let geometry = svg_geometry_for_viewport(runtime, child, Some(&style), space)?;
-        let transform = resolve_svg_transform(&style, space, || {
+        let mut target = child;
+        let mut clip_geometry_space = space;
+        let mut transform = mapping;
+        let mut style = style;
+        if tag.is_svg_element("use") {
+            let referenced = svg_use_instance_for_native_layout(runtime, child)
+                .map(|(_, target)| target)
+                .or_else(|| {
+                    tag.svg_href()
+                        .and_then(|href| svg_href_target(dom, child, href))
+                });
+            let Some(referenced) = referenced.and_then(|target| dom.svg_element(target)) else {
+                continue;
+            };
+            referenced.as_geometry()?;
+            let (viewport, translation, _) = svg_use_viewport(&style, referenced, space)?;
+            target = referenced.handle();
+            transform = transform
+                .concatenate(resolve_svg_transform(&style, space, || None)?)
+                .concatenate(translation);
+            clip_geometry_space = viewport;
+            style = reads.svg_computed_values(target)?;
+            if style.clone_display().is_none() || style.clone_visibility() != visibility::T::Visible
+            {
+                continue;
+            }
+        }
+        let geometry =
+            svg_geometry_for_viewport(runtime, target, Some(&style), clip_geometry_space)?;
+        let local = resolve_svg_transform(&style, clip_geometry_space, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
+        let transform = transform.concatenate(local);
         let bounds = moli_svg::bounding_box_for_element(&geometry)?;
         let path = moli_svg::geometry_path(&geometry)?;
         retained_path_elements = retained_path_elements.saturating_add(path.elements().len());
@@ -88,7 +120,6 @@ pub(super) fn svg_clip(
             bounds.width as f32,
             bounds.height as f32,
         );
-        let transform = mapping.concatenate(transform);
         let corners = transform.map_rect(bounds).bounding_rect();
         region = Some(region.map_or(corners, |region: LayoutRect| region.union(corners)));
         paths.push(SvgMaskShape {

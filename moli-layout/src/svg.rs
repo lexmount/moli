@@ -325,6 +325,7 @@ fn filter_source_region(region: LayoutRect, effects: &[PaintFilter]) -> LayoutRe
         outset
             + match *effect {
                 PaintFilter::Blur(radius) => radius * moli_image::GAUSSIAN_BLUR_OUTSET,
+                PaintFilter::Offset(offset) => offset.x.abs().max(offset.y.abs()),
                 PaintFilter::DropShadow {
                     offset,
                     blur_radius,
@@ -677,7 +678,7 @@ impl SvgProjection {
                 if let Some(paint) = &mut self.paint {
                     let transform = local_to_viewport;
                     let layer = paint.begin_opacity_group(*opacity);
-                    paint.note_paint_bounds(text.bounds(), transform);
+                    paint.note_paint_bounds(text.ink_bounds(), transform);
                     paint.commands.push(SvgPaintCommand::Text {
                         text: text.clone(),
                         transform,

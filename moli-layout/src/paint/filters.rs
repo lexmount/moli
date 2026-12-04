@@ -88,6 +88,7 @@ fn is_identity_color_filter(filter: PaintFilter) -> bool {
         | PaintFilter::Sepia(amount) => amount == 0.0,
         PaintFilter::Blur(_)
         | PaintFilter::DropShadow { .. }
+        | PaintFilter::Offset(_)
         | PaintFilter::LuminanceToAlpha { .. } => false,
     }
 }
@@ -117,6 +118,12 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
                     expansion + offset.y.max(0.0),
                 )
             }
+            PaintFilter::Offset(offset) => (
+                -(-offset.x).max(0.0),
+                -(-offset.y).max(0.0),
+                offset.x.max(0.0),
+                offset.y.max(0.0),
+            ),
             PaintFilter::Brightness(_)
             | PaintFilter::Contrast(_)
             | PaintFilter::Grayscale(_)
