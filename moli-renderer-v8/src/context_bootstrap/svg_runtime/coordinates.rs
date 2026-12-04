@@ -193,6 +193,15 @@ pub(super) fn graphics_transform(
             return None;
         }
         let local = resolve_svg_transform(&style, viewport, || {
+            if element.descriptor().kind == SvgElementKind::ForeignObject {
+                let rect = moli_layout::svg::svg_positioning_rect(&style, viewport)?;
+                return Some(moli_svg::SvgGeometryBox {
+                    x: f64::from(rect.x),
+                    y: f64::from(rect.y),
+                    width: f64::from(rect.width),
+                    height: f64::from(rect.height),
+                });
+            }
             let geometry = super::svg_geometry_for_viewport(runtime, node, Some(&style), viewport)?;
             moli_svg::bounding_box_for_element(&geometry)
         })?;

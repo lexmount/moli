@@ -1139,11 +1139,22 @@ impl PaintSnapshot {
         clip: PaintRect,
         local_to_surface: PaintTransform2D,
     ) {
-        if !clip.width.is_finite()
-            || !clip.height.is_finite()
-            || clip.width <= 0.0
-            || clip.height <= 0.0
-            || !local_to_surface.is_finite()
+        self.append_subtree_snapshot(child, Some(clip), local_to_surface);
+    }
+
+    pub(crate) fn append_subtree_snapshot(
+        &mut self,
+        child: PaintSnapshot,
+        clip: Option<PaintRect>,
+        local_to_surface: PaintTransform2D,
+    ) {
+        if !local_to_surface.is_finite()
+            || clip.is_some_and(|clip| {
+                !clip.width.is_finite()
+                    || !clip.height.is_finite()
+                    || clip.width <= 0.0
+                    || clip.height <= 0.0
+            })
         {
             return;
         }
@@ -1164,14 +1175,19 @@ impl PaintSnapshot {
             .map(|resource| self.add_svg_image(resource.image.clone()))
             .collect::<Vec<_>>();
 
-        self.push_fragment(PaintFragment::PushClip {
-            shape: PaintShape::Rect(clip),
-            transform: local_to_surface,
-        });
+        if let Some(clip) = clip {
+            self.push_fragment(PaintFragment::PushClip {
+                shape: PaintShape::Rect(clip),
+                transform: local_to_surface,
+            });
+        }
         if child.canvas_color.alpha > 0.0 {
+            let bounds = clip.unwrap_or_else(|| {
+                PaintRect::new(0.0, 0.0, child.surface.css_width, child.surface.css_height)
+            });
             self.push_fragment(PaintFragment::Fill {
                 fill_rule: crate::PaintFillRule::NonZero,
-                shape: PaintShape::Rect(clip),
+                shape: PaintShape::Rect(bounds),
                 brush: PaintBrush::Solid(child.canvas_color),
                 transform: local_to_surface,
             });
@@ -1209,7 +1225,9 @@ impl PaintSnapshot {
                 .map(|point| local_to_surface.map_point(point));
             self.links.push(link);
         }
-        self.push_fragment(PaintFragment::PopLayer);
+        if clip.is_some() {
+            self.push_fragment(PaintFragment::PopLayer);
+        }
         for diagnostic in child.diagnostics {
             if !self.diagnostics.contains(&diagnostic) {
                 self.push_diagnostic(diagnostic);

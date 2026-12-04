@@ -230,6 +230,45 @@ async fn inline_svg_mask_uses_native_geometry_and_mask_mode() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_foreign_object_projects_native_html_layout() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-html.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.head.innerHTML = '<style>.tile{background:green}@media (min-width:60px){.tile{background:red}}</style>';
+            document.body.innerHTML = `<svg width="80" height="40" viewBox="0 0 40 20" style="display:block">
+                <foreignObject id="object" x="1" y="2" width="32" height="10"
+                               style="x:3px;width:20px;overflow:hidden">
+                    <div class="tile" id="tile" style="width:50%;height:100%">
+                        <div style="background:blue;position:absolute;left:15px;top:3px;width:10px;height:4px"></div>
+                    </div>
+                </foreignObject>
+            </svg>`;
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(80, 40, 1.0))?
+            .expect("screenshot requests paint");
+        let raster = moli_paint::raster_snapshot(&snapshot)?;
+        let pixel = |x: usize, y: usize| {
+            let at = (y * raster.width as usize + x) * 4;
+            &raster.rgba[at..at + 4]
+        };
+        assert_eq!(pixel(9, 6), [255, 0, 0, 255]);
+        assert_eq!(pixel(32, 13), [255, 255, 255, 255]);
+        assert_eq!(pixel(42, 13), [0, 0, 255, 255]);
+        assert_eq!(pixel(48, 13), [255, 255, 255, 255]);
+        assert_eq!(vm.eval(r#"const {x,y,width,height} = document.getElementById('tile').getBoundingClientRect(); [x,y,width,height].join()"#)?, "6,4,20,20");
+        assert_eq!(vm.eval(r#"String(document.getElementById('object').getBBox().width)"#)?, "20");
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("foreignObject should use native HTML layout and SVG viewport transforms");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_applies_native_shape_clip_and_gradient_stroke() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
@@ -2188,6 +2227,7 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
         ))?;
         let metadata: serde_json::Value = serde_json::from_str(&metadata)?;
         page_vm.vm_mut().sync_live_document_style_sources();
+        let parsed = crate::layout_renderer::svg_parse_count();
         let snapshot = page_vm
             .vm_mut()
             .screenshot_layout_snapshot(moli_layout::PaintViewport::new(
@@ -2197,9 +2237,9 @@ async fn inline_svg_template_contents_preserve_neighboring_graphics_identity() {
             ))?
             .unwrap();
         assert_eq!(
-            snapshot.svg_images.len(),
-            2,
-            "inert HTML contents must not discard the SVG scene"
+            crate::layout_renderer::svg_parse_count(),
+            parsed,
+            "inert HTML contents should remain in the native SVG scene"
         );
         let raster = moli_paint::raster_snapshot(&snapshot)?;
         for case in metadata["cases"].as_array().unwrap() {
