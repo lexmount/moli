@@ -6,6 +6,7 @@
 // of teaching layout about authored attribute strings.
 
 use cssparser::serialize_string;
+use moli_svg::SvgCapabilities;
 use selectors::{Element as SelectorsElement, sink::Push};
 use style::{
     applicable_declarations::ApplicableDeclarationBlock,
@@ -698,15 +699,11 @@ fn svg_presentation_property_name<'a>(
     element: &Element,
     attribute_name: &'a str,
 ) -> Option<&'a str> {
+    let descriptor = element.svg_descriptor()?;
     // The timing `fill` attribute on SVG animation elements must not be
     // reinterpreted as the CSS fill presentation hint. Other presentation
     // attributes remain eligible even though they do not affect rendering.
-    if attribute_name == "fill"
-        && matches!(
-            element.local_name(),
-            "animate" | "animateMotion" | "animateTransform" | "set"
-        )
-    {
+    if attribute_name == "fill" && descriptor.capabilities.contains(SvgCapabilities::ANIMATION) {
         return None;
     }
 
@@ -714,48 +711,7 @@ fn svg_presentation_property_name<'a>(
         return Some(attribute_name);
     }
 
-    let local_name = element.local_name();
-    let applies = match attribute_name {
-        "cx" | "cy" => matches!(local_name, "circle" | "ellipse"),
-        "r" => local_name == "circle",
-        "rx" | "ry" => matches!(local_name, "ellipse" | "rect"),
-        "x" | "y" | "width" | "height" => {
-            matches!(local_name, "foreignObject" | "image" | "rect" | "use")
-        }
-        "d" => local_name == "path",
-        "transform" => is_svg_graphics_element(local_name),
-        "patternTransform" => local_name == "pattern",
-        "gradientTransform" => matches!(local_name, "linearGradient" | "radialGradient"),
-        _ => false,
-    };
-    applies.then_some(match attribute_name {
-        "patternTransform" | "gradientTransform" => "transform",
-        _ => attribute_name,
-    })
-}
-
-fn is_svg_graphics_element(local_name: &str) -> bool {
-    matches!(
-        local_name,
-        "a" | "circle"
-            | "defs"
-            | "ellipse"
-            | "foreignObject"
-            | "g"
-            | "image"
-            | "line"
-            | "path"
-            | "polygon"
-            | "polyline"
-            | "rect"
-            | "svg"
-            | "symbol"
-            | "switch"
-            | "text"
-            | "textPath"
-            | "tspan"
-            | "use"
-    )
+    descriptor.attribute_named("", attribute_name)?.presentation
 }
 
 fn append_html_table_cell_padding_declarations(

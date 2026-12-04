@@ -2,6 +2,10 @@ use super::callbacks::*;
 use super::*;
 use crate::util::serialize_v8_iter_array;
 use crate::web_api_interfaces;
+use moli_svg::{
+    SvgAttributeGrammar, SvgAttributeSpec, SvgAttributeState, SvgElementKind,
+    SvgPropertyId as SvgProperty, SvgValue, SvgViewBox,
+};
 pub(super) use moli_webapi::svg_values::{
     SvgAngleObjectDeclaration, SvgAnimatedAngleObjectDeclaration,
     SvgAnimatedBooleanObjectDeclaration, SvgAnimatedLengthListObjectDeclaration,
@@ -1108,53 +1112,56 @@ pub(super) fn svg_geometry_element_for_handle(
     runtime: &crate::native_bridge::PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> Option<SvgGeometryElement> {
-    let local_name = runtime
-        .dom_host()
-        .node(handle)?
-        .local_name()?
-        .to_ascii_lowercase();
-    match local_name.as_str() {
-        "circle" => Some(SvgGeometryElement::Circle {
-            cx: svg_geometry_length_attribute_for_handle(runtime, handle, "cx"),
-            cy: svg_geometry_length_attribute_for_handle(runtime, handle, "cy"),
-            r: svg_geometry_length_attribute_for_handle(runtime, handle, "r"),
+    let geometry = runtime.dom_host().svg_element(handle)?.as_geometry()?;
+    let length = |property| geometry.length(property).map_or(0.0, |length| length.value);
+    let radius = |property, fallback| {
+        geometry
+            .length(property)
+            .or_else(|| geometry.length(fallback))
+            .map_or(0.0, |length| length.value)
+    };
+    match geometry.element().descriptor().kind {
+        SvgElementKind::Circle => Some(SvgGeometryElement::Circle {
+            cx: length(SvgProperty::Cx),
+            cy: length(SvgProperty::Cy),
+            r: length(SvgProperty::R),
         }),
-        "ellipse" => Some(SvgGeometryElement::Ellipse {
-            cx: svg_geometry_length_attribute_for_handle(runtime, handle, "cx"),
-            cy: svg_geometry_length_attribute_for_handle(runtime, handle, "cy"),
-            rx: svg_geometry_length_attribute_for_handle(runtime, handle, "rx"),
-            ry: svg_geometry_length_attribute_for_handle(runtime, handle, "ry"),
+        SvgElementKind::Ellipse => Some(SvgGeometryElement::Ellipse {
+            cx: length(SvgProperty::Cx),
+            cy: length(SvgProperty::Cy),
+            rx: length(SvgProperty::Rx),
+            ry: length(SvgProperty::Ry),
         }),
-        "line" => Some(SvgGeometryElement::Line {
-            x1: svg_geometry_length_attribute_for_handle(runtime, handle, "x1"),
-            y1: svg_geometry_length_attribute_for_handle(runtime, handle, "y1"),
-            x2: svg_geometry_length_attribute_for_handle(runtime, handle, "x2"),
-            y2: svg_geometry_length_attribute_for_handle(runtime, handle, "y2"),
+        SvgElementKind::Line => Some(SvgGeometryElement::Line {
+            x1: length(SvgProperty::X1),
+            y1: length(SvgProperty::Y1),
+            x2: length(SvgProperty::X2),
+            y2: length(SvgProperty::Y2),
         }),
-        "path" => Some(SvgGeometryElement::Path {
+        SvgElementKind::Path => Some(SvgGeometryElement::Path {
             d: svg_computed_path_data(runtime, handle)
                 .or_else(|| runtime.dom_host().get_attribute(handle, "d"))
                 .unwrap_or_default(),
         }),
-        "polygon" => Some(SvgGeometryElement::Polygon {
+        SvgElementKind::Polygon => Some(SvgGeometryElement::Polygon {
             points: runtime
                 .dom_host()
                 .get_attribute(handle, "points")
                 .unwrap_or_default(),
         }),
-        "polyline" => Some(SvgGeometryElement::Polyline {
+        SvgElementKind::Polyline => Some(SvgGeometryElement::Polyline {
             points: runtime
                 .dom_host()
                 .get_attribute(handle, "points")
                 .unwrap_or_default(),
         }),
-        "rect" => Some(SvgGeometryElement::Rect {
-            x: svg_geometry_length_attribute_for_handle(runtime, handle, "x"),
-            y: svg_geometry_length_attribute_for_handle(runtime, handle, "y"),
-            width: svg_geometry_length_attribute_for_handle(runtime, handle, "width"),
-            height: svg_geometry_length_attribute_for_handle(runtime, handle, "height"),
-            rx: svg_geometry_rect_radius_attribute_for_handle(runtime, handle, "rx", "ry"),
-            ry: svg_geometry_rect_radius_attribute_for_handle(runtime, handle, "ry", "rx"),
+        SvgElementKind::Rect => Some(SvgGeometryElement::Rect {
+            x: length(SvgProperty::X),
+            y: length(SvgProperty::Y),
+            width: length(SvgProperty::Width),
+            height: length(SvgProperty::Height),
+            rx: radius(SvgProperty::Rx, SvgProperty::Ry),
+            ry: radius(SvgProperty::Ry, SvgProperty::Rx),
         }),
         _ => None,
     }
@@ -1179,27 +1186,7 @@ fn svg_geometry_length_attribute_for_handle(
     handle: crate::document_runtime::DomHandle,
     attribute: &str,
 ) -> f64 {
-    runtime
-        .dom_host()
-        .get_attribute(handle, attribute)
-        .as_deref()
-        .and_then(parse_svg_length_value)
-        .filter(|parsed| parsed.value.is_finite())
-        .map(|parsed| parsed.value)
-        .unwrap_or(0.0)
-}
-
-fn svg_geometry_rect_radius_attribute_for_handle(
-    runtime: &crate::native_bridge::PageScriptHost,
-    handle: crate::document_runtime::DomHandle,
-    attribute: &str,
-    fallback_attribute: &str,
-) -> f64 {
-    svg_geometry_optional_length_attribute_for_handle(runtime, handle, attribute)
-        .or_else(|| {
-            svg_geometry_optional_length_attribute_for_handle(runtime, handle, fallback_attribute)
-        })
-        .unwrap_or(0.0)
+    svg_geometry_optional_length_attribute_for_handle(runtime, handle, attribute).unwrap_or(0.0)
 }
 
 fn svg_geometry_optional_length_attribute_for_handle(
@@ -2829,6 +2816,16 @@ fn svg_animated_length_attribute_value<'s>(
     attribute: &str,
     initial_value: &str,
 ) -> SvgParsedLength {
+    if let Some((state, spec)) = materialized_svg_base_value(scope, owner, attribute)
+        && spec.grammar == SvgAttributeGrammar::Length
+    {
+        return match state {
+            SvgAttributeState::Valid(SvgValue::Length(length)) => {
+                svg_parsed_length_from_svg_length(length)
+            }
+            _ => parse_svg_length_value(spec.initial.unwrap_or(initial_value)).unwrap_or_default(),
+        };
+    }
     svg_owner_attribute_value(scope, owner, attribute)
         .as_deref()
         .and_then(parse_svg_length_value)
@@ -2879,17 +2876,18 @@ pub(super) fn reflect_svg_view_box_rect_mutation<'s>(
         return;
     };
     let values = super::rect::svg_view_box_rect_values(scope, rect);
-    // Keep float round trips, including integral values outside the i64 range.
-    let serialized = values
-        .map(|value| {
-            if value == 0.0 {
-                "0".to_owned()
-            } else {
-                (value as f32).to_string()
-            }
-        })
-        .join(" ");
-    set_svg_owner_attribute_value(scope, owner, "viewBox", &serialized);
+    let Ok((runtime_ptr, handle)) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner)
+    else {
+        return;
+    };
+    let _ = unsafe { &mut *runtime_ptr }.set_svg_base_value(
+        scope,
+        runtime_ptr,
+        handle,
+        SvgProperty::ViewBox,
+        &SvgValue::ViewBox(SvgViewBox(values.map(|value| value as f32))),
+    );
     if let Some(animated) = get_private_value(scope, owner, SVG_FIT_VIEW_BOX_SLOT)
         .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
     {
@@ -2901,25 +2899,16 @@ fn svg_view_box_attribute_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> [f64; 4] {
-    svg_owner_attribute_value(scope, owner, "viewBox")
-        .as_deref()
-        .and_then(parse_svg_view_box_value)
-        .unwrap_or([0.0; 4])
+    match materialized_svg_base_value(scope, owner, "viewBox") {
+        Some((SvgAttributeState::Valid(SvgValue::ViewBox(view_box)), _)) => {
+            view_box.0.map(f64::from)
+        }
+        _ => [0.0; 4],
+    }
 }
 
 fn parse_svg_view_box_value(raw: &str) -> Option<[f64; 4]> {
-    let values = svg_geometry::parse_number_list(raw)?;
-    let [x, y, width, height] = values.as_slice() else {
-        return None;
-    };
-    if *width < 0.0 || *height < 0.0 {
-        return None;
-    }
-    let values = [*x, *y, *width, *height].map(|value| f64::from(value as f32));
-    values
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(values)
+    SvgViewBox::parse(raw).map(|view_box| view_box.0.map(f64::from))
 }
 
 pub(super) fn sync_svg_animated_preserve_aspect_ratio_from_owner_attribute<'s>(
@@ -3412,7 +3401,43 @@ pub(super) fn reflect_svg_length_to_owner_attribute<'s>(
         return;
     };
     let runtime = unsafe { &mut *runtime_ptr };
-    let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
+    let spec = runtime
+        .dom_host()
+        .svg_element(handle)
+        .and_then(|element| element.descriptor().attribute_named("", &attribute));
+    if let Some(spec) = spec
+        && spec.grammar == SvgAttributeGrammar::Length
+        && let Some(length) = svg_geometry::parse_length(&value)
+    {
+        let _ = runtime.set_svg_base_value(
+            scope,
+            runtime_ptr,
+            handle,
+            spec.property,
+            &SvgValue::Length(length),
+        );
+    } else {
+        let _ = runtime.set_attribute(scope, runtime_ptr, handle, &attribute, &value);
+    }
+}
+
+fn materialized_svg_base_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    owner: v8::Local<'s, v8::Object>,
+    name: &str,
+) -> Option<(SvgAttributeState, &'static SvgAttributeSpec)> {
+    let (runtime_ptr, handle) =
+        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, owner).ok()?;
+    let runtime = unsafe { &mut *runtime_ptr };
+    let spec = runtime
+        .dom_host()
+        .svg_element(handle)?
+        .descriptor()
+        .attribute_named("", name)?;
+    let value = runtime
+        .dom_host_mut()
+        .materialize_svg_base_value(handle, spec.property)?;
+    Some((value, spec))
 }
 
 pub(super) fn svg_owner_attribute_value<'s>(
@@ -3426,15 +3451,12 @@ pub(super) fn svg_owner_attribute_value<'s>(
     if attribute != "href" {
         return runtime.dom_host().get_attribute(handle, attribute);
     }
-    let value = runtime.dom_host().get_attribute_ns(handle, None, attribute);
-    if value.is_some() {
-        return value;
-    }
-    runtime.dom_host().get_attribute_ns(
-        handle,
-        Some(crate::native_bridge::document::XLINK_NS),
-        attribute,
-    )
+    runtime
+        .dom_host()
+        .node(handle)?
+        .as_element()?
+        .svg_href()
+        .map(str::to_owned)
 }
 
 fn set_svg_owner_attribute_value<'s>(

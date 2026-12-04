@@ -1,5 +1,6 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use super::svg::SvgDomState;
 use super::{Attribute, CustomElementState, ElementControlState};
 use crate::forms::{InputType, InputValueSanitizationContext};
 use crate::native::NativeNodeId;
@@ -10,11 +11,8 @@ static EMPTY_CONTROL_STATE: LazyLock<ElementControlState> =
 /// State that is absent from the common `Element` record until an element
 /// actually needs one of the stateful Web API surfaces.
 ///
-/// Reads borrow a single immutable default value. Mutations materialize an
-/// element-owned payload before changing it. Both the large control state and
-/// uncommon identity/association fields stay behind that one common-record
-/// pointer. Attribute synchronization is kept here so an unrelated attribute
-/// on an ordinary element does not accidentally allocate rare state.
+/// The boxed header keeps uncommon identity fields and optional state components
+/// behind one pointer. Node snapshots share each component until it is changed.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ElementRareData {
     payload: Option<Box<ElementRareDataPayload>>,
@@ -22,10 +20,8 @@ pub(super) struct ElementRareData {
 
 #[derive(Debug, Clone, Default)]
 struct ElementRareDataPayload {
-    // Keep the control state inline in the out-of-line payload. Stateful
-    // elements then pay one rare allocation, while common elements still pay
-    // only the nullable payload pointer.
-    control_state: Option<ElementControlState>,
+    control_state: Option<Arc<ElementControlState>>,
+    svg_state: Option<Arc<SvgDomState>>,
     custom_element_state: Option<CustomElementState>,
     custom_element_is_name: Option<String>,
     parser_associated_form_owner: Option<NativeNodeId>,
@@ -35,6 +31,7 @@ struct ElementRareDataPayload {
 impl ElementRareDataPayload {
     fn is_empty(&self) -> bool {
         self.control_state.is_none()
+            && self.svg_state.is_none()
             && self.custom_element_state.is_none()
             && self.custom_element_is_name.is_none()
             && self.parser_associated_form_owner.is_none()
@@ -50,7 +47,8 @@ impl ElementRareData {
         custom_element_state: CustomElementState,
     ) -> Self {
         let control_state =
-            ElementControlState::from_element_parts(namespace, local_name, attributes);
+            ElementControlState::from_element_parts(namespace, local_name, attributes)
+                .map(Arc::new);
         let custom_element_state = (custom_element_state != CustomElementState::Uncustomized)
             .then_some(custom_element_state);
         if control_state.is_none() && custom_element_state.is_none() {
@@ -59,6 +57,7 @@ impl ElementRareData {
         Self {
             payload: Some(Box::new(ElementRareDataPayload {
                 control_state,
+                svg_state: None,
                 custom_element_state,
                 custom_element_is_name: None,
                 parser_associated_form_owner: None,
@@ -70,14 +69,43 @@ impl ElementRareData {
     pub(super) fn control_state(&self) -> &ElementControlState {
         self.payload
             .as_deref()
-            .and_then(|payload| payload.control_state.as_ref())
+            .and_then(|payload| payload.control_state.as_deref())
             .unwrap_or(&EMPTY_CONTROL_STATE)
     }
 
     pub(super) fn control_state_mut(&mut self) -> &mut ElementControlState {
-        self.payload_mut()
-            .control_state
-            .get_or_insert_with(ElementControlState::default)
+        Arc::make_mut(
+            self.payload_mut()
+                .control_state
+                .get_or_insert_with(Arc::default),
+        )
+    }
+
+    pub(super) fn svg_state(&self) -> Option<&SvgDomState> {
+        self.payload.as_deref()?.svg_state.as_deref()
+    }
+
+    pub(super) fn svg_state_mut(&mut self) -> &mut SvgDomState {
+        Arc::make_mut(
+            self.payload_mut()
+                .svg_state
+                .get_or_insert_with(Arc::default),
+        )
+    }
+
+    pub(super) fn invalidate_svg_attribute(&mut self, namespace: &str, local_name: &str) {
+        let Some(payload) = self.payload.as_deref_mut() else {
+            return;
+        };
+        let Some(svg_state) = payload.svg_state.as_mut() else {
+            return;
+        };
+        if let Some(index) = svg_state.attribute_index(namespace, local_name)
+            && Arc::make_mut(svg_state).remove(index)
+        {
+            payload.svg_state = None;
+            self.release_empty_payload();
+        }
     }
 
     pub(super) fn clear_explicit_element_references(&mut self, attribute: &str) {
@@ -86,7 +114,7 @@ impl ElementRareData {
             .as_deref_mut()
             .and_then(|payload| payload.control_state.as_mut())
         {
-            control_state.clear_explicit_element_references(attribute);
+            Arc::make_mut(control_state).clear_explicit_element_references(attribute);
         }
     }
 
@@ -186,7 +214,7 @@ impl ElementRareData {
             .as_deref_mut()
             .and_then(|payload| payload.control_state.as_mut())
         {
-            control_state.sync_from_attribute_parts(
+            Arc::make_mut(control_state).sync_from_attribute_parts(
                 namespace,
                 local_name,
                 input_type,
@@ -235,4 +263,10 @@ impl ElementRareData {
             self.payload = None;
         }
     }
+}
+
+#[test]
+fn rare_header_contains_only_component_pointers_and_associations() {
+    assert_eq!(size_of::<ElementRareData>(), size_of::<usize>());
+    assert!(size_of::<ElementRareDataPayload>() <= 64);
 }
