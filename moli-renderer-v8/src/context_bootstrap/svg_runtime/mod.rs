@@ -48,7 +48,9 @@ mod builders;
 pub(crate) use builders::svg_geometry_for_viewport;
 mod callbacks;
 mod coordinates;
-pub(crate) use coordinates::{svg_nested_viewport, svg_viewport_mapping};
+pub(crate) use coordinates::{
+    svg_nested_viewport, svg_use_instance_for_native_layout, svg_use_viewport, svg_viewport_mapping,
+};
 mod filters;
 mod path_data;
 mod rect;

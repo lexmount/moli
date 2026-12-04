@@ -1569,6 +1569,23 @@ fn svg_use_bounding_box(
     if reference_stack.contains(&handle) {
         return None;
     }
+    if let Some((_, target)) = super::svg_use_instance_for_native_layout(runtime, handle) {
+        let target_element = runtime.dom_host().svg_element(target)?;
+        let style = crate::native_bridge::element::ComputedStyleRead::new(runtime, handle)
+            .computed_values()?;
+        let (viewport, mapping, _) = super::svg_use_viewport(&style, target_element, viewport)?;
+        reference_stack.push(handle);
+        let bounds = svg_bbox_for_handle(
+            runtime,
+            target,
+            transform.multiply(svg_matrix_components_from_layout(mapping)),
+            viewport,
+            true,
+            reference_stack,
+        );
+        reference_stack.pop();
+        return bounds;
+    }
     let href = runtime
         .dom_host()
         .get_attribute(handle, "href")

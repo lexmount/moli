@@ -121,7 +121,7 @@ pub(super) fn prepare_style_world_update(
                     runtime.dom_host().owner_document_handle(*root) == key.source_document()
                         && runtime
                             .dom_host()
-                            .shadow_root_host(*root)
+                            .author_shadow_root_host(*root)
                             .is_some_and(|host| runtime.dom_host().is_connected(host))
                 })
                 .map(|root| (root, shadow_stylesheet_sources(runtime, root, context)))
@@ -220,7 +220,12 @@ fn connected_shadow_roots(host: &DomHost, document: DomHandle) -> Vec<DomHandle>
     let mut roots = host
         .snapshot_connected_shadow_roots()
         .into_iter()
-        .filter(|root| host.owner_document_handle(*root) == Some(document))
+        // Stylo matches the surrounding author rules against local SVG use
+        // instances. A private instance root owns no shadow stylesheet set.
+        .filter(|root| {
+            host.owner_document_handle(*root) == Some(document)
+                && host.author_shadow_root_host(*root).is_some()
+        })
         .collect::<Vec<_>>();
     roots.sort_by_key(|root| root.index());
     roots

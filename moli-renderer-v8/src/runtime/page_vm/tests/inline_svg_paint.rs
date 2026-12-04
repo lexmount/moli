@@ -212,6 +212,64 @@ async fn inline_svg_nested_viewports_share_group_geometry_and_clip_paint() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_use_matches_source_rules_on_private_instances_and_reuses_nodes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-native-use.html")?,
+        );
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: 60, inner_height: 24, device_pixel_ratio: 1.0, ..Default::default()
+        }))?;
+        page_vm.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(r##"
+            document.body.style.cssText = 'margin:0;background:white';
+            document.head.innerHTML = '<style id="rules">#icon .glyph{fill:currentColor} #definitions .glyph{fill:yellow}</style>';
+            document.body.innerHTML = '<svg width="60" height="24" style="display:block">' +
+                '<defs id="definitions"><symbol id="icon" viewBox="0 0 10 10">' +
+                '<rect id="source" class="glyph" width="10" height="10"/>' +
+                '</symbol></defs>' +
+                '<use id="left" href="#icon" x="2" y="2" width="16" height="16" color="red"/>' +
+                '<use id="right" href="#icon" x="30" y="2" width="16" height="16" color="blue"/>' +
+                '</svg>';
+        "##)?;
+        let parsed = crate::layout_renderer::svg_parse_count();
+        let paint = |page_vm: &mut PageVm| -> anyhow::Result<_> {
+            let snapshot = page_vm.vm_mut()
+                .screenshot_layout_snapshot(moli_layout::PaintViewport::new(60, 24, 1.0))?
+                .expect("screenshot requests paint");
+            Ok(moli_paint::raster_snapshot(&snapshot)?)
+        };
+        let before = paint(&mut page_vm)?;
+        let pixel = |raster: &moli_paint::RasterImage, x: usize| -> [u8; 4] {
+            let offset = (12 * raster.width as usize + x) * 4;
+            raster.rgba[offset..offset+4].try_into().unwrap()
+        };
+        assert_eq!(pixel(&before, 14), [255, 0, 0, 255]);
+        assert_eq!(pixel(&before, 42), [0, 0, 255, 255]);
+        let dom = page_vm.vm().document_runtime.dom_host();
+        let left = dom.element_handle_by_id("left").unwrap();
+        let root = dom.svg_use_instance(left).unwrap().0;
+        assert_eq!(page_vm.vm_mut().eval(r#"
+            const leftUse = document.getElementById('left');
+            const oldWidth = leftUse.getBBox().width;
+            document.getElementById('source').setAttribute('width', '6');
+            document.getElementById('rules').textContent = '#icon .glyph{fill:lime} #definitions .glyph{fill:yellow}';
+            JSON.stringify([oldWidth, Math.round(10 * leftUse.getBBox().width), leftUse.shadowRoot]);
+        "#)?, "[16,96,null]");
+        let after = paint(&mut page_vm)?;
+        assert_eq!(pixel(&after, 6), [0, 255, 0, 255]);
+        assert_eq!(pixel(&after, 14), [255, 255, 255, 255]);
+        assert_eq!(pixel(&after, 34), [0, 255, 0, 255]);
+        assert_eq!(crate::layout_renderer::svg_parse_count(), parsed);
+        assert_eq!(page_vm.vm().document_runtime.dom_host().svg_use_instance(left).unwrap().0, root);
+        page_vm.vm_mut().eval("leftUse.remove()")?;
+        assert!(page_vm.vm().document_runtime.dom_host().node(root).is_none());
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("native use instances should share source rules and preserve local inheritance");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn realtime_inline_svg_outer_boxes_defer_scene_decoding() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

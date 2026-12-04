@@ -26,7 +26,8 @@ use style_traits::ToCss;
 
 use crate::{
     context_bootstrap::svg_runtime::{
-        svg_geometry_for_viewport, svg_nested_viewport, svg_viewport_mapping,
+        svg_geometry_for_viewport, svg_nested_viewport, svg_use_instance_for_native_layout,
+        svg_use_viewport, svg_viewport_mapping,
     },
     document_runtime::DomHandle,
     dom::native::{Element, SvgElementRef},
@@ -35,6 +36,9 @@ use crate::{
 
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
 const SERIALIZED_SOURCE_FIXED_INJECTION_RESERVE: usize = 512;
+// The native scene projects nested containers recursively. Deeper trees keep
+// using the separately bounded markup path during migration.
+const MAX_NATIVE_SVG_TREE_DEPTH: usize = 128;
 
 pub(super) fn replaced_metrics(element: &Element) -> ReplacedMetrics {
     let metadata = moli_image::svg_image_metadata_from_root_attributes(
@@ -325,7 +329,7 @@ impl NativeSvgCollector<'_, '_> {
         viewport: SvgViewport,
         depth: usize,
     ) -> Option<Vec<SvgSceneNode>> {
-        if depth >= moli_image::MAX_SVG_ELEMENT_DEPTH {
+        if depth >= MAX_NATIVE_SVG_TREE_DEPTH {
             return None;
         }
         let dom = self.runtime.dom_host();
@@ -337,7 +341,10 @@ impl NativeSvgCollector<'_, '_> {
             let element = dom.svg_element(child)?;
             let descriptor = element.descriptor();
             use SvgElementKind::*;
-            if matches!(descriptor.kind, Title | Desc | Metadata | Style | Script) {
+            if matches!(
+                descriptor.kind,
+                Defs | Symbol | Title | Desc | Metadata | Style | Script
+            ) {
                 continue;
             }
             let computed = self.reads.borrow_mut().read(child).computed_values()?;
@@ -356,6 +363,8 @@ impl NativeSvgCollector<'_, '_> {
                 let shape = self.shape(element, &computed, viewport, element_index)?;
                 self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
                 SvgSceneNode::Shape(shape)
+            } else if descriptor.kind == Use && computed.clone_opacity() == 1.0 {
+                self.use_instance(child, &computed, viewport, depth + 1, element_index)?
             } else if matches!(descriptor.kind, Svg | G | A) && computed.clone_opacity() == 1.0 {
                 let local = resolve_svg_transform(&computed, viewport, || None)?;
                 let (child_viewport, mapping, clip) = if descriptor.kind == Svg {
@@ -385,6 +394,40 @@ impl NativeSvgCollector<'_, '_> {
             children.push(node);
         }
         Some(children)
+    }
+
+    fn use_instance(
+        &mut self,
+        element: DomHandle,
+        style: &ComputedValues,
+        viewport: SvgViewport,
+        depth: usize,
+        element_index: usize,
+    ) -> Option<SvgSceneNode> {
+        let dom = self.runtime.dom_host();
+        let (root, target) = svg_use_instance_for_native_layout(self.runtime, element)?;
+        let target_element = dom.svg_element(target)?;
+        let local = resolve_svg_transform(style, viewport, || None)?;
+        let (viewport, mapping, clip) = svg_use_viewport(style, target_element, viewport)?;
+        let (children, clip) = if let Some(rect) = clip {
+            let style = self.reads.borrow_mut().read(target).computed_values()?;
+            if !native_svg_paint_style(&style) || style.clone_opacity() != 1.0 {
+                return None;
+            }
+            let children = self.children(target, viewport, depth)?;
+            (
+                children,
+                clips_svg_overflow(&style).then_some((rect, local)),
+            )
+        } else {
+            (self.children(root, viewport, depth)?, None)
+        };
+        Some(SvgSceneNode::Container {
+            element_index,
+            transform: local.concatenate(mapping),
+            clip,
+            children,
+        })
     }
 
     fn shape(
