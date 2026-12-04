@@ -1838,6 +1838,8 @@ pub(crate) fn finish_context_bootstrap(
         install_to_string_tag(scope, global, ctor_name, tag);
     }
     install_window_global_accessors(scope, global);
+    let secure_context = window_realm_secure_context_available(scope, global);
+    super::exposed_interfaces::install_window_context_interfaces(scope, global, secure_context)?;
 
     native_bridge::install_detached_bridge_methods(scope);
     initialize_resize_observer_runtime_state(scope, global)?;
@@ -1956,11 +1958,6 @@ fn install_window_runtime_state<'s>(
         scope,
         global,
         document_loader.request_client().browser_identity(),
-    )?;
-    super::exposed_interfaces::filter_window_exposed_interfaces(
-        scope,
-        global,
-        secure_context_available,
     )?;
     install_html_script_element_static_methods(scope, global)?;
     install_trusted_types_runtime_state(scope, global)?;

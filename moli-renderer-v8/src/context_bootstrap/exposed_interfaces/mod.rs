@@ -9,8 +9,8 @@ mod tests;
 
 pub(crate) use install::capture_eager_intrinsic_interfaces;
 pub(super) use install::{
-    filter_window_exposed_interfaces, initialize_realm_interface_registry,
-    install_interface_template_metadata, install_window_exposed_interfaces,
+    initialize_realm_interface_registry, install_interface_template_metadata,
+    install_window_context_interfaces, install_window_exposed_interfaces,
     install_worker_exposed_interfaces, is_lazy_exposed_interface, is_realm_interface_exposed,
     prepare_worker_event_target_template,
 };

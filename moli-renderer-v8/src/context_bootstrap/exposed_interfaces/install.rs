@@ -8,7 +8,9 @@ use super::materialize::{
 };
 #[cfg(test)]
 use super::metadata::STORAGE_INTERFACE_NAMES;
-use super::metadata::{GlobalInstallation, RealmKind, TemplateBuildProfile};
+use super::metadata::{
+    ExposedInterfaceMetadata, GlobalInstallation, RealmKind, TemplateBuildProfile,
+};
 use super::realm_registry::{IntrinsicInterfaceRegistry, RealmInterfaceEntry};
 use super::template_registry::ExposedInterfaceTemplateRegistry;
 use crate::context_bootstrap::specs::ConstructorSpec;
@@ -37,7 +39,7 @@ pub(in crate::context_bootstrap) fn install_window_exposed_interfaces<'s>(
     let mut interfaces = registry
         .metadata_entries()
         .iter()
-        .filter(|entry| entry.exposure.contains(RealmKind::Window))
+        .filter(|entry| entry.is_exposed(RealmKind::Window, false))
         .collect::<Vec<_>>();
     // V8 installs global-template members in reverse order. Submit interface
     // names in ascending order so Window exposes the descending name order
@@ -100,24 +102,7 @@ pub(in crate::context_bootstrap) fn install_worker_exposed_interfaces<'s>(
         {
             continue;
         }
-        let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
-        global
-            .set_lazy_data_property_with_configuration(
-                scope,
-                v8str(scope, metadata.name).into(),
-                v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
-                    .data(data.into())
-                    .property_attribute(v8::PropertyAttribute::DONT_ENUM)
-                    .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
-            )
-            .unwrap_or(false)
-            .then_some(())
-            .ok_or_else(|| {
-                anyhow!(
-                    "failed to install lazy worker interface `{}`",
-                    metadata.name
-                )
-            })?;
+        install_lazy_realm_interface(scope, global, metadata)?;
     }
     Ok(())
 }
@@ -152,7 +137,7 @@ fn worker_interface_template_registry<C>(
     ExposedInterfaceTemplateRegistry::install(scope, specs, expected_profile)
 }
 
-pub(crate) fn filter_window_exposed_interfaces<'s>(
+pub(crate) fn install_window_context_interfaces<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     global: v8::Local<'s, v8::Object>,
     secure_context: bool,
@@ -162,26 +147,47 @@ pub(crate) fn filter_window_exposed_interfaces<'s>(
         global,
         secure_context,
     );
-    let registry = ExposedInterfaceTemplateRegistry::current(scope)
-        .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
-    for metadata in registry.metadata_entries() {
-        if metadata.installation == GlobalInstallation::Lazy
-            && !metadata.is_exposed(RealmKind::Window, secure_context)
-        {
-            global
-                .delete(scope, v8str(scope, metadata.name).into())
-                .unwrap_or(false)
-                .then_some(())
-                .ok_or_else(|| {
-                    anyhow!(
-                        "failed to remove unexposed window interface `{}`",
-                        metadata.name
-                    )
-                })?;
+    if secure_context {
+        let registry = ExposedInterfaceTemplateRegistry::current(scope)
+            .ok_or_else(|| anyhow!("exposed interface template registry is unavailable"))?;
+        // The global template holds the unconditional bindings. Install
+        // [SecureContext] interfaces in name order once the realm is known.
+        let mut interfaces: Vec<_> = registry
+            .metadata_entries()
+            .iter()
+            .filter(|entry| {
+                entry.installation == GlobalInstallation::Lazy
+                    && entry.secure_context_only
+                    && entry.is_exposed(RealmKind::Window, true)
+            })
+            .collect();
+        interfaces.sort_unstable_by_key(|entry| entry.name);
+        for metadata in interfaces {
+            install_lazy_realm_interface(scope, global, metadata)?;
         }
     }
     crate::context_bootstrap::web_mcp::filter_exposure(scope, secure_context)?;
     Ok(())
+}
+
+fn install_lazy_realm_interface<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<'s, v8::Object>,
+    metadata: &ExposedInterfaceMetadata,
+) -> Result<()> {
+    let data = v8::Integer::new_from_unsigned(scope, metadata.id.callback_data());
+    global
+        .set_lazy_data_property_with_configuration(
+            scope,
+            v8str(scope, metadata.name).into(),
+            v8::LazyDataPropertyConfiguration::new(exposed_interface_lazy_getter)
+                .data(data.into())
+                .property_attribute(v8::PropertyAttribute::DONT_ENUM)
+                .getter_side_effect_type(v8::SideEffectType::HasNoSideEffect),
+        )
+        .unwrap_or(false)
+        .then_some(())
+        .ok_or_else(|| anyhow!("failed to install lazy realm interface `{}`", metadata.name))
 }
 
 /// Exposure is determined by the realm's native metadata, independently of

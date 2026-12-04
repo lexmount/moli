@@ -867,3 +867,30 @@ fn window_interface_registration_preserves_public_order_and_alias_identity() {
         "true;true;true;true;vendorSub,productSub,vendor,maxTouchPoints,userActivation;true;true;true"
     );
 }
+
+#[test]
+fn window_registers_secure_context_interfaces_after_unconditional_bindings() {
+    for (url, expected) in [
+        (
+            "https://window-interface-order.test/",
+            "HTMLAnchorElement,window,fetch,Cache,Clipboard,CryptoKey,SubtleCrypto,VideoDecoder",
+        ),
+        (
+            "http://window-interface-order.test/",
+            "HTMLAnchorElement,window,fetch",
+        ),
+    ] {
+        let mut vm = new_storage_test_vm(url);
+        let result = vm
+            .eval(
+                r#"(() => {
+                    const interfaces = ['HTMLAnchorElement', 'window', 'fetch', 'Cache',
+                        'Clipboard', 'CryptoKey', 'SubtleCrypto', 'VideoDecoder'];
+                    return Object.getOwnPropertyNames(window)
+                        .filter(name => interfaces.includes(name)).join(',');
+                })()"#,
+            )
+            .unwrap();
+        assert_eq!(result, expected, "Window interface order for {url}");
+    }
+}
