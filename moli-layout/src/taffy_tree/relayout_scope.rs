@@ -12,8 +12,8 @@ use taffy::{
 
 use crate::{
     LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutElementCategory, LayoutError, LayoutNamespace,
-    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, ResolvedLayoutStyle,
-    overflow::OverflowProjection, style::LayoutOverflowMode, world::LayoutBoxes,
+    LayoutReplacedKind, LayoutSource, LayoutViewport, LayoutWorld, overflow::OverflowProjection,
+    style::LayoutOverflowMode, world::LayoutBoxes,
 };
 
 use super::{
@@ -493,11 +493,11 @@ impl<N: Copy + Debug + Eq + Hash> RelayoutScope<N> {
         }
         let solve_started = profile.then(Instant::now);
         let output = world.compute_child_layout(self.root.to_taffy(), self.snapshot.inputs);
-        if !self.snapshot.kind.same_outer_layout(
-            &self.snapshot.output,
-            &output,
-            &world.boxes[self.root].style,
-        ) {
+        if !self
+            .snapshot
+            .kind
+            .same_outer_layout(&self.snapshot.output, &output, world, self.root)
+        {
             let touched = world.finish_numeric_layout_tracking();
             if touched.iter().any(|id| !members.contains(id)) {
                 return Ok(ScopeAttempt::retry_fresh(
@@ -617,11 +617,12 @@ fn round_subtree<N: Copy + Debug + Eq + Hash>(world: &mut LayoutWorld<N>, root: 
 }
 
 impl BoundaryKind {
-    fn same_outer_layout(
+    fn same_outer_layout<N: Copy + Debug + Eq + Hash>(
         self,
         previous: &LayoutOutput,
         current: &LayoutOutput,
-        style: &ResolvedLayoutStyle,
+        world: &LayoutWorld<N>,
+        root: LayoutBoxId,
     ) -> bool {
         if previous == current {
             return true;
@@ -629,8 +630,8 @@ impl BoundaryKind {
         // A scroll container or two clipped axes isolate changes to overflow
         // in a normal-flow boundary. Visible overflow may reach the parent.
         let clips_overflow = self == Self::FixedSizeInFlow
-            && (style.establishes_scroll_container()
-                || style.overflow_modes() == [LayoutOverflowMode::Clip; 2]);
+            && (world.establishes_scroll_container(root)
+                || world.boxes[root].style.overflow_modes() == [LayoutOverflowMode::Clip; 2]);
         if previous.scrollable_overflow_rect != current.scrollable_overflow_rect
             && !clips_overflow
             && (!inside_border_box(previous) || !inside_border_box(current))

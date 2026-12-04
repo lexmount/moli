@@ -175,6 +175,24 @@ fn wheel_respects_containment_only_on_scroll_containers() {
                 (image.as_str(), "inline", "auto", 120),
                 (image_input.as_str(), "inline-block", "hidden", 120),
                 ("<textarea></textarea>", "inline-block", "auto", 0),
+                (
+                    r#"<table><tr id="boundary"><td style="pointer-events:none;width:200px;height:80px">wheel target</td></tr></table>"#,
+                    "table-row",
+                    "hidden",
+                    120,
+                ),
+                (
+                    r#"<table><tr><td id="boundary">wheel target</td></tr></table>"#,
+                    "table-cell",
+                    "hidden",
+                    0,
+                ),
+                (
+                    r#"<table><caption id="boundary">wheel target</caption><tr><td>cell</td></tr></table>"#,
+                    "table-caption",
+                    "hidden",
+                    0,
+                ),
             ] {
                 let (mut page, _, mut wake) = page_vm_with_bound_task_sources_and_owner_wake(
                     &loader,
@@ -185,10 +203,12 @@ fn wheel_respects_containment_only_on_scroll_containers() {
                 page.vm_mut().eval(&format!(r#"
                     document.body.style.cssText = 'margin:24px;height:2400px;font:20px/32px sans-serif';
                     document.body.innerHTML = '{markup}';
-                    const boundary = document.body.firstElementChild;
+                    const boundary = document.getElementById('boundary') ?? document.body.firstElementChild;
                     boundary.style.cssText = 'display:{display};width:160px;height:80px;padding:10px;background:coral;overflow:{overflow};overscroll-behavior:contain';
                     window.targetWheels = 0;
-                    boundary.addEventListener('wheel', () => targetWheels++);
+                    boundary.addEventListener('wheel', event => {{
+                        if (event.target === boundary) targetWheels++;
+                    }});
                 "#)).unwrap();
                 if markup == image {
                     let load_event = PageSelectedTaskTestSelector::DomManipulation(
