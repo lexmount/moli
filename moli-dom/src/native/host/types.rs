@@ -4,6 +4,7 @@ use std::{
     borrow::Borrow,
     fmt,
     hash::{Hash, Hasher},
+    sync::Arc,
 };
 
 pub type DomHandle = NativeNodeId;
@@ -297,10 +298,45 @@ pub struct ConnectedShadowRootSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShadowRootKind {
+    Author,
+    SvgUse(Arc<SvgUseInstance>),
+}
+
+impl ShadowRootKind {
+    pub fn is_author(&self) -> bool {
+        matches!(self, Self::Author)
+    }
+}
+
+/// Node correspondence lives with the instance tree and its stylesheet source.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SvgUseInstance {
+    pub(super) source_document: DomHandle,
+    pub(super) source_root: DomHandle,
+    pub(super) source_by_instance: HashMap<DomHandle, DomHandle>,
+}
+
+impl SvgUseInstance {
+    pub fn source_document(&self) -> DomHandle {
+        self.source_document
+    }
+
+    pub fn source_root(&self) -> DomHandle {
+        self.source_root
+    }
+
+    pub fn source_for_node(&self, instance: DomHandle) -> Option<DomHandle> {
+        self.source_by_instance.get(&instance).copied()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShadowRootBindingSnapshot {
     pub host: DomHandle,
     pub root: DomHandle,
     pub init: ShadowRootInit,
+    pub kind: ShadowRootKind,
     pub declarative: bool,
     pub available_to_element_internals: bool,
 }
@@ -309,6 +345,7 @@ pub struct ShadowRootBindingSnapshot {
 pub(super) struct ShadowRootState {
     pub(super) handle: DomHandle,
     pub(super) init: ShadowRootInit,
+    pub(super) kind: ShadowRootKind,
     pub(super) declarative: bool,
     pub(super) available_to_element_internals: bool,
 }
