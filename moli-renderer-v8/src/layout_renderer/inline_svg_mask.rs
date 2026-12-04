@@ -167,8 +167,8 @@ pub(super) fn simple_svg_mask(
     ));
     Some(SvgMask {
         region: layout.region,
-        source: SvgMaskSource::Paths(
-            [SvgMaskShape {
+        source: SvgMaskSource::Geometry(
+            [SvgMaskShape::Path {
                 shape,
                 transform: layout.transform.concatenate(transform),
                 alpha,

@@ -47,6 +47,7 @@ pub(super) fn svg_image_node(
             transform,
             clip: None,
             effects: None,
+            blend: moli_layout::PaintBlendMode::Normal,
             opacity: 1.0,
             children: Vec::new(),
         });
@@ -104,6 +105,7 @@ pub(super) fn svg_image_node(
         clips_overflow: true,
         snapshot: Arc::new(snapshot),
         geometry: Vec::new(),
+        blend: moli_layout::svg::svg_blend_mode(style),
         opacity: style.clone_opacity(),
     };
     Some(SvgSceneNode::Embedded {

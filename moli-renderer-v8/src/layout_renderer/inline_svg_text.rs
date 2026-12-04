@@ -13,7 +13,7 @@ use style::{
     properties::ComputedValues,
     servo_arc::Arc as ServoArc,
     values::computed::{
-        AlignmentBaseline, BaselineShift, DominantBaseline, SVGOpacity, SVGPaintKind,
+        AlignmentBaseline, BaselineShift, DominantBaseline, SVGOpacity, SVGPaint, SVGPaintKind,
     },
 };
 
@@ -46,7 +46,14 @@ pub(crate) fn prepare_svg_text_geometry(
     runtime.with_inline_svg_text_services(document, |services| {
         let mut reads = StyleObservation::new(runtime);
         let style = reads.svg_computed_values(root)?;
-        let text = shape_inline_svg_text(&mut reads, root, &style, viewport, services?)?;
+        let text = shape_inline_svg_text(
+            &mut reads,
+            root,
+            &style,
+            viewport,
+            services?,
+            SvgTextPaintIntent::Geometry,
+        )?;
         if root == handle {
             Some(SvgTextGeometry {
                 bounds: text.layout.bounds(),
@@ -63,6 +70,21 @@ pub(crate) fn prepare_svg_text_geometry(
 pub(super) struct NativeSvgText {
     pub layout: Arc<SvgTextLayout>,
     pub ranges: Vec<(DomHandle, Range<usize>)>,
+    pub fill_server: Option<SVGPaint>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SvgTextPaintIntent {
+    Paint,
+    Geometry,
+    Clip,
+}
+
+#[derive(Clone)]
+enum SvgTextPaintMode {
+    Paint,
+    FillMask(SVGPaint),
+    Mask,
 }
 
 pub(super) fn shape_inline_svg_text(
@@ -71,6 +93,7 @@ pub(super) fn shape_inline_svg_text(
     style: &ServoArc<ComputedValues>,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
+    intent: SvgTextPaintIntent,
 ) -> Option<NativeSvgText> {
     let dom = reads.runtime().dom_host();
     let node = dom.element(root)?;
@@ -96,7 +119,18 @@ pub(super) fn shape_inline_svg_text(
             .is_some_and(|tag| tag.is_svg_element("textPath"))
     });
     let mut input = SvgTextInput::default();
-    let (shape_style, path_placement) = if let Some(path) = text_path {
+    let mode_for_style = |style: &ComputedValues| match intent {
+        SvgTextPaintIntent::Geometry | SvgTextPaintIntent::Clip => SvgTextPaintMode::Mask,
+        SvgTextPaintIntent::Paint => {
+            let fill = style.clone_fill();
+            if matches!(fill.kind, SVGPaintKind::PaintServer(_)) {
+                SvgTextPaintMode::FillMask(fill)
+            } else {
+                SvgTextPaintMode::Paint
+            }
+        }
+    };
+    let (shape_style, path_placement, mode) = if let Some(path) = text_path {
         if rotation.is_some()
             || desired_length.is_some()
             || !text_style_supported(reads.runtime(), root, style)
@@ -119,25 +153,13 @@ pub(super) fn shape_inline_svg_text(
         }
         let path_style = reads.svg_computed_values(path)?;
         let placement = svg_text_path(reads, path, &path_style, viewport)?;
-        input.collect(
-            reads,
-            path,
-            &path_style,
-            text_paint(&path_style, viewport)?,
-            viewport,
-            1,
-        )?;
-        (path_style, Some(placement))
+        let mode = mode_for_style(&path_style);
+        input.collect(reads, path, &path_style, &mode, viewport, 1)?;
+        (path_style, Some(placement), mode)
     } else {
-        input.collect(
-            reads,
-            root,
-            style,
-            text_paint(style, viewport)?,
-            viewport,
-            0,
-        )?;
-        (style.clone(), None)
+        let mode = mode_for_style(style);
+        input.collect(reads, root, style, &mode, viewport, 0)?;
+        (style.clone(), None, mode)
     };
     let context = moli_css_parse::CssNumericContext {
         font_size_px: Some(f64::from(
@@ -199,6 +221,10 @@ pub(super) fn shape_inline_svg_text(
     Some(NativeSvgText {
         layout: Arc::new(layout),
         ranges: input.ranges,
+        fill_server: match mode {
+            SvgTextPaintMode::FillMask(paint) => Some(paint),
+            _ => None,
+        },
     })
 }
 
@@ -294,7 +320,7 @@ impl SvgTextInput {
         reads: &mut StyleObservation<'_>,
         node: DomHandle,
         style: &ServoArc<ComputedValues>,
-        paint: TextPaint,
+        mode: &SvgTextPaintMode,
         viewport: SvgViewport,
         depth: usize,
     ) -> Option<()> {
@@ -303,6 +329,7 @@ impl SvgTextInput {
         }
         let dom = reads.runtime().dom_host();
         let start = self.text.len();
+        let paint = text_paint(style, viewport, mode)?;
         for child in dom.child_handles(node) {
             let content = dom.node(child)?;
             if content.is_text() || content.is_cdata_section() {
@@ -343,8 +370,7 @@ impl SvgTextInput {
                 {
                     return None;
                 }
-                let paint = text_paint(&span_style, viewport)?;
-                self.collect(reads, child, &span_style, paint, viewport, depth + 1)?;
+                self.collect(reads, child, &span_style, mode, viewport, depth + 1)?;
             }
         }
         if depth != 0 && start != self.text.len() {
@@ -401,7 +427,11 @@ struct TextPaint {
     stroke: Option<PaintTextStroke>,
 }
 
-fn text_paint(style: &ComputedValues, viewport: SvgViewport) -> Option<TextPaint> {
+fn text_paint(
+    style: &ComputedValues,
+    viewport: SvgViewport,
+    mode: &SvgTextPaintMode,
+) -> Option<TextPaint> {
     use style::computed_values::stroke_linejoin;
     use style::values::computed::SVGStrokeDashArray;
     use style::values::specified::svg::PaintOrder;
@@ -410,6 +440,29 @@ fn text_paint(style: &ComputedValues, viewport: SvgViewport) -> Option<TextPaint
             fill: PaintColor::TRANSPARENT,
             stroke: None,
         });
+    }
+    match mode {
+        SvgTextPaintMode::Mask => {
+            return Some(TextPaint {
+                fill: PaintColor::new(1.0, 1.0, 1.0, 1.0),
+                stroke: None,
+            });
+        }
+        SvgTextPaintMode::FillMask(expected) => {
+            if style.clone_fill() != *expected
+                || !matches!(style.clone_stroke().kind, SVGPaintKind::None)
+            {
+                return None;
+            }
+            let SVGOpacity::Opacity(opacity) = style.clone_fill_opacity() else {
+                return None;
+            };
+            return Some(TextPaint {
+                fill: PaintColor::new(1.0, 1.0, 1.0, opacity),
+                stroke: None,
+            });
+        }
+        SvgTextPaintMode::Paint => {}
     }
     let fill = match (style.clone_fill().kind, style.clone_fill_opacity()) {
         (SVGPaintKind::Color(fill), SVGOpacity::Opacity(opacity)) => {

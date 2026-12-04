@@ -1,5 +1,7 @@
+use std::cell::RefCell;
+
 use moli_layout::{
-    LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
+    DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintFillRule, PaintShape,
     svg::{
         SvgClip, SvgMask, SvgMaskShape, SvgMaskSource, SvgViewport, paint_path_for_svg_geometry,
         resolve_svg_transform,
@@ -18,7 +20,10 @@ use crate::{
     native_bridge::element::StyleObservation,
 };
 
-use super::inline_svg_gradient::{computed_svg_url_target, svg_href_target};
+use super::{
+    inline_svg_gradient::{computed_svg_url_target, svg_href_target},
+    inline_svg_text::{SvgTextPaintIntent, shape_inline_svg_text},
+};
 
 pub(super) fn svg_clip(
     reads: &mut StyleObservation<'_>,
@@ -26,6 +31,7 @@ pub(super) fn svg_clip(
     reference: &ComputedUrl,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
+    services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<SvgClip> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
@@ -87,7 +93,6 @@ pub(super) fn svg_clip(
             let Some(referenced) = referenced.and_then(|target| dom.svg_element(target)) else {
                 continue;
             };
-            referenced.as_geometry()?;
             let (viewport, translation, _) = svg_use_viewport(&style, referenced, space)?;
             target = referenced.handle();
             transform = transform
@@ -99,6 +104,36 @@ pub(super) fn svg_clip(
             {
                 continue;
             }
+        }
+        if dom
+            .element(target)
+            .is_some_and(|tag| tag.is_svg_element("text"))
+        {
+            let text = shape_inline_svg_text(
+                reads,
+                target,
+                &style,
+                clip_geometry_space,
+                &mut services?.borrow_mut(),
+                SvgTextPaintIntent::Clip,
+            )?;
+            let bounds = text.layout.bounds();
+            let local = resolve_svg_transform(&style, clip_geometry_space, || {
+                Some(moli_svg::SvgGeometryBox {
+                    x: bounds.x.into(),
+                    y: bounds.y.into(),
+                    width: bounds.width.into(),
+                    height: bounds.height.into(),
+                })
+            })?;
+            let transform = transform.concatenate(local);
+            let corners = transform.map_rect(bounds).bounding_rect();
+            region = Some(region.map_or(corners, |region: LayoutRect| region.union(corners)));
+            paths.push(SvgMaskShape::Text {
+                text: text.layout,
+                transform,
+            });
+            continue;
         }
         let geometry =
             svg_geometry_for_viewport(runtime, target, Some(&style), clip_geometry_space)?;
@@ -122,7 +157,7 @@ pub(super) fn svg_clip(
         );
         let corners = transform.map_rect(bounds).bounding_rect();
         region = Some(region.map_or(corners, |region: LayoutRect| region.union(corners)));
-        paths.push(SvgMaskShape {
+        paths.push(SvgMaskShape::Path {
             shape: PaintShape::Path(paint_path_for_svg_geometry(&path, bounds)),
             transform,
             alpha: 1.0,
@@ -138,17 +173,23 @@ pub(super) fn svg_clip(
             shape: PaintShape::rect(LayoutRect::ZERO),
             transform: LayoutTransform2D::IDENTITY,
         })
-    } else if let [path] = paths.as_slice()
-        && path.fill_rule == PaintFillRule::NonZero
+    } else if let [
+        SvgMaskShape::Path {
+            shape,
+            transform,
+            fill_rule: PaintFillRule::NonZero,
+            ..
+        },
+    ] = paths.as_slice()
     {
         Some(SvgClip::Path {
-            shape: path.shape.clone(),
-            transform: path.transform,
+            shape: shape.clone(),
+            transform: *transform,
         })
     } else {
         Some(SvgClip::Mask(SvgMask {
             region: region?,
-            source: SvgMaskSource::Paths(paths.into()),
+            source: SvgMaskSource::Geometry(paths.into()),
         }))
     }
 }
