@@ -17,7 +17,7 @@ use style::{
 use super::{
     inline_svg::{has_mask, svg_filter_attribute},
     inline_svg_filter::svg_effect_region,
-    inline_svg_gradient::svg_fragment_target,
+    inline_svg_gradient::computed_svg_url_target,
 };
 use crate::{
     context_bootstrap::svg_runtime::svg_geometry_for_viewport, document_runtime::DomHandle,
@@ -42,7 +42,14 @@ pub(super) fn svg_mask_layout(
 ) -> Option<MaskLayout> {
     let runtime = reads.runtime();
     let dom = runtime.dom_host();
-    let mask = svg_fragment_target(dom, element, reference.url()?)?;
+    let computed = reads.svg_computed_values(element)?;
+    let mask = computed_svg_url_target(
+        reads,
+        element,
+        &computed,
+        reference,
+        style::properties::LonghandId::MaskImage,
+    )?;
     let tag = dom.element(mask).filter(|tag| tag.is_svg_element("mask"))?;
     let region = svg_effect_region(
         dom.svg_element(mask)?,

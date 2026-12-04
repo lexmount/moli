@@ -321,6 +321,45 @@ pub(super) fn computed_svg_color(
     PaintColor::new(red, green, blue, alpha * opacity)
 }
 
+pub(super) fn computed_svg_url_target(
+    reads: &mut StyleObservation<'_>,
+    element: DomHandle,
+    style: &ComputedValues,
+    reference: &style::values::computed::url::ComputedUrl,
+    property: style::properties::LonghandId,
+) -> Option<DomHandle> {
+    let url = reference.url()?;
+    let runtime = reads.runtime();
+    let dom = runtime.dom_host();
+    if let Some(target) = svg_fragment_target(dom, element, url) {
+        return Some(target);
+    }
+    let fragment = url.fragment()?;
+    // CSS url(#id) refers to the declaration's tree even when its stylesheet
+    // is linked from a different URL. Follow inheritance into the consumer
+    // when an SVG instance gets its paint from the host <use>.
+    let declaration_target = |node| svg_href_target(dom, node, &format!("#{fragment}"));
+    if let Some(local) = runtime.specified_svg_url_is_local(style, property, url) {
+        return local.then(|| declaration_target(element)).flatten();
+    }
+    let parent = |node| {
+        dom.assigned_slot_for_node(node).or_else(|| {
+            let parent = dom.parent_node(node)?;
+            let parent = dom.shadow_root_host(parent).unwrap_or(parent);
+            dom.element(parent).map(|_| parent)
+        })
+    };
+    let mut node = element;
+    while let Some(ancestor) = parent(node) {
+        let style = reads.svg_computed_values(ancestor)?;
+        if let Some(local) = runtime.specified_svg_url_is_local(&style, property, url) {
+            return local.then(|| declaration_target(ancestor)).flatten();
+        }
+        node = ancestor;
+    }
+    None
+}
+
 pub(super) fn svg_fragment_target(
     dom: &DomHost,
     element: DomHandle,

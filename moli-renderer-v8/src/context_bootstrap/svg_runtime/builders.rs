@@ -1335,7 +1335,7 @@ fn svg_bbox_for_handle(
     }
 
     match local_name {
-        "text" | "tspan" => {
+        "text" | "tspan" | "textPath" => {
             let Some(text) =
                 crate::layout_renderer::prepare_svg_text_geometry(runtime, handle, viewport)
             else {
