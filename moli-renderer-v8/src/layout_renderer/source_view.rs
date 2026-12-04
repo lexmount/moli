@@ -66,8 +66,16 @@ impl<'a> NativeLayoutSourceView<'a> {
         node: DomHandle,
         style: &moli_layout::ResolvedLayoutStyle,
         viewport: moli_layout::LayoutSize,
+        text_services: &RefCell<&mut moli_layout::DocumentLayoutServices>,
     ) -> Option<moli_layout::InlineSvgInput<DomHandle>> {
-        super::inline_svg::collect_input(self.runtime, node, style, viewport, &self.styles)
+        super::inline_svg::collect_input(
+            self.runtime,
+            node,
+            style,
+            viewport,
+            &self.styles,
+            Some(text_services),
+        )
     }
 }
 

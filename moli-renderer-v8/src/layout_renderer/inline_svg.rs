@@ -11,8 +11,8 @@ use std::{
 };
 
 use moli_layout::{
-    InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad, LayoutSize, LayoutTransform2D,
-    PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
+    DocumentLayoutServices, InlineSvgInput, InlineSvgScene, LayoutImageResource, LayoutQuad,
+    LayoutSize, LayoutTransform2D, PaintColor, PaintFillRule, ReplacedMetrics, ResolvedLayoutStyle,
     svg::{
         SvgBrush, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeStroke, SvgViewport,
         resolve_svg_stroke, resolve_svg_transform,
@@ -37,6 +37,7 @@ use crate::{
 use super::{
     inline_svg_clip::svg_shape_clip,
     inline_svg_gradient::{computed_svg_color, gradient_brush},
+    inline_svg_text::shape_inline_svg_text,
 };
 
 const SVG_NAMESPACE_ATTRIBUTE: &str = " xmlns=\"http://www.w3.org/2000/svg\"";
@@ -134,19 +135,22 @@ pub(crate) fn prepare_svg_geometry(
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
         runtime, document, viewport, None,
     ));
-    pending
-        .into_iter()
-        .map(|(node, size)| {
-            let computed = reads.borrow_mut().read(node).computed_values();
-            let objects = computed
-                .and_then(|computed| {
-                    let style = ResolvedLayoutStyle::from_stylo(computed);
-                    collect_input(runtime, node, &style, size, &reads)
-                })
-                .map_or_else(Vec::new, |input| decode_geometry(node, &input, size));
-            (node, objects)
-        })
-        .collect()
+    runtime.with_inline_svg_text_services(document, |services| {
+        let text_services = services.map(RefCell::new);
+        pending
+            .into_iter()
+            .map(|(node, size)| {
+                let computed = reads.borrow_mut().read(node).computed_values();
+                let objects = computed
+                    .and_then(|computed| {
+                        let style = ResolvedLayoutStyle::from_stylo(computed);
+                        collect_input(runtime, node, &style, size, &reads, text_services.as_ref())
+                    })
+                    .map_or_else(Vec::new, |input| decode_geometry(node, &input, size));
+                (node, objects)
+            })
+            .collect()
+    })
 }
 
 pub(super) fn collect_input(
@@ -155,11 +159,14 @@ pub(super) fn collect_input(
     root_style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
     reads: &RefCell<StyleObservation<'_>>,
+    text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<InlineSvgInput<DomHandle>> {
     if viewport.width <= 0.0 || viewport.height <= 0.0 {
         return None;
     }
-    if let Some(input) = collect_native_input(runtime, root, root_style, viewport, reads) {
+    if let Some(input) =
+        collect_native_input(runtime, root, root_style, viewport, reads, text_services)
+    {
         return Some(input);
     }
     let host = runtime.dom_host();
@@ -294,6 +301,7 @@ fn collect_native_input(
     root_style: &ResolvedLayoutStyle,
     size: LayoutSize,
     reads: &RefCell<StyleObservation<'_>>,
+    text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<InlineSvgInput<DomHandle>> {
     let dom = runtime.dom_host();
     let root_element = dom.svg_element(root)?;
@@ -310,6 +318,7 @@ fn collect_native_input(
     let mut collector = NativeSvgCollector {
         runtime,
         reads,
+        text_services,
         elements: vec![root],
         retained_bytes: 0,
     };
@@ -324,14 +333,15 @@ fn collect_native_input(
     })
 }
 
-struct NativeSvgCollector<'a, 'style> {
+struct NativeSvgCollector<'a, 'style, 'services> {
     runtime: &'a PageScriptHost,
     reads: &'a RefCell<StyleObservation<'style>>,
+    text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
     elements: Vec<DomHandle>,
     retained_bytes: usize,
 }
 
-impl NativeSvgCollector<'_, '_> {
+impl NativeSvgCollector<'_, '_, '_> {
     fn children(
         &mut self,
         parent: DomHandle,
@@ -387,6 +397,29 @@ impl NativeSvgCollector<'_, '_> {
                 let shape = self.shape(element, &computed, viewport, element_index)?;
                 self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
                 SvgSceneNode::Shape(shape)
+            } else if descriptor.kind == Text {
+                let text = shape_inline_svg_text(
+                    self.runtime,
+                    child,
+                    &computed,
+                    viewport,
+                    &mut self.text_services?.borrow_mut(),
+                )?;
+                let transform = resolve_svg_transform(&computed, viewport, || {
+                    let bounds = text.bounds();
+                    Some(moli_svg::SvgGeometryBox {
+                        x: bounds.x.into(),
+                        y: bounds.y.into(),
+                        width: bounds.width.into(),
+                        height: bounds.height.into(),
+                    })
+                })?;
+                self.retained_bytes = self.retained_bytes.saturating_add(text.retained_bytes());
+                SvgSceneNode::Text {
+                    element_index,
+                    transform,
+                    text,
+                }
             } else if descriptor.kind == Use && computed.clone_opacity() == 1.0 {
                 self.use_instance(child, &computed, viewport, depth + 1, element_index)?
             } else if matches!(descriptor.kind, Svg | G | A) && computed.clone_opacity() == 1.0 {
@@ -765,8 +798,18 @@ pub(crate) fn prepare_svg_paint(
         document_viewport,
         None,
     ));
-    let input = collect_input(runtime, node, style, viewport, &reads)?;
-    decode_paint(node, &input, viewport, collect_geometry)
+    runtime.with_inline_svg_text_services(document, |services| {
+        let text_services = services.map(RefCell::new);
+        let input = collect_input(
+            runtime,
+            node,
+            style,
+            viewport,
+            &reads,
+            text_services.as_ref(),
+        )?;
+        decode_paint(node, &input, viewport, collect_geometry)
+    })
 }
 
 fn prepare_source(mut source: String) -> Option<String> {
