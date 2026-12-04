@@ -13,6 +13,7 @@ mod credential_container;
 mod credential_json_options;
 #[cfg(feature = "devtools")]
 mod cross_document_drag_events;
+mod cross_origin_isolation_permissions;
 mod cross_origin_navigation;
 mod current_pass_css_fonts;
 mod document_encodings;
