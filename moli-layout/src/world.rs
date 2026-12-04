@@ -852,11 +852,12 @@ where
             return self.viewport_scroll_policy.establishes_scroll_container();
         }
         let layout_box = &self.boxes[id];
-        // Non-atomic inlines and replaced content have no independent scrollport.
-        // Image inputs retain their form-control box role for construction.
+        // Non-atomic inlines, replaced content, and table structure have no
+        // independent scrollport. Image inputs retain their form-control box role.
         !self.is_viewport_defining_body(id)
             && layout_box.is_css_box()
             && layout_box.kind != LayoutBoxKind::Replaced
+            && !crate::table::is_table_structural(layout_box.kind)
             && !layout_box
                 .element_semantics()
                 .is_some_and(LayoutElementSemantics::is_image_input)
