@@ -6429,3 +6429,31 @@ fn input_length_checked_reflection() {
         .expect("attribute reflection should evaluate");
     assert_eq!(result, "true");
 }
+
+#[test]
+fn form_submission_aborts_when_formdata_listener_disconnects_form() {
+    let mut vm = new_storage_test_vm("https://form-disconnected-after-entry-list.test/page.html");
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.body || document.documentElement || document;
+  const form = document.createElement('form');
+  form.action = '/submitted';
+  form.innerHTML = '<input name=n value=v>';
+  parent.appendChild(form);
+  form.addEventListener('formdata', () => form.remove());
+  form.submit();
+  return String(form.isConnected);
+})()
+"#,
+        )
+        .expect("formdata disconnect submission probe should evaluate");
+
+    assert_eq!(result, "false");
+    assert!(
+        vm.take_pending_location_navigation_with_seed().is_none(),
+        "a form disconnected while constructing its entry list must not navigate"
+    );
+}
