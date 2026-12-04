@@ -112,8 +112,11 @@ impl PageScriptHost {
         else {
             return;
         };
-        let image_handles = (0..self.dom_host().dom().nodes().len())
-            .map(DomHandle::new)
+        let image_handles = self
+            .dom_host()
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .filter(|handle| {
                 self.dom_host().owner_document_handle(*handle) == Some(snapshot.document_handle)
                     && self
@@ -150,8 +153,11 @@ impl PageScriptHost {
         else {
             return;
         };
-        let handles = (0..self.dom_host().dom().nodes().len())
-            .map(DomHandle::new)
+        let handles = self
+            .dom_host()
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .filter(|handle| {
                 self.dom_host().is_connected(*handle)
                     && self.dom_host().owner_document_handle(*handle)

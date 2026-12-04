@@ -378,7 +378,7 @@ impl DomHost {
         }
     }
 
-    fn record_shadow_root_binding_mutation(&self) {
+    pub(super) fn record_shadow_root_binding_mutation(&self) {
         self.shadow_root_binding_version
             .set(self.shadow_root_binding_version.get().saturating_add(1));
         self.connected_shadow_roots_cache.borrow_mut().take();
@@ -390,7 +390,7 @@ impl DomHost {
         self.connected_shadow_roots_cache.borrow_mut().take();
     }
 
-    fn record_document_tree_scope_mutation(&self, document: DomHandle) {
+    pub(super) fn record_document_tree_scope_mutation(&self, document: DomHandle) {
         let mut versions = self.document_tree_scope_versions.borrow_mut();
         let version = versions.entry(document).or_default();
         *version = version.saturating_add(1);
@@ -1992,27 +1992,35 @@ impl DomHost {
             return None;
         }
         let root = self.create_document_fragment();
-        self.dom.set_document_fragment_host(root, host);
-        let owner_document = self.node(host).and_then(Node::owner_document);
-        let connected = self.is_connected(host);
-        self.dom.register_stylesheet_candidate_tree_scope(root);
-        self.dom
-            .mark_subtree_tree_scope(root, owner_document, connected, false);
-        self.shadow_roots_by_host.borrow_mut().insert(
+        self.bind_shadow_root(
             host,
             ShadowRootState {
                 handle: root,
                 init,
+                kind: ShadowRootKind::Author,
                 declarative,
                 available_to_element_internals: declarative,
             },
         );
+        Some(root)
+    }
+
+    pub(super) fn bind_shadow_root(&mut self, host: DomHandle, state: ShadowRootState) {
+        let root = state.handle;
+        self.dom.set_document_fragment_host(root, host);
+        let owner_document = self.node(host).and_then(Node::owner_document);
+        let connected = self.is_connected(host);
+        if state.kind.is_author() {
+            self.dom.register_stylesheet_candidate_tree_scope(root);
+        }
+        self.dom
+            .mark_subtree_tree_scope(root, owner_document, connected, false);
+        self.shadow_roots_by_host.borrow_mut().insert(host, state);
         self.shadow_hosts_by_root.borrow_mut().insert(root, host);
         self.record_shadow_root_binding_mutation();
         if connected && let Some(document) = owner_document {
             self.record_document_tree_scope_mutation(document);
         }
-        Some(root)
     }
 
     pub fn shadow_root_handle(&self, host: DomHandle) -> Option<DomHandle> {
@@ -2020,6 +2028,19 @@ impl DomHost {
             .borrow()
             .get(&host)
             .map(|state| state.handle)
+    }
+
+    pub fn author_shadow_root_handle(&self, host: DomHandle) -> Option<DomHandle> {
+        self.shadow_roots_by_host
+            .borrow()
+            .get(&host)
+            .filter(|state| state.kind.is_author())
+            .map(|state| state.handle)
+    }
+
+    pub fn author_shadow_root_host(&self, root: DomHandle) -> Option<DomHandle> {
+        let host = self.shadow_root_host(root)?;
+        (self.author_shadow_root_handle(host) == Some(root)).then_some(host)
     }
 
     pub(super) fn sync_shadow_tree_scopes_for_inserted_subtrees(
@@ -2301,6 +2322,9 @@ impl DomHost {
             let Some(state) = roots.get_mut(&host) else {
                 return false;
             };
+            if !state.kind.is_author() {
+                return false;
+            }
             if state.available_to_element_internals == available {
                 return false;
             }
@@ -2352,6 +2376,9 @@ impl DomHost {
             let Some(state) = roots.get_mut(&host) else {
                 return false;
             };
+            if !state.kind.is_author() {
+                return false;
+            }
             if state.init.reference_target() == reference_target.as_deref() {
                 return false;
             }
@@ -2369,6 +2396,14 @@ impl DomHost {
 
     pub fn shadow_root_host(&self, root: DomHandle) -> Option<DomHandle> {
         self.shadow_hosts_by_root.borrow().get(&root).copied()
+    }
+
+    pub fn shadow_root_kind(&self, root: DomHandle) -> Option<ShadowRootKind> {
+        let host = self.shadow_root_host(root)?;
+        self.shadow_roots_by_host
+            .borrow()
+            .get(&host)
+            .map(|state| state.kind.clone())
     }
 
     pub fn is_shadow_root(&self, handle: DomHandle) -> bool {
@@ -2392,6 +2427,7 @@ impl DomHost {
                 host,
                 root: state.handle,
                 init: state.init.clone(),
+                kind: state.kind.clone(),
                 declarative: state.declarative,
                 available_to_element_internals: state.available_to_element_internals,
             })
@@ -2589,13 +2625,16 @@ impl DomHost {
             if !host_exists || !root_exists {
                 continue;
             }
-            self.dom.register_stylesheet_candidate_tree_scope(root);
+            if binding.kind.is_author() {
+                self.dom.register_stylesheet_candidate_tree_scope(root);
+            }
             self.dom.set_document_fragment_host(root, host);
             self.shadow_roots_by_host.borrow_mut().insert(
                 host,
                 ShadowRootState {
                     handle: root,
                     init: binding.init,
+                    kind: binding.kind,
                     declarative: binding.declarative,
                     available_to_element_internals: binding.available_to_element_internals,
                 },

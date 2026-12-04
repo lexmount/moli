@@ -25,6 +25,7 @@ mod parser;
 mod query_index;
 mod stylesheet_candidates;
 mod subtree;
+mod svg_use;
 mod types;
 
 pub use adoption::{DomAdoptionTarget, DomAssociatedTreeEdgeKind};
@@ -51,7 +52,9 @@ use self::types::{
     ShadowRootState, ShadowSlotNameIndex, ThinArcStr, TrackedLayoutChanges,
 };
 pub use self::types::{ConnectedShadowRootSnapshot, DomHandle, DomHost};
-pub use self::types::{HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInit};
+pub use self::types::{
+    HostElementSnapshot, ShadowRootBindingSnapshot, ShadowRootInit, ShadowRootKind, SvgUseInstance,
+};
 
 fn is_html_frame_owner_candidate(local_name: &str, namespace: &str) -> bool {
     (namespace.is_empty() || namespace == "http://www.w3.org/1999/xhtml")

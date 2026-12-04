@@ -521,8 +521,11 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) {
-        let handles = (0..self.dom_host.dom().nodes().len())
-            .map(crate::document_runtime::DomHandle::new)
+        let handles = self
+            .dom_host
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {
             let Some(node) = self.dom_host.node(handle) else {
@@ -553,8 +556,11 @@ impl DocumentRuntime {
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
     ) {
-        let handles = (0..self.dom_host.dom().nodes().len())
-            .map(DomHandle::new)
+        let handles = self
+            .dom_host
+            .dom()
+            .nodes()
+            .map(crate::dom::native::Node::id)
             .collect::<Vec<_>>();
         for handle in handles {
             let Some(node) = self.dom_host.node(handle) else {
