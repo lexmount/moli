@@ -517,3 +517,509 @@ fn wrapped_flex_distribution_keeps_child_positions_for_visible_and_scroll_overfl
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_screenshot_paints_external_svg_use_symbols() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let sprite_requests = Arc::new(AtomicUsize::new(0));
+    let sprite_requests_for_route = sprite_requests.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><style>
+                    body { margin: 0; background: white; }
+                    svg { display: block; width: 30px; height: 30px; color: red; }
+                    </style>
+                    <svg viewBox="0 0 10 10">
+                        <style>rect { stroke:lime; stroke-width:1 }</style>
+                        <use xlink:href="assets/sprite.svg#blue" href="assets/sprite.svg#shape"/>
+                        <rect x="7" y="7" width="2" height="2" fill="none"/>
+                    </svg>
+                    <svg><use href="assets/sprite.svg#blue" xlink:href="assets/sprite.svg#shape"/></svg>
+                    <svg style="color:purple"><use href="assets/sprite.svg#shape"/></svg>
+                    <div id="insert"></div>
+                    <script>
+                    document.addEventListener("DOMContentLoaded", () => {
+                        document.getElementById("insert").innerHTML = '<svg><use xlink:href="assets/sprite.svg#pattern"/></svg>';
+                    });
+                    </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/assets/sprite.svg",
+            get(move || {
+                let requests = sprite_requests_for_route.clone();
+                async move {
+                    requests.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    (
+                        [("content-type", "image/svg+xml")],
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" color="orange" style="display:none">
+                        <style>
+                        #shape rect { fill: currentColor }
+                        svg > #shape rect { fill: cyan }
+                        .hidden { display: none }
+                        #blue rect { fill: url(#paint) }
+                        defs.palette { color: blue }
+                        defs.patterns { fill: url(#paint) }
+                        </style>
+                        <defs class="palette">
+                            <linearGradient id="paint"><stop stop-color="currentColor"/></linearGradient>
+                        </defs>
+                        <defs class="patterns">
+                            <pattern id="tile-paint" patternUnits="userSpaceOnUse" width="10" height="10">
+                                <rect width="10" height="10"/>
+                            </pattern>
+                        </defs>
+                        <symbol id="shape" viewBox="0 0 10 10">
+                            <rect x="2" y="2" width="6" height="6"/>
+                            <rect class="hidden" width="10" height="10"/>
+                        </symbol>
+                        <symbol id="blue" viewBox="0 0 10 10">
+                            <rect x="2" y="2" width="6" height="6"/>
+                        </symbol>
+                        <symbol id="pattern" viewBox="0 0 10 10">
+                            <rect x="2" y="2" width="6" height="6" fill="url(#tile-paint)"/>
+                        </symbol>
+                        </svg>"#,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/control",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><style>
+                    body { margin: 0; background: white; }
+                    svg { display: block; width: 30px; height: 30px; color: red; }
+                    </style>
+                    <svg viewBox="0 0 10 10">
+                        <rect x="2" y="2" width="6" height="6" fill="currentColor"/>
+                        <rect x="7" y="7" width="2" height="2" fill="none" stroke="lime" stroke-width="1"/>
+                    </svg>
+                    <svg viewBox="0 0 10 10"><rect x="2" y="2" width="6" height="6" fill="blue"/></svg>
+                    <svg viewBox="0 0 10 10" style="color:purple"><rect x="2" y="2" width="6" height="6" fill="currentColor"/></svg>
+                    <div><svg viewBox="0 0 10 10">
+                        <defs>
+                            <pattern id="tile-paint" patternUnits="userSpaceOnUse" width="10" height="10">
+                                <rect width="10" height="10" fill="blue"/>
+                            </pattern>
+                        </defs>
+                        <rect x="2" y="2" width="6" height="6" fill="url(#tile-paint)"/>
+                    </svg></div>"#,
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let actual = run_visual_export(&base_url, "screenshot")?;
+    let control = run_visual_export(&format!("{base_url}/control"), "screenshot")?;
+    assert_eq!(sprite_requests.load(Ordering::Relaxed), 1);
+    assert!(
+        actual == control,
+        "external references must paint like inline shapes"
+    );
+    server.abort();
+    Ok(())
+}
+
+const TEST_USE_SPRITE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg">
+    <symbol id="tile" viewBox="0 0 10 10"><use href="#piece"/><use href="#cycle"/></symbol>
+    <rect id="piece" width="8" height="8" fill="red"/>
+    <g id="cycle"><use href="#tile"/></g>
+</svg>"##;
+
+fn eval_external_svg_fixture(url: &str, expression: &str) -> Result<Value> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moli"));
+    command.args([
+        "fetch",
+        "--http-no-proxy",
+        "*",
+        "--realtime",
+        "--image",
+        "--wait",
+        "load",
+        "--timeout",
+        "6000",
+        "--eval",
+        expression,
+        url,
+    ]);
+    let output = run_command_with_process_timeout(command, PROCESS_WATCHDOG)?;
+    ensure!(output.status.success(), "{}", clean_output(&output.stderr));
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_keeps_its_resolved_reference_across_history_updates() -> Result<()> {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let pending_started = Arc::new(Notify::new());
+    let release_pending = Arc::new(Notify::new());
+    let started_for_route = pending_started.clone();
+    let release_for_route = release_pending.clone();
+    let app = Router::new()
+        .route(
+            "/page",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><svg width="30" height="20">
+                    <use id="ready-icon" href="sprite.svg#tile" width="10" height="10"/>
+                    <use id="pending-icon" href="pending.svg#tile" width="10" height="10"/>
+                    </svg><script>
+                    const events = [];
+                    const readyIcon = document.getElementById('ready-icon');
+                    const pendingIcon = document.getElementById('pending-icon');
+                    const width = icon => icon.getBoundingClientRect().width;
+                    readyIcon.addEventListener('load', async () => {
+                        const before = width(readyIcon);
+                        await fetch('/pending-started');
+                        history.pushState(null, '', '/next/page');
+                        readyIcon.setAttribute('x', '1');
+                        events.push(['ready', before, width(readyIcon)]);
+                        await fetch('/release-pending');
+                    }, {once: true});
+                    pendingIcon.addEventListener('load', () => {
+                        events.push(['pending', width(pendingIcon)]);
+                        readyIcon.addEventListener('load', () => {
+                            const changed = width(readyIcon);
+                            readyIcon.setAttribute('href', 'sprite.svg#alternate');
+                            events.push(['changed', changed, width(readyIcon)]);
+                        }, {once: true});
+                        readyIcon.setAttribute('href', 'sprite.svg#other');
+                    });
+                    addEventListener('load', () => events.push(['window']));
+                    </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/sprite.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], TEST_USE_SPRITE) }),
+        )
+        .route(
+            "/pending.svg",
+            get(move || {
+                let started = started_for_route.clone();
+                let release = release_for_route.clone();
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    ([("content-type", "image/svg+xml")], TEST_USE_SPRITE)
+                }
+            }),
+        )
+        .route(
+            "/pending-started",
+            get(move || {
+                let started = pending_started.clone();
+                async move {
+                    started.notified().await;
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/release-pending",
+            get(move || {
+                release_pending.notify_one();
+                async { StatusCode::NO_CONTENT }
+            }),
+        )
+        .route(
+            "/next/sprite.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg">
+                        <rect id="other" width="4" height="8"/>
+                        <rect id="alternate" width="2" height="8"/>
+                    </svg>"#,
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/page", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let outcome = eval_external_svg_fixture(&url, "events")?;
+    assert_eq!(
+        outcome,
+        serde_json::json!([
+            ["ready", 8, 8],
+            ["pending", 8],
+            ["changed", 4, 2],
+            ["window"]
+        ])
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_tracks_shadow_host_connection_and_disconnection() -> Result<()> {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let slow_started = Arc::new(Notify::new());
+    let release_slow = Arc::new(Notify::new());
+    let started_for_route = slow_started.clone();
+    let release_for_route = release_slow.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><script>
+                    const events = [];
+                    document.addEventListener('DOMContentLoaded', async () => {
+                        const detachedHost = document.createElement('div');
+                        const outerShadow = detachedHost.attachShadow({mode: 'open'});
+                        const innerHost = document.createElement('div');
+                        outerShadow.append(innerHost);
+                        const innerShadow = innerHost.attachShadow({mode: 'closed'});
+                        innerShadow.innerHTML = '<svg width="20" height="20"><use href="/sprite.svg#tile" width="10" height="10"/></svg>';
+                        const icon = innerShadow.querySelector('use');
+                        icon.addEventListener('load', () => events.push(['icon', icon.getBoundingClientRect().width]));
+                        document.body.append(detachedHost);
+
+                        const slowHost = document.createElement('div');
+                        document.body.append(slowHost);
+                        const slowShadow = slowHost.attachShadow({mode: 'open'});
+                        slowShadow.innerHTML = '<svg><use href="/slow.svg#tile"/></svg>';
+                        await fetch('/slow-started');
+                        slowHost.remove();
+                        events.push(['removed']);
+                    });
+                    addEventListener('load', () => events.push(['window']));
+                    </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/sprite.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], TEST_USE_SPRITE) }),
+        )
+        .route(
+            "/slow.svg",
+            get(move || {
+                let started = started_for_route.clone();
+                let release = release_for_route.clone();
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    ([("content-type", "image/svg+xml")], TEST_USE_SPRITE)
+                }
+            }),
+        )
+        .route(
+            "/slow-started",
+            get(move || {
+                let started = slow_started.clone();
+                async move {
+                    started.notified().await;
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    // The pending resource stays blocked until the document reaches load.
+    let outcome = eval_external_svg_fixture(&url, "[events.at(-1), [...events].sort()]");
+    release_slow.notify_one();
+    server.abort();
+    assert_eq!(
+        outcome?,
+        serde_json::json!([["window"], [["icon", 8], ["removed"], ["window"]]])
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_tracks_exact_terminal_events_for_each_reference() -> Result<()> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let sprite_requests = Arc::new(AtomicUsize::new(0));
+    let sprite_route_requests = sprite_requests.clone();
+    let old_started = Arc::new(tokio::sync::Notify::new());
+    let release_old = Arc::new(tokio::sync::Notify::new());
+    let old_started_route = old_started.clone();
+    let release_old_route = release_old.clone();
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><svg id="icons" width="60" height="30">
+                    <use id="first" href="/sprite.svg#tile"/>
+                    <use id="second" href="/sprite.svg#tile"/>
+                    <use id="missing" href="/missing.svg#tile"/>
+                    <use id="malformed" href="/invalid.svg#tile"/>
+                    <use id="changed" href="/old.svg#tile"/>
+                    <use id="removed" href="/old.svg#tile"/>
+                    </svg><script>
+                    const events = [];
+                    const byId = id => document.getElementById(id);
+                    function watch(element) {
+                        for (const type of ['load', 'error']) {
+                            element.addEventListener(type, () => events.push(element.id + ':' + type));
+                        }
+                    }
+                    for (const use of document.querySelectorAll('use')) watch(use);
+                    byId('first').addEventListener('load', () => {
+                        const late = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+                        late.id = 'late';
+                        watch(late);
+                        late.setAttribute('href', '/sprite.svg#tile');
+                        byId('icons').append(late);
+                    });
+                    document.addEventListener('DOMContentLoaded', async () => {
+                        await fetch('/old-started');
+                        byId('changed').setAttribute('href', '/sprite.svg#tile');
+                        byId('removed').remove();
+                        const remaining = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+                        remaining.id = 'old-active';
+                        watch(remaining);
+                        remaining.setAttribute('href', '/old.svg#tile');
+                        byId('icons').append(remaining);
+                        await fetch('/release-old');
+                    });
+                    addEventListener('load', () => events.push('window:load'));
+                    </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/sprite.svg",
+            get(move || {
+                let requests = sprite_route_requests.clone();
+                async move {
+                    requests.fetch_add(1, Ordering::Relaxed);
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    ([("content-type", "image/svg+xml")], TEST_USE_SPRITE)
+                }
+            }),
+        )
+        .route("/missing.svg", get(|| async { StatusCode::NOT_FOUND }))
+        .route(
+            "/old.svg",
+            get(move || {
+                let started = old_started_route.clone();
+                let release = release_old_route.clone();
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    StatusCode::NOT_FOUND
+                }
+            }),
+        )
+        .route(
+            "/old-started",
+            get(move || {
+                let started = old_started.clone();
+                async move {
+                    started.notified().await;
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/release-old",
+            get(move || {
+                release_old.notify_one();
+                async { StatusCode::NO_CONTENT }
+            }),
+        )
+        .route(
+            "/invalid.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], "<svg") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let outcome = eval_external_svg_fixture(&url, "[events.at(-1), [...events].sort()]")?;
+    assert_eq!(
+        outcome,
+        serde_json::json!([
+            "window:load",
+            [
+                "changed:load",
+                "first:load",
+                "late:load",
+                "malformed:error",
+                "missing:error",
+                "old-active:error",
+                "second:load",
+                "window:load"
+            ]
+        ])
+    );
+    assert_eq!(sprite_requests.load(Ordering::Relaxed), 1);
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_external_svg_use_rechecks_csp_before_reusing_a_ready_sprite() -> Result<()> {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(
+                    r#"<!doctype html><svg id="icons" width="40" height="20">
+                    <use id="allowed" width="10" height="10" href="/sprite.svg#tile"/>
+                    </svg><script>
+                    const events = [];
+                    const allowed = document.getElementById('allowed');
+                    document.addEventListener('securitypolicyviolation', event => {
+                        events.push(event.effectiveDirective);
+                    });
+                    allowed.addEventListener('load', () => {
+                        const policy = document.createElement('meta');
+                        policy.httpEquiv = 'Content-Security-Policy';
+                        policy.content = "img-src 'none'";
+                        document.head.append(policy);
+                        const blocked = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+                        blocked.id = 'blocked';
+                        blocked.setAttribute('x', '20');
+                        blocked.setAttribute('width', '10');
+                        blocked.setAttribute('height', '10');
+                        blocked.setAttribute('href', '/sprite.svg#tile');
+                        for (const type of ['load', 'error']) {
+                            blocked.addEventListener(type, () => events.push(type));
+                        }
+                        allowed.parentNode.append(blocked);
+                    });
+                    </script>"#,
+                )
+            }),
+        )
+        .route(
+            "/sprite.svg",
+            get(|| async { ([("content-type", "image/svg+xml")], TEST_USE_SPRITE) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let outcome = eval_external_svg_fixture(
+        &url,
+        "[allowed.getBoundingClientRect().width, document.getElementById('blocked')?.getBoundingClientRect().width, [...events].sort()]",
+    )?;
+    assert_eq!(outcome, serde_json::json!([8, 0, ["error", "img-src"]]));
+    server.abort();
+    Ok(())
+}

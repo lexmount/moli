@@ -112,6 +112,7 @@ impl PageScriptHost {
         else {
             return;
         };
+        self.queue_document_svg_use_loads(scope, snapshot.document_handle);
         let image_handles = self
             .dom_host()
             .dom()

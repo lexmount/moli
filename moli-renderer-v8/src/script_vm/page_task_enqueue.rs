@@ -202,9 +202,10 @@ impl ScriptVm {
                 .iter()
                 .any(|node| {
                     node.is_connected()
-                        && node
-                            .as_element()
-                            .is_some_and(|element| element.is_image_resource_element())
+                        && node.as_element().is_some_and(|element| {
+                            element.is_image_resource_element()
+                                || (element.is_svg_element("use") && element.svg_href().is_some())
+                        })
                 });
             if !has_resources {
                 return Ok(());

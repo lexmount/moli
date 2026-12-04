@@ -128,7 +128,7 @@ impl PageScriptHost {
         let _ = self.retire_document_resource_loader(
             crate::native_bridge::WindowDocumentOwner::Frame(retired_owner),
         );
-        self.cancel_stylesheet_subresource_fetches_for_document_owner(retired_owner);
+        self.cancel_document_visual_subresource_fetches(retired_owner);
         self.retire_image_state_for_document(document_handle);
         self.cancel_pending_media_loads_for_document(document_handle);
         self.cancel_pending_text_track_loads_for_document(document_handle);

@@ -221,7 +221,7 @@ pub(crate) use self::dom_manipulation::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageDocumentCompletionSender, RendererPageDomManipulationRoute,
     RendererPageDomManipulationSender, RendererPageDomManipulationTask,
-    RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId,
+    RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId, RendererPageSvgUseEvent,
 };
 pub(crate) use self::dynamic_import_owner_action::{
     PageDynamicImportOwnerActionDocumentEffect, PageDynamicImportOwnerActionTurnAction,

@@ -1419,6 +1419,21 @@ impl DocumentRuntime {
         new_value: Option<&str>,
         policy: AttributeChangedReactionPolicy,
     ) {
+        if name == "href"
+            && matches!(namespace, None | Some("http://www.w3.org/1999/xlink"))
+            && self
+                .dom_host
+                .element(handle)
+                .is_some_and(|element| element.is_svg_element("use"))
+        {
+            crate::network_host::queue_svg_use_resource(
+                scope,
+                unsafe { &mut *host_ptr },
+                handle,
+                crate::types::SubresourceRequestInitiatorType::Script,
+            );
+        }
+
         if namespace.is_none() {
             if name.eq_ignore_ascii_case("multiple")
                 && old_value.is_some()
@@ -1928,6 +1943,7 @@ pub(crate) struct RuntimeMutationApplyResult {
     runtime_script_start_candidates: Vec<crate::mutation_coordinator::RuntimeScriptStartCandidate>,
     removed_open_popovers: Vec<DomHandle>,
     svg_use_mutations: super::svg_use::SvgUseMutations,
+    disconnected_svg_use_roots: Vec<DomHandle>,
     changed_slots: Vec<DomHandle>,
     stylesheet_owner_changes: Vec<crate::dom::native::DomStylesheetOwnerChange>,
     inline_style_attribute_csp_mutations: Vec<InlineStyleAttributeCspMutation>,
@@ -1965,6 +1981,7 @@ pub(super) fn finish_runtime_mutation_effects(
         runtime_script_start_candidates,
         removed_open_popovers,
         svg_use_mutations,
+        disconnected_svg_use_roots,
         changed_slots,
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
@@ -1972,6 +1989,7 @@ pub(super) fn finish_runtime_mutation_effects(
     } = result;
 
     runtime.queue_devtools_dom_mutations(devtools_dom_mutations);
+    unsafe { &mut *host_ptr }.retire_disconnected_svg_use_clients(disconnected_svg_use_roots);
     for handle in runtime.reconcile_svg_use_mutations(svg_use_mutations) {
         unsafe { &*host_ptr }.retire_computed_style_for_inactive_handle(handle);
     }
@@ -2320,6 +2338,11 @@ pub(super) fn prepare_runtime_mutation_effects(
         runtime_script_start_candidates: Vec::new(),
         removed_open_popovers: effects.tree().removed_open_popovers().to_vec(),
         svg_use_mutations: super::svg_use::svg_use_mutations(dom_host, effects),
+        disconnected_svg_use_roots: if dom_host.has_svg_use_candidates() {
+            effects.tree().disconnected_roots().to_vec()
+        } else {
+            Vec::new()
+        },
         changed_slots: effects.slots().changed_slots().to_vec(),
         stylesheet_owner_changes,
         inline_style_attribute_csp_mutations,
