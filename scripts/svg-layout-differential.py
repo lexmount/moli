@@ -113,6 +113,33 @@ VIEWPORT_GEOMETRY = """(() => {
     const p = curve.getPointAtLength(15);
     return [[x, y, width, height], [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f], [p.x, p.y]];
 })()"""
+CANVAS = """(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 400;
+    canvas.height = 200;
+    const ctx = canvas.getContext('2d');
+    async function bitmapSize(image, options) {
+        try {
+            const bitmap = await createImageBitmap(image, options);
+            return [bitmap.width, bitmap.height];
+        } catch (error) {
+            return error.name;
+        }
+    }
+    const results = [];
+    for (const [image, edge] of [[document.images[0], 80], [document.images[1], 200]]) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(image, 0, 0);
+        results.push({
+            natural: [image.naturalWidth, image.naturalHeight],
+            edge: [...ctx.getImageData(edge - 1, 20, 2, 1).data],
+            bitmap: await bitmapSize(image),
+            oneAxis: await bitmapSize(image, {resizeWidth: 60}),
+            twoAxes: await bitmapSize(image, {resizeWidth: 80, resizeHeight: 40}),
+        });
+    }
+    return results;
+})()"""
 
 
 @dataclass(frozen=True)
@@ -129,11 +156,21 @@ class Case:
         return "data:text/html;base64," + base64.b64encode((PAGE + self.markup).encode()).decode()
 
     def evaluate(self):
-        return f"JSON.stringify([[innerWidth, innerHeight], ({self.expression})])"
+        return f"Promise.resolve(({self.expression})).then(value => JSON.stringify([[innerWidth, innerHeight], value]))"
 
 
 def hits(points):
     return json.dumps(points) + ".map(([x,y])=>document.elementFromPoint(x,y)?.id)"
+
+
+def svg_canvas_images():
+    images = []
+    for size in ['width="80" height="80"', '']:
+        svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" {size}>'
+               '<rect width="10" height="10" fill="red"/></svg>')
+        encoded = base64.b64encode(svg.encode()).decode()
+        images.append(f'<img srcset="data:image/svg+xml;base64,{encoded} 2x">')
+    return "".join(images)
 
 
 def cases():
@@ -170,6 +207,7 @@ def cases():
         Case("shared definition mutation", SHARED, SHARED_MUTATION,
              {"first consumer": (35, 18), "second consumer": (135, 18), "independent scene": (235, 18)}),
         Case("CSS viewport units and rotated curve", VIEWPORT, VIEWPORT_GEOMETRY, numeric_tolerance=0.1),
+        Case("SVG canvas size and ImageBitmap resizing", svg_canvas_images(), CANVAS),
     ]
 
 

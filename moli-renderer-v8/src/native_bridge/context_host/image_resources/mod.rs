@@ -19,6 +19,18 @@ pub(crate) use css::{
 pub(crate) use preload::{ScannedImagePreloadAdmission, SharedScannedImagePreloadLoad};
 pub(super) use state::ImageResourceStore;
 
+#[derive(Clone, Copy)]
+pub(crate) enum CanvasImageSize {
+    Draw {
+        default_size: (u32, u32),
+    },
+    NaturalPixels,
+    Bitmap {
+        resize_width: Option<u32>,
+        resize_height: Option<u32>,
+    },
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ImageResourceRequestIdentity {
     pub(super) element: DomHandle,
@@ -390,12 +402,14 @@ impl super::PageScriptHost {
         self.image_resources.is_ready(element)
     }
 
-    pub(crate) fn canvas_image_for_draw(
+    pub(crate) fn canvas_image_pixels(
         &self,
         element: DomHandle,
         origin: &moli_url::WebOrigin,
+        size: CanvasImageSize,
     ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
-        self.image_resources.canvas_image_for_draw(element, origin)
+        self.image_resources
+            .canvas_image_pixels(element, origin, size)
     }
 
     pub(crate) fn has_ready_image_request(&self, request_key: &ImageRequestKey) -> bool {

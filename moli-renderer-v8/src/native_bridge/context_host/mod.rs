@@ -105,8 +105,8 @@ mod image_decodes;
 mod image_loads;
 mod image_resources;
 pub(crate) use image_resources::{
-    CssImagePaintSnapshot, CssImageResourceAdmission, CssImageResourceRequestIdentity,
-    ImageResponseDescriptor, ScannedImagePreloadAdmission,
+    CanvasImageSize, CssImagePaintSnapshot, CssImageResourceAdmission,
+    CssImageResourceRequestIdentity, ImageResponseDescriptor, ScannedImagePreloadAdmission,
 };
 mod indexed_db_tasks;
 mod interaction_batch;
