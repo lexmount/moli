@@ -15,6 +15,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::document_runtime::mutation_commands) enum TreeInsertionPostConnectionStep {
     Script(DomHandle),
+    ChildFrame(DomHandle),
     SelectedContent {
         handle: DomHandle,
         previous_select: Option<DomHandle>,
@@ -29,6 +30,7 @@ impl TreeInsertionPostConnectionStep {
     pub(in crate::document_runtime::mutation_commands) fn handle(self) -> DomHandle {
         match self {
             Self::Script(handle)
+            | Self::ChildFrame(handle)
             | Self::SelectedContent { handle, .. }
             | Self::OptionElement { handle, .. } => handle,
         }
@@ -178,7 +180,9 @@ impl DocumentRuntime {
             if node.is_script_element() {
                 steps.push(TreeInsertionPostConnectionStep::Script(handle));
             } else if let Some(element) = node.as_element() {
-                if element.is_html_element("selectedcontent") {
+                if element.is_html_element("iframe") || element.is_html_element("frame") {
+                    steps.push(TreeInsertionPostConnectionStep::ChildFrame(handle));
+                } else if element.is_html_element("selectedcontent") {
                     steps.push(TreeInsertionPostConnectionStep::SelectedContent {
                         handle,
                         previous_select: self
