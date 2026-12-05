@@ -244,11 +244,10 @@ fetch('/api', { method: 'POST', body: 'nav-payload' })
         .to_owned();
 
     let navigate_result = ctx
-        .sent
-        .iter()
-        .find(|message| message["id"] == json!(74))
-        .cloned()
-        .expect("navigate result");
+        .wait_for_scheduler_message("navigate result", |message| {
+            message["id"] == 74 && message["sessionId"] == "SID-1"
+        })
+        .await;
     assert_eq!(
         navigate_result["result"],
         json!({ "frameId": "TID-1", "loaderId": main_document_paused["params"]["networkId"] })
