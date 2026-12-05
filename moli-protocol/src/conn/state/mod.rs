@@ -80,8 +80,7 @@ pub(crate) use runtime_slot::{FinishedRendererDocumentNavigation, TargetRuntimeS
 
 pub use fetch::TargetFetchConfig;
 pub(crate) use fetch::{
-    DrainedFetchRequests, TargetFetchAuthRequiredSession, TargetFetchOwner,
-    TargetFetchResponseStageSession, TargetFetchSubresourceInterceptionSnapshot,
+    DrainedFetchRequests, TargetFetchOwner, TargetFetchSubresourceInterceptionSnapshot,
 };
 
 pub(crate) use inspector::InspectorCommandDispatch;
@@ -148,7 +147,6 @@ pub use navigation_outcome::{
     NavigationRequestLoadPolicy, NoContentNavigation, TargetInfo,
 };
 pub(crate) use navigation_outcome::{
-    NETWORK_ERROR_PAGE_URL, NavigationReplyTarget, NavigationResultProjection,
-    NavigationSourceDocumentSecurityContext, NavigationTargetOwner, NetworkErrorPageNavigation,
-    RendererMainDocumentCommitSeed,
+    NETWORK_ERROR_PAGE_URL, NavigationResultProjection, NavigationSourceDocumentSecurityContext,
+    NetworkErrorPageNavigation, RendererMainDocumentCommitSeed,
 };

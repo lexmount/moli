@@ -143,7 +143,7 @@ impl CdpNetworkAutomationEventSink for MainDocumentProgressOutputTarget<'_> {
 
 pub(super) fn emit_main_document_request_will_be_sent(
     output: &mut impl CdpNetworkAutomationEventSink,
-    session_ids: &[Option<String>],
+    session_id: Option<&str>,
     request_id: &str,
     frame_id: &str,
     loader_id: &str,
@@ -165,82 +165,75 @@ pub(super) fn emit_main_document_request_will_be_sent(
     cookie_access_report: Option<&StoredCookieQueryReport>,
     include_observed_metadata: bool,
 ) {
-    let event = NetworkRequestEvent {
-        target_id: DevToolsTargetId::from(frame_id),
-        frame_id: Some(DevToolsFrameId::from(frame_id)),
-        request_id: DevToolsRequestId::from(request_id),
-        loader_id: Some(DevToolsLoaderId::from(loader_id)),
-        url: url.as_str().to_owned(),
-        document_url: Some(url.as_str().to_owned()),
-        method: Some(method.to_owned()),
-        request_headers: request_headers.to_vec(),
-        request_body: request_body.map(str::to_owned),
-        request_initiator_type: Some(request_initiator_type.as_cdp_initiator_type().to_owned()),
-        bidi_request_initiator_type: match request_initiator_type.as_bidi_request_initiator_type() {
-            Some("css") => Some("css".to_owned()),
-            _ => None,
-        },
-        redirect_response: redirect_response.map(
-            |(
-                redirect_url,
-                redirect_status,
-                redirect_status_text,
-                redirect_headers,
-                redirect_from_cache,
-                negotiated_http_version,
-            )| {
-                NetworkRedirectResponseEvent {
-                    url: redirect_url.as_str().to_owned(),
-                    status: redirect_status,
-                    status_text: redirect_status_text.map(str::to_owned),
-                    response_headers: redirect_headers.to_vec(),
-                    encoded_data_length: 0,
-                    from_cache: redirect_from_cache,
-                    response_protocol: negotiated_http_version
-                        .map(|version| version.protocol_name().to_owned()),
-                }
+    if include_observed_metadata
+        && redirect_response.is_some_and(|(_, _, _, _, from_cache, _)| from_cache)
+    {
+        emit_request_served_from_cache(output, session_id, request_id);
+    }
+    emit_network_before_request_sent(
+        output,
+        NetworkRequestEvent {
+            target_id: DevToolsTargetId::from(frame_id),
+            frame_id: Some(DevToolsFrameId::from(frame_id)),
+            request_id: DevToolsRequestId::from(request_id),
+            loader_id: Some(DevToolsLoaderId::from(loader_id)),
+            url: url.as_str().to_owned(),
+            document_url: Some(url.as_str().to_owned()),
+            method: Some(method.to_owned()),
+            request_headers: request_headers.to_vec(),
+            request_body: request_body.map(str::to_owned),
+            request_initiator_type: Some(request_initiator_type.as_cdp_initiator_type().to_owned()),
+            bidi_request_initiator_type: match request_initiator_type
+                .as_bidi_request_initiator_type()
+            {
+                Some("css") => Some("css".to_owned()),
+                _ => None,
             },
-        ),
-        redirect_has_extra_info,
-        request_cookie_report: cookie_access_report.cloned(),
-        resource_type: Some(DevToolsNetworkResourceType::Document),
-        timestamp: Some(timestamp),
-        wall_time: Some(timestamp),
-        status: None,
-        status_text: None,
-        response_headers: Vec::new(),
-        response_mime_type: None,
-        response_protocol: None,
-        encoded_data_length: None,
-        from_cache: false,
-        has_extra_info: false,
-        error_text: None,
-        loading_failed_canceled: false,
-        blocked_intercepts: Vec::new(),
-        fetch_request_id: None,
-        network_id: None,
+            redirect_response: redirect_response.map(
+                |(
+                    redirect_url,
+                    redirect_status,
+                    redirect_status_text,
+                    redirect_headers,
+                    redirect_from_cache,
+                    negotiated_http_version,
+                )| {
+                    NetworkRedirectResponseEvent {
+                        url: redirect_url.as_str().to_owned(),
+                        status: redirect_status,
+                        status_text: redirect_status_text.map(str::to_owned),
+                        response_headers: redirect_headers.to_vec(),
+                        encoded_data_length: 0,
+                        from_cache: redirect_from_cache,
+                        response_protocol: negotiated_http_version
+                            .map(|version| version.protocol_name().to_owned()),
+                    }
+                },
+            ),
+            redirect_has_extra_info,
+            request_cookie_report: cookie_access_report.cloned(),
+            resource_type: Some(DevToolsNetworkResourceType::Document),
+            timestamp: Some(timestamp),
+            wall_time: Some(timestamp),
+            status: None,
+            status_text: None,
+            response_headers: Vec::new(),
+            response_mime_type: None,
+            response_protocol: None,
+            encoded_data_length: None,
+            from_cache: false,
+            has_extra_info: false,
+            error_text: None,
+            loading_failed_canceled: false,
+            blocked_intercepts: Vec::new(),
+            fetch_request_id: None,
+            network_id: None,
 
-        auth_challenge: None,
-    };
-    if session_ids.is_empty() {
-        output.push_protocol_event(crate::conn::BackgroundProtocolEvent::automation_only(
-            AutomationEvent::NetworkBeforeRequestSent(event),
-        ));
-        return;
-    }
-    for session_id in session_ids.iter().map(Option::as_deref) {
-        if include_observed_metadata
-            && redirect_response.is_some_and(|(_, _, _, _, from_cache, _)| from_cache)
-        {
-            emit_request_served_from_cache(output, session_id, request_id);
-        }
-        emit_network_before_request_sent(
-            output,
-            event.clone(),
-            session_id,
-            include_observed_metadata,
-        );
-    }
+            auth_challenge: None,
+        },
+        session_id,
+        include_observed_metadata,
+    );
 }
 
 pub(super) fn emit_request_will_be_sent_extra_info(

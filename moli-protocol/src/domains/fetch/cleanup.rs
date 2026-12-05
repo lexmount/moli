@@ -168,31 +168,34 @@ impl PreparedFetchCleanup {
             .collect();
         let mut resumptions = Vec::new();
         let resume_requests = resume_navigations && !policy.as_ref().is_some_and(Result::is_err);
-        let requests =
-            requests
-                .into_iter()
-                .filter_map(|mut pending| {
-                    if resume_requests && pending.document_navigation_token.is_some() {
-                        if matches!(reason, FetchCleanupReason::Detached)
-                            && pending.navigation.reply_to.as_ref().is_some_and(|reply| {
-                                reply.session_id.as_deref() == owner.session_id()
-                            })
-                        {
-                            pending.navigation.reply_to = None;
-                        }
-                        let termination = NavigationTermination::new(
-                            conn,
-                            pending.navigation.owner(),
-                            pending.document_navigation_token.as_ref(),
-                            &pending.navigation,
-                        );
-                        resumptions.push((pending, termination));
-                        None
-                    } else {
-                        Some(pending)
+        let requests = requests
+            .into_iter()
+            .filter_map(|mut pending| {
+                if resume_requests && pending.document_navigation_token.is_some() {
+                    if matches!(reason, FetchCleanupReason::Detached)
+                        && pending.navigation.initiating_session_id() == owner.session_id()
+                    {
+                        pending.navigation.session_id = conn
+                            .page_event_session_ids_for_owner(owner)
+                            .into_iter()
+                            .flatten()
+                            .find(|session| Some(session.as_str()) != owner.session_id());
+                        pending.navigation.navigate_id = None;
+                        pending.navigation.initiating_session_id = None;
                     }
-                })
-                .collect::<Vec<_>>();
+                    let termination = NavigationTermination::new(
+                        conn,
+                        &pending.navigation.owner,
+                        pending.document_navigation_token.as_ref(),
+                        &pending.navigation,
+                    );
+                    resumptions.push((pending, termination));
+                    None
+                } else {
+                    Some(pending)
+                }
+            })
+            .collect::<Vec<_>>();
         let navigations = requests
             .into_iter()
             .map(|pending| (pending.document_navigation_token, pending.navigation))
@@ -207,8 +210,8 @@ impl PreparedFetchCleanup {
             }))
             .map(|(token, state)| {
                 let termination = NavigationTermination::new(conn, owner, token.as_ref(), &state);
-                let command_id = state.reply_command_id();
-                let session = state.reply_session_id().map(str::to_owned);
+                let command_id = state.navigate_id;
+                let session = state.initiating_session_id().map(str::to_owned);
                 let mut output = CommandOutputBuffer::default();
                 let pending = token.map(|token| {
                     let failure = if preserve_document {

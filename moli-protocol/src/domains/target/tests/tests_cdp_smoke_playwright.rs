@@ -407,7 +407,7 @@ async fn rust_cdp_playwright_route_continue_underlying_document_contract() {
     }))
     .await;
     let request_id = paused_request_id(&mut ctx, "Document");
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 83_007,
         "method": "Fetch.continueRequest",
         "sessionId": attached.session_id,
@@ -812,13 +812,6 @@ async fn rust_cdp_popup_resumes_after_any_inspector_session_runs_it() {
     }))
     .await;
     ctx.expect_result(89_104, json!({}), Some(&root_popup_session_id));
-    ctx.process_async(json!({
-        "id": 89_107,
-        "method": "Network.enable",
-        "sessionId": root_popup_session_id,
-    }))
-    .await;
-    ctx.expect_result(89_107, json!({}), Some(&root_popup_session_id));
 
     ctx.process_async(json!({
         "id": 89_105,

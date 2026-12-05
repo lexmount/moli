@@ -155,7 +155,7 @@ impl ProtocolWorkflowState<'_> {
         transaction_slot: &AttachmentTransaction,
     ) -> Result<(ResponseCommitReady, NativeDocumentCommit), RendererPageReplacementError> {
         let conn = self.connection;
-        let owner = state.owner();
+        let owner = &state.owner;
         if !conn.accepts_pending_document_navigation_for_owner(owner, token) {
             return Err(RendererPageReplacementError::document_preserved(
                 PreparedDocumentCommitError::RequestNotCurrent.into(),
@@ -284,7 +284,7 @@ async fn commit_prepared_document(
     navigation: ResponseCommitReady,
     transaction: AttachmentTransaction,
 ) -> Result<LoadedNavigation<CommittedNavigationPage>, RendererPageReplacementError> {
-    let owner = navigation_state.owner().clone();
+    let owner = navigation_state.owner.clone();
     let admission_token = token.clone();
     let admission_transaction = transaction.clone();
     let (navigation, native) = driver
@@ -351,7 +351,7 @@ impl CdpConnection {
         navigation: ResponseCommitReady,
     ) {
         if self
-            .runtime_session_owner_slot_for_owner(state.owner())
+            .runtime_session_owner_slot_for_owner(&state.owner)
             .is_some_and(|slot| slot.has_supervised_background_navigation())
         {
             // The original transaction owns the sole terminal result. A
@@ -360,14 +360,14 @@ impl CdpConnection {
         }
         let access = self.protocol_state_access();
         let sender = self
-            .background_navigation_completion_sender_for_owner(state.owner())
+            .background_navigation_completion_sender_for_owner(&state.owner)
             .expect("background navigation retains its completion channel");
         let commit = PreparedDocumentCommitState::new();
         let wait_commit = commit.clone();
         let wait_state = state.clone();
         let wait_token = token.clone();
         let task_token = token.clone();
-        let task_owner = state.owner().clone();
+        let task_owner = state.owner.clone();
         let task = spawn_owned_protocol_wait(
             async move {
                 wait_commit

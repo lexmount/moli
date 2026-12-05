@@ -78,7 +78,7 @@ async fn continue_with_auth_retries_navigation_with_basic_credentials() {
         .to_owned();
     assert_eq!(paused["params"]["networkId"], LOADER_ID);
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 70,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -237,7 +237,7 @@ async fn devtools_continue_response_credentials_retries_auth_navigation() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 73_003,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -381,7 +381,7 @@ async fn continue_with_auth_and_intercept_response_pauses_before_authorized_body
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 72_102,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -516,7 +516,7 @@ async fn continue_with_non_basic_auth_and_intercept_response_fails_explicitly_wi
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 72_202,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -641,7 +641,7 @@ async fn navigation_auth_required_includes_synthesized_cookie_header() {
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 72_003,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -728,7 +728,7 @@ async fn continue_with_auth_prefers_supported_navigation_challenge_over_unsuppor
         .expect("fetch request id")
         .to_owned();
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 683,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
@@ -966,7 +966,7 @@ async fn run_navigation_cdp_fetch_then_bidi_network_auth_required_terminal(
     assert_eq!(paused["params"]["networkId"], LOADER_ID);
     assert_eq!(paused["sessionId"], "SID-fetch");
 
-    ctx.continue_request_and_wait_for_navigation(json!({
+    ctx.process_async(json!({
         "id": 73_103,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-fetch",

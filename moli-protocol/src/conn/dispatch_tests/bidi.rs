@@ -212,13 +212,12 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                     auxiliary_document_response: None,
                     redirect_chain: Vec::new(),
                     redirect_headers: None,
-                    reply_to: None,
-                    target_owner: crate::conn::NavigationTargetOwner::for_target(
-                        "BID-fetch-background",
-                        "TID-background",
-                    ),
+                    navigate_id: None,
+                    initiating_session_id: Some("SID-background".to_owned()),
+                    owner: CommandOwnerScope::for_session("SID-background"),
                     result_projection: NavigationResultProjection::WebDriverBidi(json!({})),
                     frame_id: "TID-background".to_owned(),
+                    session_id: Some("SID-background".to_owned()),
                     request_id: Some("NETWORK-background".to_owned()),
                     loader_id: "LOADER-background".to_owned(),
                     request_announced: false,
@@ -235,7 +234,8 @@ async fn bidi_fetch_control_resolves_background_request_owner() {
                 },
                 request_cookie_report: None,
                 intercept_response: false,
-                response_stage_override: None,
+                response_stage_url_match_policy: ResponseStageUrlMatchPolicy::AlreadyMatched,
+                auth_required_blocked_intercepts: Vec::new(),
             },
         )
         .expect("background pending navigation should register")

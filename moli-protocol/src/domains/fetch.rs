@@ -850,7 +850,5 @@ fn start_disable_command(conn: &mut CdpConnection, cmd: &Cmd<'_>) -> FetchComman
 #[cfg(test)]
 mod tests;
 
-pub(crate) use document_navigation::{
-    DocumentNavigationResponse, prepare_document_navigation_request,
-};
+pub(crate) use document_request::PreparedInterceptedNavigationRequest;
 pub(crate) use navigation::NavigationTermination;

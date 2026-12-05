@@ -8,7 +8,7 @@ use std::sync::Arc;
 use url::Url;
 
 use crate::automation::FrontendProtocol;
-use crate::conn::{CdpConnection, CdpSessionRoute, CommandOwnerScope, ResponseCommitReady};
+use crate::conn::{CommandOwnerScope, ResponseCommitReady};
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
     CompletedMainDocumentNetworkEvents,
@@ -351,47 +351,6 @@ impl NavigationResultProjection {
     }
 }
 
-/// The explicit Page target admitted to load and commit the navigation.
-#[derive(Debug, Clone)]
-pub(crate) struct NavigationTargetOwner(CommandOwnerScope);
-
-impl NavigationTargetOwner {
-    pub(crate) fn for_target(
-        browser_context_id: impl Into<String>,
-        target_id: impl Into<String>,
-    ) -> Self {
-        Self(CommandOwnerScope::for_route(CdpSessionRoute::PageTarget {
-            browser_context_id: browser_context_id.into(),
-            target_id: target_id.into(),
-            session_key: moli_page_types::DevToolsSessionKey::Primary,
-        }))
-    }
-
-    pub(crate) fn capture(conn: &CdpConnection, source: &CommandOwnerScope) -> Option<Self> {
-        let (browser_context_id, target_id) = conn.target_owner_identity_for_owner(source)?;
-        Some(Self::for_target(browser_context_id, target_id?))
-    }
-
-    pub(crate) fn scope(&self) -> &CommandOwnerScope {
-        &self.0
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct NavigationReplyTarget {
-    pub(crate) command_id: u64,
-    pub(crate) session_id: Option<String>,
-}
-
-impl NavigationReplyTarget {
-    pub(crate) fn new(command_id: u64, session_id: Option<&str>) -> Self {
-        Self {
-            command_id,
-            session_id: session_id.map(str::to_owned),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct NavigationDispatchState {
     pub(crate) web_mcp_invocation: Option<moli_page_types::RendererWebMcpNavigation>,
@@ -402,10 +361,13 @@ pub struct NavigationDispatchState {
         Option<moli_core::page::RendererAuxiliaryDocumentResponse>,
     pub(crate) redirect_chain: Vec<moli_fetch::RedirectInfo>,
     pub(crate) redirect_headers: Option<moli_fetch::RequestHeaders>,
-    pub(crate) reply_to: Option<NavigationReplyTarget>,
-    pub(crate) target_owner: NavigationTargetOwner,
+    pub navigate_id: Option<u64>,
+    pub(crate) initiating_session_id: Option<String>,
+    /// The page route captured at admission survives DevTools session detach.
+    pub(crate) owner: CommandOwnerScope,
     pub(crate) result_projection: NavigationResultProjection,
     pub frame_id: String,
+    pub session_id: Option<String>,
     pub request_id: Option<String>,
     pub loader_id: String,
     pub request_announced: bool,
@@ -425,16 +387,8 @@ pub struct NavigationDispatchState {
 }
 
 impl NavigationDispatchState {
-    pub(crate) fn owner(&self) -> &CommandOwnerScope {
-        self.target_owner.scope()
-    }
-
-    pub(crate) fn reply_command_id(&self) -> Option<u64> {
-        self.reply_to.as_ref().map(|reply| reply.command_id)
-    }
-
-    pub(crate) fn reply_session_id(&self) -> Option<&str> {
-        self.reply_to.as_ref()?.session_id.as_deref()
+    pub(crate) fn initiating_session_id(&self) -> Option<&str> {
+        self.initiating_session_id.as_deref()
     }
 
     pub(crate) fn update_request_snapshot(&mut self, request: &moli_fetch::Request) {

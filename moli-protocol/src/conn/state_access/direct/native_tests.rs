@@ -721,39 +721,14 @@ async fn fetch_document_continuations_complete_with_direct_state_and_no_mailbox(
         let (mut completed, workflows) = run_direct_fetch_command(&handle,
             json!({"id":3,"sessionId":"SID-direct-fetch","method":format!("Fetch.{method}"),"params":params})
         ).await;
+        assert!(
+            workflows > 0,
+            "{action} must use its owned protocol completion"
+        );
         assert_eq!(
             completed.iter().find(|message| message["id"] == 3).unwrap()["result"],
             json!({})
         );
-        if method == "continueRequest" {
-            assert_eq!(workflows, 0, "Fetch ACK must be finite");
-            let work = handle
-                .with_state(|state| state.take_published_protocol_work())
-                .unwrap()
-                .into_iter()
-                .find(|work| work.kind() == crate::ProtocolSchedulerWorkKind::NavigationRequestContinuationOwnerAction)
-                .expect("the target must own the accepted request");
-            let pending = handle
-                .with_state(|state| state.try_start_owned_protocol_scheduler_work(work))
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let resumed = tokio::time::timeout(std::time::Duration::from_secs(5), pending.wait())
-                .await
-                .expect("target navigation continuation");
-            completed.extend(
-                handle
-                    .with_state(|state| state.complete_owned_protocol_scheduler_work(resumed))
-                    .unwrap()
-                    .into_parts()
-                    .0,
-            );
-        } else {
-            assert!(
-                workflows > 0,
-                "{action} must use its owned protocol completion"
-            );
-        }
         if action == "continueResponse" {
             let response_id = completed
                 .iter()

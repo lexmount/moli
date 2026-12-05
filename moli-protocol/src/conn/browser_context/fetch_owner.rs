@@ -93,16 +93,8 @@ impl CdpConnection {
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<crate::conn::CommandWaitLifetime> {
-        self.fetch_command_wait_lifetime_for_target_session(owner, owner.session_id())
-    }
-
-    pub(crate) fn fetch_command_wait_lifetime_for_target_session(
-        &self,
-        owner: &CommandOwnerScope,
-        session_id: Option<&str>,
-    ) -> Option<crate::conn::CommandWaitLifetime> {
         self.target_session_owner_aggregate_fetch_config_for_owner(owner)?
-            .command_wait_lifetime(session_id)
+            .command_wait_lifetime(owner.session_id())
     }
 
     pub(crate) fn target_fetch_subresource_interception_snapshot_for_owner(
@@ -144,6 +136,16 @@ impl CdpConnection {
     ) -> bool {
         self.target_session_owner_aggregate_fetch_config_for_owner(owner)
             .is_some_and(|config| config.matches_auth_required(url))
+    }
+
+    pub(crate) fn target_fetch_matching_auth_required_network_intercepts_for_owner(
+        &self,
+        owner: &CommandOwnerScope,
+        url: &url::Url,
+    ) -> Vec<DevToolsNetworkInterceptId> {
+        self.target_session_owner_aggregate_fetch_config_for_owner(owner)
+            .map(|config| config.matching_auth_required_network_intercepts(url))
+            .unwrap_or_default()
     }
 
     pub(crate) fn target_fetch_matching_auth_required_network_intercepts_for_target(
@@ -499,6 +501,16 @@ impl CdpConnection {
             .take_pending_fetch_auth_navigation_for_action_session(request_id, action_session_id)
     }
 
+    pub(crate) fn register_pending_fetch_auth_navigation_for_session_owner(
+        &mut self,
+        session_id: Option<&str>,
+        request_id: String,
+        pending: PendingFetchAuthNavigation,
+    ) -> bool {
+        let owner = CommandOwnerScope::capture(self, session_id);
+        self.register_pending_fetch_auth_navigation_for_owner(&owner, request_id, pending)
+    }
+
     pub(crate) fn register_pending_fetch_auth_navigation_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
@@ -517,10 +529,9 @@ impl CdpConnection {
     pub(crate) fn take_fetch_response_transfer_for_cancellation_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
-        action_session_id: Option<&str>,
         request_id: &str,
     ) -> Option<PausedDocumentTransfer> {
-        self.resource_target_for_document_response_action(owner, action_session_id, request_id)?
+        self.resource_target_state_mut_for_owner(owner)?
             .fetch_owner
             .take_fetch_response_transfer_for_cancellation(request_id)
     }
@@ -530,7 +541,7 @@ impl CdpConnection {
         owner: &CommandOwnerScope,
         request_id: &str,
     ) -> Option<crate::conn::PendingDocumentBodyRead> {
-        self.resource_target_for_document_response_action(owner, owner.session_id(), request_id)?
+        self.resource_target_state_mut_for_owner(owner)?
             .fetch_owner
             .start_pending_fetch_response_body_read(request_id)
     }
@@ -538,25 +549,11 @@ impl CdpConnection {
     pub(crate) fn take_available_fetch_response_transfer_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
-        action_session_id: Option<&str>,
         request_id: &str,
     ) -> Option<PausedDocumentTransfer> {
-        self.resource_target_for_document_response_action(owner, action_session_id, request_id)?
+        self.resource_target_state_mut_for_owner(owner)?
             .fetch_owner
             .take_available_fetch_response_transfer(request_id)
-    }
-
-    fn resource_target_for_document_response_action(
-        &mut self,
-        owner: &CommandOwnerScope,
-        action_session_id: Option<&str>,
-        request_id: &str,
-    ) -> Option<ResourceTargetStateMut<'_>> {
-        let target = self.resource_target_state_mut_for_owner(owner)?;
-        target
-            .fetch_owner
-            .document_response_matches_action_session(request_id, action_session_id)
-            .then_some(target)
     }
 
     pub(crate) fn register_pending_fetch_response_transfer_for_owner(
@@ -613,13 +610,10 @@ impl CdpConnection {
         session_id: Option<&str>,
         request_id: &str,
     ) -> Result<Option<String>> {
-        let owner = CommandOwnerScope::capture(self, session_id);
-        let Some(mut target) =
-            self.resource_target_for_document_response_action(&owner, session_id, request_id)
-        else {
+        let Some(mut owner) = self.resource_target_state_mut(session_id) else {
             return Ok(None);
         };
-        target.open_pending_fetch_response_body_stream(request_id)
+        owner.open_pending_fetch_response_body_stream(request_id)
     }
 
     pub(crate) fn start_pending_fetch_response_body_stream_read_for_session_owner(

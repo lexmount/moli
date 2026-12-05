@@ -1052,13 +1052,6 @@ async fn run_waiting_popup_initial_document_after_resume(
     }))
     .await;
     ctx.expect_result(260_218, json!({}), Some(popup_session_id));
-    ctx.process_async(json!({
-        "id": 260_224,
-        "method": "Network.enable",
-        "sessionId": popup_session_id
-    }))
-    .await;
-    ctx.expect_result(260_224, json!({}), Some(popup_session_id));
     ctx.sent.clear();
 
     // Playwright sends this command in the same initialization burst as
@@ -1154,7 +1147,7 @@ async fn run_waiting_popup_initial_document_after_resume(
                 && message["sessionId"] == json!(popup_session_id)
                 && message["params"]["frameId"] == json!(popup_target_id)
         }),
-        "the popup's Network listener should receive its initial document request: {:?}",
+        "popup initial document Network.requestWillBeSent should be emitted on the popup owner session: {:?}",
         ctx.sent
     );
     assert_eq!(paused["sessionId"], popup_session_id);

@@ -136,12 +136,19 @@ impl TargetFetchState {
             && Self::pending_owner_matches_disable(owner_session_id, session_id)
     }
 
+    fn navigation_owner_matches_disable(
+        owner_session_id: &Option<String>,
+        session_id: Option<&str>,
+    ) -> bool {
+        session_id.is_none() || Self::pending_owner_matches_disable(owner_session_id, session_id)
+    }
+
     fn auth_navigation_owner_matches_disable(
         pending: &PendingFetchAuthNavigation,
         session_id: Option<&str>,
     ) -> bool {
         pending.owner_kind.drains_on_fetch_disable()
-            && pending.owner_session_id.as_deref() == session_id
+            && Self::navigation_owner_matches_disable(&pending.owner_session_id, session_id)
     }
 
     fn auth_navigation_action_matches(
@@ -178,7 +185,9 @@ impl TargetFetchState {
         let request_ids = self
             .pending_fetch_navigations
             .iter()
-            .filter(|(_, pending)| pending.interception_session_id.as_deref() == session_id)
+            .filter(|(_, pending)| {
+                Self::navigation_owner_matches_disable(&pending.interception_session_id, session_id)
+            })
             .map(|(request_id, _)| request_id.clone())
             .collect::<Vec<_>>();
         let mut drained = Vec::new();
@@ -577,18 +586,11 @@ impl TargetFetchState {
         request_id: String,
         document_navigation_token: Option<super::DocumentNavigationToken>,
         navigation: NavigationDispatchState,
-        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.pending_fetch_request_ids.insert(request_id.clone());
         self.pending_fetch_response_transfers
-            .register_pending_navigation(
-                request_id,
-                document_navigation_token,
-                navigation,
-                interception_session_id,
-                body,
-            );
+            .register_pending_navigation(request_id, document_navigation_token, navigation, body);
     }
 
     pub(crate) fn take_fetch_response_transfer_for_cancellation(
@@ -1428,16 +1430,6 @@ pub(crate) struct TargetFetchAuthRequiredSession {
 }
 
 impl TargetFetchSubresourceInterceptionSnapshot {
-    pub(crate) fn network_intercept_is_registered(
-        &self,
-        intercept: &DevToolsNetworkInterceptId,
-        session_id: Option<&str>,
-    ) -> bool {
-        self.network_intercepts
-            .get(intercept.as_str())
-            .is_some_and(|registered| registered.session_id.as_deref() == session_id)
-    }
-
     fn ordered_fetch_sessions(
         &self,
     ) -> impl Iterator<Item = (&Option<String>, &TargetFetchSessionConfig)> {
@@ -1670,6 +1662,9 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         default_session_id: Option<&str>,
         url: &Url,
     ) -> Option<TargetFetchAuthRequiredSession> {
+        if !self.enabled {
+            return None;
+        }
         let blocked_intercepts =
             matching_auth_required_network_intercepts(&self.network_intercepts, url);
         if blocked_intercepts.is_empty() {
@@ -2071,26 +2066,14 @@ impl TargetFetchOwner {
         request_id: String,
         document_navigation_token: Option<super::DocumentNavigationToken>,
         navigation: NavigationDispatchState,
-        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.pending.register_pending_fetch_response_navigation(
             request_id,
             document_navigation_token,
             navigation,
-            interception_session_id,
             body,
         );
-    }
-
-    pub(crate) fn document_response_matches_action_session(
-        &self,
-        request_id: &str,
-        session_id: Option<&str>,
-    ) -> bool {
-        self.pending
-            .pending_fetch_response_transfers
-            .matches_action_session(request_id, session_id)
     }
 
     pub(crate) fn take_fetch_response_transfer_for_cancellation(
@@ -2625,12 +2608,20 @@ mod tests {
                 auxiliary_document_response: None,
                 redirect_chain: Vec::new(),
                 redirect_headers: None,
-                reply_to: Some(crate::conn::NavigationReplyTarget::new(1, owner_session_id)),
-                target_owner: crate::conn::NavigationTargetOwner::for_target("BID-1", "FRAME-1"),
+                navigate_id: Some(1),
+                initiating_session_id: owner_session_id.map(str::to_owned),
+                owner: owner_session_id
+                    .map(crate::conn::CommandOwnerScope::for_session)
+                    .unwrap_or_else(|| {
+                        crate::conn::CommandOwnerScope::for_route(
+                            crate::conn::CdpSessionRoute::Browser,
+                        )
+                    }),
                 result_projection: NavigationResultProjection::Cdp(
                     json!({"frameId": "FRAME-1", "loaderId": "LOADER-1"}),
                 ),
                 frame_id: "FRAME-1".to_owned(),
+                session_id: owner_session_id.map(str::to_owned),
                 request_id: Some(format!("NETWORK-{request_id}")),
                 loader_id: "LOADER-1".to_owned(),
                 request_announced: false,
@@ -2653,7 +2644,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
-            response_stage_override: None,
+            response_stage_url_match_policy: ResponseStageUrlMatchPolicy::AlreadyMatched,
             auth_stage_chain: None,
         }
     }
