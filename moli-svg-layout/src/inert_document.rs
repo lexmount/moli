@@ -103,6 +103,25 @@ impl SvgImageDocument {
         self.metadata
     }
 
+    /// Counts the fixed node storage and decoded embedded pixels in addition
+    /// to the encoded-source estimate for attributes and stylesheets.
+    pub fn retained_byte_estimate(&self, encoded_len: usize) -> usize {
+        let nodes = self
+            .dom
+            .len()
+            .saturating_mul(size_of::<moli_dom::native::Node>());
+        let pixels = self
+            .embedded_rasters
+            .values()
+            .map(|image| image.rgba.len())
+            .sum::<usize>();
+        encoded_len
+            .saturating_mul(2)
+            .saturating_add(nodes)
+            .max(encoded_len.saturating_mul(8))
+            .saturating_add(pixels)
+    }
+
     pub fn layout(&self, size: LayoutSize) -> Option<Arc<SvgPaintScene>> {
         if [size.width, size.height]
             .into_iter()
@@ -169,6 +188,16 @@ impl SvgImageDocument {
         )
         .concatenate(input.scene.transform);
         input.scene.project(Some(size), false).0
+    }
+}
+
+impl moli_layout::svg::SvgImageSource for SvgImageDocument {
+    fn metadata(&self) -> SvgImageMetadata {
+        self.metadata()
+    }
+
+    fn layout(&self, viewport: LayoutSize) -> Option<Arc<SvgPaintScene>> {
+        self.layout(viewport)
     }
 }
 

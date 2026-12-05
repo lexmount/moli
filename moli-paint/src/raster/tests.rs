@@ -525,14 +525,20 @@ fn spaced_image_tiles_share_the_fractional_device_grid() {
     }
 }
 
+fn native_svg_scene(
+    source: &[u8],
+    width: f32,
+    height: f32,
+) -> Arc<moli_layout::svg::SvgPaintScene> {
+    moli_svg_layout::SvgImageDocument::parse(source, url::Url::parse("about:blank").unwrap())
+        .expect("fixture SVG should parse")
+        .layout(moli_layout::LayoutSize::new(width, height))
+        .expect("fixture SVG should lay out")
+}
+
 #[test]
 fn snapshot_svg_resource_rasterizes_at_its_resolved_destination_size() {
-    let svg = Arc::new(
-        moli_image::decode_svg_image(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1" viewBox="0 0 2 1"><rect width="1" height="1" fill="#ff0000"/><rect x="1" width="1" height="1" fill="#00ff00"/></svg>"##,
-        )
-        .expect("fixture SVG should parse"),
-    );
+    let svg = native_svg_scene(br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="1" viewBox="0 0 2 1"><rect width="1" height="1" fill="#ff0000"/><rect x="1" width="1" height="1" fill="#00ff00"/></svg>"##, 20.0, 10.0);
     let mut snapshot = snapshot(20, 10, 1.0);
     let image = snapshot.add_svg_image(svg.clone());
     snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
@@ -550,12 +556,46 @@ fn snapshot_svg_resource_rasterizes_at_its_resolved_destination_size() {
 }
 
 #[test]
+fn tiled_svg_image_applies_software_mask_before_repetition() {
+    use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let svg = native_svg_scene(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+            <mask id="m"><rect width="8" height="8" fill="black"/><rect x="4" width="4" height="8" fill="white"/></mask>
+            <rect width="8" height="8" fill="red" mask="url(#m)"/>
+        </svg>"##,
+        8.0,
+        8.0,
+    );
+    let mut snapshot = snapshot(16, 8, 1.0);
+    let image = snapshot.add_svg_image(svg);
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Svg(image, LayoutSize::new(8.0, 8.0)),
+        source_rect: PaintRect::new(0.0, 0.0, 8.0, 8.0),
+        grid: PaintTileGrid {
+            x: PaintTileAxis::new(0.0, 8.0, 8.0, 2),
+            y: PaintTileAxis::new(0.0, 8.0, 0.0, 1),
+            coverage: PaintRect::new(0.0, 0.0, 16.0, 8.0),
+            snap_tiles: false,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    let rendered = raster_snapshot(&snapshot).unwrap();
+    for x in [2, 10] {
+        assert_eq!(pixel(&rendered, x, 3), [255, 255, 255, 255]);
+    }
+    for x in [6, 14] {
+        assert_eq!(pixel(&rendered, x, 3), [255, 0, 0, 255]);
+    }
+}
+
+#[test]
 fn transformed_svg_text_matches_equivalent_authored_coordinates() {
     let render = |content: &str| {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" font-family="DejaVu Sans" font-size="18">{content}</svg>"#
         );
-        let svg = Arc::new(moli_image::decode_svg_image(source.as_bytes()).unwrap());
+        let svg = native_svg_scene(source.as_bytes(), 100.0, 60.0);
         let mut snapshot = snapshot(100, 60, 1.0);
         let image = snapshot.add_svg_image(svg);
         snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
@@ -588,12 +628,7 @@ fn transformed_svg_text_matches_equivalent_authored_coordinates() {
 
 #[test]
 fn fractional_svg_image_rows_share_pixel_snapped_boundaries() {
-    let svg = Arc::new(
-        moli_image::decode_svg_image(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="#008000"/></svg>"##,
-        )
-        .expect("fixture SVG should parse"),
-    );
+    let svg = native_svg_scene(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="#008000"/></svg>"##, 96.0, 12.0);
     let mut snapshot = PaintSnapshot::new(
         PaintViewport::new(100, 101, 1.0),
         PaintColor::new(1.0, 0.0, 0.0, 1.0),

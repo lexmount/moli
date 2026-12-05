@@ -257,17 +257,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "anyrender_svg"
-version = "0.13.0"
-source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
-dependencies = [
- "anyrender",
- "kurbo",
- "peniko",
- "usvg",
-]
-
-[[package]]
 name = "anyrender_vello_cpu"
 version = "0.15.0"
 source = "git+https://github.com/ldm0/anyrender?rev=3ff99c18f3806c0064201f10a9cbc15336cfd005#3ff99c18f3806c0064201f10a9cbc15336cfd005"
@@ -5336,6 +5325,7 @@ dependencies = [
  "moli-css-parse",
  "moli-image",
  "moli-svg",
+ "moli-svg-layout",
  "moli-system-fonts",
  "moli-trace",
  "parley 0.11.0",
@@ -5347,6 +5337,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "unicode-segmentation",
+ "url",
  "wuff",
 ]
 
@@ -5450,19 +5441,20 @@ name = "moli-paint"
 version = "0.1.0"
 dependencies = [
  "anyrender",
- "anyrender_svg",
  "anyrender_vello_cpu",
  "glifo",
  "krilla",
  "lopdf",
  "moli-image",
  "moli-layout",
+ "moli-svg-layout",
  "moli-system-fonts",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
  "peniko",
  "skrifa",
+ "url",
 ]
 
 [[package]]

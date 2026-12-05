@@ -93,7 +93,9 @@ impl<'host> SvgLayoutSource<'host> for PageSvgLayoutSource<'_, 'host> {
             intrinsic_width: image.intrinsic_width,
             intrinsic_height: image.intrinsic_height,
             pixels: image.pixels,
-            svg: image.svg,
+            svg: image
+                .svg
+                .map(|svg| -> Arc<dyn moli_layout::svg::SvgImageSource> { svg }),
             svg_scene: None,
         })
     }

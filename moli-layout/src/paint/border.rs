@@ -202,7 +202,10 @@ where
                         .map_or((1.0, 1.0), |(unzoomed_width, unzoomed_height)| {
                             (width / unzoomed_width, height / unzoomed_height)
                         });
-                    let image = snapshot.add_svg_image(svg.clone());
+                    let Some(scene) = svg.layout(LayoutSize::new(width, height)) else {
+                        return false;
+                    };
+                    let image = snapshot.add_svg_image(scene);
                     (
                         PaintTileSource::Svg(image, LayoutSize::new(width, height)),
                         width,

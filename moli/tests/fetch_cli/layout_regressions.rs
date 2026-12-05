@@ -81,6 +81,86 @@ async fn cli_inline_svg_image_paints_the_ready_resource_with_aspect_ratio() -> R
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_svg_images_resolve_the_viewport_for_each_consumer() -> Result<()> {
+    let app = Router::new()
+        .route(
+            "/",
+            get(|| async {
+                Html(format!(
+                    r#"{VISUAL_EXPORT_STYLE}
+                    <div style="display:flex;height:40px;align-items:start">
+                        <img id="small" src="/tile.svg" width="20" height="20">
+                        <img src="/tile.svg" width="40" height="40">
+                    </div>
+                    <div style="width:80px;height:40px;background:url('/tile.svg') repeat-x;background-size:40px 40px"></div>
+                    <svg width="20" height="20" style="display:none">
+                        <image id="nested" href="/tile.svg" width="20" height="20"/>
+                    </svg>"#
+                ))
+            }),
+        )
+        .route(
+            "/control",
+            get(|| async {
+                Html(format!(
+                    r#"{VISUAL_EXPORT_STYLE}<svg width="80" height="80" style="display:block">
+                    <rect width="8" height="20" fill="red"/>
+                    <rect x="20" width="16" height="40" fill="lime"/>
+                    <rect y="40" width="16" height="40" fill="lime"/>
+                    <rect x="40" y="40" width="16" height="40" fill="lime"/>
+                    </svg>"#
+                ))
+            }),
+        )
+        .route(
+            "/tile.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+                    <style>rect{fill:red}@media(min-width:40px){rect{fill:lime}}</style>
+                    <rect width="8" height="100%"/>
+                    </svg>"#,
+                )
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let actual = run_visual_export(&url, "screenshot")?;
+    let expected = run_visual_export(&format!("{url}/control"), "screenshot")?;
+    assert!(
+        actual == expected,
+        "SVG image and tile media queries should use their respective viewport sizes"
+    );
+
+    let samples = eval_external_svg_fixture(
+        &url,
+        r#"(async () => {
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            const sample = (source) => {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(source, 0, 0);
+                return [...ctx.getImageData(7, 0, 2, 1).data];
+            };
+            const htmlImage = document.getElementById('small');
+            const svgImage = document.getElementById('nested');
+            const bitmaps = await Promise.all([createImageBitmap(htmlImage), createImageBitmap(svgImage)]);
+            return [htmlImage, svgImage, ...bitmaps].map(sample);
+        })()"#,
+    )?;
+    let expected = [255, 0, 0, 255, 0, 0, 0, 0];
+    assert_eq!(
+        samples,
+        serde_json::json!([expected, expected, expected, expected])
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_visual_exports_complete_with_pending_css_images() -> Result<()> {
     let app = Router::new()
         .route(

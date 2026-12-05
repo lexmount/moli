@@ -478,8 +478,10 @@ pub(super) fn project_url_image_layer<N>(
                 transform,
             })));
         }
-    } else if let Some(svg) = resource.svg.clone() {
-        let image = snapshot.add_svg_image(svg);
+    } else if let Some(svg) = &resource.svg
+        && let Some(scene) = svg.layout(LayoutSize::new(grid.x.size as f32, grid.y.size as f32))
+    {
+        let image = snapshot.add_svg_image(scene);
         if let Some(destination) = single_tile {
             snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
                 image,
@@ -488,8 +490,11 @@ pub(super) fn project_url_image_layer<N>(
             }));
         } else {
             snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
-                source: PaintTileSource::Svg(image, LayoutSize::new(object_width, object_height)),
-                source_rect: LayoutRect::new(0.0, 0.0, object_width, object_height),
+                source: PaintTileSource::Svg(
+                    image,
+                    LayoutSize::new(grid.x.size as f32, grid.y.size as f32),
+                ),
+                source_rect: LayoutRect::new(0.0, 0.0, grid.x.size as f32, grid.y.size as f32),
                 grid,
                 transform,
             })));

@@ -57,7 +57,9 @@ fn image_source_snapshot<'s>(
         }
         return pixels.map(|(bytes, width, height)| (bytes, width, height, true));
     }
-    if web_api_interfaces::HTMLImageElement::is_instance(scope, source) {
+    if web_api_interfaces::HTMLImageElement::is_instance(scope, source)
+        || web_api_interfaces::SVGImageElement::is_instance(scope, source)
+    {
         let (host, handle) =
             crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
                 .ok()?;
@@ -91,7 +93,7 @@ fn image_source_snapshot<'s>(
             )
         })
     } else {
-        // Video elements and SVG image sources still need producers.
+        // Video elements still need a native pixel producer.
         None
     }
 }

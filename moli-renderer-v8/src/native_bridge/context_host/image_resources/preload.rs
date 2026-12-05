@@ -329,7 +329,7 @@ impl SharedScannedImagePreloadLoad {
         let completion_state_for_decode = completion_state.clone();
         let result = self.inner.decode.submit_preload(
             runner,
-            descriptor.decode_metadata,
+            descriptor.clone(),
             encoded,
             move |decode_result| {
                 let Some((network_result, encoded, retained_body_permit)) =

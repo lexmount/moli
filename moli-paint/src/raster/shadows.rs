@@ -320,7 +320,7 @@ mod tests {
             snapshot,
             &snapshot.fragments,
             f64::from(snapshot.surface.device_scale),
-            super::super::validated_snapshot_layout(snapshot).unwrap(),
+            super::super::validated_snapshot_layout(snapshot).unwrap().0,
             output,
             image_bytes,
         );
