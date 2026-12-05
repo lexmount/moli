@@ -586,6 +586,89 @@ async fn inline_svg_text_hits_follow_positioned_cells_and_span_pointer_events() 
     }).await.expect("SVG text cells provide event targets");
 }
 
+#[cfg(feature = "devtools")]
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint() {
+    run_page_vm_async_test(async move {
+        use moli_layout::{LayoutFlushReason, PaintCaptureRequest, PaintViewport};
+
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/svg-definition-removal.html")?,
+        );
+        let viewport = PaintViewport::new(108, 32, 1.0);
+        page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+            inner_width: viewport.css_width,
+            inner_height: viewport.css_height,
+            device_pixel_ratio: f64::from(viewport.device_pixel_ratio),
+            ..Default::default()
+        }))?;
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r##"
+            document.body.style.cssText = "margin:0";
+            document.body.innerHTML = `
+                <svg id="resources" width="0" height="0"><defs id="defs">
+                    <linearGradient id="gradient"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
+                </defs></svg>
+                <svg id="consumer" width="32" height="24" style="position:absolute;left:0;top:0">
+                    <rect width="32" height="24" fill="url(#gradient) blue"/>
+                </svg>
+                <svg width="32" height="24" style="position:absolute;left:36px;top:0">
+                    <foreignObject width="32" height="24" overflow="hidden">
+                        <div style="width:100%;height:100%;display:flex">
+                            <svg viewBox="0 0 32 24" preserveAspectRatio="none" style="flex:none;display:block;width:100%;height:100%">
+                                <rect id="nested-shape" width="32" height="24" fill="url(#gradient) blue"/>
+                            </svg>
+                        </div>
+                    </foreignObject>
+                </svg>
+                <svg id="unrelated" width="32" height="24" style="position:absolute;left:72px;top:0">
+                    <rect width="32" height="24" fill="lime"/>
+                </svg>
+                <div id="shadow-host"></div>`;
+            const byId = id => document.getElementById(id);
+            const gradient = byId('gradient');
+            const definitions = byId('defs');
+            const shadow = byId('shadow-host').attachShadow({mode: 'open'});
+            shadow.innerHTML = '<svg width="0" height="0"><defs></defs></svg>';
+        "##)?;
+        assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
+        let session = crate::runtime::RendererScreencastPaintSession::default();
+        let capture = |vm: &mut crate::script_vm::ScriptVm| -> anyhow::Result<_> {
+            let snapshot = vm.paint_current_screen_layout(
+                Some(&session),
+                viewport,
+                PaintCaptureRequest::viewport(),
+                LayoutFlushReason::Screencast,
+            )?.expect("retained screen capture");
+            let image = moli_paint::raster_snapshot(&snapshot)?;
+            let row = 8 * image.width as usize;
+            let pixels = image.rgba.as_chunks::<4>().0;
+            assert_eq!(pixels[row + 76], [0, 255, 0, 255]);
+            Ok([pixels[row + 8], pixels[row + 44]])
+        };
+        const RED: [u8; 4] = [255, 0, 0, 255];
+        const BLUE: [u8; 4] = [0, 0, 255, 255];
+        assert_eq!(capture(vm)?, [RED; 2]);
+        let unrelated = vm.retained_inline_svg_for_test("unrelated").expect("unrelated SVG");
+        for (mutation, expected) in [
+            ("gradient.remove()", BLUE),
+            ("definitions.append(gradient)", RED),
+            ("definitions.remove()", BLUE),
+            ("byId('resources').append(definitions)", RED),
+        ] {
+            vm.eval(mutation)?;
+            assert_eq!(capture(vm)?, [expected; 2], "{mutation}");
+            let current = vm.retained_inline_svg_for_test("unrelated").unwrap();
+            assert!(std::sync::Arc::ptr_eq(&unrelated, &current), "{mutation}");
+        }
+        vm.eval("shadow.querySelector('defs').append(gradient)")?;
+        assert_eq!(capture(vm)?, [BLUE; 2]);
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("retained SVG paint follows definitions leaving the reference scope");
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
     run_page_vm_async_test(async move {

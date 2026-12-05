@@ -734,6 +734,8 @@ pub struct InlineSvgInput<N> {
     pub(crate) dom_metrics: Box<[(usize, SvgDomMetrics)]>,
     /// Definition nodes outside the solved subtree can invalidate this result.
     pub reference_targets: Box<[N]>,
+    /// Parents sampled with the definitions, including their former tree scopes.
+    pub reference_ancestors: Box<[N]>,
     /// Inserting or renaming an element can resolve a previously missing reference.
     pub has_unresolved_reference: bool,
     /// Leaves retained from this root's immediately preceding solve.
@@ -813,6 +815,7 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
             .saturating_add(size_of_val(self.hit_targets.as_ref()))
             .saturating_add(size_of_val(self.dom_metrics.as_ref()))
             .saturating_add(size_of_val(self.reference_targets.as_ref()))
+            .saturating_add(size_of_val(self.reference_ancestors.as_ref()))
             .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
         self.embedded.iter().fold(
             crate::LayoutTreeRetentionMetrics {

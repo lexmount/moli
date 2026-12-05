@@ -2,14 +2,21 @@ use moli_svg::{SVG_NAMESPACE, SvgElementDescriptor, SvgGeometryElement};
 use style::{
     properties::{ComputedValues, style_structs::Font},
     servo_arc::Arc,
-    values::computed::{Length, LengthPercentage},
+    values::{
+        computed::{Length, LengthPercentage, Size},
+        generics::NonNegative,
+    },
 };
 
-use crate::{LayoutPoint, LayoutRect, LayoutSize, PaintBrush, svg::SvgViewport};
+use crate::{
+    LayoutImageContent, LayoutImageResource, LayoutPoint, LayoutRect, LayoutSize,
+    LayoutTransform2D, PaintBrush, PaintColor, PaintFragment, PaintSnapshot, PaintViewport,
+    svg::SvgViewport,
+};
 
 use super::{
-    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_input,
-    gradient::gradient_brush, svg_element_bounds, svg_text_character_count,
+    SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene,
+    collect_svg_input, gradient::gradient_brush, svg_element_bounds, svg_text_character_count,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -24,6 +31,7 @@ struct TestNode {
     style: Arc<ComputedValues>,
     instance: Option<(TestId, TestId)>,
     hit_target: Option<TestId>,
+    image: Option<LayoutImageResource>,
 }
 
 #[derive(Default)]
@@ -46,6 +54,7 @@ impl TestSource {
             style: ComputedValues::initial_values_with_font_override(Font::initial_values()),
             instance: None,
             hit_target: None,
+            image: None,
         });
         if let Some(parent) = parent {
             self.0[parent.0].children.push(id);
@@ -114,6 +123,10 @@ impl SvgLayoutSource for TestSource {
 
     fn hit_target(&self, node: TestId) -> Option<TestId> {
         Some(self.0[node.0].hit_target.unwrap_or(node))
+    }
+
+    fn image(&self, node: TestId) -> Option<LayoutImageResource> {
+        self.0[node.0].image.clone()
     }
 }
 
@@ -206,6 +219,66 @@ fn svg_solver_reads_gradient_inheritance_and_rejects_reference_cycles() {
 
     source.0[base.0].attributes.push(("href", "#alias"));
     assert!(gradient_brush(&source, alias, viewport, &geometry, 1.0).is_none());
+}
+
+#[test]
+fn svg_solver_places_a_resolved_svg_image_from_a_custom_source() {
+    let mut source = TestSource::default();
+    let image_root = source.element(None, "svg", &[]);
+    source.element(
+        Some(image_root),
+        "polygon",
+        &[("points", "0,0 8,0 8,4 0,4")],
+    );
+    let image_size = LayoutSize::new(8.0, 4.0);
+    let image_input = collect_svg_image_scene(
+        &source,
+        image_root,
+        &source.0[image_root.0].style,
+        image_size,
+        None,
+    )
+    .unwrap();
+    let image_scene = std::sync::Arc::new(image_input.project(Some(image_size), false).0.unwrap());
+
+    let root = source.element(None, "svg", &[]);
+    let image = source.element(Some(root), "image", &[]);
+    let node = &mut source.0[image.0];
+    let style = Arc::make_mut(&mut node.style);
+    let length = |px| LengthPercentage::new_length(Length::new(px));
+    style.mutate_svg().set_x(length(4.0));
+    style.mutate_svg().set_y(length(3.0));
+    style
+        .mutate_position()
+        .set_width(Size::LengthPercentage(NonNegative(length(30.0))));
+    style
+        .mutate_position()
+        .set_height(Size::LengthPercentage(NonNegative(length(20.0))));
+    node.image = Some(LayoutImageResource {
+        intrinsic_width: 20.0,
+        intrinsic_height: 10.0,
+        content: LayoutImageContent::SvgScene(image_scene.clone()),
+    });
+
+    let viewport = LayoutSize::new(40.0, 30.0);
+    let input = collect_svg_input(&source, root, &source.0[root.0].style, viewport, None).unwrap();
+    let (paint, _) = input.project(Some(viewport), false);
+    let mut snapshot = PaintSnapshot::new(PaintViewport::new(40, 30, 1.0), PaintColor::TRANSPARENT);
+    paint
+        .unwrap()
+        .paint_image(&mut snapshot, LayoutTransform2D::IDENTITY);
+    let fragment = snapshot
+        .fragments
+        .iter()
+        .find_map(|fragment| match fragment {
+            PaintFragment::SvgImage(image) => Some(image),
+            _ => None,
+        })
+        .expect("image element should emit its resolved SVG resource");
+    let resource = &snapshot.svg_image(fragment.image).unwrap().image;
+    assert!(std::sync::Arc::ptr_eq(resource, &image_scene));
+    assert_eq!(fragment.destination, LayoutRect::new(0.0, 2.5, 30.0, 15.0));
+    assert_eq!(fragment.transform, LayoutTransform2D::translation(4.0, 3.0));
 }
 
 #[test]

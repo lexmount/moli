@@ -39,7 +39,7 @@ pub(crate) fn paint_fragment(
     scale: f64,
     output: Rect,
     input: Rect,
-) {
+) -> Result<(), crate::PaintError> {
     match fragment {
         PaintFragment::PushLayer {
             opacity,
@@ -121,12 +121,13 @@ pub(crate) fn paint_fragment(
         PaintFragment::GlyphRun(run) => paint_glyph_run(scene, snapshot, run, run.color, scale),
         PaintFragment::Image(image) => paint_image(scene, snapshot, image, scale),
         PaintFragment::SvgImage(image) => {
-            paint_svg_image(scene, snapshot, image, scale, output, input)
+            paint_svg_image(scene, snapshot, image, scale, output, input)?
         }
         PaintFragment::Tiles(tiles) => {
-            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)
+            tiles::paint_tiles(scene, snapshot, tiles, scale, output, input)?
         }
     }
+    Ok(())
 }
 
 pub(crate) fn to_backend_blend_mode(

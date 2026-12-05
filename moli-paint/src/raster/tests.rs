@@ -54,6 +54,42 @@ fn rasterizes_into_existing_bgra_storage_with_straight_alpha() {
 }
 
 #[test]
+fn scene_output_checks_the_actual_raster_tile_region() {
+    use moli_layout::{PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
+
+    let mut snapshot = snapshot(10_000, 10_000, 1.0);
+    let image = snapshot.add_image(Arc::new(
+        moli_image::RgbaImage::try_new(1, 1, vec![255; 4]).unwrap(),
+    ));
+    let axis = PaintTileAxis {
+        start: 0.0,
+        size: 1.0,
+        step: 1.0,
+        count: 10_000,
+    };
+    snapshot.push_fragment(PaintFragment::Tiles(Box::new(PaintTiles {
+        source: PaintTileSource::Image(image, PaintImageSampling::Nearest),
+        source_rect: PaintRect::new(0.0, 0.0, 1.0, 1.0),
+        grid: PaintTileGrid {
+            x: axis,
+            y: axis,
+            coverage: PaintRect::new(0.0, 0.0, 10_000.0, 10_000.0),
+            snap_tiles: true,
+        },
+        transform: PaintTransform2D::IDENTITY,
+    })));
+    let mut scene = anyrender::Scene::new();
+    assert_eq!(
+        append_snapshot_to_scene(&mut scene, &snapshot),
+        Err(PaintError::TransientRasterBudgetExceeded {
+            required_bytes: 400_000_000,
+            max_bytes: MAX_TRANSIENT_RASTER_BYTES,
+        })
+    );
+    assert!(scene.commands.is_empty());
+}
+
+#[test]
 fn box_shadow_blur_matches_css_sigma_at_retina_scale() {
     let mut snapshot = snapshot(1200, 716, 2.0);
     snapshot.push_fragment(PaintFragment::BoxShadow(PaintBoxShadow {

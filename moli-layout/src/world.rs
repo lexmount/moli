@@ -642,6 +642,29 @@ pub(crate) enum InlineSvgInvalidation<N> {
     ChangedLeaves(Arc<[N]>),
 }
 
+fn svg_references_changed<N: Copy + Debug + Eq + Hash>(
+    input: &crate::InlineSvgInput<N>,
+    changed: &HashSet<N>,
+    target_changed: &impl Fn(N) -> bool,
+) -> bool {
+    input.has_unresolved_reference
+        || input
+            .reference_ancestors
+            .iter()
+            .any(|ancestor| changed.contains(ancestor))
+        || input.reference_targets.iter().copied().any(target_changed)
+        || input.embedded.iter().any(|embedded| {
+            // Embedded HTML owns any SVG results it measured. Their paint
+            // is retained by the outer SVG and becomes stale with them.
+            embedded.tree.svg_viewports.keys().any(|&root| {
+                embedded
+                    .tree
+                    .inline_svg_input(root)
+                    .is_none_or(|input| svg_references_changed(input, changed, target_changed))
+            })
+        })
+}
+
 #[derive(Debug)]
 struct RetainedCacheReads {
     pending_slots: Vec<bool>,
@@ -687,6 +710,7 @@ where
         let changed_branches: HashSet<_> = changed.iter().copied().flat_map(ancestors).collect();
         let contains_change = |node| changed_branches.contains(&node);
         let changed_above = |node| ancestors(node).any(|ancestor| changed.contains(&ancestor));
+        let target_changed = |node| contains_change(node) || changed_above(node);
         let mut shared_changes = None;
         self.inline_svg_layouts.get_mut().retain(|&id, layout| {
             let Some(root) = self
@@ -699,14 +723,7 @@ where
             let Some(input) = &layout.input else {
                 return false;
             };
-            if changed_above(root)
-                || input.has_unresolved_reference
-                || input
-                    .reference_targets
-                    .iter()
-                    .copied()
-                    .any(|target| contains_change(target) || changed_above(target))
-            {
+            if changed_above(root) || svg_references_changed(input, &changed, &target_changed) {
                 layout.invalidation = InlineSvgInvalidation::Rebuild;
                 layout.image = None;
             } else if contains_change(root)

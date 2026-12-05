@@ -1067,6 +1067,7 @@ mod tests {
                     hit_targets: Box::default(),
                     dom_metrics: Box::default(),
                     reference_targets: Box::default(),
+                    reference_ancestors: Box::default(),
                     has_unresolved_reference: false,
                     reused_node_count: 0,
                     scene: crate::svg::SvgSceneInput {
