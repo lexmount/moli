@@ -201,15 +201,10 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
         return;
     }
     let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
-    let mut inserted = Vec::new();
-    for index in 0..args.length() {
-        let Some(handle) =
-            value_to_inserted_handle(scope, runtime_ptr, document_handle, args.get(index))
-        else {
-            return;
-        };
-        inserted.push(handle);
-    }
+    let Some(inserted) = parent_node_insertion_handles(scope, runtime_ptr, document_handle, &args)
+    else {
+        return;
+    };
     let existing_children = unsafe { &*runtime_ptr }
         .dom_host()
         .node(parent)
@@ -218,7 +213,7 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    if !validate_parent_node_replace_children(scope, unsafe { &*runtime_ptr }, parent, &inserted) {
+    if !validate_parent_node_insertion(scope, unsafe { &*runtime_ptr }, parent, None, &inserted) {
         return;
     }
     let Some(()) =
@@ -268,42 +263,4 @@ pub(in crate::native_bridge) fn node_replace_children_callback<'s>(
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
         return;
     };
-}
-
-fn validate_parent_node_replace_children(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime: &PageScriptHost,
-    parent: DomHandle,
-    inserted: &[DomHandle],
-) -> bool {
-    if !node_can_contain_children(runtime, parent) {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return false;
-    }
-    for child in inserted {
-        if node_is_host_including_inclusive_ancestor(runtime, *child, parent) {
-            throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-            return false;
-        }
-        let Some(child_node_type) = runtime.dom_host().node(*child).map(Node::node_type) else {
-            throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-            return false;
-        };
-        if !node_type_is_insertable(child_node_type)
-            || (child_node_type == NodeType::Text && node_is_document(runtime, parent))
-            || (child_node_type == NodeType::DocumentType && !node_is_document(runtime, parent))
-        {
-            throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-            return false;
-        }
-    }
-    let document_inserted = inserted
-        .iter()
-        .flat_map(|handle| pre_insert_validation_handles(runtime, *handle))
-        .collect::<Vec<_>>();
-    if !validate_document_sequence(runtime, parent, None, &document_inserted, inserted) {
-        throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
-        return false;
-    }
-    true
 }
