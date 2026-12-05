@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use moli_layout::{
-    LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintImage, PaintImageSampling,
-    PaintSnapshot, PaintSvgImage, PaintViewport,
+    LayoutImageContent, LayoutRect, LayoutTransform2D, PaintColor, PaintFragment, PaintImage,
+    PaintImageSampling, PaintSnapshot, PaintSvgImage, PaintViewport,
     svg::{
         SvgEmbeddedContent, SvgSceneNode, SvgUsedLength, SvgViewport, resolve_svg_geometry_length,
         resolve_svg_transform,
@@ -78,7 +78,7 @@ pub(super) fn svg_image_node(
         PaintColor::TRANSPARENT,
     );
     if style.clone_visibility() == visibility::T::Visible {
-        if let Some(svg) = image.svg {
+        if let LayoutImageContent::SvgSource(svg) = image.content {
             if let Some(scene) = svg.layout(moli_layout::LayoutSize::new(
                 destination.width,
                 destination.height,
@@ -90,7 +90,7 @@ pub(super) fn svg_image_node(
                     transform: LayoutTransform2D::IDENTITY,
                 }));
             }
-        } else if let Some(pixels) = image.pixels {
+        } else if let LayoutImageContent::Raster(pixels) = image.content {
             let image = snapshot.add_image(pixels);
             let sampling = match style.clone_image_rendering() {
                 image_rendering::T::CrispEdges | image_rendering::T::Pixelated => {

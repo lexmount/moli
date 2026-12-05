@@ -26,10 +26,10 @@ use super::{
     push_diagnostic_once,
 };
 use crate::{
-    LayoutBox, LayoutImageResource, LayoutRect, LayoutSize, LayoutTransform2D, PaintBlendMode,
-    PaintBrush, PaintColor, PaintCompositeMode, PaintFragment, PaintImage, PaintImageSampling,
-    PaintPixelGrid, PaintShape, PaintSnapshot, PaintSvgImage, PaintTileAxis, PaintTileGrid,
-    PaintTileSource, PaintTiles, gradient::project_gradient,
+    LayoutBox, LayoutImageContent, LayoutImageResource, LayoutRect, LayoutSize, LayoutTransform2D,
+    PaintBlendMode, PaintBrush, PaintColor, PaintCompositeMode, PaintFragment, PaintImage,
+    PaintImageSampling, PaintPixelGrid, PaintShape, PaintSnapshot, PaintSvgImage, PaintTileAxis,
+    PaintTileGrid, PaintTileSource, PaintTiles, gradient::project_gradient,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,17 +249,13 @@ pub(super) fn project_background_layers<N>(
 
 /// Begins the isolated background buffer used by Chromium's
 /// `PaintFillLayerTextFillBox` algorithm.
-///
-/// The CPU backend can fold a fully opaque `SrcOver` layer into a clip. Keep
-/// the same epsilon isolation guard used by CSS masks so the following
-/// `DestIn` operation cannot consume the page backdrop.
 fn begin_background_text_clip_layer(
     clip: &PaintShape,
     transform: LayoutTransform2D,
     snapshot: &mut PaintSnapshot,
 ) {
     snapshot.push_fragment(PaintFragment::PushLayer {
-        opacity: 1.0 - f32::EPSILON,
+        opacity: 1.0,
         blend_mode: PaintBlendMode::Normal,
         composite: PaintCompositeMode::SrcOver,
         clip: clip.clone(),
@@ -404,7 +400,7 @@ pub(super) fn project_url_image_layer<N>(
     N: Copy + Debug + Eq + Hash,
 {
     let Some(resource) =
-        resource.filter(|resource| resource.pixels.is_some() || resource.svg.is_some())
+        resource.filter(|resource| !matches!(resource.content, LayoutImageContent::SvgScene(_)))
     else {
         push_diagnostic_once(
             snapshot,
@@ -432,7 +428,7 @@ pub(super) fn project_url_image_layer<N>(
     };
     // SVG draws individual clipped tiles. A continuous raster pattern keeps
     // its fractional tile size and phase for both backgrounds and masks.
-    grid.snap_tiles |= resource.svg.is_some();
+    grid.snap_tiles |= matches!(resource.content, LayoutImageContent::SvgSource(_));
     let mut grid = paint_space.pre_transform_tile_grid(grid);
     grid.coverage = clip;
     let transform = paint_space.property_transform();
@@ -451,9 +447,9 @@ pub(super) fn project_url_image_layer<N>(
             transform,
         });
     }
-    if let Some(pixels) = resource.pixels.clone() {
+    if let LayoutImageContent::Raster(pixels) = &resource.content {
         let source_rect = LayoutRect::new(0.0, 0.0, pixels.width as f32, pixels.height as f32);
-        let image = snapshot.add_image(pixels);
+        let image = snapshot.add_image(pixels.clone());
         let sampling = layout_box.style.stylo_computed_values().map_or(
             PaintImageSampling::Linear,
             |computed| match computed.clone_image_rendering() {
@@ -478,7 +474,7 @@ pub(super) fn project_url_image_layer<N>(
                 transform,
             })));
         }
-    } else if let Some(svg) = &resource.svg
+    } else if let LayoutImageContent::SvgSource(svg) = &resource.content
         && let Some(scene) = svg.layout(LayoutSize::new(grid.x.size as f32, grid.y.size as f32))
     {
         let image = snapshot.add_svg_image(scene);
@@ -509,7 +505,7 @@ pub(super) fn css_image_concrete_object_size(
     resource: &LayoutImageResource,
     default_object: LayoutRect,
 ) -> Option<(f32, f32)> {
-    let (width, height) = if let Some(svg) = resource.svg.as_ref() {
+    let (width, height) = if let LayoutImageContent::SvgSource(svg) = &resource.content {
         let metadata = svg.metadata();
         match (
             metadata.intrinsic_width,

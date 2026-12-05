@@ -34,9 +34,10 @@ use text::{
 
 use crate::{
     LayoutBoxId, LayoutClipChainId, LayoutClipKind, LayoutElementCategory, LayoutError,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutOutputBoxId, LayoutRect,
-    LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic, PaintDiagnosticSeverity,
-    PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape, PaintSnapshot,
+    LayoutFormControlKind, LayoutImageContent, LayoutInputControlKind, LayoutOutputBoxId,
+    LayoutRect, LayoutReplacedKind, LayoutWorld, PaintColor, PaintDiagnostic,
+    PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment, PaintPixelGrid, PaintShape,
+    PaintSnapshot,
     capture::ResolvedPaintCapture,
     projection::{PaintProjection, PaintSpace},
     stacking::PaintOrderEvent,
@@ -408,11 +409,7 @@ where
                             );
                         }
                         snapshot.push_fragment(PaintFragment::PushLayer {
-                            // Directly port Blitz's isolation guard. The CPU
-                            // backend otherwise folds a fully opaque SrcOver
-                            // layer into a clip and DestIn would affect the
-                            // backdrop outside this element.
-                            opacity: 1.0 - f32::EPSILON,
+                            opacity: 1.0,
                             blend_mode: crate::PaintBlendMode::Normal,
                             composite: crate::PaintCompositeMode::SrcOver,
                             clip: paint_space.pixel_snapped_box_clip(
@@ -727,7 +724,7 @@ where
                     let native_mask = layout_box.element_semantics().is_some_and(|semantics| {
                         semantics.replaced == Some(crate::LayoutReplacedKind::Svg)
                     }) && projection.replaced_image(id).is_some_and(|resource| {
-                        let Some(scene) = resource.svg_scene.as_ref() else {
+                        let LayoutImageContent::SvgScene(scene) = &resource.content else {
                             return false;
                         };
                         let destination = paint_space.pre_transform_rect(areas.content_rect);
@@ -1440,8 +1437,6 @@ where
             None => None,
         },
     }?;
-    let ready = projection
-        .replaced_image(id)
-        .is_some_and(|resource| resource.pixels.is_some() || resource.svg.is_some());
+    let ready = projection.replaced_image(id).is_some();
     (!ready).then_some(fallback)
 }

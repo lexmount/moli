@@ -45,14 +45,12 @@ use moli_webapi::svg_values::{
 mod animation;
 mod bindings;
 mod builders;
-pub(crate) use builders::svg_length_numeric_context;
 mod callbacks;
 mod coordinates;
-use coordinates::svg_nested_viewport;
 mod filters;
+mod geometry;
 mod rect;
 mod redraw;
-mod text;
 
 const SVG_GRAPHICS_TRANSFORM_SLOT: &str = "__moliSvgGraphicsTransform";
 const SVG_GRAPHICS_REQUIRED_EXTENSIONS_SLOT: &str = "__moliSvgGraphicsRequiredExtensions";

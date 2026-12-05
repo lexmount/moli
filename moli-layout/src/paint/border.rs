@@ -10,8 +10,8 @@ use style::values::{
 
 use super::{PaintSpace, background::css_image_concrete_object_size};
 use crate::{
-    LayoutBox, LayoutCssImageState, LayoutRect, LayoutSize, PaintCornerRadii, PaintEdgeSizes,
-    PaintFragment, PaintImageSampling, PaintSnapshot, PaintTileAxis, PaintTileGrid,
+    LayoutBox, LayoutCssImageState, LayoutImageContent, LayoutRect, LayoutSize, PaintCornerRadii,
+    PaintEdgeSizes, PaintFragment, PaintImageSampling, PaintSnapshot, PaintTileAxis, PaintTileGrid,
     PaintTileSource, PaintTiles, ResolvedLayoutStyle,
     gradient::project_gradient,
     source::{CssImageLookup, css_image_url},
@@ -175,7 +175,7 @@ where
                 let Some((width, height)) = css_image_concrete_object_size(resource, area) else {
                     return false;
                 };
-                if let Some(pixels) = &resource.pixels {
+                if let LayoutImageContent::Raster(pixels) = &resource.content {
                     let sampling = match computed.clone_image_rendering() {
                         ImageRendering::Auto => PaintImageSampling::Linear,
                         ImageRendering::CrispEdges | ImageRendering::Pixelated => {
@@ -191,7 +191,7 @@ where
                         true,
                         (1.0, 1.0),
                     )
-                } else if let Some(svg) = &resource.svg {
+                } else if let LayoutImageContent::SvgSource(svg) = &resource.content {
                     let metadata = svg.metadata();
                     // Intrinsic SVG dimensions stay in source units. An SVG
                     // dimension supplied by the default object size follows

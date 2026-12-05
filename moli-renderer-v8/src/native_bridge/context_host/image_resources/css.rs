@@ -1,15 +1,12 @@
 use std::{collections::HashMap, sync::Arc};
 
-use moli_layout::{LayoutCssImageState, LayoutImageResource};
+use moli_layout::LayoutCssImageState;
 use parking_lot::Mutex;
 
 use super::{
     ImageResponseDescriptor,
     decode::{DecodedImageContent, ReadyDecodedImage},
-    state::{
-        ReadyImageResource, ReadyImageResourceIndex, ReadyImageResourceSnapshot,
-        intrinsic_dimensions,
-    },
+    state::{ReadyImageResource, ReadyImageResourceIndex, ReadyImageResourceSnapshot},
 };
 use crate::{
     document_runtime::DomHandle,
@@ -108,17 +105,9 @@ fn css_image_request_key(url: String) -> ImageRequestKey {
 }
 
 fn ready_for_paint(resource: &ReadyImageResource) -> LayoutCssImageState {
-    let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(resource, 1.0);
-    LayoutCssImageState::Ready(LayoutImageResource {
-        intrinsic_width,
-        intrinsic_height,
-        pixels: resource.pixels.clone(),
-        svg: resource
-            .svg
-            .clone()
-            .map(|svg| -> std::sync::Arc<dyn moli_layout::svg::SvgImageSource> { svg }),
-        svg_scene: None,
-    })
+    resource
+        .for_layout(1.0)
+        .map_or(LayoutCssImageState::Pending, LayoutCssImageState::Ready)
 }
 
 impl CssImageResourceStore {
@@ -476,10 +465,10 @@ mod tests {
         else {
             panic!("replacement ready resource");
         };
-        assert_eq!(
-            replacement.pixels.expect("decoded raster").rgba,
-            [255, 0, 0, 255]
-        );
+        let moli_layout::LayoutImageContent::Raster(pixels) = replacement.content else {
+            panic!("replacement decoded raster");
+        };
+        assert_eq!(pixels.rgba, [255, 0, 0, 255]);
         assert!(matches!(
             store.paint_snapshot(false).image(second_document, url),
             LayoutCssImageState::Unrequested

@@ -21,7 +21,7 @@ use style::{
 };
 
 use crate::SvgLayoutSource;
-use moli_dom::native::NativeNodeId;
+use moli_dom::native::{DomHost, NativeNodeId};
 
 use super::gradient::{computed_svg_color, svg_href_target};
 
@@ -30,20 +30,30 @@ pub struct SvgTextGeometry {
     pub advance: f32,
 }
 
+fn svg_text_root(dom: &DomHost, handle: NativeNodeId) -> Option<NativeNodeId> {
+    let mut root = handle;
+    loop {
+        let tag = dom.element(root)?;
+        if tag.is_svg_element("text") {
+            return Some(root);
+        }
+        if !["tspan", "textPath", "a"]
+            .into_iter()
+            .any(|name| tag.is_svg_element(name))
+        {
+            return None;
+        }
+        root = dom.parent_node(root)?;
+    }
+}
+
 pub fn prepare_svg_text_geometry(
     reads: &dyn SvgLayoutSource<'_>,
     handle: NativeNodeId,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
 ) -> Option<SvgTextGeometry> {
-    let dom = reads.dom_host();
-    let mut root = handle;
-    while dom
-        .element(root)
-        .is_some_and(|tag| tag.is_svg_element("tspan") || tag.is_svg_element("textPath"))
-    {
-        root = dom.parent_node(root)?;
-    }
+    let root = svg_text_root(reads.dom_host(), handle)?;
     let style = reads.svg_computed_values(root)?;
     let text = shape_inline_svg_text(
         reads,
@@ -51,7 +61,7 @@ pub fn prepare_svg_text_geometry(
         &style,
         viewport,
         services,
-        SvgTextPaintIntent::Geometry,
+        SvgTextIntent::Geometry,
     )?;
     if root == handle {
         Some(SvgTextGeometry {
@@ -65,6 +75,32 @@ pub fn prepare_svg_text_geometry(
     }
 }
 
+pub fn svg_text_character_count(
+    reads: &dyn SvgLayoutSource<'_>,
+    handle: NativeNodeId,
+) -> Option<u32> {
+    let root = svg_text_root(reads.dom_host(), handle)?;
+    let style = reads.svg_computed_values(root)?;
+    let input = collect_svg_text(
+        reads,
+        root,
+        &style,
+        SvgViewport::new(0.0, 0.0),
+        SvgTextIntent::Characters,
+    )?;
+    let (text, offsets) = input.normalized_source();
+    let count = if handle == root {
+        text.encode_utf16().count()
+    } else if let Some((_, range)) = input.ranges.iter().find(|(node, _)| *node == handle) {
+        text[offsets[range.start].bytes..offsets[range.end].bytes]
+            .encode_utf16()
+            .count()
+    } else {
+        0
+    };
+    Some(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
 pub(super) struct NativeSvgText {
     pub layout: Arc<SvgTextLayout>,
     pub ranges: Vec<(NativeNodeId, Range<usize>)>,
@@ -72,10 +108,11 @@ pub(super) struct NativeSvgText {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SvgTextPaintIntent {
+pub(super) enum SvgTextIntent {
     Paint,
     Geometry,
     Clip,
+    Characters,
 }
 
 pub(super) struct SvgTextPaintServer {
@@ -91,35 +128,9 @@ pub(super) fn shape_inline_svg_text(
     style: &ServoArc<ComputedValues>,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
-    intent: SvgTextPaintIntent,
+    intent: SvgTextIntent,
 ) -> Option<NativeSvgText> {
-    let dom = reads.dom_host();
-    let node = dom.element(root)?;
-    if !node.is_svg_element("text") {
-        return None;
-    }
-    let mut ancestors = std::iter::successors(dom.parent_node(root), |&node| dom.parent_node(node));
-    let preserve_xml_space = ancestors
-        .find_map(|node| {
-            let tag = dom.element(node)?;
-            xml_space(tag.attribute_ns(XML_NS, "space"))
-        })
-        .unwrap_or_default();
-    let mut input = SvgTextInput::default();
-    input.collect(
-        reads,
-        root,
-        style,
-        intent,
-        viewport,
-        TextContext {
-            preserve_xml_space,
-            opacity: 1.0,
-            parent_font_size: font_size(style),
-            ..Default::default()
-        },
-        0,
-    )?;
+    let mut input = collect_svg_text(reads, root, style, viewport, intent)?;
     let mut content = input.normalize(viewport);
     let writing_mode = style.clone_writing_mode();
     let vertical = writing_mode != writing_mode::T::HorizontalTb;
@@ -181,6 +192,39 @@ pub(super) fn shape_inline_svg_text(
         ranges: input.ranges,
         paint_servers: input.paint_servers,
     })
+}
+
+fn collect_svg_text<'dom>(
+    reads: &dyn SvgLayoutSource<'dom>,
+    root: NativeNodeId,
+    style: &ServoArc<ComputedValues>,
+    viewport: SvgViewport,
+    intent: SvgTextIntent,
+) -> Option<SvgTextInput<'dom>> {
+    let dom = reads.dom_host();
+    if !dom.element(root)?.is_svg_element("text") {
+        return None;
+    }
+    let mut ancestors = std::iter::successors(dom.parent_node(root), |&node| dom.parent_node(node));
+    let preserve_xml_space = ancestors
+        .find_map(|node| xml_space(dom.element(node)?.attribute_ns(XML_NS, "space")))
+        .unwrap_or_default();
+    let mut input = SvgTextInput::default();
+    input.collect(
+        reads,
+        root,
+        style,
+        intent,
+        viewport,
+        TextContext {
+            preserve_xml_space,
+            opacity: 1.0,
+            parent_font_size: font_size(style),
+            ..Default::default()
+        },
+        0,
+    )?;
+    Some(input)
 }
 
 fn svg_text_path(
@@ -337,7 +381,7 @@ impl<'dom> SvgTextInput<'dom> {
         reads: &dyn SvgLayoutSource<'dom>,
         node: NativeNodeId,
         style: &ServoArc<ComputedValues>,
-        intent: SvgTextPaintIntent,
+        intent: SvgTextIntent,
         viewport: SvgViewport,
         mut context: TextContext,
         depth: usize,
@@ -357,8 +401,7 @@ impl<'dom> SvgTextInput<'dom> {
         if depth != 0 {
             context.opacity *= style.clone_opacity();
         }
-        if matches!(intent, SvgTextPaintIntent::Paint)
-            && !style.clone_text_decoration_line().is_empty()
+        if matches!(intent, SvgTextIntent::Paint) && !style.clone_text_decoration_line().is_empty()
         {
             context.decoration = Some(style.clone());
         }
@@ -368,7 +411,7 @@ impl<'dom> SvgTextInput<'dom> {
         {
             context.rotation = Some((start, degrees));
         }
-        let uses_paint = matches!(intent, SvgTextPaintIntent::Paint);
+        let uses_paint = matches!(intent, SvgTextIntent::Paint);
         let first_server = self.paint_servers.len();
         if uses_paint {
             for (slot, (paint, property)) in [
@@ -434,11 +477,16 @@ impl<'dom> SvgTextInput<'dom> {
                 && let Some(child_style) = reads.svg_computed_values(child)
             {
                 if tag.is_svg_element("textPath") && depth == 0 {
-                    let Some((path, start_offset)) =
-                        svg_text_path(reads, child, &child_style, viewport)
-                    else {
-                        continue;
+                    let path = match intent {
+                        SvgTextIntent::Characters => None,
+                        _ => svg_text_path(reads, child, &child_style, viewport),
                     };
+                    // A missing path skips paint, while the text remains addressable.
+                    if path.is_none()
+                        && matches!(intent, SvgTextIntent::Paint | SvgTextIntent::Clip)
+                    {
+                        continue;
+                    }
                     let start = self.source.len();
                     self.collect(
                         reads,
@@ -449,7 +497,9 @@ impl<'dom> SvgTextInput<'dom> {
                         context.clone(),
                         depth + 1,
                     )?;
-                    if start != self.source.len() {
+                    if let Some((path, start_offset)) = path
+                        && start != self.source.len()
+                    {
                         self.paths.push(SvgTextPathSpan {
                             range: start..self.source.len(),
                             path,
@@ -480,6 +530,9 @@ impl<'dom> SvgTextInput<'dom> {
         }
         if depth != 0 {
             self.ranges.push((node, start..self.source.len()));
+        }
+        if matches!(intent, SvgTextIntent::Characters) {
+            return Some(());
         }
         if let Some(SvgAttributeState::Valid(SvgValue::Length(length))) =
             element.base_value(SvgPropertyId::TextLength)
@@ -518,12 +571,13 @@ impl<'dom> SvgTextInput<'dom> {
         Some(())
     }
 
-    fn normalize(&mut self, viewport: SvgViewport) -> SvgTextContent {
+    fn normalized_source(&self) -> (String, Vec<TextOffset>) {
         use white_space_collapse::T::{BreakSpaces, Collapse, Preserve, PreserveBreaks};
 
         let mut text = String::new();
         let mut counts = vec![TextOffset::default(); self.source.len()];
         let mut pending = None;
+        let mut carriage_return = false;
         let mut push = |index: usize, character: char, text: &mut String| {
             counts[index].bytes += character.len_utf8();
             counts[index].characters += 1;
@@ -533,12 +587,17 @@ impl<'dom> SvgTextInput<'dom> {
             let whitespace = span.paint.style.clone_white_space_collapse();
             let xml_space = whitespace == Collapse && span.xml_space;
             for character in span.text.chars() {
+                if std::mem::take(&mut carriage_return) && character == '\n' {
+                    continue;
+                }
+                carriage_return = character == '\r';
+                let character = if carriage_return { '\n' } else { character };
                 if matches!(whitespace, Preserve | BreakSpaces) || xml_space {
                     if let Some(origin) = pending.take() {
                         push(origin, ' ', &mut text);
                     }
                     let character = match character {
-                        '\t' | '\r' => ' ',
+                        '\t' => ' ',
                         '\n' if xml_space => ' ',
                         _ => character,
                     };
@@ -569,6 +628,11 @@ impl<'dom> SvgTextInput<'dom> {
             end.characters += count.characters;
             offsets.push(end);
         }
+        (text, offsets)
+    }
+
+    fn normalize(&mut self, viewport: SvgViewport) -> SvgTextContent {
+        let (text, offsets) = self.normalized_source();
         let bytes = |range: Range<usize>| offsets[range.start].bytes..offsets[range.end].bytes;
         let mut coordinates = Vec::new();
         let spans = std::mem::take(&mut self.source)

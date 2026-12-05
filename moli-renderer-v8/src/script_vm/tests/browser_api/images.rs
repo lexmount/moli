@@ -1,4 +1,5 @@
 use super::*;
+use moli_layout::LayoutImageContent;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -214,14 +215,14 @@ async fn render_image_decode_requires_both_real_layout_and_image_fetch() {
             .document_runtime
             .get_element_by_id("decode-gate-image")
             .expect("decode gate image handle");
-        let ready = vm
-            ._context_host
-            .borrow()
-            .ready_image_for_layout(image)
-            .expect("successful local image retains metadata");
-        assert_eq!((ready.intrinsic_width, ready.intrinsic_height), (1.0, 1.0));
+        let host = vm._context_host.borrow();
+        assert_eq!(host.image_resource_intrinsic_size(image), Some((1.0, 1.0)));
         assert_eq!(
-            ready.pixels.is_some(),
+            matches!(
+                host.ready_image_for_layout(image)
+                    .map(|ready| ready.content),
+                Some(LayoutImageContent::Raster(_))
+            ),
             expect_pixels,
             "layout={layout_policy:?}, image_fetch_enabled={image_fetch_enabled}"
         );
@@ -983,12 +984,15 @@ async fn replacing_image_source_discards_queued_stale_decode_pixels() {
             .expect("replacement image event trace should evaluate"),
         "load:https://example.test/images/new.png"
     );
-    let ready = vm
+    let LayoutImageContent::Raster(ready) = vm
         ._context_host
         .borrow()
         .ready_image_for_layout(image)
-        .and_then(|ready| ready.pixels)
-        .expect("replacement image pixels should be ready");
+        .expect("replacement image should be ready")
+        .content
+    else {
+        panic!("replacement decoded raster");
+    };
     assert_eq!(ready.rgba.as_slice(), &[0, 0, 255, 255]);
 }
 
@@ -1120,12 +1124,15 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
         .document_runtime
         .get_element_by_id("first-shared-decode")
         .expect("first shared image handle");
-    let first_pixels = vm
+    let LayoutImageContent::Raster(first_pixels) = vm
         ._context_host
         .borrow()
         .ready_image_for_layout(first_image)
-        .and_then(|ready| ready.pixels)
-        .expect("first shared image pixels");
+        .expect("first shared image")
+        .content
+    else {
+        panic!("first shared decoded raster");
+    };
 
     vm.eval(
         r#"
@@ -1159,12 +1166,15 @@ async fn image_decode_waits_for_in_flight_pixels_and_reuses_the_ready_resource()
         .document_runtime
         .get_element_by_id("second-shared-decode")
         .expect("second shared image handle");
-    let second_pixels = vm
+    let LayoutImageContent::Raster(second_pixels) = vm
         ._context_host
         .borrow()
         .ready_image_for_layout(second_image)
-        .and_then(|ready| ready.pixels)
-        .expect("second shared image pixels");
+        .expect("second shared image")
+        .content
+    else {
+        panic!("second shared decoded raster");
+    };
     assert!(
         std::sync::Arc::ptr_eq(&first_pixels, &second_pixels),
         "same exact request must share one decoded RGBA allocation"

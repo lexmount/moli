@@ -50,12 +50,22 @@ pub(crate) fn paint_fragment(
             filter,
         } => {
             let clip = to_backend_shape(clip);
+            let blend = to_backend_blend_mode(*blend_mode, *composite);
+            let filter = filter.as_ref().and_then(backend_filter).map(Arc::new);
+            let opacity = sanitize_unit(*opacity);
+            // Preserve PushLayer isolation when Vello CPU would use only a clip.
+            // This guard is adapted from Blitz's destination mask compositing.
+            let opacity = if opacity == 1.0 && blend == BlendMode::default() && filter.is_none() {
+                1.0 - f32::EPSILON
+            } else {
+                opacity
+            };
             scene.push_layer(
-                to_backend_blend_mode(*blend_mode, *composite),
-                sanitize_unit(*opacity),
+                blend,
+                opacity,
                 device_transform(*transform, scale),
                 &clip,
-                filter.as_ref().and_then(backend_filter).map(Arc::new),
+                filter,
                 None,
             );
         }

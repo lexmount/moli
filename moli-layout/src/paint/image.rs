@@ -16,10 +16,10 @@ use super::{
     geometry::{BoxAreas, BoxModelBox},
 };
 use crate::{
-    LayoutBoxId, LayoutPoint, LayoutRect, LayoutReplacedKind, LayoutSize, PaintBorderColors,
-    PaintBorderStyle, PaintBorderStyles, PaintColor, PaintCornerRadii, PaintDiagnostic,
-    PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment, PaintImage, PaintImageSampling,
-    PaintSnapshot, PaintSvgImage, projection::PaintProjection,
+    LayoutBoxId, LayoutImageContent, LayoutPoint, LayoutRect, LayoutReplacedKind, LayoutSize,
+    PaintBorderColors, PaintBorderStyle, PaintBorderStyles, PaintColor, PaintCornerRadii,
+    PaintDiagnostic, PaintDiagnosticSeverity, PaintEdgeSizes, PaintFragment, PaintImage,
+    PaintImageSampling, PaintSnapshot, PaintSvgImage, projection::PaintProjection,
 };
 
 pub(super) fn project_replaced_image<N>(
@@ -47,9 +47,7 @@ pub(super) fn project_replaced_image<N>(
     ) {
         return;
     }
-    let Some(resource) = projection.replaced_image(id).filter(|resource| {
-        resource.pixels.is_some() || resource.svg.is_some() || resource.svg_scene.is_some()
-    }) else {
+    let Some(resource) = projection.replaced_image(id) else {
         match kind {
             LayoutReplacedKind::Image => {
                 project_unavailable_image(projection, id, paint_space, snapshot)
@@ -74,10 +72,7 @@ pub(super) fn project_replaced_image<N>(
         || container.height <= 0.0
         || object.width <= 0.0
         || object.height <= 0.0
-        || resource
-            .pixels
-            .as_ref()
-            .is_some_and(|pixels| pixels.width == 0 || pixels.height == 0)
+        || matches!(&resource.content, LayoutImageContent::Raster(pixels) if pixels.width == 0 || pixels.height == 0)
     {
         return;
     }
@@ -140,34 +135,38 @@ pub(super) fn project_replaced_image<N>(
     }
     let destination = paint_space.pre_transform_rect(destination);
     let image_transform = paint_space.property_transform();
-    if let Some(pixels) = resource.pixels.clone() {
-        let image = snapshot.add_image(pixels);
-        snapshot.push_fragment(PaintFragment::Image(PaintImage {
-            image,
-            destination,
-            sampling,
-            transform: image_transform,
-        }));
-    } else if let Some(svg) = &resource.svg {
-        if let Some(scene) = svg.layout(painted) {
-            let image = snapshot.add_svg_image(scene);
-            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+    match &resource.content {
+        LayoutImageContent::Raster(pixels) => {
+            let image = snapshot.add_image(pixels.clone());
+            snapshot.push_fragment(PaintFragment::Image(PaintImage {
                 image,
                 destination,
+                sampling,
                 transform: image_transform,
             }));
         }
-    } else if let Some(scene) = &resource.svg_scene {
-        let transform = image_transform
-            .concatenate(crate::LayoutTransform2D::translation(
-                destination.x,
-                destination.y,
-            ))
-            .concatenate(crate::LayoutTransform2D::scale(
-                f64::from(destination.width) / f64::from(object.width),
-                f64::from(destination.height) / f64::from(object.height),
-            ));
-        scene.paint(snapshot, transform);
+        LayoutImageContent::SvgSource(svg) => {
+            if let Some(scene) = svg.layout(painted) {
+                let image = snapshot.add_svg_image(scene);
+                snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+                    image,
+                    destination,
+                    transform: image_transform,
+                }));
+            }
+        }
+        LayoutImageContent::SvgScene(scene) => {
+            let transform = image_transform
+                .concatenate(crate::LayoutTransform2D::translation(
+                    destination.x,
+                    destination.y,
+                ))
+                .concatenate(crate::LayoutTransform2D::scale(
+                    f64::from(destination.width) / f64::from(object.width),
+                    f64::from(destination.height) / f64::from(object.height),
+                ));
+            scene.paint(snapshot, transform);
+        }
     }
     if content_clip_needed {
         snapshot.push_fragment(PaintFragment::PopLayer);

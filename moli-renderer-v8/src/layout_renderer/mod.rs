@@ -1,8 +1,7 @@
 mod container_feedback;
 mod inline_svg;
 mod inline_svg_html;
-pub(crate) use inline_svg::prepare_svg_text_geometry;
-pub(crate) use moli_svg_layout::svg_image_positioning_rect;
+pub(crate) use inline_svg::PageSvgLayoutSource;
 mod screen_styles;
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::prepare_svg_paint;
