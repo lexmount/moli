@@ -15,7 +15,7 @@ use super::{
     resolved_reflected_element_attribute_handle,
 };
 use super::{element_attribute, label_control_handle, label_receives_programmatic_focus};
-use crate::document_runtime::DomHandle;
+use crate::document_runtime::{DomHandle, EventTargetHandle};
 #[cfg(feature = "devtools")]
 use crate::runtime::RendererDomFocusOutcome;
 use crate::style_engine::{ComputedDisplayKind, ComputedWhiteSpaceCollapseKind};
@@ -404,6 +404,76 @@ pub(crate) fn schedule_focus_blur_if_needed(runtime: &mut PageScriptHost, active
     if !focus_target_is_available(runtime, active) {
         runtime.queue_focused_element_check(active);
     }
+}
+
+pub(crate) fn dispatch_system_focus_change(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    document: DomHandle,
+    window: EventTargetHandle,
+    focused: bool,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    let element = runtime
+        .active_element_handle()
+        .filter(|&element| runtime.dom_host().owner_document_handle(element) == Some(document));
+    let (event_type, bubbling_type) = if focused {
+        ("focus", "focusin")
+    } else {
+        ("blur", "focusout")
+    };
+    let dispatch_window = |scope: &mut v8::PinScope<'_, '_>| {
+        let runtime = unsafe { &mut *runtime_ptr };
+        if !runtime.document_is_fully_active(document) {
+            return false;
+        }
+        let Some(event) = construct_focus_event(scope, event_type, None, false) else {
+            return false;
+        };
+        runtime
+            .dispatch_public_event_best_effort(
+                scope,
+                runtime_ptr,
+                window,
+                event,
+                "system focus event",
+            )
+            .is_ok()
+    };
+
+    // The selected area's DOM focus and selection survive system focus loss.
+    // Notify its Window before the element on gain and after it on loss.
+    let watchdog = crate::v8_execution_watchdog::V8ExecutionWatchdog::arm(
+        crate::v8_execution_watchdog::V8ExecutionWatchdogKind::LifecycleEvent,
+        scope.thread_safe_handle(),
+        crate::v8_execution_watchdog::SCRIPT_TURN_WATCHDOG_TIMEOUT,
+    );
+    let mut dispatched = focused && dispatch_window(scope);
+    if let Some(element) = element {
+        if !focused {
+            dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, element);
+        }
+        for (event_type, bubbles) in [(event_type, false), (bubbling_type, true)] {
+            let runtime = unsafe { &*runtime_ptr };
+            if runtime.active_element_handle() != Some(element)
+                || runtime.dom_host().owner_document_handle(element) != Some(document)
+                || !runtime.document_is_fully_active(document)
+            {
+                break;
+            }
+            if let Some(event) = construct_focus_event(scope, event_type, None, bubbles) {
+                let _ = dispatch_public_event(scope, runtime_ptr, element, event);
+                dispatched = true;
+            }
+        }
+    }
+    if !focused {
+        dispatched |= dispatch_window(scope);
+    }
+    if watchdog.disarm() == crate::v8_execution_watchdog::V8ExecutionWatchdogOutcome::TimedOut {
+        tracing::warn!("system focus event exceeded its execution deadline");
+    }
+    dispatched
 }
 
 fn wrap_handle_value<'s>(
