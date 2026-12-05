@@ -56,7 +56,7 @@ pub(super) struct ReadyDecodedImage {
 
 pub(super) enum DecodedImageContent {
     Raster(Arc<moli_image::RgbaImage>),
-    Svg(Arc<moli_svg_layout::SvgImageDocument>),
+    Svg(Arc<moli_svg_dom::SvgImageDocument>),
 }
 
 pub(super) enum ImageDecodeResult {
@@ -218,7 +218,7 @@ impl ImageDecodeCoordinator {
                                         url::Url::parse("about:blank")
                                             .expect("valid inert SVG base URL")
                                     });
-                            let decoded = moli_svg_layout::SvgImageDocument::parse(&snapshot, base)
+                            let decoded = moli_svg_dom::SvgImageDocument::parse(&snapshot, base)
                                 .map_err(|error| error.to_string())?;
                             decoded_bytes_permit
                                 .grow_to(decoded.retained_byte_estimate(encoded_len))

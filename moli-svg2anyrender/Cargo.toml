@@ -13,7 +13,7 @@ thiserror = "2.0.17"
 
 [dev-dependencies]
 anyrender_vello_cpu.workspace = true
-moli-svg-layout = { path = "../moli-svg-layout" }
+moli-svg-dom = { path = "../moli-svg-dom" }
 peniko = "0.6.0"
 url = "2.5.7"
 

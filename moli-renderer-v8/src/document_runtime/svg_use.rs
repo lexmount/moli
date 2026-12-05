@@ -2,7 +2,7 @@ use indexmap::IndexSet;
 
 use super::{DocumentRuntime, DomHandle};
 use crate::dom::native::{DomHost, DomMutationEffects};
-use moli_svg_layout::{local_reference_target, reconcile_svg_use_reference};
+use moli_svg_dom::{local_reference_target, reconcile_svg_use_reference};
 
 #[derive(Default)]
 pub(super) struct SvgUseMutations {

@@ -42,7 +42,7 @@ enum ImageResourceState {
 pub(super) struct ReadyImageResource {
     pub(super) descriptor: ImageResponseDescriptor,
     pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(super) svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
+    pub(super) svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
 }
 
@@ -264,7 +264,7 @@ impl ImageResourceStore {
         identity: &ImageResourceRequestIdentity,
         descriptor: ImageResponseDescriptor,
         pixels: Option<Arc<moli_image::RgbaImage>>,
-        svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
+        svg: Option<Arc<moli_svg_dom::SvgImageDocument>>,
         decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
     ) -> bool {
         let Some(slot) = self.slots.get_mut(&identity.element) else {

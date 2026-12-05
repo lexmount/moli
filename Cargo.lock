@@ -5444,7 +5444,7 @@ dependencies = [
  "lopdf",
  "moli-image",
  "moli-layout",
- "moli-svg-layout",
+ "moli-svg-dom",
  "moli-system-fonts",
  "objc2-core-foundation",
  "objc2-core-graphics",
@@ -5705,7 +5705,7 @@ dependencies = [
  "moli-structured-clone",
  "moli-stylesheet-blocking",
  "moli-svg",
- "moli-svg-layout",
+ "moli-svg-dom",
  "moli-time",
  "moli-trace",
  "moli-url",
@@ -5890,7 +5890,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "moli-svg-layout"
+name = "moli-svg-dom"
 version = "0.1.0"
 dependencies = [
  "euclid",
@@ -5919,7 +5919,7 @@ dependencies = [
  "anyrender_vello_cpu",
  "moli-layout",
  "moli-paint",
- "moli-svg-layout",
+ "moli-svg-dom",
  "peniko",
  "thiserror 2.0.18",
  "url",
@@ -6271,7 +6271,7 @@ dependencies = [
  "moli-image",
  "moli-layout",
  "moli-paint",
- "moli-svg-layout",
+ "moli-svg-dom",
  "moli-web-mime",
  "serde",
  "serde_json",
