@@ -65,7 +65,10 @@ pub(super) fn apply_software_color_filter(rgba: &mut [u8], filter: &PaintFilter)
             apply_luminance_to_alpha(rgba, linear_rgb);
             return;
         }
-        PaintFilter::Blur(_) | PaintFilter::DropShadow { .. } | PaintFilter::Offset(_) => return,
+        PaintFilter::Blur(_)
+        | PaintFilter::DropShadow { .. }
+        | PaintFilter::Offset(_)
+        | PaintFilter::SvgGraph(_) => return,
     };
     apply_color_matrix(rgba, &matrix.0);
 }

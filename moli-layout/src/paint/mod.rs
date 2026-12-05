@@ -496,7 +496,7 @@ where
                         composite: crate::PaintCompositeMode::SrcOver,
                         clip: PaintShape::Rect(effect_clip),
                         transform,
-                        filter: Some(*filter),
+                        filter: Some(filter.clone()),
                     });
                     effect_layers += 1;
                 }

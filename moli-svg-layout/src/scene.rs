@@ -767,7 +767,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         let scene = SvgMaskScene::from_input(
             scene,
             LayoutSize::new(layout.region.width, layout.region.height),
-            layout.filter,
+            layout.filter.clone(),
         )?;
         Some(SvgMask {
             region: layout.region,

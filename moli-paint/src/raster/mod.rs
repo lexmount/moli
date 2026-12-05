@@ -11,6 +11,7 @@
 
 mod filters;
 mod shadows;
+mod svg_filter;
 #[cfg(test)]
 mod tests;
 
@@ -530,7 +531,16 @@ fn paint_fragment_stream(
             &mut filtered_rgba,
         );
         unpremultiply::<false>(&mut filtered_rgba);
-        apply_software_color_filter(&mut filtered_rgba, filter);
+        if let moli_layout::PaintFilter::SvgGraph(graph) = filter {
+            filtered_rgba = svg_filter::evaluate(
+                graph,
+                filtered_rgba,
+                dimensions,
+                device_transform(*transform, scale),
+            );
+        } else {
+            apply_software_color_filter(&mut filtered_rgba, filter);
+        }
 
         let clip = to_backend_shape(clip);
         scene.push_layer(

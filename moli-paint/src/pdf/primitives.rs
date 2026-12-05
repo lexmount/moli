@@ -898,6 +898,7 @@ fn filter_padding(fragments: &[PaintFragment]) -> f64 {
                     blur_radius,
                     ..
                 } => blur_radius * 3.0 + offset.x.abs().max(offset.y.abs()),
+                moli_layout::PaintFilter::SvgGraph(graph) => graph.maximum_outset(),
                 _ => 0.0,
             };
             let [a, b, c, d, _, _] = transform.coefficients;

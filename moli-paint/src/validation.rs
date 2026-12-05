@@ -28,23 +28,25 @@ fn validate_snapshot(
     for (fragment_index, fragment) in snapshot.fragments.iter().enumerate() {
         match fragment {
             PaintFragment::PushLayer { filter, .. } => {
-                let filtered = filter.is_some();
-                layers.push(filtered);
-                if filtered {
-                    filter_depth += 1;
-                    max_filter_depth = max_filter_depth.max(filter_depth);
-                }
+                let surfaces = match filter {
+                    Some(moli_layout::PaintFilter::SvgGraph(graph)) => {
+                        graph.raster_temporary_surfaces()
+                    }
+                    Some(_) => 1,
+                    None => 0,
+                };
+                layers.push(surfaces);
+                filter_depth += surfaces;
+                max_filter_depth = max_filter_depth.max(filter_depth);
             }
             PaintFragment::PushClip { .. } => {
-                layers.push(false);
+                layers.push(0);
             }
             PaintFragment::PopLayer => {
-                let Some(filtered) = layers.pop() else {
+                let Some(surfaces) = layers.pop() else {
                     return Err(PaintError::LayerStackUnderflow { fragment_index });
                 };
-                if filtered {
-                    filter_depth -= 1;
-                }
+                filter_depth -= surfaces;
             }
             PaintFragment::GlyphRun(run) if snapshot.font(run.font).is_none() => {
                 return Err(PaintError::MissingFontResource {
