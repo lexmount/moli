@@ -46,6 +46,13 @@ mod types;
 
 pub use content_patching::ContentPatching;
 pub use sanitization::{Sanitization, SanitizerAction};
+pub use types::InsertionPoint;
+
+/// DOM operations needed when a fragment parser's insertion location can change.
+pub struct FragmentInsertionHooks<Handle, Sink> {
+    pub prepare_element: fn(&Sink, &InsertionPoint<Handle>),
+    pub move_node: fn(&Sink, &InsertionPoint<Handle>, &Handle) -> bool,
+}
 
 /// Tree builder options, with an impl for Default.
 #[derive(Copy, Clone)]
@@ -99,6 +106,7 @@ pub struct TreeBuilder<Handle, Sink> {
 
     content_patching: Option<ContentPatching<Handle, Sink>>,
     sanitization: Option<Sanitization<Handle, Sink>>,
+    fragment_insertion_hooks: Option<FragmentInsertionHooks<Handle, Sink>>,
 
     /// Insertion mode.
     mode: Cell<InsertionMode>,
@@ -168,6 +176,7 @@ where
             sink,
             content_patching: None,
             sanitization: None,
+            fragment_insertion_hooks: None,
             mode: Cell::new(InsertionMode::Initial),
             orig_mode: Cell::new(None),
             template_modes: Default::default(),
@@ -210,6 +219,7 @@ where
             sink,
             content_patching: None,
             sanitization: None,
+            fragment_insertion_hooks: None,
             mode: Cell::new(InsertionMode::Initial),
             orig_mode: Cell::new(None),
             template_modes,
@@ -517,6 +527,17 @@ where
             },
         }
     }
+
+    pub fn set_fragment_insertion_hooks(&mut self, hooks: FragmentInsertionHooks<Handle, Sink>) {
+        self.fragment_insertion_hooks = Some(hooks);
+    }
+
+    fn prepare_element_insertion(&self, location: &InsertionPoint<Handle>) {
+        if let Some(hooks) = &self.fragment_insertion_hooks {
+            (hooks.prepare_element)(&self.sink, location);
+        }
+    }
+
 }
 
 impl<Handle, Sink> TokenSink for TreeBuilder<Handle, Sink>
@@ -955,11 +976,19 @@ where
                 location
             });
             if let Some(last_node) = last_node {
-                self.sink.remove_from_parent(&last_node);
-                let location = location.unwrap_or_else(|| {
-                    self.appropriate_place_for_insertion(Some(common_ancestor))
-                });
-                self.insert_at(location, AppendNode(last_node));
+                let location = || {
+                    location.unwrap_or_else(|| {
+                        self.appropriate_place_for_insertion(Some(common_ancestor))
+                    })
+                };
+                if let Some(hooks) = &self.fragment_insertion_hooks {
+                    if !(hooks.move_node)(&self.sink, &location(), &last_node) {
+                        return;
+                    }
+                } else {
+                    self.sink.remove_from_parent(&last_node);
+                    self.insert_at(location(), AppendNode(last_node));
+                }
             }
 
             // 15.
@@ -1531,6 +1560,7 @@ where
 
         // By checking whether the form is associatable first, then creating the element
         // we can avoid cloning the attributes.
+        self.prepare_element_insertion(&insertion_point);
         let elem = create_element_with_flags(&self.sink, qname, attrs, had_duplicate_attributes);
 
         if form_is_associatable {
@@ -1582,6 +1612,7 @@ where
     ) -> Handle {
         let adjusted_insertion_location = self.appropriate_place_for_insertion(None);
         let qname = QualName::new(None, ns, tag.name.clone());
+        self.prepare_element_insertion(&adjusted_insertion_location);
         let elem =
             create_element_with_flags(&self.sink, qname, tag.attrs, tag.had_duplicate_attributes);
 

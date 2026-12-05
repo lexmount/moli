@@ -4,7 +4,7 @@ use crate::{HtmlSanitizer, ParserCustomElementRegistryAssociation};
 
 use html5ever::{
     Attribute, QualName,
-    tree_builder::{ElementFlags, NodeOrText, QuirksMode, SanitizerAction},
+    tree_builder::{ElementFlags, InsertionPoint, NodeOrText, QuirksMode, SanitizerAction},
 };
 use url::Url;
 
@@ -2356,6 +2356,7 @@ pub(super) struct ParserStreamHtmlTreeSinkTarget {
     active_content_patches: Vec<(NativeNodeId, ActiveContentPatch)>,
     sanitizer: Option<ParserSanitizer>,
     fragment_insertion: Option<FragmentInsertion>,
+    next_fragment_element_insertion: Option<ParserInsertionPoint>,
     open_template_element_depth: usize,
     pending_open_parser_element: Option<NativeNodeId>,
     open_parser_elements: Vec<OpenParserElement>,
@@ -2458,6 +2459,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             active_content_patches: Vec::new(),
             sanitizer: None,
             fragment_insertion: None,
+            next_fragment_element_insertion: None,
             open_template_element_depth: 0,
             pending_open_parser_element: None,
             open_parser_elements: Vec::new(),
@@ -2483,6 +2485,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             active_content_patches: Vec::new(),
             sanitizer: None,
             fragment_insertion: None,
+            next_fragment_element_insertion: None,
             open_template_element_depth: 0,
             pending_open_parser_element: None,
             open_parser_elements: Vec::new(),
@@ -2525,6 +2528,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             active_content_patches: Vec::new(),
             sanitizer: None,
             fragment_insertion: None,
+            next_fragment_element_insertion: None,
             open_template_element_depth: 0,
             pending_open_parser_element: None,
             open_parser_elements: Vec::new(),
@@ -2554,6 +2558,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             active_content_patches: Vec::new(),
             sanitizer: None,
             fragment_insertion: None,
+            next_fragment_element_insertion: None,
             open_template_element_depth: 0,
             pending_open_parser_element: None,
             open_parser_elements: Vec::new(),
@@ -3548,6 +3553,34 @@ impl ParserStreamHtmlTreeSinkTarget {
             .is_some_and(|insertion| insertion.state.abort_requested.get())
     }
 
+    pub(super) fn fragment_insertion_stopped(&self) -> bool {
+        self.fragment_reference_is_invalid() || self.fragment_abort_requested()
+    }
+
+    fn resolve_insertion_point(
+        &self,
+        location: &InsertionPoint<ParseHandle>,
+    ) -> ParserInsertionPoint {
+        match location {
+            InsertionPoint::LastChild(parent) => ParserInsertionPoint {
+                parent: parent.node_id(),
+                reference_child: None,
+            },
+            InsertionPoint::BeforeSibling { parent, sibling } => ParserInsertionPoint {
+                parent: parent.node_id(),
+                reference_child: Some(sibling.node_id()),
+            },
+            InsertionPoint::TableFosterParenting {
+                element,
+                prev_element,
+            } => self.foster_parenting_insertion_point(element.node_id(), prev_element.node_id()),
+        }
+    }
+
+    pub(super) fn prepare_fragment_element(&mut self, location: &InsertionPoint<ParseHandle>) {
+        self.next_fragment_element_insertion = Some(self.resolve_insertion_point(location));
+    }
+
     fn adjusted_insertion_location(&self, point: ParserInsertionPoint) -> ParserInsertionPoint {
         let point = self
             .sanitizer
@@ -3562,7 +3595,7 @@ impl ParserStreamHtmlTreeSinkTarget {
     }
 
     fn can_insert_at(&self, point: ParserInsertionPoint) -> bool {
-        if self.fragment_reference_is_invalid() || self.fragment_abort_requested() {
+        if self.fragment_insertion_stopped() {
             return false;
         }
         if point
@@ -3603,22 +3636,32 @@ impl ParserStreamHtmlTreeSinkTarget {
         element: NativeNodeId,
         previous_element: NativeNodeId,
     ) -> ParserInsertionPoint {
-        if let Some(contents) = self.foster_parenting_template_contents(element, previous_element) {
-            self.text_insertion_point(contents)
-        } else if let Some(point) = self.text_insertion_point_before_sibling(element) {
+        self.clear_template_insertion_hints();
+        let point = self.foster_parenting_insertion_point(element, previous_element);
+        if point.reference_child.is_some() {
             point
         } else {
-            self.text_insertion_point(previous_element)
+            self.adjusted_insertion_location(point)
         }
     }
 
-    fn foster_parenting_template_contents(
+    fn foster_parenting_insertion_point(
         &self,
-        table: NativeNodeId,
+        element: NativeNodeId,
         previous_element: NativeNodeId,
-    ) -> Option<NativeNodeId> {
-        let parent = self.read_parent_node(table).unwrap_or(previous_element);
-        self.read_template_contents_handle(parent)
+    ) -> ParserInsertionPoint {
+        let table_parent = self.read_parent_node(element);
+        let parent = table_parent.unwrap_or(previous_element);
+        if let Some(contents) = self.read_template_contents_handle(parent) {
+            return ParserInsertionPoint {
+                parent: contents,
+                reference_child: None,
+            };
+        }
+        ParserInsertionPoint {
+            parent,
+            reference_child: table_parent.map(|_| element),
+        }
     }
 
     pub(super) fn insert_buffered_text(
@@ -3742,17 +3785,21 @@ impl ParserStreamHtmlTreeSinkTarget {
         let template_contents_insertion = self.take_template_contents_insertion_hint();
         let insertion_is_template_contents =
             self.open_template_element_depth > 0 || template_contents_insertion.is_some();
-        let intended_parent = self
-            .next_content_patch_insertion_parent
+        let patch_parent = self.next_content_patch_insertion_parent.take();
+        let fragment_point = self
+            .next_fragment_element_insertion
             .take()
-            .or_else(|| self.intended_parent_for_next_parser_element())
-            .map(|parent| {
+            .map(|point| self.adjusted_insertion_location(point));
+        let intended_parent = fragment_point.map(|point| point.parent).or_else(|| {
+            let parent = patch_parent.or_else(|| self.intended_parent_for_next_parser_element())?;
+            Some(
                 self.adjusted_insertion_location(ParserInsertionPoint {
                     parent,
                     reference_child: None,
                 })
-                .parent
-            });
+                .parent,
+            )
+        });
         let document_handle = match &self.sanitizer {
             Some(sanitizer) if action != SanitizerAction::Keep => sanitizer.inert_document,
             _ => template_contents_insertion
@@ -3760,8 +3807,9 @@ impl ParserStreamHtmlTreeSinkTarget {
                 .or_else(|| intended_parent.and_then(|handle| self.read_owner_document(handle)))
                 .unwrap_or_else(|| self.parser_owner_document_node_id()),
         };
-        let abort_requested = self.fragment_abort_requested();
-        let document_handle = if abort_requested {
+        let dropped = self.fragment_insertion_stopped()
+            || fragment_point.is_some_and(|point| !self.can_insert_at(point));
+        let document_handle = if dropped {
             if let Some(owner) = &self.runtime_dom_sinks {
                 owner
                     .dom_mutation_sink()
@@ -3811,7 +3859,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             self.open_template_element_depth = self.open_template_element_depth.saturating_add(1);
         }
 
-        if !abort_requested
+        if !dropped
             && action == SanitizerAction::Keep
             && !insertion_is_template_contents
             && let Some(sink) = self
@@ -3857,7 +3905,7 @@ impl ParserStreamHtmlTreeSinkTarget {
             prefix,
         );
         self.add_attrs_if_missing_for_parser(node_id, attributes);
-        if abort_requested {
+        if dropped {
             return ParseHandle::new_element(node_id, element_name, parser_flags);
         }
         if let Some(sanitizer) = &mut self.sanitizer {
@@ -4065,10 +4113,30 @@ impl ParserStreamHtmlTreeSinkTarget {
         child: &ParseHandle,
     ) -> ParserMutationEffectDelivery {
         let point = self.adjusted_insertion_location(point);
-        let child_id = child.node_id();
         if !self.can_insert_at(point) {
             return ParserMutationEffectDelivery::none();
         }
+        self.insert_parser_child_at(point, child)
+    }
+
+    pub(super) fn move_fragment_node(
+        &mut self,
+        location: &InsertionPoint<ParseHandle>,
+        child: &ParseHandle,
+    ) -> (bool, ParserMutationEffectDelivery) {
+        let point = self.adjusted_insertion_location(self.resolve_insertion_point(location));
+        if !self.can_insert_at(point) {
+            return (false, ParserMutationEffectDelivery::none());
+        }
+        (true, self.insert_parser_child_at(point, child))
+    }
+
+    fn insert_parser_child_at(
+        &mut self,
+        point: ParserInsertionPoint,
+        child: &ParseHandle,
+    ) -> ParserMutationEffectDelivery {
+        let child_id = child.node_id();
         if let Some(sanitizer) = &mut self.sanitizer {
             match sanitizer.omitted.get(&child_id) {
                 Some(SanitizerAction::ReplaceWithChildren) => {
@@ -4105,14 +4173,17 @@ impl ParserStreamHtmlTreeSinkTarget {
         prev_element_id: NativeNodeId,
         child: NodeOrText<ParseHandle>,
     ) -> ParserMutationEffectDelivery {
-        self.clear_template_insertion_hints();
-        if let Some(contents) = self.foster_parenting_template_contents(element_id, prev_element_id)
-        {
-            self.append(contents, child)
-        } else if self.read_parent_node(element_id).is_some() {
-            self.append_before_sibling(element_id, child)
-        } else {
-            self.append(prev_element_id, child)
+        match child {
+            NodeOrText::AppendNode(handle) => {
+                self.clear_template_insertion_hints();
+                let point = self.foster_parenting_insertion_point(element_id, prev_element_id);
+                self.insert_parser_child(point, &handle)
+            }
+            NodeOrText::AppendText(text) => {
+                let point =
+                    self.text_insertion_point_based_on_parent_node(element_id, prev_element_id);
+                self.insert_buffered_text(point, text.to_string())
+            }
         }
     }
 
@@ -4173,17 +4244,17 @@ impl ParserStreamHtmlTreeSinkTarget {
         scope_is_open: bool,
         name: &str,
     ) -> Option<(Vec<NativeNodeId>, Option<ParserDynamicMarkupInsertionGuard>)> {
-        if self.fragment_abort_requested()
-            || self.sanitizer_action(template) != SanitizerAction::Keep
-        {
+        if self.sanitizer_action(template) != SanitizerAction::Keep {
             return None;
         }
-        let adjusted_scope = self
-            .adjusted_insertion_location(ParserInsertionPoint {
-                parent: scope,
-                reference_child: None,
-            })
-            .parent;
+        let point = self.adjusted_insertion_location(ParserInsertionPoint {
+            parent: scope,
+            reference_child: None,
+        });
+        if !self.can_insert_at(point) {
+            return None;
+        }
+        let adjusted_scope = point.parent;
         // A streaming fragment's open synthetic root can redirect to a body
         // that is outside its stack. Only a body on the stack can patch head.
         let scope = if scope_is_open
@@ -5445,6 +5516,48 @@ fn executable_fragment_stream_yields_in_order_at_script_boundaries() {
         host.text_content(children[5]).as_deref(),
         Some("write during script execution")
     );
+}
+
+#[test]
+fn fragment_stream_keeps_existing_nodes_when_a_pending_move_loses_its_reference() {
+    let url = Url::parse("https://example.test/").unwrap();
+    let mut host = DomHost::from_dom(NativeDom::new_html(url.clone()));
+    let document = host.document_handle();
+    let root = host.create_element("html");
+    let target = host.create_element("body");
+    let reference = host.create_element("span");
+    assert!(host.append_child(document, root));
+    assert!(host.append_child(root, target));
+    assert!(host.append_child(target, reference));
+    let fragment = host.create_document_fragment();
+    let mut effects = DomMutationEffects::default();
+    let mut owner = TestMutationEffectCollector {
+        host: &mut host,
+        effects: &mut effects,
+        panic_on_mutation: false,
+        finish_texts: None,
+    };
+    let stream = crate::HtmlParser::SCRIPTING_ENABLED.start_fragment_stream(
+        url,
+        fragment,
+        document,
+        HtmlFragmentContext::new(Some(target), "http://www.w3.org/1999/xhtml", "body"),
+        target,
+        Some(reference),
+        false,
+        &mut owner,
+    );
+
+    stream.write("<b><p>text", &mut owner).unwrap();
+    let formatting = host.child_handles(target).next().unwrap();
+    let paragraph = host.child_handles(formatting).next().unwrap();
+    stream.enqueue("</b>".into(), &mut owner).unwrap();
+    assert!(host.remove_child(target, reference));
+
+    assert!(stream.pump_next(&mut owner).is_err());
+    stream.abort(&mut owner);
+    assert_eq!(host.parent_node(paragraph), Some(formatting));
+    assert_eq!(host.text_content(paragraph).as_deref(), Some("text"));
 }
 
 #[test]

@@ -22,7 +22,7 @@ use super::{
         ParserInputQueue,
     },
     html_input::InputStack,
-    live_target::ParserStreamHtmlTreeSinkTarget,
+    live_target::{FragmentInsertion, ParserStreamHtmlTreeSinkTarget},
 };
 
 pub(super) struct HtmlTreeSinkSession {
@@ -475,6 +475,14 @@ impl HtmlParserSession {
 
     pub(super) fn sink(&self) -> &DocumentSink {
         self.tokenizer.sink.sink()
+    }
+
+    pub(super) fn set_fragment_insertion(&mut self, insertion: FragmentInsertion) {
+        self.sink().set_fragment_insertion(insertion);
+        self.tokenizer
+            .sink
+            .inner
+            .set_fragment_insertion_hooks(DocumentSink::fragment_insertion_hooks());
     }
 
     pub(super) fn install_sanitizer(
