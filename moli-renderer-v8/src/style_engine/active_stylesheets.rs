@@ -146,7 +146,7 @@ pub(super) struct ActiveStylesheetReconciliation {
     in_place_updates: Vec<ActiveStylesheetInPlaceUpdate>,
 }
 
-pub(super) struct ActiveStylesheetInPlaceUpdate {
+struct ActiveStylesheetInPlaceUpdate {
     stylesheet: DocumentStyleSheet,
     cascade_update: LiveStylesheetCascadeUpdate,
 }
@@ -164,18 +164,38 @@ impl ActiveStylesheetReconciliation {
         self.stylesheet_removed
     }
 
-    pub(super) fn in_place_updates(&self) -> &[ActiveStylesheetInPlaceUpdate] {
-        &self.in_place_updates
-    }
-}
-
-impl ActiveStylesheetInPlaceUpdate {
-    pub(super) fn stylesheet(&self) -> &DocumentStyleSheet {
-        &self.stylesheet
-    }
-
-    pub(super) fn cascade_update(&self) -> &LiveStylesheetCascadeUpdate {
-        &self.cascade_update
+    /// Returns true if any stylesheet needs a full cascade update.
+    pub(super) fn visit_in_place_rule_changes(
+        &self,
+        mut notify: impl FnMut(
+            &DocumentStyleSheet,
+            &crate::live_stylesheet::LiveStylesheetRuleMutation,
+            &[style::stylesheets::CssRuleRef<'_>],
+        ),
+    ) -> bool {
+        if self
+            .in_place_updates
+            .iter()
+            .any(|update| matches!(update.cascade_update, LiveStylesheetCascadeUpdate::Full))
+        {
+            note_full_cascade_update_fallback();
+            return true;
+        }
+        for update in &self.in_place_updates {
+            let LiveStylesheetCascadeUpdate::Rules(changes) = &update.cascade_update else {
+                unreachable!("full updates were handled above");
+            };
+            note_exact_rule_change_notifications(changes.len());
+            for change in changes {
+                let ancestors = change
+                    .ancestors()
+                    .iter()
+                    .map(style::stylesheets::CssRuleRef::from)
+                    .collect::<Vec<_>>();
+                notify(&update.stylesheet, change, &ancestors);
+            }
+        }
+        false
     }
 }
 
@@ -369,33 +389,13 @@ pub(super) fn notify_document_stylesheet_rule_changes(
     reconciliation: &ActiveStylesheetReconciliation,
     guard: &SharedRwLockReadGuard<'_>,
 ) -> bool {
-    if reconciliation
-        .in_place_updates()
-        .iter()
-        .any(|update| matches!(update.cascade_update(), LiveStylesheetCascadeUpdate::Full))
-    {
-        note_full_cascade_update_fallback();
-        return true;
-    }
-    for update in reconciliation.in_place_updates() {
-        let LiveStylesheetCascadeUpdate::Rules(changes) = update.cascade_update() else {
-            unreachable!("full updates were handled above");
-        };
-        note_exact_rule_change_notifications(changes.len());
-        for change in changes {
-            let ancestors = change
-                .ancestors()
-                .iter()
-                .map(style::stylesheets::CssRuleRef::from)
-                .collect::<Vec<_>>();
-            stylist.rule_changed(
-                update.stylesheet(),
-                change.rule(),
-                guard,
-                change.change_kind(),
-                &ancestors,
-            );
-        }
-    }
-    false
+    reconciliation.visit_in_place_rule_changes(|stylesheet, change, ancestors| {
+        stylist.rule_changed(
+            stylesheet,
+            change.rule(),
+            guard,
+            change.change_kind(),
+            ancestors,
+        );
+    })
 }
