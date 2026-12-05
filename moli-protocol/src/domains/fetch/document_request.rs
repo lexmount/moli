@@ -297,15 +297,14 @@ pub(crate) fn accept_navigation_response(
                     response,
                 );
                 output.extend_background_events_after_messages([event]);
-            } else if navigation::prepare_navigation_response_stage(
-                conn,
-                &mut pending,
-                &head.final_url,
-            ) {
+            } else if let Some(handler) =
+                navigation::navigation_response_handler(conn, &pending, &head.final_url)
+            {
                 navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
+                    handler,
                     response,
                 );
             } else {
@@ -340,15 +339,16 @@ pub(crate) fn accept_navigation_response(
         }
         FetchNavigationResponse::Streaming(response) => {
             let response = navigation::append_prior_network_observations(response, prior_journal);
-            if navigation::prepare_navigation_response_stage(
+            if let Some(handler) = navigation::navigation_response_handler(
                 conn,
-                &mut pending,
+                &pending,
                 &response.response().final_url,
             ) {
                 navigation::pause_streaming_response_stage_navigation_into_buffer(
                     conn,
                     &mut output,
                     pending,
+                    handler,
                     response,
                 );
             } else {

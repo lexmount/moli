@@ -79,6 +79,7 @@ fn supersession_retires_all_document_pause_kinds_but_keeps_current_and_subresour
             "response".into(),
             Some(response_token.clone()),
             navigation(&response_token, "response"),
+            Some("SID-A".to_owned()),
             stream.body,
         );
         if open_body {
@@ -136,6 +137,7 @@ async fn late_body_read_success_and_failure_cannot_restore_superseded_intercepti
             "response".into(),
             Some(old.clone()),
             navigation(&old, "response"),
+            Some("SID-A".to_owned()),
             stream.body,
         );
         fetch
@@ -201,6 +203,7 @@ async fn buffered_body_read_keeps_navigation_registered_until_supersession() {
             "response".into(),
             Some(old.clone()),
             navigation(&old, "response"),
+            Some("SID-A".to_owned()),
             stream.body,
         );
         let read = fetch
@@ -275,6 +278,7 @@ async fn clearing_requests_cancels_buffered_reads_and_rejects_late_completion() 
         "response".into(),
         Some(token.clone()),
         navigation(&token, "response"),
+        Some("SID-A".to_owned()),
         stream.body,
     );
     let read = fetch
@@ -305,6 +309,7 @@ async fn failing_a_request_can_take_and_cancel_its_in_progress_body_read() {
         "response".into(),
         Some(token.clone()),
         navigation(&token, "response"),
+        Some("SID-A".to_owned()),
         stream.body,
     );
     let read = fetch
@@ -340,6 +345,7 @@ async fn disabling_fetch_drains_in_progress_stream_reads_only_for_the_owner_sess
         "response".into(),
         Some(token.clone()),
         navigation(&token, "response"),
+        Some("SID-A".to_owned()),
         stream.body,
     );
     fetch
@@ -385,6 +391,7 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         "response".into(),
         Some(token.clone()),
         navigation(&token, "first"),
+        Some("SID-A".to_owned()),
         first.body,
     );
     let old = transfers.start_body_read("response").unwrap();
@@ -399,6 +406,7 @@ async fn late_read_cannot_overwrite_a_new_read_even_if_the_request_id_is_reused(
         "response".into(),
         Some(token.clone()),
         navigation(&token, "second"),
+        Some("SID-A".to_owned()),
         second.body,
     );
     let current = transfers.start_body_read("response").unwrap();

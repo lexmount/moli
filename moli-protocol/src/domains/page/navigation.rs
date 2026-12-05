@@ -2681,7 +2681,6 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
     };
     let frame_id = preflight.frame_id;
     let initiating_session_id = command_owner.session_id().map(str::to_owned);
-    let session_id = initiating_session_id.clone().or(preflight.session_id);
     let mut headers = preflight.request_headers;
     overlay_navigation_request_headers(
         &mut headers,
@@ -2705,7 +2704,6 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         owner: owner.clone(),
         result_projection,
         frame_id: frame_id.clone(),
-        session_id: session_id.clone(),
         request_id: preflight.document_request_id,
         loader_id: preflight.document_loader_id,
         request_announced: false,
@@ -2744,7 +2742,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
             url_overridden: false,
             auth_retry_budget: Default::default(),
             fetch_request_id,
-            interception_session_id: preflight.document_fetch_event_session_id.or(session_id),
+            interception_session_id: preflight.document_fetch_event_session_id,
             document_navigation_token: None,
             navigation: navigation_state.clone(),
             request_cookie_report: None,

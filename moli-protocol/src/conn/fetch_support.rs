@@ -344,6 +344,8 @@ pub struct PausedDocumentTransfer {
     fetch_request_id: String,
     document_navigation_token: Option<DocumentNavigationToken>,
     navigation: NavigationDispatchState,
+    interception_session_id: Option<String>,
+    interception_owner_kind: PendingSubresourceFetchOwnerKind,
     state: PausedDocumentTransferState,
 }
 
@@ -453,6 +455,16 @@ impl PausedDocumentTransfers {
         self.transfers.contains_key(request_id)
     }
 
+    pub(crate) fn matches_action_session(
+        &self,
+        request_id: &str,
+        session_id: Option<&str>,
+    ) -> bool {
+        self.transfers
+            .get(request_id)
+            .is_some_and(|transfer| transfer.interception_session_id.as_deref() == session_id)
+    }
+
     #[cfg(test)]
     pub(crate) fn get(&self, request_id: &str) -> Option<&PausedDocumentTransfer> {
         self.transfers.get(request_id)
@@ -497,8 +509,8 @@ impl PausedDocumentTransfers {
             .transfers
             .iter()
             .filter(|(_, transfer)| {
-                let owner_session_id = transfer.navigation.session_id.as_deref();
-                session_id.is_none() || owner_session_id.is_none() || owner_session_id == session_id
+                transfer.interception_owner_kind.drains_on_fetch_disable()
+                    && transfer.interception_session_id.as_deref() == session_id
             })
             .map(|(request_id, _)| request_id.clone())
             .collect::<Vec<_>>();
@@ -557,6 +569,7 @@ impl PausedDocumentTransfers {
         request_id: String,
         document_navigation_token: Option<DocumentNavigationToken>,
         navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.register(
@@ -565,6 +578,8 @@ impl PausedDocumentTransfers {
                 request_id,
                 document_navigation_token,
                 navigation,
+                interception_session_id,
+                PendingSubresourceFetchOwnerKind::Fetch,
                 body,
             ),
         );
@@ -973,6 +988,8 @@ impl PausedDocumentTransfer {
         fetch_request_id: String,
         document_navigation_token: Option<DocumentNavigationToken>,
         navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
+        interception_owner_kind: PendingSubresourceFetchOwnerKind,
         body: DocumentBodySource,
     ) -> Self {
         Self {
@@ -980,6 +997,8 @@ impl PausedDocumentTransfer {
             fetch_request_id,
             document_navigation_token,
             navigation,
+            interception_session_id,
+            interception_owner_kind,
             state: PausedDocumentTransferState::Available(PausedDocumentBody::Pending(Box::new(
                 body,
             ))),
@@ -1016,6 +1035,8 @@ impl PausedDocumentTransfer {
         let Self {
             reserved_service_worker_client,
             fetch_request_id,
+            interception_session_id,
+            interception_owner_kind,
             document_navigation_token,
             navigation,
             state,
@@ -1025,6 +1046,8 @@ impl PausedDocumentTransfer {
             return Err(Box::new(Self {
                 reserved_service_worker_client,
                 fetch_request_id,
+                interception_session_id,
+                interception_owner_kind,
                 document_navigation_token,
                 navigation,
                 state,
@@ -1067,6 +1090,8 @@ impl PausedDocumentTransfer {
             transfer: Self {
                 reserved_service_worker_client,
                 fetch_request_id,
+                interception_session_id,
+                interception_owner_kind,
                 document_navigation_token,
                 navigation,
                 state: PausedDocumentTransferState::Available(body),
@@ -1080,6 +1105,8 @@ impl PausedDocumentTransfer {
         let Self {
             reserved_service_worker_client,
             fetch_request_id,
+            interception_session_id,
+            interception_owner_kind,
             document_navigation_token,
             navigation,
             state,
@@ -1093,6 +1120,8 @@ impl PausedDocumentTransfer {
                 return Err(Box::new(Self {
                     reserved_service_worker_client,
                     fetch_request_id,
+                    interception_session_id,
+                    interception_owner_kind,
                     document_navigation_token,
                     navigation,
                     state,

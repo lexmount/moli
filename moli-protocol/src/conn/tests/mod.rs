@@ -1899,7 +1899,6 @@ fn materialized_navigation_test_state(
             json!({ "frameId": "TID-nav", "loaderId": loader_id }),
         ),
         frame_id: "TID-nav".to_owned(),
-        session_id: None,
         request_id: Some(loader_id.to_owned()),
         loader_id: loader_id.to_owned(),
         request_announced: true,

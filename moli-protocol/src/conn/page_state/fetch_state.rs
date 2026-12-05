@@ -122,6 +122,7 @@ impl BrowserContext {
         request_id: String,
         document_navigation_token: Option<DocumentNavigationToken>,
         navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.active_page_target_mut()
@@ -130,6 +131,7 @@ impl BrowserContext {
                 request_id,
                 document_navigation_token,
                 navigation,
+                interception_session_id,
                 body,
             );
     }
@@ -378,7 +380,6 @@ mod tests {
                 json!({"frameId": "TID-1", "loaderId": "LID-0000000001"}),
             ),
             frame_id: "TID-1".to_owned(),
-            session_id: Some("SID-1".to_owned()),
             request_id: Some("REQ-1".to_owned()),
             loader_id: "LID-0000000001".to_owned(),
             request_announced: false,
@@ -486,6 +487,7 @@ mod tests {
             "INT-1".to_owned(),
             None,
             navigation_state(&url),
+            Some("SID-1".to_owned()),
             buffered_body_source(&url, b"buffered response"),
         );
 
