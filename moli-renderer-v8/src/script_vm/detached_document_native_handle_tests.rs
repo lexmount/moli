@@ -138,6 +138,38 @@ fn create_html_document_native_shell_preserves_optional_title_and_ownership() {
 }
 
 #[test]
+fn named_properties_preserve_document_created_element_identity_across_adoption() {
+    let status = eval(
+        r#"
+        (() => {
+            const source = document.implementation.createHTMLDocument();
+            const target = document.implementation.createHTMLDocument();
+            const object = source.createElement('object');
+            object.id = 'namedElement';
+            const form = source.createElement('form');
+            form.name = 'namedElement';
+            source.body.append(object, form);
+
+            const matches = source.namedElement;
+            if (matches[0] !== object || matches[1] !== form) return 'initial collection';
+            source.body.prepend(form);
+            if (matches[0] !== form || matches[1] !== object) return 'tree order';
+            form.remove();
+            if (matches.length !== 1 || source.namedElement !== object) return 'source identity';
+
+            target.adoptNode(object);
+            if (source.namedElement !== undefined || target.namedElement !== undefined) {
+                return 'before insertion';
+            }
+            target.body.append(object);
+            return target.namedElement === object ? 'ok' : 'target identity';
+        })()
+        "#,
+    );
+    assert_eq!(status, "ok");
+}
+
+#[test]
 fn create_html_document_reference_children_remain_attached_after_root_removal() {
     let status = eval(
         r#"
