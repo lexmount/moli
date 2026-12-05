@@ -27,6 +27,38 @@ const CUSTOM_STATE_SET_ITERATOR_PROTOTYPE_SLOT: &str = "__moliCustomStateSetIter
 const CSS_FONT_FEATURE_VALUES_MAP_ITERATOR_PROTOTYPE_SLOT: &str =
     "__moliCssFontFeatureValuesMapIteratorPrototype";
 
+#[derive(WebApiObject)]
+#[webapi(plain, data_properties, enumerable)]
+struct PairIteratorResultDeclaration<'s> {
+    done: bool,
+    value: v8::Local<'s, v8::Value>,
+}
+
+pub(crate) fn pair_iterator_result<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    value: v8::Local<'s, v8::Value>,
+    done: bool,
+) -> v8::Local<'s, v8::Object> {
+    PairIteratorResultDeclaration::new(done, value)
+        .bind(scope)
+        .expect("pair iterator result should bind")
+}
+
+pub(crate) fn pair_iterator_prototype<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    slot: &str,
+    build_template: impl FnOnce(&mut v8::PinScope<'s, '_, ()>) -> v8::Local<'s, v8::FunctionTemplate>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let global = scope.get_current_context().global(scope);
+    if let Some(prototype) = get_private_object(scope, global, slot) {
+        return Some(prototype);
+    }
+    let template = build_template(scope);
+    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
+    set_private_value(scope, global, slot, prototype.into());
+    Some(prototype)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotWebIdlIteratorKind {
     StylePropertyMapReadOnly,

@@ -2,10 +2,8 @@ use super::super::store::headers_entries;
 use super::*;
 use crate::callbacks::invoke_synchronous_webidl_callback_function;
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{
-    get_private_object, get_private_value, materialize_hidden_function_template_prototype,
-    set_private_value,
-};
+use crate::webidl_iterator::{pair_iterator_prototype, pair_iterator_result};
+use moli_v8_util::{get_private_object, get_private_value, set_private_value};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 use moli_webidl as webidl;
 
@@ -31,13 +29,6 @@ enum HeadersIteratorKind {
     Keys,
     Values,
     Entries,
-}
-
-#[derive(WebApiObject)]
-#[webapi(plain, data_properties, enumerable)]
-struct HeadersIteratorResultDeclaration<'scope> {
-    done: bool,
-    value: v8::Local<'scope, v8::Value>,
 }
 
 #[derive(WebApiObject)]
@@ -154,31 +145,15 @@ fn live_headers_iterator<'s>(
         .bind(scope)
         .ok()?;
 
-    let prototype = headers_iterator_prototype(scope)?;
+    let prototype = pair_iterator_prototype(
+        scope,
+        HEADERS_ITERATOR_PROTOTYPE_SLOT,
+        HeadersIteratorPrototypeDeclaration::build,
+    )?;
     iterator
         .set_prototype(scope, prototype.into())?
         .then_some(())?;
     Some(iterator.into())
-}
-
-fn headers_iterator_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) = get_private_value(scope, global, HEADERS_ITERATOR_PROTOTYPE_SLOT)
-        .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(existing);
-    }
-    let template = HeadersIteratorPrototypeDeclaration::build(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(
-        scope,
-        global,
-        HEADERS_ITERATOR_PROTOTYPE_SLOT,
-        prototype.into(),
-    );
-    Some(prototype)
 }
 
 fn headers_iterator_next_callback<'s>(
@@ -206,9 +181,7 @@ fn headers_iterator_next_callback<'s>(
     let index = index_value.integer_value(scope).unwrap_or(0).max(0) as usize;
     let entries = headers_entries(scope, target);
     if index >= entries.len() {
-        let result = HeadersIteratorResultDeclaration::new(true, v8::undefined(scope).into())
-            .bind(scope)
-            .expect("Headers iterator result declaration should bind");
+        let result = pair_iterator_result(scope, v8::undefined(scope).into(), true);
         rv.set(result.into());
         return;
     }
@@ -240,9 +213,7 @@ fn headers_iterator_next_callback<'s>(
         HEADERS_ITERATOR_INDEX_SLOT,
         v8::Integer::new(scope, (index + 1) as i32).into(),
     );
-    let result = HeadersIteratorResultDeclaration::new(false, value)
-        .bind(scope)
-        .expect("Headers iterator result declaration should bind");
+    let result = pair_iterator_result(scope, value, false);
     rv.set(result.into());
 }
 
