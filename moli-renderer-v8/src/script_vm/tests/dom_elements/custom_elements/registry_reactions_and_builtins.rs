@@ -770,9 +770,15 @@ fn document_import_node_options_and_registry_fallback() {
                 customElementRegistry: fallback
               });
 
-              const container = document.createElement("div", {
+              const wrapper = document.createElement("div", {
                 customElementRegistry: null
               });
+              wrapper.setHTMLUnsafe(`
+                <div><template shadowrootmode="open" shadowrootclonable shadowrootcustomelementregistry>
+                  <wpt-import-shared></wpt-import-shared>
+                </template></div>
+              `);
+              const container = wrapper.firstElementChild;
               const child = document.createElement("wpt-import-shared", {
                 customElementRegistry: scoped
               });
@@ -786,6 +792,7 @@ fn document_import_node_options_and_registry_fallback() {
               });
               const importedChild = imported.firstElementChild;
               const importedGrandchild = importedChild.firstElementChild;
+              const importedShadowChild = imported.shadowRoot.firstElementChild;
 
               return JSON.stringify({
                 defaultCloneHasChildren: defaultClone.hasChildNodes(),
@@ -800,7 +807,10 @@ fn document_import_node_options_and_registry_fallback() {
                 importedChildRegistry: importedChild.customElementRegistry === scoped,
                 importedGrandchildRegistry:
                   importedGrandchild.customElementRegistry === fallback,
-                importedGrandchildInstance: importedGrandchild instanceof FallbackElement
+                importedGrandchildInstance: importedGrandchild instanceof FallbackElement,
+                importedShadowRegistry: imported.shadowRoot.customElementRegistry === null,
+                importedShadowChildRegistry: importedShadowChild.customElementRegistry === null,
+                importedShadowChildUpgraded: importedShadowChild instanceof FallbackElement
               });
             })()
             "#,
@@ -809,7 +819,7 @@ fn document_import_node_options_and_registry_fallback() {
 
     assert_eq!(
         result,
-        r#"{"defaultCloneHasChildren":false,"dictCloneHasChildren":true,"selfOnlyCloneHasChildren":false,"nullRegistryError":"TypeError","fallbackCloneRegistry":true,"fallbackCloneInstance":true,"globalCloneRegistry":true,"globalCloneInstance":true,"importedRegistry":true,"importedChildRegistry":true,"importedGrandchildRegistry":true,"importedGrandchildInstance":true}"#
+        r#"{"defaultCloneHasChildren":false,"dictCloneHasChildren":true,"selfOnlyCloneHasChildren":false,"nullRegistryError":"TypeError","fallbackCloneRegistry":true,"fallbackCloneInstance":true,"globalCloneRegistry":true,"globalCloneInstance":true,"importedRegistry":true,"importedChildRegistry":true,"importedGrandchildRegistry":true,"importedGrandchildInstance":true,"importedShadowRegistry":true,"importedShadowChildRegistry":true,"importedShadowChildUpgraded":false}"#
     );
 }
 
