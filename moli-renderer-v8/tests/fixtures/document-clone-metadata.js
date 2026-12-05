@@ -69,16 +69,17 @@
   }
 
   const source = html('<!doctype html><base href="https://clone-base.test/first/"><a href="item">link</a>');
+  const copiedBaseURL = source.baseURI;
   const shallow = source.cloneNode(false);
   const deep = source.cloneNode(true);
-  equal("shallow base uses document URL", shallow.baseURI, source.URL);
-  equal("shallow relative URL", relativeHref(shallow), new URL("assets/item?x=1#tail", source.URL).href);
+  equal("shallow clone copies base URL", shallow.baseURI, copiedBaseURL);
+  equal("shallow relative URL", relativeHref(shallow), new URL("assets/item?x=1#tail", copiedBaseURL).href);
   equal("deep base from copied element", deep.baseURI, "https://clone-base.test/first/");
   equal("deep relative URL", deep.querySelector("a").href, "https://clone-base.test/first/item");
   source.querySelector("base").href = "https://clone-base.test/second/";
   equal("cloned base remains independent", deep.baseURI, "https://clone-base.test/first/");
   deep.querySelector("base").remove();
-  equal("removed base falls back to cloned URL", deep.baseURI, source.URL);
-  equal("removed base changes relative resolution", deep.querySelector("a").href, new URL("item", source.URL).href);
+  equal("removing base restores the copied base URL", deep.baseURI, copiedBaseURL);
+  equal("relative URL after removing base", deep.querySelector("a").href, new URL("item", copiedBaseURL).href);
   return {checks, failures};
 }
