@@ -47,6 +47,13 @@ fn read_blob<'s>(
     (runtime(scope)?.read)(scope, object, mode)
 }
 
+fn stream_blob<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    (runtime(scope)?.stream)(scope, object)
+}
+
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Blob, enumerable)]
 struct BlobTemplateMethodsDeclaration {
@@ -61,6 +68,9 @@ struct BlobTemplateMethodsDeclaration {
 
     #[webapi(method, length = 0, callback = blob_stream_callback)]
     stream: (),
+
+    #[webapi(method, length = 0, callback = blob_text_stream_callback)]
+    text_stream: (),
 
     #[webapi(method, length = 0, callback = blob_slice_callback)]
     slice: (),
@@ -221,7 +231,25 @@ fn blob_stream_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(stream) = runtime(scope).and_then(|runtime| (runtime.stream)(scope, args.this())) {
+    if let Some(stream) = stream_blob(scope, args.this()) {
+        rv.set(stream.into());
+    }
+}
+
+fn blob_text_stream_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(bytes) = stream_blob(scope, args.this()) else {
+        return;
+    };
+    // The byte stream is created in the Blob's relevant realm.
+    let Some(context) = bytes.get_creation_context(scope) else {
+        return;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    if let Some(stream) = crate::streams::pipe_through_utf8_decoder(scope, bytes) {
         rv.set(stream.into());
     }
 }

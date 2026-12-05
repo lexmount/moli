@@ -2,6 +2,48 @@ use super::blob_support::run_blob_fixture;
 use super::*;
 
 #[tokio::test(flavor = "current_thread")]
+async fn blob_text_stream_decodes_split_utf8_in_the_blob_realm() {
+    run_blob_fixture(
+        r#"
+const checks = [];
+const check = (name, passed) => checks.push({name, passed});
+(async () => {
+    const frame = document.body.appendChild(document.createElement("iframe"));
+    const realm = frame.contentWindow;
+    const prefix = "a".repeat(65532);
+    // The UTF-8 BOM and prefix put the first byte of the emoji at the end of
+    // the 64 KiB Blob byte stream chunk. The final sequence is incomplete.
+    const file = new realm.File([
+        new Uint8Array([0xef, 0xbb, 0xbf]), prefix, "🌍", new Uint8Array([0xe2, 0x82])
+    ], "text.txt", {type: "text/plain;charset=windows-1252"});
+    const unexpected = () => { throw new Error("called an author-visible stream hook"); };
+    realm.Blob.prototype.stream = unexpected;
+    realm.ReadableStream.prototype.pipeThrough = unexpected;
+    realm.TextDecoderStream = unexpected;
+
+    const text = Blob.prototype.textStream.call(file);
+    check("receiver's realm", Object.getPrototypeOf(text) === realm.ReadableStream.prototype);
+    const reader = text.getReader();
+    const chunks = [];
+    for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        chunks.push(value);
+    }
+    check("decoded string chunks", chunks.length > 1 && chunks.every(value => typeof value === "string"));
+    check("BOM, split code point, and EOF replacement", chunks.join("") === prefix + "🌍\ufffd");
+})().catch(error => check(String(error), false)).finally(() => {
+    globalThis.__uiEventResults = {checks};
+});
+"#,
+        "JSON.stringify(checks)",
+        "https://blob-text-stream.test/",
+        3,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn memory_blob_streams_read_bounded_chunks_only_on_demand() {
     run_page_vm_async_test(async move {
         let loader =
