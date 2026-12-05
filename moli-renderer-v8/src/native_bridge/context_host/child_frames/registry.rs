@@ -223,14 +223,16 @@ impl PageScriptHost {
             Some(attribute_bootstrap) => {
                 self.object_fallback_bootstraps.remove(&handle);
                 if self
-                    .child_frame_attribute_bootstrap_repeats_ancestor(handle, &attribute_bootstrap)
-                    && self
-                        .child_browsing_contexts
-                        .get(&handle)
-                        .is_some_and(|entry| {
-                            entry.attribute_bootstrap_changed(&attribute_bootstrap)
-                                && entry.has_pending_javascript_url_navigation()
-                        })
+                    .child_browsing_contexts
+                    .get(&handle)
+                    .is_some_and(|entry| {
+                        entry.attribute_bootstrap_changed(&attribute_bootstrap)
+                            && entry.has_pending_javascript_url_navigation()
+                    })
+                    && self.child_frame_attribute_bootstrap_repeats_ancestor(
+                        handle,
+                        &attribute_bootstrap,
+                    )
                 {
                     // Rejecting a recursive replacement must not leave the
                     // superseded attribute script queued for execution.
@@ -238,13 +240,32 @@ impl PageScriptHost {
                 }
                 let existing = self.child_browsing_contexts.get(&handle).cloned();
                 let is_new = existing.is_none();
+                let history_identity = existing
+                    .as_ref()
+                    .and_then(|entry| entry.history_identity.clone())
+                    .or_else(|| self.child_history_identity(scope, handle));
+                let restored_history = if is_new {
+                    history_identity
+                        .as_ref()
+                        .and_then(|identity| self.child_history_for_restoration(handle, identity))
+                } else {
+                    None
+                };
+                // Initial about:blank completes the iframe's newly created
+                // Document in place, even when an ancestor is also blank.
+                let dispatches_initial_iframe_load = is_new
+                    && restored_history.is_none()
+                    && self.dom_host().is_html_element_named(handle, "iframe")
+                    && child_browsing_context_bootstrap_is_initial_about_blank(
+                        &attribute_bootstrap,
+                    );
                 let ignored_attribute_bootstrap = (existing.as_ref().is_some_and(|entry| {
                     entry.ignored_attribute_bootstrap.as_ref() == Some(&attribute_bootstrap)
-                }) || self
-                    .child_frame_attribute_bootstrap_repeats_ancestor(
+                }) || (!dispatches_initial_iframe_load
+                    && self.child_frame_attribute_bootstrap_repeats_ancestor(
                         handle,
                         &attribute_bootstrap,
-                    ))
+                    )))
                 .then(|| attribute_bootstrap.clone());
                 let same_document_attribute_bootstrap = (!is_new
                     && ignored_attribute_bootstrap.is_none()
@@ -270,17 +291,6 @@ impl PageScriptHost {
                 };
                 let initial_attribute_navigation_ignored =
                     is_new && ignored_attribute_bootstrap.is_some();
-                let history_identity = existing
-                    .as_ref()
-                    .and_then(|entry| entry.history_identity.clone())
-                    .or_else(|| self.child_history_identity(scope, handle));
-                let restored_history = if is_new {
-                    history_identity
-                        .as_ref()
-                        .and_then(|identity| self.child_history_for_restoration(handle, identity))
-                } else {
-                    None
-                };
                 let attribute_bootstrap_changed = existing
                     .as_ref()
                     .is_some_and(|entry| entry.attribute_bootstrap_changed(&attribute_bootstrap));
