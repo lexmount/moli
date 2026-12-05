@@ -41,6 +41,7 @@ fn pending_subresource_fetch_with_owner_kind(
         document_url: Url::parse("https://example.test/page").unwrap(),
         resource_type: SubresourceResourceType::Fetch,
         websocket_socket_id: None,
+        is_http_redirect: false,
         request_stage_chain: None,
     }
 }

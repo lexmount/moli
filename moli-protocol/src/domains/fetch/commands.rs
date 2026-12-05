@@ -22,7 +22,8 @@ use moli_url_policy::BrowserUrlScheme;
 use url::Url;
 
 use super::helpers::{
-    decode_base64_bytes, response_headers_from_params, response_headers_with_presence_from_params,
+    decode_base64_bytes, is_http_redirect, response_headers_from_params,
+    response_headers_with_presence_from_params,
 };
 use super::params::{
     CloseWebSocketParams, ContinueRequestParams, ContinueResponseParams,
@@ -215,6 +216,21 @@ fn parsed_continue_request_url(
     }
 }
 
+fn continue_request_method_and_body(
+    command: &DevToolsContinueInterceptedRequestCommand,
+    is_http_redirect: bool,
+) -> (Option<String>, Option<bytes::Bytes>) {
+    // CDP's FollowRedirect only accepts header edits. Supplying a URL
+    // restarts the request, even when it equals the paused URL.
+    if is_http_redirect
+        && command.context.protocol == FrontendProtocol::Cdp
+        && command.url.is_none()
+    {
+        return (None, None);
+    }
+    (command.method.clone(), command.post_data.clone())
+}
+
 fn start_devtools_continue_intercepted_request_command(
     conn: &mut CdpConnection,
     command_id: Option<u64>,
@@ -244,6 +260,8 @@ fn start_devtools_continue_intercepted_request_command(
         &request_id,
     ) {
         let mut pending = pending;
+        let (method, post_data) =
+            continue_request_method_and_body(command, pending.is_http_redirect);
         let command_headers =
             command
                 .headers
@@ -265,8 +283,8 @@ fn start_devtools_continue_intercepted_request_command(
         {
             pending.apply_request_stage_continue_modifications(
                 parsed_url,
-                command.method.clone(),
-                command.post_data.clone(),
+                method,
+                post_data,
                 command_headers,
             );
             let Some(event) =
@@ -285,12 +303,8 @@ fn start_devtools_continue_intercepted_request_command(
         let (chain_url, chain_method, chain_body, chain_headers) =
             pending.accumulated_request_stage_continue_modifications();
         let parsed_url = parsed_url.or(chain_url);
-        let method = command.method.clone().or(chain_method);
-        let post_data = if command.post_data.is_some() {
-            command.post_data.clone().map(Some)
-        } else {
-            chain_body
-        };
+        let method = method.or(chain_method);
+        let post_data = post_data.map(Some).or(chain_body);
         let headers = command_headers.or(chain_headers);
         pending.request_stage_chain = None;
         let configured_response_stage = conn
@@ -375,10 +389,18 @@ fn start_devtools_continue_intercepted_request_command(
             pending.response_stage_url_match_policy =
                 crate::conn::ResponseStageUrlMatchPolicy::AlreadyMatched;
         }
+        let (method, body) = continue_request_method_and_body(
+            command,
+            pending
+                .navigation
+                .redirect_chain
+                .last()
+                .is_some_and(is_http_redirect),
+        );
         pending.apply_request_overrides(
             parsed_url,
-            command.method.clone(),
-            command.post_data.clone(),
+            method,
+            body,
             command.headers.clone(),
             command.context.protocol == FrontendProtocol::Cdp,
         );
@@ -1794,9 +1816,11 @@ mod protocol_neutral_tests {
             document_url: Url::parse("https://example.test/page").unwrap(),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
+                url_overridden: false,
                 method: "GET".to_owned(),
                 headers: vec![("x-old".to_owned(), "1".to_owned())].into(),
                 body: None,
@@ -1811,6 +1835,12 @@ mod protocol_neutral_tests {
                 }],
             })),
         };
+        assert!(
+            pending
+                .accumulated_request_stage_continue_modifications()
+                .0
+                .is_none()
+        );
         assert!(
             conn.register_pending_subresource_fetch_request_for_session_owner(
                 Some("SID-primary"),
@@ -2086,9 +2116,11 @@ mod protocol_neutral_tests {
             document_url: Url::parse("https://example.test/page").unwrap(),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: Url::parse("https://example.test/api").unwrap(),
+                url_overridden: false,
                 method: "GET".to_owned(),
                 headers: Vec::new().into(),
                 body: None,

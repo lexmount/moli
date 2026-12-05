@@ -1,6 +1,7 @@
 use super::native_xhr::run_cdp_command_with_network_decisions;
 use super::*;
 use axum::{body::Bytes, http::Uri};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use parking_lot::Mutex;
 
 #[derive(Clone, Copy, Debug)]
@@ -254,6 +255,73 @@ async fn replayed_upload_headers_follow_the_same_rules_for_fetch_and_native_xhr(
                 );
                 assert_terminal(&mut ctx, &pauses, "Network.loadingFinished").await;
             }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_redirect_continuation_keeps_the_redirect_method_and_body() {
+    let fixture = Fixture::new().await;
+    for api in APIS {
+        for (status, restart, fulfill) in [
+            (302, false, false),
+            (307, false, false),
+            (302, true, false),
+            (302, false, true),
+        ] {
+            let mut ctx = fixture.context(api).await;
+            let start = format!("{}/start/{status}", fixture.origin);
+            let target = format!("{}/target", fixture.origin);
+            let (result, pauses) = request(
+                &mut ctx,
+                api.expression(&start, "POST", json!({"Content-Type":"text/plain"})),
+                |pause| {
+                    if pause["params"]["request"]["url"] == start {
+                        if fulfill {
+                            return json!({
+                                "id":47003, "sessionId":"SID-1", "method":"Fetch.fulfillRequest",
+                                "params":{
+                                    "requestId":pause["params"]["requestId"], "responseCode":status,
+                                    "responseHeaders":[{"name":"Location","value":target}],
+                                },
+                            });
+                        }
+                        return continue_request(pause, None, None);
+                    }
+                    let mut command = continue_request(
+                        pause,
+                        Some(vec![
+                            json!({"name":"Content-Type","value":"text/plain"}),
+                            json!({"name":"X-Keep","value":"edited"}),
+                        ]),
+                        Some(if status == 307 { "PUT" } else { "POST" }),
+                    );
+                    command["params"]["postData"] = json!(STANDARD.encode("edit"));
+                    if restart {
+                        command["params"]["url"] = json!(target);
+                    }
+                    command
+                },
+            )
+            .await;
+            assert_eq!(pauses.len(), 2);
+            let result: Value = serde_json::from_str(result.as_str().unwrap()).unwrap();
+            let (method, body, content_type, length) = if restart || fulfill {
+                ("POST", "edit", Some("text/plain"), Some("4"))
+            } else if status == 307 {
+                ("POST", "abc", Some("text/plain"), Some("3"))
+            } else {
+                ("GET", "", None, None)
+            };
+            assert_eq!(
+                result["method"], method,
+                "{api:?} {status} {restart} {fulfill}"
+            );
+            assert_eq!(result["body"], body);
+            assert_eq!(result["contentType"], json!(content_type));
+            assert_eq!(result["contentLength"], json!(length));
+            assert_eq!(result["keep"], "edited");
+            assert_terminal(&mut ctx, &pauses, "Network.loadingFinished").await;
         }
     }
 }

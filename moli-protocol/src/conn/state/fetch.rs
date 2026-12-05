@@ -2498,6 +2498,7 @@ mod tests {
             document_url: test_url("page"),
             resource_type: SubresourceResourceType::Fetch,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: None,
         }
     }
@@ -2734,6 +2735,7 @@ mod tests {
         pending_b.request_stage_chain = Some(Box::new(PendingSubresourceFetchRequestStageChain {
             header_override: None,
             url: test_url("api"),
+            url_overridden: false,
             method: "GET".to_owned(),
             headers: Vec::new().into(),
             body: None,
@@ -2910,6 +2912,7 @@ mod tests {
             Some(Box::new(PendingSubresourceFetchRequestStageChain {
                 header_override: None,
                 url: test_url("api"),
+                url_overridden: false,
                 method: "GET".to_owned(),
                 headers: Vec::new().into(),
                 body: None,
