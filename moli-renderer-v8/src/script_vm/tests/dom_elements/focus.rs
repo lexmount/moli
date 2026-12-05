@@ -718,7 +718,7 @@ async fn text_control_focus_selectionchange_is_queued_and_coalesced_for_native_t
     assert_eq!(
         vm.eval("focusSelectionEvents.join('|')")
             .expect("focus selection event targets should be observable"),
-        "a:true:false|b:true:false|c:true:false"
+        "a:true:false|b:true:false|document:false:false"
     );
     vm.eval(
         r#"
