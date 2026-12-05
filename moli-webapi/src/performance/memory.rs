@@ -45,7 +45,9 @@ struct MemoryInfoObjectDeclaration<'scope> {
 #[derive(Clone, Copy)]
 struct HeapSample {
     taken_at: Instant,
-    sizes: [f64; 3],
+    total: f64,
+    used: f64,
+    limit: f64,
 }
 
 pub fn performance_memory_getter<'s>(
@@ -66,7 +68,7 @@ pub fn performance_memory_getter<'s>(
 pub fn legacy_memory_info<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let sizes = heap_sample(scope);
+    let sample = heap_sample(scope);
     let context = scope.get_current_context();
     let prototype = match context
         .get_embedder_data(scope, MEMORY_INFO_PROTOTYPE)
@@ -80,7 +82,7 @@ pub fn legacy_memory_info<'s>(
             prototype
         }
     };
-    MemoryInfoObjectDeclaration::new(Some(prototype), sizes[0], sizes[1], sizes[2])
+    MemoryInfoObjectDeclaration::new(Some(prototype), sample.total, sample.used, sample.limit)
         .bind(scope)
         .ok()
 }
@@ -100,26 +102,23 @@ fn memory_info_getter<'s>(
     rv.set(value);
 }
 
-fn heap_sample(scope: &mut v8::PinScope<'_, '_>) -> [f64; 3] {
+fn heap_sample(scope: &mut v8::PinScope<'_, '_>) -> HeapSample {
     let now = Instant::now();
     if let Some(sample) = scope.get_slot::<HeapSample>()
         && now.duration_since(sample.taken_at) < SAMPLE_INTERVAL
     {
-        return sample.sizes;
+        return *sample;
     }
     let statistics = scope.get_heap_statistics();
     let external = statistics.external_memory();
-    let sizes = [
-        statistics.total_physical_size().saturating_add(external),
-        statistics.used_heap_size().saturating_add(external),
-        statistics.heap_size_limit(),
-    ]
-    .map(|size| quantize_heap_size(size) as f64);
-    scope.set_slot(HeapSample {
+    let sample = HeapSample {
         taken_at: now,
-        sizes,
-    });
-    sizes
+        total: quantize_heap_size(statistics.total_physical_size().saturating_add(external)) as f64,
+        used: quantize_heap_size(statistics.used_heap_size().saturating_add(external)) as f64,
+        limit: quantize_heap_size(statistics.heap_size_limit()) as f64,
+    };
+    scope.set_slot(sample);
+    sample
 }
 
 // Chromium's legacy API exposes coarse, rate-limited V8 statistics. Use 100
