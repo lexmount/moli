@@ -580,7 +580,7 @@ impl DocumentRuntime {
         handle: DomHandle,
         deep: bool,
     ) -> Option<DomHandle> {
-        let clone = self.clone_node_before_upgrade(scope, host_ptr, handle, deep)?;
+        let clone = self.clone_node_before_upgrade(scope, host_ptr, handle, deep, None)?;
         let upgraded =
             custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {
                 custom_elements::upgrade_subtree_if_defined(scope, host_ptr, clone)
@@ -594,11 +594,14 @@ impl DocumentRuntime {
         host_ptr: *mut PageScriptHost,
         handle: DomHandle,
         deep: bool,
+        exclude_descendant: Option<fn(&Node) -> bool>,
     ) -> Option<DomHandle> {
         let character_set = self
             .document_character_set_for_handle(handle)
             .map(str::to_owned);
-        let clone = self.dom_host.clone_node(handle, deep)?;
+        let (clone, source_pairs) =
+            self.dom_host
+                .clone_node_with_source_pairs(handle, deep, exclude_descendant)?;
         if self.dom_host.node(clone).is_some_and(Node::is_document) {
             let host = unsafe { &mut *host_ptr };
             let context = host
@@ -613,8 +616,11 @@ impl DocumentRuntime {
                 .set_document_character_set_for_handle(clone, &character_set);
         }
         self.initialize_cloned_event_handler_content_attributes(scope, host_ptr, clone);
-        let registry_retargets =
-            custom_elements::registry_association_retargets_for_clone(host_ptr, handle, clone);
+        let registry_retargets = custom_elements::registry_association_retargets_for_clone(
+            host_ptr,
+            clone,
+            &source_pairs,
+        );
         custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
         Some(clone)
     }
