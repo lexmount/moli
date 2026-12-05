@@ -19,6 +19,7 @@ pub(crate) use attr_object::{detach_cached_attr_for_removal, live_get_attribute_
 pub(in crate::native_bridge) use attr_object::{
     is_attr_node_value, live_get_attribute_node_ns_object,
 };
+pub(in crate::native_bridge::document) use attribute_node::create_namespaced_document_attribute;
 pub(in crate::native_bridge::document) use attribute_node::native_attr_object_from_snapshot;
 pub(super) use attribute_node::{
     detached_create_attribute_method_callback, detached_create_attribute_ns_method_callback,

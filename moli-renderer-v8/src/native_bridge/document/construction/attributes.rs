@@ -61,24 +61,11 @@ pub(in crate::native_bridge) fn node_create_attribute_ns_callback<'s>(
     let Some(parsed) = webidl::parse_args::<DocumentCreateAttributeNsArgs>(scope, &args) else {
         return;
     };
-    let namespace = normalize_namespace(parsed.namespace);
-    let (prefix, local_name) =
-        match validate_qualified_name_and_namespace(namespace.as_deref(), &parsed.qualified_name) {
-            Ok(parts) => parts,
-            Err((name, code, message)) => {
-                throw_dom_exception(scope, name, code, message);
-                return;
-            }
-        };
-    match new_document_attr_object(
+    super::super::attributes::create_namespaced_document_attribute(
         scope,
         args.this(),
+        parsed.namespace,
         &parsed.qualified_name,
-        namespace.as_deref(),
-        prefix.as_deref(),
-        &local_name,
-    ) {
-        Some(attr) => rv.set(attr.into()),
-        None => rv.set_null(),
-    }
+        rv,
+    );
 }

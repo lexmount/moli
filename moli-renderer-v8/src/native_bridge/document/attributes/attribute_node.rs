@@ -724,15 +724,31 @@ pub(in crate::native_bridge::document) fn detached_create_attribute_method_callb
 pub(in crate::native_bridge::document) fn detached_create_attribute_ns_method_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(parsed) = webidl::parse_args::<DetachedDocumentCreateAttributeNsArgs>(scope, &args)
     else {
         return;
     };
-    let namespace = normalize_namespace(parsed.namespace);
+    create_namespaced_document_attribute(
+        scope,
+        args.this(),
+        parsed.namespace,
+        &parsed.qualified_name,
+        rv,
+    );
+}
+
+pub(in crate::native_bridge::document) fn create_namespaced_document_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    document: v8::Local<'s, v8::Object>,
+    namespace: Option<String>,
+    qualified_name: &str,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let namespace = normalize_namespace(namespace);
     let (prefix, local_name) =
-        match validate_qualified_name_and_namespace(namespace.as_deref(), &parsed.qualified_name) {
+        match validate_qualified_name_and_namespace(namespace.as_deref(), qualified_name) {
             Ok(parts) => parts,
             Err((name, code, message)) => {
                 throw_dom_exception(scope, name, code, message);
@@ -741,8 +757,8 @@ pub(in crate::native_bridge::document) fn detached_create_attribute_ns_method_ca
         };
     match new_document_attr_object(
         scope,
-        args.this(),
-        &parsed.qualified_name,
+        document,
+        qualified_name,
         namespace.as_deref(),
         prefix.as_deref(),
         &local_name,
