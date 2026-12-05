@@ -131,17 +131,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
         WebSocketEvent::Error { message, .. } => {
             let error = new_websocket_error_object(scope, message, Some(1006), "");
             set_websocket_value_slot(scope, stream, WEBSOCKET_STREAM_ERROR_SLOT, error);
-            if let Some(readable) =
-                websocket_object_slot(scope, stream, WEBSOCKET_STREAM_READABLE_SLOT)
-            {
-                error_stream(scope, readable, error);
-            }
-            if let Some(writable) =
-                websocket_object_slot(scope, stream, WEBSOCKET_STREAM_WRITABLE_SLOT)
-            {
-                reject_all_websocket_stream_pending_writes(scope, writable, error);
-                error_writable_stream_with_value(scope, writable, error);
-            }
+            error_websocket_stream_pair(scope, stream, error);
             reject_websocket_stream_promise(
                 scope,
                 stream,
@@ -211,17 +201,7 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
                         set_websocket_value_slot(scope, stream, WEBSOCKET_STREAM_ERROR_SLOT, error);
                         error
                     });
-                if let Some(readable) =
-                    websocket_object_slot(scope, stream, WEBSOCKET_STREAM_READABLE_SLOT)
-                {
-                    error_stream(scope, readable, error);
-                }
-                if let Some(writable) =
-                    websocket_object_slot(scope, stream, WEBSOCKET_STREAM_WRITABLE_SLOT)
-                {
-                    reject_all_websocket_stream_pending_writes(scope, writable, error);
-                    error_writable_stream_with_value(scope, writable, error);
-                }
+                error_websocket_stream_pair(scope, stream, error);
                 reject_websocket_stream_promise(
                     scope,
                     stream,
@@ -231,6 +211,20 @@ pub(super) fn dispatch_websocket_stream_event<'s>(
             }
             WebSocketDispatchResult::Dispatched
         }
+    }
+}
+
+fn error_websocket_stream_pair<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    error: v8::Local<'s, v8::Value>,
+) {
+    if let Some(readable) = websocket_object_slot(scope, stream, WEBSOCKET_STREAM_READABLE_SLOT) {
+        error_stream(scope, readable, error);
+    }
+    if let Some(writable) = websocket_object_slot(scope, stream, WEBSOCKET_STREAM_WRITABLE_SLOT) {
+        reject_all_websocket_stream_pending_writes(scope, writable, error);
+        error_writable_stream_with_value(scope, writable, error);
     }
 }
 
