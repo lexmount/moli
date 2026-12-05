@@ -1017,68 +1017,7 @@ impl Browser {
     }
 
     async fn fetch_internal(&self, request: Request, stage: PageVmInitStage) -> Result<Page> {
-        let request = self.initial_navigation_request(request);
-        let raw_url = request.url.as_str().to_owned();
-        let requested_url = request.url.clone();
-        if is_about_blank_url(&requested_url) {
-            return self
-                .materialize_static_html_page(
-                    &raw_url,
-                    requested_url,
-                    stage,
-                    RendererReplyBoundary::Stage,
-                    None,
-                    String::new(),
-                    StaticPageCreation::default(),
-                )
-                .await;
-        }
-        let navigation_loader = NavigationResourceLoader::new(
-            self.resource_request_client(),
-            requested_url.clone(),
-            moli_renderer_v8::network::RendererResourceTaskRunner::from_current_tokio()?,
-        );
-        let service_worker_fetch = self
-            .fetch_service_worker_main_resource_for_navigation(&request, &navigation_loader)
-            .await?;
-        let RendererServiceWorkerMainResourceFetch {
-            reserved_client,
-            response,
-        } = service_worker_fetch;
-        if let Some(response) = response {
-            navigation_loader.note_service_worker_response_ready()?;
-            let document_fetch_context_seed =
-                navigation_loader.commit(response.final_url.clone())?;
-            let response = streaming_raw_response_from_navigation_response(response)?;
-            let page = self
-                .materialize_streaming_raw_response_page(
-                    &raw_url,
-                    requested_url,
-                    stage,
-                    RendererReplyBoundary::Stage,
-                    None,
-                    response,
-                    document_fetch_context_seed,
-                    reserved_client,
-                )
-                .await?;
-            ensure_http_status_success(page.final_url().as_str(), page.status(), false)?;
-            return Ok(page);
-        }
-        let response = navigation_loader.fetch_raw_stream(request).await?;
-        let document_fetch_context_seed = navigation_loader.commit(response.final_url.clone())?;
-        let page = self
-            .materialize_streaming_raw_response_page(
-                &raw_url,
-                requested_url,
-                stage,
-                RendererReplyBoundary::Stage,
-                None,
-                response,
-                document_fetch_context_seed,
-                reserved_client,
-            )
-            .await?;
+        let page = self.fetch_allow_http_error_internal(request, stage).await?;
         ensure_http_status_success(page.final_url().as_str(), page.status(), false)?;
         Ok(page)
     }
