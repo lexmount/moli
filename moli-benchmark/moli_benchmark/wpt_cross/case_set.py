@@ -603,6 +603,7 @@ def _discovered_script_paths(rel: str, meta: AnyJsMeta) -> list[str]:
 
 
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+JS_COMMENT_PREAMBLE_RE = re.compile(r"\A(?:[ \t]*(?://[^\r\n]*)?\r?\n)+")
 ANY_JS_META_RE = re.compile(r"^//\s*META:\s*(\w*)=(.*)$")
 
 
@@ -738,7 +739,7 @@ def _preload_count_handler_reference_patterns(directory: str) -> tuple[re.Patter
 @lru_cache(maxsize=None)
 def _common_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
     references = []
-    for resource in ("common/echo.py", "common/slow.py"):
+    for resource in ("common/echo.py", "common/slow.py", "common/redirect.py"):
         relative = posixpath.relpath(resource, directory)
         references.extend(("/" + resource, relative, "./" + relative))
     return tuple(
@@ -1039,7 +1040,8 @@ def _xhr_response_handler_reference_patterns(directory: str) -> tuple[re.Pattern
                  "inspect-headers.py", "echo-headers.py", "content.py",
                  "echo-content-type.py", "win-1252-xml.py", "win-1252-html.py",
                  "invalid-utf8-html.py", "shift-jis-html.py", "img-utf8-html.py",
-                 "empty-div-utf8-html.py"):
+                 "empty-div-utf8-html.py", "invalid-utf8.py", "json-with-bom.py",
+                 "content-in-chunks.py"):
         resource = f"xhr/resources/{name}"
         relative = posixpath.relpath(resource, directory)
         references.extend(("/" + resource, relative, "./" + relative))
@@ -1060,6 +1062,13 @@ def _has_unsupported_server_feature(
 ) -> bool:
     if strip_html_comments:
         text = HTML_COMMENT_RE.sub("", text)
+    elif rel is not None and rel.endswith(".js") and (preamble := JS_COMMENT_PREAMBLE_RE.match(text)):
+        # Keep test metadata because it can load resources.
+        metadata = "".join(
+            line for line in preamble[0].splitlines(keepends=True)
+            if ANY_JS_META_RE.match(line.lstrip())
+        )
+        text = metadata + text[preamble.end():]
     for supported in _supported_wptserve_handler_references(rel):
         text = supported.sub("", text)
     return any(token in text for token in UNSUPPORTED_SERVER_FEATURE_SUBSTRINGS)
@@ -1067,14 +1076,17 @@ def _has_unsupported_server_feature(
 
 @lru_cache(maxsize=None)
 def _eventsource_handler_reference_patterns(directory: str) -> tuple[re.Pattern[str], ...]:
-    resource = "eventsource/resources/message.py"
-    relative = posixpath.relpath(resource, directory)
+    references = []
+    for name in ("message.py", "last-event-id.py"):
+        resource = f"eventsource/resources/{name}"
+        relative = posixpath.relpath(resource, directory)
+        references.extend(("/" + resource, relative, "./" + relative))
     return tuple(
         re.compile(
             rf"(?<![A-Za-z0-9_./-]){re.escape(reference)}"
             rf"{WPTSERVE_HANDLER_TRAILING_BOUNDARY}"
         )
-        for reference in ("/" + resource, relative, "./" + relative)
+        for reference in references
     )
 
 
