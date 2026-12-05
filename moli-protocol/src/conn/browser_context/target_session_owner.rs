@@ -1,9 +1,7 @@
 use anyhow::Result;
 
 use super::*;
-use crate::automation::{
-    AutomationContext, DevToolsNetworkInterceptId, DevToolsNetworkResourceType,
-};
+use crate::automation::{AutomationContext, DevToolsNetworkResourceType};
 use crate::conn::state::{
     BrowserContextPageStorageHandles, BrowserContextResourceStorageHandles, DevToolsSessionState,
     PageNavigationHistoryEntry, PageTargetHost, RendererMainDocumentCommitSeed,
@@ -114,7 +112,6 @@ pub(crate) struct TargetNavigationRequestPreflight {
     pub(crate) document_fetch_request_stage: Option<FetchRequestStage>,
     pub(crate) document_fetch_response_stage_candidate: bool,
     pub(crate) document_auth_required: bool,
-    pub(crate) document_auth_required_blocked_intercepts: Vec<DevToolsNetworkInterceptId>,
     pub(crate) document_loader_id: String,
     pub(crate) document_request_id: Option<String>,
     pub(crate) fetch_navigation_request_id: Option<String>,
@@ -895,11 +892,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
             };
             let document_auth_required =
                 !is_data_url && fetch_config.matches_auth_required(requested_url);
-            let document_auth_required_blocked_intercepts = if document_auth_required {
-                fetch_config.matching_auth_required_network_intercepts(requested_url)
-            } else {
-                Vec::new()
-            };
             let observes_document_request = target_has_network_event_listeners
                 || (!is_data_url && (fetch_config.is_enabled() || document_auth_required));
             let needs_fetch_navigation_request_id =
@@ -923,7 +915,6 @@ impl<'a> TargetSessionOwnerMut<'a> {
                 document_fetch_request_stage,
                 document_fetch_response_stage_candidate,
                 document_auth_required,
-                document_auth_required_blocked_intercepts,
                 document_loader_id,
                 document_request_id,
                 fetch_navigation_request_id,
@@ -3455,11 +3446,6 @@ mod tests {
         );
         assert_eq!(preflight.fetch_navigation_request_id, None);
         assert!(!preflight.document_auth_required);
-        assert!(
-            preflight
-                .document_auth_required_blocked_intercepts
-                .is_empty()
-        );
     }
 
     #[test]
@@ -3615,11 +3601,6 @@ mod tests {
         );
         assert_eq!(preflight.fetch_navigation_request_id, None);
         assert!(!preflight.document_auth_required);
-        assert!(
-            preflight
-                .document_auth_required_blocked_intercepts
-                .is_empty()
-        );
     }
 
     #[test]

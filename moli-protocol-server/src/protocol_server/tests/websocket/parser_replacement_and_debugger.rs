@@ -1283,7 +1283,7 @@ async fn websocket_cdp_fetch_transport_waits_allow_target_close_without_releasin
 }
 
 #[tokio::test]
-async fn websocket_cdp_fetch_disable_revokes_pending_transport_before_reenable() {
+async fn websocket_cdp_fetch_disable_revokes_auth_wait_and_preserves_accepted_request() {
     for phase in ["headers", "challenge-body", "auth-retry"] {
         verify_fetch_document_transport_wait(phase, true, FetchTransportFinish::Disable).await;
     }
@@ -1441,129 +1441,203 @@ async fn assert_document_response_handler_ownership(renderer_initiated: bool) {
 }
 
 #[tokio::test]
-async fn websocket_cdp_fetch_frontend_disconnect_settles_other_sessions_navigation() {
+async fn websocket_cdp_accepted_fetch_continue_survives_frontend_disconnect() {
+    verify_accepted_fetch_continue(true, false).await;
+}
+
+#[tokio::test]
+async fn websocket_cdp_accepted_fetch_continue_survives_disable_and_reenable() {
+    verify_accepted_fetch_continue(false, false).await;
+    verify_accepted_fetch_continue(false, true).await;
+}
+
+async fn verify_accepted_fetch_continue(disconnect: bool, auth_challenge: bool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let requests = Arc::new(AtomicUsize::new(0));
     let requested = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
-    let requested_for_route = Arc::clone(&requested);
-    let release_for_route = Arc::clone(&release);
-    let fixture = Router::new()
-        .route(
-            "/held",
-            get(move || {
-                let requested = Arc::clone(&requested_for_route);
-                let release = Arc::clone(&release_for_route);
-                async move {
-                    requested.notify_one();
-                    release.notified().await;
-                    "stale response"
+    let fixture = Router::new().route(
+        "/held",
+        get({
+            let requests = requests.clone();
+            let requested = requested.clone();
+            let release = release.clone();
+            move || async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                requested.notify_one();
+                release.notified().await;
+                let page = axum::response::Html("<!doctype html><p>original response</p>");
+                if auth_challenge {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        [("www-authenticate", "Basic realm=\"held-navigation\"")],
+                        page,
+                    )
+                        .into_response()
+                } else {
+                    page.into_response()
                 }
-            }),
-        )
-        .route(
-            "/replacement",
-            get(|| async {
-                (
-                    [(axum::http::header::CONTENT_TYPE.as_str(), "text/html")],
-                    "<!doctype html><p>surviving session</p>",
-                )
-            }),
-        );
+            }
+        }),
+    );
     let (fixture_addr, _fixture_server) =
-        spawn_dedicated_fixture_server(fixture, "fetch-owner-disconnect");
+        spawn_dedicated_fixture_server(fixture, "accepted-fetch-continue");
+    let url = format!("http://{fixture_addr}/held");
     let (cdp_addr, protocol_server) = spawn_test_protocol_server().await;
-    let endpoint = discover_browser_websocket_url(cdp_addr)
-        .await
-        .expect("discover browser endpoint");
-    let (mut socket, _) = connect_async(&endpoint).await.unwrap();
-    let (mut fetch_frontend, _) = connect_async(&endpoint).await.unwrap();
-    let context = cdp_create_browser_context(&mut socket, 1).await;
-    let session = cdp_create_attached_target(&mut socket, 2, &context).await;
-    let attached = send_cdp_command(
-        &mut fetch_frontend,
-        1,
-        "Target.attachToTarget",
-        None,
-        json!({"targetId": session.target_id, "flatten": true}),
-    )
-    .await;
-    let fetch_session =
-        attached.iter().find(|message| message["id"] == 1).unwrap()["result"]["sessionId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-    let _ = send_cdp_command(
-        &mut fetch_frontend,
-        2,
-        "Fetch.enable",
-        Some(&fetch_session),
-        json!({"patterns": [{"urlPattern": "*held", "requestStage": "Request"}]}),
-    )
-    .await;
-    let _ = send_cdp_command(
-        &mut socket,
+    let endpoint = discover_browser_websocket_url(cdp_addr).await.unwrap();
+    let (mut driver, _) = connect_async(&endpoint).await.unwrap();
+    let (mut interceptor, _) = connect_async(&endpoint).await.unwrap();
+    let context = cdp_create_browser_context(&mut driver, 1).await;
+    let target = cdp_create_attached_target(&mut driver, 2, &context).await;
+    let enabled = send_cdp_command(
+        &mut driver,
         4,
-        "Page.enable",
-        Some(&session.session_id),
+        "Network.enable",
+        Some(&target.session_id),
         json!({}),
     )
     .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    let attached = send_cdp_command(
+        &mut interceptor,
+        1,
+        "Target.attachToTarget",
+        None,
+        json!({"targetId": target.target_id, "flatten": true}),
+    )
+    .await;
+    let fetch_session = attached.last().unwrap()["result"]["sessionId"]
+        .as_str()
+        .expect("Fetch session");
+    let enabled = send_cdp_command(
+        &mut interceptor,
+        2,
+        "Fetch.enable",
+        Some(fetch_session),
+        json!({
+            "handleAuthRequests": auth_challenge,
+            "patterns": [{"urlPattern": "*held", "requestStage": "Request"}]
+        }),
+    )
+    .await;
+    assert_eq!(enabled.last().unwrap()["result"], json!({}));
     send_cdp_command_without_wait(
-        &mut socket,
+        &mut driver,
         6,
         "Page.navigate",
-        Some(&session.session_id),
-        json!({"url": format!("http://{fixture_addr}/held")}),
+        Some(&target.session_id),
+        json!({"url": url}),
     )
     .await;
-    let paused = recv_until_match(&mut fetch_frontend, |message| {
+    let paused = recv_until_match(&mut interceptor, |message| {
         message["method"] == "Fetch.requestPaused"
+            && message["sessionId"] == fetch_session
+            && message["params"]["request"]["url"] == url
     })
     .await;
-    let request_id = paused.last().unwrap()["params"]["requestId"].clone();
-    send_cdp_command_without_wait(
-        &mut fetch_frontend,
+    let pause = &paused.last().unwrap()["params"];
+    let continued = send_cdp_command(
+        &mut interceptor,
         3,
         "Fetch.continueRequest",
-        Some(&fetch_session),
-        json!({"requestId": request_id}),
+        Some(fetch_session),
+        json!({"requestId": pause["requestId"], "interceptResponse": true}),
     )
     .await;
-    timeout(Duration::from_secs(30), requested.notified())
-        .await
-        .unwrap();
-    // Only the Fetch owner leaves. The source navigation and its Page belong
-    // to a different live frontend and still need their terminal response.
-    fetch_frontend.close(None).await.unwrap();
-    let settled = recv_until_id(&mut socket, 6).await;
-    let settled = settled.iter().find(|message| message["id"] == 6).unwrap();
-    assert!(
-        settled.get("error").is_some() || settled["result"]["errorText"].is_string(),
-        "{settled:#?}"
-    );
-    timeout(
-        Duration::from_secs(30),
-        cdp_navigate_and_wait_for_load(
-            &mut socket,
-            8,
-            &session.session_id,
-            &format!("http://{fixture_addr}/replacement"),
-        ),
-    )
-    .await
-    .expect("detaching the Fetch owner must preserve the other session's usable target");
     assert_eq!(
-        cdp_runtime_evaluate_string(
-            &mut socket,
-            &session.session_id,
-            9,
-            "document.querySelector('p').textContent"
+        continued.last().unwrap()["result"],
+        json!({}),
+        "{continued:?}"
+    );
+    timeout(Duration::from_secs(10), requested.notified())
+        .await
+        .expect("the accepted request must arrive while headers are held");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    if disconnect {
+        super::navigation_and_load_progress::close_navigation_socket(&mut interceptor).await;
+    } else {
+        for (id, method, params) in [
+            (4, "Fetch.disable", json!({})),
+            (
+                5,
+                "Fetch.enable",
+                json!({"patterns": [{"urlPattern": "*unrelated"}]}),
+            ),
+        ] {
+            let reply =
+                send_cdp_command(&mut interceptor, id, method, Some(fetch_session), params).await;
+            assert_eq!(reply.last().unwrap()["result"], json!({}), "{reply:?}");
+        }
+    }
+    release.notify_one();
+
+    let network_id = &pause["networkId"];
+    assert!(network_id.is_string());
+    let mut replied = false;
+    let mut finished = false;
+    let mut observed = recv_until_match(&mut driver, |message| {
+        replied |= message["id"] == 6;
+        finished |= message["method"] == "Network.loadingFinished"
+            && message["params"]["requestId"] == *network_id;
+        replied && finished
+    })
+    .await;
+    observed.extend(
+        send_cdp_command(
+            &mut driver,
+            7,
+            "Runtime.evaluate",
+            Some(&target.session_id),
+            json!({"expression": "document.querySelector('p').textContent"}),
         )
         .await,
-        "surviving session"
     );
-    release.notify_one();
-    let _ = socket.close(None).await;
-    protocol_server.abort();
+    assert_eq!(
+        observed.last().unwrap()["result"]["result"]["value"],
+        "original response"
+    );
+    let replies: Vec<_> = observed
+        .iter()
+        .filter(|message| message["id"] == 6)
+        .collect();
+    assert_eq!(replies.len(), 1, "{observed:?}");
+    assert_eq!(replies[0]["sessionId"], target.session_id);
+    assert!(replies[0]["result"]["loaderId"].is_string(), "{replies:?}");
+    assert!(
+        replies[0]["result"].get("errorText").is_none(),
+        "{replies:?}"
+    );
+    let terminal: Vec<_> = observed
+        .iter()
+        .filter(|message| {
+            matches!(
+                message["method"].as_str(),
+                Some("Network.loadingFinished" | "Network.loadingFailed")
+            ) && message["params"]["requestId"] == *network_id
+        })
+        .collect();
+    assert_eq!(terminal.len(), 1, "{observed:?}");
+    assert_eq!(terminal[0]["method"], "Network.loadingFinished");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    if !disconnect {
+        let messages =
+            send_cdp_command(&mut interceptor, 8, "Browser.getVersion", None, json!({})).await;
+        assert!(
+            messages.iter().all(|message| {
+                !matches!(
+                    message["method"].as_str(),
+                    Some("Fetch.requestPaused" | "Fetch.authRequired")
+                )
+            }),
+            "the replacement registration must not receive the old interception: {messages:?}"
+        );
+        let _ = interceptor.close(None).await;
+    }
+    let _ = driver.close(None).await;
+    abort_test_cdp_server(protocol_server).await;
 }
 
 async fn verify_fetch_document_transport_wait(
@@ -1701,7 +1775,7 @@ async fn verify_fetch_document_transport_wait(
         );
     } else {
         let disabled = finish == FetchTransportFinish::Disable;
-        let active_continue = if phase == "auth-retry" { 10 } else { 7 };
+        let revoked_auth_command = disabled && phase == "auth-retry";
         if disabled {
             let reply = send_cdp_command(
                 &mut socket,
@@ -1731,24 +1805,37 @@ async fn verify_fetch_document_transport_wait(
                 )
                 .await,
             );
-            for id in [6, active_continue] {
+            let replies: &[u64] = if revoked_auth_command { &[6, 10] } else { &[7] };
+            for &id in replies {
                 if !observed.iter().any(|message| message["id"] == id) {
                     observed.extend(recv_until_id(&mut socket, id).await);
                 }
             }
+            if !revoked_auth_command {
+                assert!(
+                    observed.iter().all(|message| message["id"] != 6),
+                    "{observed:?}"
+                );
+            }
         }
+        send_cdp_command_without_wait(
+            &mut socket,
+            8,
+            "Page.navigate",
+            Some(&session.session_id),
+            json!({"url": format!("http://{fixture_addr}/replacement")}),
+        )
+        .await;
+        let mut replacement_replied = false;
+        let mut replacement_loaded = false;
         observed.extend(
-            timeout(
-                Duration::from_secs(30),
-                cdp_navigate_and_wait_for_load(
-                    &mut socket,
-                    8,
-                    &session.session_id,
-                    &format!("http://{fixture_addr}/replacement"),
-                ),
-            )
-            .await
-            .expect("replacement must load while A's transport is still held"),
+            recv_until_match(&mut socket, |message| {
+                replacement_replied |= message["id"] == 8;
+                replacement_loaded |= message["method"] == "Page.loadEventFired"
+                    && message["sessionId"] == session.session_id;
+                replacement_replied && replacement_loaded
+            })
+            .await,
         );
         // The replacement committed before allowing any stale fixture result.
         release.notify_one();
@@ -1770,12 +1857,12 @@ async fn verify_fetch_document_transport_wait(
                 "{observed:#?}"
             );
             let response = observed.iter().find(|message| message["id"] == id).unwrap();
-            if disabled && id == active_continue {
+            if revoked_auth_command && id == 10 {
                 assert_eq!(
                     response["error"]["message"], "CommandWaitCancelled",
                     "{observed:#?}"
                 );
-            } else if disabled && id == 6 {
+            } else if revoked_auth_command && id == 6 {
                 assert!(
                     response.get("error").is_some() || response["result"]["errorText"].is_string(),
                     "{observed:#?}"
@@ -1809,7 +1896,7 @@ async fn verify_fetch_document_transport_wait(
             })
             .collect();
         assert_eq!(failures.len(), 1, "{observed:#?}");
-        if disabled {
+        if revoked_auth_command {
             assert!(failures[0]["params"]["errorText"].is_string());
         } else {
             assert_eq!(failures[0]["params"]["errorText"], "net::ERR_ABORTED");

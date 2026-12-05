@@ -3335,7 +3335,7 @@ async fn close_aborts_paused_auth_navigation_and_clears_state() {
     let network_id = paused["params"]["networkId"].clone();
     ctx.sent.clear();
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 261,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",

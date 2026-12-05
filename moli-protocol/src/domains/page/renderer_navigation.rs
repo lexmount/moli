@@ -10,8 +10,8 @@ use crate::conn::{
 use crate::domains::{
     command_output::{CommandOutputBuffer, CommandOutputPlan},
     fetch::{
-        NavigationTermination, PreparedFetchNavigationResponse,
-        PreparedInterceptedNavigationRequest,
+        DocumentNavigationResponse, NavigationTermination, PreparedFetchNavigationResponse,
+        prepare_document_navigation_request,
     },
     network,
 };
@@ -43,7 +43,7 @@ enum RendererNavigationWork {
     },
     Complete(CommandOutputPlan),
     Load(Box<BackgroundNavigationLoadJob>),
-    Request(Box<PreparedInterceptedNavigationRequest>),
+    Request(DocumentNavigationResponse),
     SameDocument {
         pending: PendingPageCommand,
         binding: Option<TargetRootDocumentProtocolAttachmentIdentity>,
@@ -63,7 +63,7 @@ impl RendererNavigationSource {
         token: DocumentNavigationToken,
         state: NavigationDispatchState,
     ) -> Self {
-        let mut termination = NavigationTermination::new(conn, state.owner(), Some(&token), &state);
+        let mut termination = NavigationTermination::new_for_target(conn, Some(&token), &state);
         let commit = termination
             .as_mut()
             .map(NavigationTermination::prepare_document_commit)
@@ -328,10 +328,9 @@ impl PreparedRendererNavigation {
             .as_ref()
             .map(NavigationTermination::response_transfer)
             .unwrap_or_default();
-        let request =
-            PreparedInterceptedNavigationRequest::new(conn, pending, None, None, transfer);
+        let request = prepare_document_navigation_request(conn, pending, None, None, transfer);
         Self {
-            work: RendererNavigationWork::Request(Box::new(request)),
+            work: RendererNavigationWork::Request(request),
             source: Some(navigation),
             owner,
             prefix: CommandOutputPlan::default(),
@@ -391,7 +390,19 @@ impl PreparedRendererNavigation {
                         return Ok(());
                     }
                     PreparedFetchNavigationResponse::Superseded => {
-                        Err(moli_fetch::FetchCancelled.into())
+                        let finish = context.with_state(driver, |access, context| {
+                            access.prepare_superseded_fetch_navigation(
+                                source.token.clone(),
+                                source.state.clone(),
+                                context,
+                            )
+                        })?;
+                        source.disarm();
+                        context
+                            .context_mut()
+                            .protocol_events_mut()
+                            .extend(finish.wait_using(driver).await?);
+                        return Ok(());
                     }
                 };
                 source.finish_response(response, driver, context).await?;
@@ -562,7 +573,7 @@ pub(crate) struct PreparedPageNavigationCompletion {
 
 enum PageNavigationResponse {
     Result(Result<NavigationLoadOutcome>),
-    Request(Box<PreparedInterceptedNavigationRequest>),
+    Request(DocumentNavigationResponse),
 }
 
 impl PreparedPageNavigationCompletion {
@@ -599,11 +610,10 @@ impl PreparedPageNavigationCompletion {
             .as_ref()
             .map(NavigationTermination::response_transfer)
             .unwrap_or_default();
-        let request =
-            PreparedInterceptedNavigationRequest::new(conn, pending, None, None, transfer);
+        let request = prepare_document_navigation_request(conn, pending, None, None, transfer);
         Self {
             source,
-            response: PageNavigationResponse::Request(Box::new(request)),
+            response: PageNavigationResponse::Request(request),
             prefix,
         }
     }

@@ -407,7 +407,7 @@ async fn rust_cdp_playwright_route_continue_underlying_document_contract() {
     }))
     .await;
     let request_id = paused_request_id(&mut ctx, "Document");
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 83_007,
         "method": "Fetch.continueRequest",
         "sessionId": attached.session_id,

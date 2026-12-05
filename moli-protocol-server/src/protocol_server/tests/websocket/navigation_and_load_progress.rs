@@ -225,7 +225,7 @@ async fn assert_navigation_survives_disconnect(phase: NavigationAtDisconnect) {
     abort_test_cdp_server(server).await;
 }
 
-async fn close_navigation_socket(
+pub(super) async fn close_navigation_socket(
     socket: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,

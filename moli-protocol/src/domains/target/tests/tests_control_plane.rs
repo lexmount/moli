@@ -1041,7 +1041,7 @@ async fn same_context_targets_keep_paused_fetch_state_target_local_after_switchi
     .await;
     ctx.expect_result(104202, json!({}), None);
 
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 104203,
         "method": "Fetch.continueRequest",
         "sessionId": first_session_id,

@@ -29,7 +29,7 @@ async fn begin_navigation(ctx: &mut TestContext, url: &str, intercept_response: 
             && message["params"].get("responseStatusCode").is_none()
     });
     let network_id = paused["params"]["networkId"].as_str().unwrap().to_owned();
-    ctx.process_async(json!({
+    ctx.continue_request_and_wait_for_navigation(json!({
         "id": 2001,
         "method": "Fetch.continueRequest",
         "sessionId": "SID-1",
