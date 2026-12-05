@@ -541,6 +541,30 @@ class WptCrossFixtureResponsesTests(WptCrossTestCase):
                                 response.read(), b"FAIL" if method == "GET" else b""
                             )
 
+    def test_fixture_server_echoes_escaped_multipart_form_body(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            (root_path / "resources").mkdir()
+            (root_path / "resources" / "testharness.js").write_text("// testharness")
+            with WptFixtureServer(root_path) as server:
+                body = b"--boundary\r\n\r\nslash\\\n\r\x00\x7f\xc3\xa9\r\n--boundary--\r\n"
+                content_type = "multipart/form-data; boundary=boundary"
+                request = Request(
+                    f"{server.base_url}/FileAPI/file/resources/echo-content-escaped.py",
+                    data=body,
+                    headers={"Content-Type": content_type},
+                )
+                with urlopen(request, timeout=2) as response:
+                    self.assertEqual(response.headers["Content-Type"], "text/plain; charset=UTF-8")
+                    self.assertEqual(response.headers["X-Request-Method"], "POST")
+                    self.assertEqual(response.headers["X-Request-Content-Length"], str(len(body)))
+                    self.assertEqual(response.headers["X-Request-Content-Type"], content_type)
+                    self.assertEqual(
+                        response.read(),
+                        b"--boundary\r\n\r\n"
+                        b"slash\\\\\\x0a\\x0d\\x00\\x7f\\xc3\\xa9\r\n--boundary--\r\n",
+                    )
+
     def test_fixture_server_parses_fetch_status_parameters_as_bytes(self) -> None:
         self.assertEqual(_fetch_status_response(""), (200, "OMG", "", b""))
         self.assertEqual(
