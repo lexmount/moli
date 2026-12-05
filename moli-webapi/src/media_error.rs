@@ -1,10 +1,22 @@
 //! Native media error values and their legacy constants.
 use crate::interfaces as web_api_interfaces;
-use moli_v8_util::{get_private_value, set_private_value, throw_type_error, v8_string};
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_v8_util::{
+    callback_data_index_value, callback_data_item, get_private_value, throw_type_error, v8_string,
+};
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 const MEDIA_ERROR_CODE_SLOT: &str = "__moliMediaErrorCode";
 const MEDIA_ERROR_MESSAGE_SLOT: &str = "__moliMediaErrorMessage";
+const MEDIA_ERROR_ATTRIBUTE_SLOTS: &[&str] = &[MEDIA_ERROR_CODE_SLOT, MEDIA_ERROR_MESSAGE_SLOT];
+
+#[derive(WebApiObject)]
+#[webapi(interface = web_api_interfaces::MediaError, require_prototype)]
+struct MediaErrorObjectDeclaration<'s> {
+    #[webapi(slot = MEDIA_ERROR_CODE_SLOT)]
+    code: u32,
+    #[webapi(slot = MEDIA_ERROR_MESSAGE_SLOT)]
+    message: v8::Local<'s, v8::String>,
+}
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaError, enumerable)]
@@ -24,40 +36,38 @@ struct MediaErrorConstantsDeclaration {
 struct MediaErrorPrototypeDeclaration {
     #[webapi(
         accessor_property,
-        getter = media_error_code_getter_callback,
+        getter = media_error_attribute_getter,
+        data = callback_data_index_value(scope, 0),
         enumerable
     )]
     code: (),
     #[webapi(
         accessor_property,
-        getter = media_error_message_getter_callback,
+        getter = media_error_attribute_getter,
+        data = callback_data_index_value(scope, 1),
         enumerable
     )]
     message: (),
 }
 
-fn media_error_code_getter_callback<'s>(
+fn media_error_attribute_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    let Some(code) = get_private_value(scope, args.this(), MEDIA_ERROR_CODE_SLOT) else {
+    let Some(slot) = callback_data_item(
+        scope,
+        &args,
+        MEDIA_ERROR_ATTRIBUTE_SLOTS,
+        "MediaError attributes",
+    ) else {
+        return;
+    };
+    let Some(value) = get_private_value(scope, args.this(), slot) else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
-    rv.set(code);
-}
-
-fn media_error_message_getter_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'s, v8::Value>,
-) {
-    let Some(message) = get_private_value(scope, args.this(), MEDIA_ERROR_MESSAGE_SLOT) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    rv.set(message);
+    rv.set(value);
 }
 
 pub fn new_media_error_value<'s>(
@@ -65,27 +75,9 @@ pub fn new_media_error_value<'s>(
     code: u32,
     message: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let prototype = moli_v8_util::global_constructor_prototype(scope, "MediaError")?;
-    let object = v8::Object::new(scope);
-    if object.set_prototype(scope, prototype.into()) != Some(true) {
-        return None;
-    }
-    web_api_interfaces::MediaError::DESCRIPTOR
-        .initialize(scope, object)
-        .ok()?;
-    set_private_value(
-        scope,
-        object,
-        MEDIA_ERROR_CODE_SLOT,
-        v8::Integer::new_from_unsigned(scope, code).into(),
-    );
-    set_private_value(
-        scope,
-        object,
-        MEDIA_ERROR_MESSAGE_SLOT,
-        v8_string(scope, message)?.into(),
-    );
-    Some(object)
+    MediaErrorObjectDeclaration::new(code, v8_string(scope, message)?)
+        .bind(scope)
+        .ok()
 }
 
 pub fn media_error_constructor_callback<'s>(
