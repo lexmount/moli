@@ -21,7 +21,7 @@ use std::{borrow::Cow, sync::LazyLock};
 use moli_css_parse::CssNumericContext;
 use moli_dom::native::{DomHost, NativeNodeId};
 use moli_layout::{
-    DocumentLayoutServices, LayoutImageResource,
+    DocumentLayoutServices, FrozenLayoutTree, LayoutImageResource,
     svg::{SvgSceneNode, SvgViewport},
 };
 use moli_svg::SvgLengthUnit;
@@ -111,11 +111,16 @@ pub trait SvgLayoutSource<'dom> {
         services: &mut DocumentLayoutServices,
         element_index: usize,
         elements: &mut Vec<NativeNodeId>,
-    ) -> Option<SvgSceneNode>;
+    ) -> Option<SvgForeignObjectLayout>;
 
     fn max_tree_depth(&self) -> usize {
         128
     }
+}
+
+pub struct SvgForeignObjectLayout {
+    pub node: SvgSceneNode,
+    pub subtree: Option<Box<FrozenLayoutTree<NativeNodeId>>>,
 }
 
 pub fn default_svg_languages() -> Cow<'static, [String]> {

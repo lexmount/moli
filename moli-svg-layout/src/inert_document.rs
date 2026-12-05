@@ -11,7 +11,7 @@ use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapsh
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
     DocumentLayoutServices, LayoutImageContent, LayoutImageResource, LayoutSize, LayoutTransform2D,
-    svg::{SvgPaintScene, SvgSceneNode, SvgViewport},
+    svg::{SvgPaintScene, SvgViewport},
 };
 use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue};
 use moli_web_mime::{
@@ -390,7 +390,7 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
         _services: &mut DocumentLayoutServices,
         _element_index: usize,
         _elements: &mut Vec<NativeNodeId>,
-    ) -> Option<SvgSceneNode> {
+    ) -> Option<crate::SvgForeignObjectLayout> {
         None
     }
 

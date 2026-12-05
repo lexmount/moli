@@ -3,14 +3,14 @@ mod inline_svg;
 mod inline_svg_html;
 pub(crate) use inline_svg::PageSvgLayoutSource;
 mod screen_styles;
-#[cfg(feature = "devtools")]
-pub(crate) use inline_svg::prepare_svg_paint;
-#[cfg(test)]
-pub(crate) use inline_svg::scene_count as svg_scene_count;
 pub(crate) use inline_svg::{
     SvgGeometry, pending_svg_geometry, prepare_svg_geometry,
     project_geometry as project_frozen_svg_geometry,
 };
+#[cfg(feature = "devtools")]
+pub(crate) use inline_svg::{project_paint as project_svg_paint, solve_svg_layout};
+#[cfg(test)]
+pub(crate) use inline_svg::{scene_count as svg_scene_count, solve_count as svg_solve_count};
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
@@ -371,32 +371,27 @@ fn finish_layout_with_svg_sources(
     publishes_geometry: bool,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     let svg_text_services = RefCell::new(services);
-    let freeze_input = |node, style: &moli_layout::ResolvedLayoutStyle, size| {
-        source.svg_input(node, style, size, &svg_text_services)
+    let solve = |_, _, node, style: &moli_layout::ResolvedLayoutStyle, size| {
+        source
+            .svg_input(node, style, size, &svg_text_services)
+            .map(std::sync::Arc::new)
     };
     let paint_geometry = RefCell::new(Vec::new());
-    let svg_image = |_,
-                     _,
-                     node,
-                     style: &moli_layout::ResolvedLayoutStyle,
-                     size,
-                     input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
-        let decode = |input| inline_svg::project_paint(input, size, publishes_geometry);
-        let decoded = if let Some(input) = input {
-            decode(input)
-        } else {
-            source
-                .svg_input(node, style, size, &svg_text_services)
-                .as_ref()
-                .and_then(decode)
-        };
+    let svg_image = |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
+        let decoded = inline_svg::project_paint(input, size, publishes_geometry);
         let (image, objects) = decoded.map_or_else(
             || (None, Vec::new()),
             |(image, objects)| (Some(image), objects),
         );
         // A screen geometry query can reuse the scene projected for paint.
         if publishes_geometry {
-            paint_geometry.borrow_mut().push((node, objects));
+            paint_geometry
+                .borrow_mut()
+                .push(moli_layout::InlineSvgGeometry {
+                    root: node,
+                    objects,
+                    input: Some(input.clone()),
+                });
         }
         image
     };
@@ -405,11 +400,12 @@ fn finish_layout_with_svg_sources(
         source,
         frames,
         moli_layout::InlineSvgConsumers {
-            freeze: freeze_svg_inputs.then_some(&freeze_input),
+            solve: Some(&solve),
+            freeze: freeze_svg_inputs,
             paint: Some(&svg_image),
         },
     )?;
-    pass.record_painted_svg_geometry(paint_geometry.into_inner());
+    pass.record_painted_svg_geometry(paint_geometry.into_inner())?;
     Ok(pass)
 }
 

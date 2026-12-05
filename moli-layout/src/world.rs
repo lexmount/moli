@@ -1,4 +1,11 @@
-use std::{collections::HashMap, fmt::Debug, hash::Hash, num::NonZeroU32, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    fmt::Debug,
+    hash::Hash,
+    num::NonZeroU32,
+    sync::Arc,
+};
 
 use style::Atom;
 use taffy::{Cache, DetailedLayoutInfo, Layout, Point, Size, Style};
@@ -601,6 +608,7 @@ where
     pub(crate) css_image_references: Vec<LayoutCssImageReference<N>>,
     pub(crate) inline_numeric_reuse: Option<Box<crate::inline::InlineNumericReuse>>,
     pub(crate) retained_inline_fonts: Option<Box<crate::text::LayoutFontInputs>>,
+    pub(crate) inline_svg_layouts: RefCell<HashMap<LayoutBoxId, InlineSvgLayout<N>>>,
     /// Full numeric measurement retains baselines without publishing layouts.
     pub(crate) measure_baselines: bool,
     /// Complete results within the current measurement, separate from the
@@ -617,6 +625,14 @@ where
     retained_cache_reads: Option<Box<RetainedCacheReads>>,
 }
 
+/// A SVG formatting context belongs to the CSS box that measured its viewport.
+#[derive(Debug)]
+pub(crate) struct InlineSvgLayout<N> {
+    pub(crate) size: crate::LayoutSize,
+    pub(crate) input: Option<Arc<crate::InlineSvgInput<N>>>,
+    pub(crate) image: Option<Option<crate::LayoutImageResource>>,
+}
+
 #[derive(Debug)]
 struct RetainedCacheReads {
     pending_slots: Vec<bool>,
@@ -627,6 +643,55 @@ impl<N> LayoutWorld<N>
 where
     N: Copy + Debug + Eq + Hash,
 {
+    pub(crate) fn invalidate_inline_svg_layouts(
+        &mut self,
+        source: &impl crate::LayoutSource<NodeId = N>,
+        changes: Option<&[crate::LayoutSourceChange<N>]>,
+    ) {
+        use crate::{LayoutReplacedKind, LayoutSourceChange};
+
+        if self.inline_svg_layouts.get_mut().is_empty() {
+            return;
+        }
+        let Some(changes) = changes else {
+            self.inline_svg_layouts.get_mut().clear();
+            return;
+        };
+        let mut affected = HashSet::new();
+        for &change in changes {
+            let changed = match change {
+                LayoutSourceChange::Node(node)
+                | LayoutSourceChange::ElementStyle(node)
+                | LayoutSourceChange::Subtree(node)
+                | LayoutSourceChange::Scroll(node) => node,
+            };
+            let owner = std::iter::successors(Some(changed), |&node| source.flat_parent(node))
+                .enumerate()
+                .take_while(|(depth, _)| crate::error::check_layout_depth(*depth).is_ok())
+                .find_map(|(_, node)| {
+                    let id = self.source_box(node)?;
+                    (self.boxes[id]
+                        .element_semantics()
+                        .and_then(|element| element.replaced)
+                        == Some(LayoutReplacedKind::Svg))
+                    .then_some(id)
+                });
+            let Some(owner) = owner else {
+                self.inline_svg_layouts.get_mut().clear();
+                return;
+            };
+            affected.insert(owner);
+        }
+        self.inline_svg_layouts.get_mut().retain(|id, layout| {
+            !affected.contains(id)
+                && (changes.is_empty()
+                    || layout
+                        .input
+                        .as_ref()
+                        .is_some_and(|input| !input.depends_on_document))
+        });
+    }
+
     pub(crate) fn new(root: LayoutBox<N>, root_is_document_element: bool) -> Self {
         let mut boxes = LayoutBoxes::default();
         let root = boxes.insert(root);
@@ -651,6 +716,7 @@ where
             css_image_references: Vec::new(),
             inline_numeric_reuse: None,
             retained_inline_fonts: None,
+            inline_svg_layouts: RefCell::default(),
             measure_baselines: false,
             complete_measurements: None,
             #[cfg(test)]

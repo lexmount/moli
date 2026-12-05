@@ -394,6 +394,97 @@ async fn inline_svg_foreign_object_projects_native_html_layout() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inline_svg_foreign_object_geometry_and_hit_testing_share_the_embedded_layout() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Lazy, LayoutPolicy::Realtime] {
+            let mut page_vm = test_page_vm_with_loader_and_document_url(
+                &loader, Vec::new(), Url::parse("https://example.com/nested-svg-layout.html")?,
+            );
+            page_vm.set_viewport_surface(Some(crate::protocol_types::ViewportSurface {
+                inner_width: 480, inner_height: 270, device_pixel_ratio: 1.0, ..Default::default()
+            }))?;
+            let vm = page_vm.vm_mut();
+            vm.set_layout_policy(policy);
+            vm.eval(r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `<div style="padding:10px">
+                  <svg id="outer" viewBox="0 0 120 60" width="240" height="120" style="display:block">
+                    <foreignObject id="foreign" x="25" y="10" width="80" height="40" overflow="hidden">
+                      <div style="display:flex;width:100%;height:100%">
+                        <div id="first" style="flex:none;width:50%;height:100%">HTML</div>
+                        <svg viewBox="0 0 10 10" preserveAspectRatio="none" style="flex:none;width:50%;height:100%">
+                          <path id="shape" d="M0 0H10V10H0Z" fill="green"/>
+                        </svg>
+                      </div>
+                    </foreignObject>
+                  </svg>
+                </div>`;
+                const byId = id => document.getElementById(id);
+                const rect = (id = 'shape') => {
+                    const r = byId(id).getBoundingClientRect();
+                    return JSON.stringify([r.x, r.y, r.width, r.height]);
+                };
+                const hit = (x, y) => document.elementFromPoint(x, y)?.id;
+            "#)?;
+            assert_eq!(vm.eval("hit(160, 50)")?, "shape", "{policy:?}");
+            assert_eq!(vm.eval("rect()")?, "[140,30,80,80]");
+            assert_eq!(vm.eval("hit(65, 50)")?, "first");
+            assert_eq!(vm.eval("document.elementsFromPoint(160, 50)[0].id")?, "shape");
+            assert_eq!(vm.eval("hit(222, 50)")?, "outer");
+
+            vm.eval("byId('foreign').setAttribute('width', '60')")?;
+            if policy.is_realtime() {
+                assert_eq!(vm.eval("hit(130, 50)")?, "shape");
+                assert_eq!(vm.eval("rect()")?, "[120,30,60,80]");
+                assert_eq!(vm.eval("rect('first')")?, "[60,30,60,80]");
+                assert_eq!(vm.eval("hit(185, 50)")?, "outer");
+            } else {
+                assert_eq!(vm.eval("hit(130, 50)")?, "first");
+                assert_eq!(vm.eval("rect()")?, "[140,30,80,80]");
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("SVG and embedded CSS publish geometry and event targets together");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_inline_svg_layout_context_reuses_unrelated_boxes_and_scenes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/scoped-svg-layout.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<div id="unrelated" style="width:75px">CSS paragraph</div>
+              <svg width="80" height="30"><path id="dirty" d="M0 0H12V15H0Z"/></svg>
+              <svg width="80" height="30"><path id="clean" d="M0 0H20V15H0Z"/></svg>`;
+            const byId = id => document.getElementById(id);
+            const widths = () => JSON.stringify(['dirty', 'clean', 'unrelated'].map(id => byId(id).getBoundingClientRect().width));
+        "#)?;
+        let solves = crate::layout_renderer::svg_solve_count();
+        assert_eq!(vm.eval("widths()")?, "[12,20,75]");
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves + 2);
+        let (_, passes, _, initial_metrics) = vm.layout_pass_observability_for_test();
+
+        assert_eq!(vm.eval("byId('dirty').setAttribute('d','M0 0H26V15H0Z'); widths()")?, "[26,20,75]");
+        assert_eq!(crate::layout_renderer::svg_solve_count(), solves + 3);
+        let (_, updated_passes, _, metrics) = vm.layout_pass_observability_for_test();
+        if updated_passes > passes {
+            let metrics = metrics.expect("retained layout metrics");
+            assert_eq!(metrics.box_count, initial_metrics.expect("initial layout metrics").box_count);
+            assert!(metrics.retained_box_count > 0, "{metrics:?}");
+            assert!(metrics.pruned_source_count > 0, "{metrics:?}");
+            assert!(metrics.reused_inline_contexts > 0, "{metrics:?}");
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("only the changed SVG's result should be recomputed");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inline_svg_pattern_tiles_keep_the_definition_style_and_origin() {
     run_page_vm_async_test(async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;

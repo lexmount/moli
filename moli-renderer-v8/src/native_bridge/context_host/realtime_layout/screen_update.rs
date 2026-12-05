@@ -310,11 +310,23 @@ impl PageScriptHost {
                     .with_screen_paint(retain_paint && requires_paint);
                 let mut pass = {
                     let mut layout = self.document_layout_state.borrow_mut();
-                    let work = input.owner().and_then(|owner| {
+                    let reuse_svg = layout
+                        .latest_layout
+                        .member(document)
+                        .and_then(|member| member.revisions)
+                        .is_some_and(|old| {
+                            old.environment == input.revisions.environment
+                                && old.stylesheets == input.revisions.stylesheets
+                                && old.resources == input.revisions.resources
+                        });
+                    let mut work = input.owner().and_then(|owner| {
                         layout
                             .latest_layout
                             .take_document_work(document, frame, owner, root)
                     });
+                    if !reuse_svg && let Some(work) = &mut work {
+                        work.clear_inline_svg_layouts();
+                    }
                     let request = if input.owner().is_some() {
                         request.with_retained_layout_world()
                     } else {
