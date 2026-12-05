@@ -11,7 +11,8 @@ use crate::domains::{
 use moli_core::network::NavigationInterception;
 use moli_core::page::SubresourceAuthCredentials;
 use moli_fetch::{
-    NetworkFetchResult, NetworkObservationJournal, RawResponse, StreamingRawResponse,
+    NetworkFetchResult, NetworkObservationJournal, RawResponse, RedirectSource,
+    StreamingRawResponse,
 };
 
 use super::{
@@ -138,6 +139,11 @@ impl PreparedInterceptedNavigationRequest {
             } else {
                 None
             };
+            let redirect_source = service_worker_response
+                .as_ref()
+                .map_or(RedirectSource::Network, |response| {
+                    response.redirect_source()
+                });
             let response = if self.buffered && service_worker_response.is_none() {
                 request
                     .fetch_buffered()
@@ -194,7 +200,7 @@ impl PreparedInterceptedNavigationRequest {
             match head.map(|(head, journal)| {
                 let has_extra_info = !head.from_cache
                     && journal.has_response_observation_for_redirect_hop(head.redirect_chain.len());
-                request.follow_redirect(&head, has_extra_info)
+                request.follow_redirect(&head, redirect_source, has_extra_info)
             }) {
                 Some(Ok(Some(_))) => {}
                 Some(Err(error)) => break Err(error),
