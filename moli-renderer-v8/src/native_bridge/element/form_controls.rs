@@ -145,12 +145,20 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_accept_setter_function
     )]
     accept: (),
+    #[webapi(accessor_property, getter = input_alpha_getter, setter = input_alpha_setter)]
+    alpha: (),
     #[webapi(
         accessor_property,
         getter = input_alt_getter_function,
         setter = input_alt_setter_function
     )]
     alt: (),
+    #[webapi(
+        accessor_property = "colorSpace",
+        getter = input_color_space_getter,
+        setter = input_color_space_setter
+    )]
+    color_space: (),
     #[webapi(
         accessor_property,
         getter = input_default_checked_getter_function,
@@ -346,6 +354,52 @@ pub(super) struct HtmlInputElementValuePrototypeDeclaration {
         setter = input_indeterminate_setter_function
     )]
     indeterminate: (),
+}
+
+fn input_alpha_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'s, v8::Value>,
+) {
+    boolean_attribute_property_getter_from_object_or_detached(scope, args.this(), "alpha", rv);
+}
+
+fn input_alpha_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_boolean_attribute_property_on_object_or_detached(scope, args.this(), "alpha", args.get(0));
+}
+
+fn input_color_space_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Ok((runtime_ptr, handle)) =
+        node_runtime_and_handle_from_object_or_detached(scope, args.this())
+    else {
+        return;
+    };
+    let attribute = reflected_attribute(unsafe { &*runtime_ptr }, handle, "colorspace");
+    let space = moli_css_parse::ColorWellSpace::from_attribute(attribute.as_deref());
+    rv.set(v8str(scope, space.keyword()).into());
+}
+
+fn input_color_space_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    set_dom_string_attribute_property_on_object(
+        scope,
+        args.this(),
+        "colorspace",
+        args.get(0),
+        "HTMLInputElement",
+        "colorSpace",
+    );
 }
 
 #[derive(WebApiFunctionTemplate)]

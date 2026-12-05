@@ -1,5 +1,6 @@
 use super::numeric::{is_valid_number_input_value, number_aligns_to_step};
 use crate::native::DomStringValue;
+use moli_css_parse::{ColorWellSpace, serialize_color_well_value};
 use moli_html_input_temporal::{
     datetime_local_input_milliseconds, datetime_local_input_value_from_milliseconds,
     is_valid_date_input_value, is_valid_month_input_value, is_valid_time_input_value,
@@ -26,6 +27,8 @@ pub fn form_control_type_supports_intrinsic_validation(
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct InputValueSanitizationContext<'a> {
     pub multiple: bool,
+    pub color_alpha: bool,
+    pub color_space: ColorWellSpace,
     pub min: Option<&'a str>,
     pub max: Option<&'a str>,
     pub step: Option<&'a str>,
@@ -101,9 +104,12 @@ pub(crate) fn sanitize_input_dom_string_for_type_with_context(
             DomStringValue::default()
         }
         InputType::Range => sanitize_range_value(value.as_str_lossy(), context).into(),
-        // HTML-compatible color inputs accept CSS colors, discard alpha, and
-        // expose an opaque lowercase sRGB simple color.
-        InputType::Color => sanitize_color_value(value.as_str_lossy()).into(),
+        InputType::Color => serialize_color_well_value(
+            value.as_str_lossy(),
+            context.color_space,
+            context.color_alpha,
+        )
+        .into(),
         // File — IDL value is always the empty string when set
         // programmatically; the user-selected files are the only path to a
         // non-empty file list.
@@ -257,11 +263,6 @@ fn serialize_range_number(value: f64) -> String {
     } else {
         value.to_string()
     }
-}
-
-fn sanitize_color_value(value: &str) -> String {
-    moli_css_parse::parse_css_color_to_opaque_srgb_hex(value)
-        .unwrap_or_else(|| "#000000".to_owned())
 }
 
 pub fn input_type_has_value_sanitization(input_type: InputType) -> bool {
