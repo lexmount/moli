@@ -217,10 +217,14 @@ impl TextDecoderState {
         let mut output = String::new();
 
         if self.fatal {
-            if self.decode_without_replacement(bytes, &mut output, last)? && last {
+            if let Err(error) = self.decode_without_replacement(bytes, &mut output, last) {
                 self.reset_decoder();
+                return Err(error);
             }
-        } else if self.decode_with_replacement(bytes, &mut output, last) && last {
+        } else {
+            self.decode_with_replacement(bytes, &mut output, last);
+        }
+        if last {
             self.reset_decoder();
         }
 
@@ -409,6 +413,62 @@ mod tests {
                     assert_eq!(actual, expected, "input={input:?}, cuts={first}/{second}");
                     assert!(state.flush().is_empty());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn text_decoder_state_resets_iso2022jp_after_fatal_errors() {
+        for (escape, byte) in [(0x4a, 0x7e), (0x49, 0x42)] {
+            let mut state = TextDecoderState::new(encoding_rs::ISO_2022_JP, true, false);
+            for stream in [true, false] {
+                assert!(matches!(
+                    state.decode(&[0x1b, 0x28, escape, 0xff], stream),
+                    Err(TextDecodeError::MalformedInput)
+                ));
+                assert_eq!(state.decode(&[], true).unwrap(), "");
+                assert_eq!(
+                    state.decode(&[byte], false).unwrap(),
+                    char::from(byte).to_string()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_decoder_state_resets_bom_after_fatal_stream_errors() {
+        let cases: &[(&'static Encoding, &[u8], &[u8], &[u8])] = &[
+            (encoding_rs::UTF_8, &[0xef, 0xbb, 0xbf], &[65], &[0xff]),
+            (encoding_rs::UTF_16LE, &[0xff, 0xfe], &[65, 0], &[0, 0xdc]),
+            (encoding_rs::UTF_16BE, &[0xfe, 0xff], &[0, 65], &[0xdc, 0]),
+        ];
+        for &(encoding, bom, ascii, invalid) in cases {
+            for ignore_bom in [false, true] {
+                let input = [bom, ascii].concat();
+                let expected_after_reset = if ignore_bom { "\u{feff}A" } else { "A" };
+                for prefix in [&[][..], ascii, bom] {
+                    let mut state = TextDecoderState::new(encoding, true, ignore_bom);
+                    let expected = if prefix == ascii {
+                        "A"
+                    } else if prefix == bom && ignore_bom {
+                        "\u{feff}"
+                    } else {
+                        ""
+                    };
+                    assert_eq!(state.decode(prefix, true).unwrap(), expected);
+                    assert!(matches!(
+                        state.decode(invalid, true),
+                        Err(TextDecodeError::MalformedInput)
+                    ));
+                    assert_eq!(state.decode(&input, false).unwrap(), expected_after_reset);
+                    assert_eq!(state.decode(&input, false).unwrap(), expected_after_reset);
+                }
+                let mut state = TextDecoderState::new(encoding, true, ignore_bom);
+                assert!(matches!(
+                    state.decode(&[bom, invalid].concat(), true),
+                    Err(TextDecodeError::MalformedInput)
+                ));
+                assert_eq!(state.decode(&input, false).unwrap(), expected_after_reset);
             }
         }
     }
