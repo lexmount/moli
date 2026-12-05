@@ -1095,7 +1095,7 @@ mod tests {
             &mut self,
             document_handle: NativeNodeId,
         ) -> Option<NativeNodeId> {
-            // SAFETY: the test keeps the DomHost alive for this parser operation.
+            // SAFETY: the test keeps the DomHost alive for this parser pump step.
             unsafe { &*self.host }
                 .dom()
                 .document_element_handle_for_document(document_handle)

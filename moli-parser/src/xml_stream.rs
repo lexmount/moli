@@ -570,7 +570,22 @@ impl TokenSink for EmbedderPausingXmlTreeBuilder {
 
 impl XmlParserStreamTarget {
     fn present_error_before_document_element(&mut self, error: &str) {
-        if self.common.document_element_handle().is_some() {
+        if self.common.read_document_element_handle().is_some() {
+            return;
+        }
+
+        if self.presentation == XmlDocumentPresentation::Raw {
+            let document = self.common.parser_owner_document_node_id();
+            let node = self.common.create_element_without_attributes(
+                "parsererror".to_owned(),
+                XML_PARSER_ERROR_NAMESPACE.to_owned(),
+                None,
+            );
+            let detail = self
+                .common
+                .create_text_node_for_document(document, error.to_owned());
+            self.common.append_existing_node(node, detail);
+            self.common.append_existing_node(document, node);
             return;
         }
 
