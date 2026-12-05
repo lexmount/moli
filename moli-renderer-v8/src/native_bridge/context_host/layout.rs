@@ -943,6 +943,21 @@ impl PageScriptHost {
             .then(|| inspect(&member.tree))
     }
 
+    /// SVG metrics are live, even when the ordinary Lazy layout APIs keep
+    /// reporting a snapshot. Reuse an observable SVG result in Realtime.
+    pub(crate) fn retained_svg_dom_metrics(
+        &self,
+        node: DomHandle,
+    ) -> Option<moli_layout::SvgDomMetrics> {
+        if !self.layout_policy.is_realtime() {
+            return None;
+        }
+        let document = self.dom_host().owner_document_handle(node)?;
+        self.with_latest_layout_tree_for_document(document, |tree| tree.svg_dom_metrics(node))??;
+        self.ensure_observable_document_layout(document).ok()?;
+        self.with_latest_layout_tree_for_document(document, |tree| tree.svg_dom_metrics(node))?
+    }
+
     fn layout_member_is_live(&self, document: DomHandle, member: &PublishedDocumentLayout) -> bool {
         let root = self
             .dom_host()

@@ -792,6 +792,24 @@ impl SvgTextLayout {
             .reduce(|(left, before), (right, after)| (left.union(right), before + after))
     }
 
+    pub(super) fn hit_character_ranges(
+        &self,
+        point: crate::LayoutPoint,
+    ) -> impl Iterator<Item = &Range<usize>> {
+        let inside = self.bounds.contains(point);
+        self.positions
+            .iter()
+            .rev()
+            .take_while(move |_| inside)
+            .filter(move |position| {
+                position
+                    .placement
+                    .and_then(LayoutTransform2D::inverse)
+                    .is_some_and(|inverse| position.rect.contains(inverse.map_point(point)))
+            })
+            .map(|position| &position.range)
+    }
+
     pub fn retained_bytes(&self) -> usize {
         size_of::<Self>()
             + self.text.len()

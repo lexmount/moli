@@ -610,6 +610,55 @@ mod tests {
     }
 
     #[test]
+    fn image_document_clips_both_standard_filter_inputs_before_offset() {
+        for input in ["SourceGraphic", "SourceAlpha"] {
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="40">
+                <filter id="effect" filterUnits="userSpaceOnUse" x="30" y="0" width="60" height="40">
+                    <feOffset in="{input}" dx="20"/>
+                </filter>
+                <rect x="10" y="5" width="8" height="12" fill="red" filter="url(#effect)"/>
+                <rect x="20" y="20" width="20" height="12" fill="red" filter="url(#effect)"/>
+            </svg>"##
+            );
+            let scene = image(source.as_bytes())
+                .layout(LayoutSize::new(100.0, 40.0))
+                .unwrap();
+            let rendered = pixels(&scene);
+            assert_eq!(at(&rendered, 33, 10), [0; 4], "{input}");
+            assert_eq!(at(&rendered, 45, 25), [0; 4], "{input}");
+            let inside = if input == "SourceGraphic" {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            };
+            assert_eq!(at(&rendered, 55, 25), inside, "{input}");
+        }
+    }
+
+    #[test]
+    fn image_document_keeps_dark_colors_through_svg_offset() {
+        for dx in [0, 15] {
+            let source = format!(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="35">
+                <filter id="effect" filterUnits="userSpaceOnUse" x="0" y="0" width="70" height="35"
+                        color-interpolation-filters="linearRGB"><feOffset dx="{dx}"/></filter>
+                <rect x="10" y="5" width="14" height="15" fill="#060606" filter="url(#effect)"/>
+            </svg>"##
+            );
+            let scene = image(source.as_bytes())
+                .layout(LayoutSize::new(70.0, 35.0))
+                .unwrap();
+            let rendered = pixels(&scene);
+            assert_eq!(
+                at(&rendered, (15 + dx) as usize, 10),
+                [6, 6, 6, 255],
+                "dx={dx}"
+            );
+        }
+    }
+
+    #[test]
     fn image_document_uses_the_previous_filter_result_for_unresolved_inputs() {
         for inputs in [
             r#"in="SourceGraphic""#,

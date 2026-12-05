@@ -923,9 +923,36 @@ where
                 });
                 let input = world
                     .inline_svg_layouts
-                    .borrow()
-                    .get(&id)
-                    .and_then(|layout| layout.input.clone());
+                    .borrow_mut()
+                    .get_mut(&id)
+                    .and_then(|layout| {
+                        use crate::world::InlineSvgInvalidation;
+
+                        let invalidation = std::mem::take(&mut layout.invalidation);
+                        if !matches!(invalidation, InlineSvgInvalidation::Clean) {
+                            let reuse = match &invalidation {
+                                InlineSvgInvalidation::ChangedLeaves(changed_nodes) => layout
+                                    .input
+                                    .as_deref()
+                                    .map(|previous| crate::InlineSvgReuse {
+                                        previous,
+                                        changed_nodes,
+                                    }),
+                                _ => None,
+                            };
+                            layout.input = svg.solve.and_then(|solve| {
+                                solve(
+                                    layout_root,
+                                    request.viewport,
+                                    source,
+                                    &layout_box.style,
+                                    size,
+                                    reuse,
+                                )
+                            });
+                        }
+                        layout.input.clone()
+                    });
                 if svg.freeze {
                     let input = input.or_else(|| {
                         svg.solve.and_then(|solve| {
@@ -935,6 +962,7 @@ where
                                 source,
                                 &layout_box.style,
                                 size,
+                                None,
                             )
                         })
                     });
@@ -946,7 +974,7 @@ where
                 } else if let Some(input) = input {
                     frozen_inline_svg
                         .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()))
-                        .insert_input(source, input);
+                        .insert(source, input);
                 }
             }
         }

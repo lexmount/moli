@@ -317,7 +317,8 @@ impl PageScriptHost {
                         .is_some_and(|old| {
                             old.environment == input.revisions.environment
                                 && old.stylesheets == input.revisions.stylesheets
-                                && old.resources == input.revisions.resources
+                                && (old.resources == input.revisions.resources
+                                    || self.dom_host().tracked_layout_targets(document).is_some())
                         });
                     let mut work = input.owner().and_then(|owner| {
                         layout
@@ -665,12 +666,14 @@ impl PageScriptHost {
         let document = input.document;
         let (old, can_project) = {
             let layout = self.document_layout_state.borrow();
-            let Some(old) = layout
+            let Some(member) = layout
                 .latest_layout
                 .member(document)
                 .filter(|member| input.matches_member(member, viewport, retain_paint))
-                .and_then(|member| member.revisions)
             else {
+                return false;
+            };
+            let Some(old) = member.revisions else {
                 return false;
             };
             let can_project = style_dirty
@@ -699,7 +702,6 @@ impl PageScriptHost {
                 .latest_layout
                 .member_mut(document)
             {
-                member.clear_inline_svg_geometry();
                 member.revisions = Some(input.revisions);
             }
             self.style_engine.consume_screen_style_work(document);

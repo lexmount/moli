@@ -146,6 +146,7 @@ enum SvgStrokePaintPath {
     Viewport(PaintPath),
 }
 
+#[derive(Clone)]
 pub struct SvgShapeInput {
     pub element_index: usize,
     pub geometry: SvgGeometryElement,
@@ -227,7 +228,7 @@ impl SvgShapeMarkers {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SvgEffects {
     pub clip: Option<SvgClip>,
     pub filter: Option<SvgFilter>,
@@ -737,7 +738,7 @@ pub enum SvgSceneNode {
         transform: LayoutTransform2D,
         text: Arc<SvgTextLayout>,
         brushes: Arc<[SvgBrush]>,
-        spans: Box<[(usize, LayoutRect)]>,
+        spans: Box<[SvgTextSpanGeometry]>,
         opacity: f32,
         blend: PaintBlendMode,
         effects: Option<Box<SvgEffects>>,
@@ -756,6 +757,14 @@ pub enum SvgSceneNode {
         effects: Option<Box<SvgEffects>>,
         children: Vec<SvgSceneNode>,
     },
+}
+
+#[derive(Clone)]
+pub struct SvgTextSpanGeometry {
+    pub element_index: usize,
+    pub range: std::ops::Range<usize>,
+    pub bounds: LayoutRect,
+    pub advance: f32,
 }
 
 /// Paint and placement of content within an SVG viewport.
@@ -957,11 +966,10 @@ impl SvgProjection {
             } => {
                 let local_to_viewport = parent.concatenate(*transform);
                 if let Some(geometry) = &mut self.geometry {
-                    geometry.objects.extend(
-                        spans
-                            .iter()
-                            .map(|(index, bounds)| (*index, local_to_viewport.map_rect(*bounds))),
-                    );
+                    for span in spans {
+                        let quad = local_to_viewport.map_rect(span.bounds);
+                        geometry.objects.push((span.element_index, quad));
+                    }
                 }
                 if let Some(paint) = &mut self.paint {
                     let transform = local_to_viewport;

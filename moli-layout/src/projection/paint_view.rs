@@ -140,9 +140,17 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                         .and_then(|frozen| frozen.input(source))
                         .cloned()
                         .or_else(|| {
-                            (svg.solve)(svg.root, self.viewport, source, &layout_box.style, size)
+                            (svg.solve)(
+                                svg.root,
+                                self.viewport,
+                                source,
+                                &layout_box.style,
+                                size,
+                                None,
+                            )
                         }),
                     image: None,
+                    invalidation: Default::default(),
                 });
                 debug_assert_eq!(layout.size, size);
                 return layout

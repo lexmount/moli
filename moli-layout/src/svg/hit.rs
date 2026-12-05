@@ -43,6 +43,15 @@ impl<N> SvgHitTarget<N> {
         self.coverage(false).1
     }
 
+    fn image_hit(&self, ignore_none: bool) -> bool {
+        use PointerEvents::*;
+        match self.events {
+            None if !ignore_none => false,
+            Auto | Visiblepainted | Visiblefill | Visiblestroke | Visible | None => self.visible,
+            Painted | Fill | Stroke | All => true,
+        }
+    }
+
     fn coverage(&self, ignore_none: bool) -> (bool, bool) {
         use PointerEvents::*;
         match self.events {
@@ -160,7 +169,7 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                         );
                     } else if let Some(target) = target
                         && inside
-                        && target.coverage(ignore_none).0
+                        && target.image_hit(ignore_none)
                     {
                         hits.push(svg_hit(target.source, local));
                     }
@@ -194,16 +203,18 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
                     }
                 }
                 SvgSceneNode::Text { text, spans, .. } => {
-                    if let Some((target, _)) = spans.iter().rev().find_map(|&(index, bounds)| {
-                        let target = self.hit_targets.get(index).copied().flatten()?;
+                    for range in text.hit_character_ranges(local) {
+                        // Ranges are emitted in postorder, with inner spans before their parents.
+                        let source_index = spans
+                            .iter()
+                            .find(|span| span.range.contains(&range.start))
+                            .map_or(index, |span| span.element_index);
+                        let Some(target) = self.hit_targets.get(source_index).copied().flatten()
+                        else {
+                            continue;
+                        };
                         let (fill, stroke) = target.coverage(ignore_none);
-                        ((fill || stroke) && bounds.contains(local)).then_some((target, bounds))
-                    }) {
-                        hits.push(svg_hit(target.source, local));
-                    }
-                    if let Some(target) = target {
-                        let (fill, stroke) = target.coverage(ignore_none);
-                        if (fill || stroke) && text.bounds().contains(local) {
+                        if fill || stroke {
                             hits.push(svg_hit(target.source, local));
                         }
                     }

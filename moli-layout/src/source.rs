@@ -731,8 +731,22 @@ pub struct InlineSvgInput<N> {
     pub scene: crate::svg::SvgSceneInput,
     pub embedded: Vec<InlineSvgEmbeddedLayout<N>>,
     pub hit_targets: Box<[Option<crate::svg::SvgHitTarget<N>>]>,
-    /// External references and document services can change outside this box.
-    pub depends_on_document: bool,
+    pub(crate) dom_metrics: Box<[(usize, SvgDomMetrics)]>,
+    /// Definition nodes outside the solved subtree can invalidate this result.
+    pub reference_targets: Box<[N]>,
+    /// Inserting or renaming an element can resolve a previously missing reference.
+    pub has_unresolved_reference: bool,
+    /// Leaves retained from this root's immediately preceding solve.
+    pub reused_node_count: usize,
+}
+
+/// SVG DOM metrics in the node's user space, before clipping and paint effects.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SvgDomMetrics {
+    pub object_bounds: Option<moli_svg::SvgGeometryBox>,
+    /// The contribution to getCTM in the parent's user space.
+    pub local_transform: Option<crate::LayoutTransform2D>,
+    pub text_advance: Option<f32>,
 }
 
 /// A CSS subtree placed by an SVG foreignObject in the same Document.
@@ -783,12 +797,22 @@ impl<N> Debug for InlineSvgInput<N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
+    pub(crate) fn dom_metrics(&self, slot: usize) -> Option<SvgDomMetrics> {
+        let index = self
+            .dom_metrics
+            .binary_search_by_key(&slot, |&(slot, _)| slot)
+            .ok()?;
+        Some(self.dom_metrics[index].1)
+    }
+
     pub(crate) fn retention_metrics(&self) -> crate::LayoutTreeRetentionMetrics {
         let elements = self.elements.capacity().saturating_mul(size_of::<N>());
         let bytes = size_of::<Self>()
             .saturating_add(elements)
             .saturating_add(self.scene.estimated_bytes())
             .saturating_add(size_of_val(self.hit_targets.as_ref()))
+            .saturating_add(size_of_val(self.dom_metrics.as_ref()))
+            .saturating_add(size_of_val(self.reference_targets.as_ref()))
             .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
         self.embedded.iter().fold(
             crate::LayoutTreeRetentionMetrics {
@@ -848,8 +872,16 @@ pub type InlineSvgInputLookup<'a, N> = dyn Fn(
         N,
         &ResolvedLayoutStyle,
         crate::LayoutSize,
+        Option<InlineSvgReuse<'_, N>>,
     ) -> Option<Arc<InlineSvgInput<N>>>
     + 'a;
+
+/// Exact changes between the last SVG result and its next solve.
+#[derive(Clone, Copy)]
+pub struct InlineSvgReuse<'a, N> {
+    pub previous: &'a InlineSvgInput<N>,
+    pub changed_nodes: &'a [N],
+}
 
 pub struct InlineSvgConsumers<'a, N> {
     pub solve: Option<&'a InlineSvgInputLookup<'a, N>>,

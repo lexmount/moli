@@ -469,6 +469,18 @@ impl ScriptVm {
     }
 
     #[cfg(test)]
+    pub(crate) fn retained_inline_svg_for_test(
+        &self,
+        id: &str,
+    ) -> Option<std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>> {
+        let host = self._context_host.borrow();
+        let root = host.dom_host().element_handle_by_id(id)?;
+        host.with_latest_layout_tree_for_document(host.document_handle(), |tree| {
+            tree.inline_svg_input(root).cloned()
+        })?
+    }
+
+    #[cfg(test)]
     pub(crate) fn css_image_resource_is_ready_for_test(&self, resolved_url: &str) -> bool {
         let host = self._context_host.borrow();
         matches!(

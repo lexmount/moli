@@ -352,6 +352,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 size,
                 input: None,
                 image: None,
+                invalidation: Default::default(),
             });
         if layout.input.is_none() {
             layout.input = Some(input.clone());
@@ -412,12 +413,13 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             let mut tree = projection.into_frozen_tree(old.source_root(), size, Vec::new(), scroll);
             tree.svg_viewports.clone_from(&old.svg_viewports);
             for (&source, viewport) in &mut tree.svg_viewports {
+                viewport.prepared = false;
                 if let Some(id) = world.source_box(source) {
                     viewport.clips_overflow =
                         !world.boxes[id].style.overflow_is_visible_along_both_axes();
                 }
             }
-            tree.clear_inline_svg_geometry();
+            tree.frozen_inline_svg.clone_from(&old.frozen_inline_svg);
             tree.refresh_scroll_projection(scroll_offset).ok()?;
             Some((tree, diagnostics, metadata))
         })?;
