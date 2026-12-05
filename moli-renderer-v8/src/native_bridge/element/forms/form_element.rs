@@ -1,5 +1,6 @@
 use super::*;
 use crate::custom_elements::is_form_associated_custom_element_handle;
+use crate::dom::native::CustomElementState;
 use crate::native_bridge::bridge::wrapped_handle_value_for_receiver;
 use crate::native_bridge::element::{html_element_getter_receiver, html_element_setter_receiver};
 use crate::util::v8_string_from_utf16_units;
@@ -441,7 +442,9 @@ fn is_form_control_handle(
         .node(handle)
         .and_then(Node::as_element)
         .is_some_and(|element| {
-            if is_form_associated_custom_element_handle(runtime, handle) {
+            if element.custom_element_state() == CustomElementState::Custom
+                && is_form_associated_custom_element_handle(runtime, handle)
+            {
                 return true;
             }
             if element.namespace() != "http://www.w3.org/1999/xhtml" {
