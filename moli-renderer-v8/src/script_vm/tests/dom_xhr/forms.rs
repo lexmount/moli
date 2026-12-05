@@ -115,6 +115,37 @@ fn selectedcontent_clones_upgrade_in_the_selection_reaction_scope() {
 }
 
 #[test]
+fn selectedcontent_preserves_the_registry_of_clones_after_omitted_siblings() {
+    let mut vm = new_storage_html_test_vm("https://selectedcontent-registry.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const registry = new CustomElementRegistry();
+  class ScopedOptionContent extends HTMLElement {}
+  registry.define("scoped-option-content", ScopedOptionContent);
+
+  const select = document.createElement("select");
+  select.innerHTML = "<button><selectedcontent></selectedcontent></button>";
+  const option = select.appendChild(document.createElement("option"));
+  const wrapper = option.appendChild(document.createElement("div"));
+  wrapper.append(
+    document.createElement("object", {customElementRegistry: null}),
+    document.createElement("scoped-option-content", {customElementRegistry: registry})
+  );
+  document.body.append(select);
+  select.selectedIndex = 0;
+
+  const copy = select.querySelector("selectedcontent > div");
+  return [copy.children.length, copy.firstChild instanceof ScopedOptionContent].join("|");
+})()
+"#,
+        )
+        .expect("selectedcontent clone registry should evaluate");
+    assert_eq!(result, "1|true");
+}
+
+#[test]
 fn form_submission_target_reflection() {
     let mut vm = new_storage_test_vm("https://reflected-form-submission-target-reflection.test/");
     let result = vm

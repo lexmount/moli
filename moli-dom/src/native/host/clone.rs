@@ -56,7 +56,7 @@ impl<'a> ForeignCloneSource<'a> {
 impl DomHost {
     pub fn clone_node(&mut self, handle: DomHandle, deep: bool) -> Option<DomHandle> {
         let document_handle = self.owner_document_handle(handle)?;
-        self.clone_node_for_document(document_handle, handle, deep, |_, _| {})
+        self.clone_node_for_document(document_handle, handle, deep, None, |_, _| {})
     }
 
     /// Clones a node and records the source of each copy in the cloned tree.
@@ -65,8 +65,18 @@ impl DomHost {
         handle: DomHandle,
         deep: bool,
     ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
+        self.clone_node_with_sources_excluding(handle, deep, None)
+    }
+
+    /// Clones a node and records the sources of the surviving copies.
+    pub fn clone_node_with_sources_excluding(
+        &mut self,
+        handle: DomHandle,
+        deep: bool,
+        exclude_descendant: Option<fn(&Node) -> bool>,
+    ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         let document_handle = self.owner_document_handle(handle)?;
-        self.clone_node_for_document_with_sources(document_handle, handle, deep)
+        self.clone_node_for_document_with_sources(document_handle, handle, deep, exclude_descendant)
     }
 
     pub fn import_node(
@@ -78,7 +88,7 @@ impl DomHost {
         self.node(document_handle)
             .is_some_and(Node::is_document)
             .then_some(())?;
-        self.clone_node_for_document(document_handle, handle, deep, |_, _| {})
+        self.clone_node_for_document(document_handle, handle, deep, None, |_, _| {})
     }
 
     /// Imports a node and records the source of each copy in the imported tree.
@@ -90,7 +100,7 @@ impl DomHost {
     ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         self.node(document_handle)
             .filter(|node| node.is_document())?;
-        self.clone_node_for_document_with_sources(document_handle, handle, deep)
+        self.clone_node_for_document_with_sources(document_handle, handle, deep, None)
     }
 
     pub fn import_foreign_node(
@@ -232,10 +242,11 @@ impl DomHost {
         document_handle: DomHandle,
         handle: DomHandle,
         deep: bool,
+        exclude_descendant: Option<fn(&Node) -> bool>,
     ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         let mut sources = HashMap::new();
         let clone =
-            self.clone_node_for_document(document_handle, handle, deep, |source, copy| {
+            self.clone_node_for_document(document_handle, handle, deep, exclude_descendant, |source, copy| {
                 sources.insert(copy, source);
             })?;
         Some((clone, sources))
@@ -246,6 +257,7 @@ impl DomHost {
         document_handle: DomHandle,
         handle: DomHandle,
         deep: bool,
+        exclude_descendant: Option<fn(&Node) -> bool>,
         mut record_clone: impl FnMut(DomHandle, DomHandle),
     ) -> Option<DomHandle> {
         enum LocalCloneAttach {
@@ -264,6 +276,7 @@ impl DomHost {
             document_handle: DomHandle,
             clone_children: bool,
             allow_shadow_root: bool,
+            exclude_descendant: Option<fn(&Node) -> bool>,
             attach: LocalCloneAttach,
         }
 
@@ -273,13 +286,22 @@ impl DomHost {
             document_handle,
             clone_children: deep,
             allow_shadow_root: false,
+            exclude_descendant,
             attach: LocalCloneAttach::Root,
         }];
         while let Some(frame) = stack.pop() {
             if self.is_shadow_root(frame.source) && !frame.allow_shadow_root {
                 return None;
             }
-            let node = self.node(frame.source)?.clone();
+            let node = self.node(frame.source)?;
+            if matches!(frame.attach, LocalCloneAttach::AppendTo(_))
+                && frame
+                    .exclude_descendant
+                    .is_some_and(|exclude| exclude(node))
+            {
+                continue;
+            }
+            let node = node.clone();
             let clone = self.clone_node_shell_for_document(frame.document_handle, &node, true)?;
             record_clone(frame.source, clone);
             let template_contents = node.as_element().and_then(Element::template_contents);
@@ -345,6 +367,7 @@ impl DomHost {
                     document_handle: clone_document_handle,
                     clone_children: true,
                     allow_shadow_root: true,
+                    exclude_descendant: frame.exclude_descendant,
                     attach: LocalCloneAttach::ShadowRoot {
                         host: clone,
                         init,
@@ -363,6 +386,7 @@ impl DomHost {
                     document_handle: clone_document_handle,
                     clone_children: true,
                     allow_shadow_root: false,
+                    exclude_descendant: frame.exclude_descendant,
                     attach: LocalCloneAttach::AppendTo(clone),
                 });
             }
@@ -378,6 +402,9 @@ impl DomHost {
                         document_handle: contents_document,
                         clone_children: true,
                         allow_shadow_root: false,
+                        // Template contents are cloned by the template's own
+                        // cloning steps, outside the filtered descendant tree.
+                        exclude_descendant: None,
                         attach: LocalCloneAttach::AppendTo(cloned_contents),
                     });
                 }
