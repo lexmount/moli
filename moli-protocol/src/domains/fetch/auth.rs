@@ -462,6 +462,7 @@ pub(super) fn continued_subresource_request(
         document_url: pending.document_url.clone(),
         resource_type: pending.resource_type,
         websocket_socket_id: pending.websocket_socket_id,
+        is_http_redirect: false,
         request_stage_chain: None,
     }
 }

@@ -294,6 +294,9 @@ fn prepare_subresource_fetch_pause_sources(
                 document_url: document_url.clone(),
                 resource_type: info.resource_type,
                 websocket_socket_id: info.websocket_socket_id,
+                is_http_redirect: redirect
+                    .as_ref()
+                    .is_some_and(super::helpers::is_http_redirect),
                 request_stage_chain: None,
             };
             if fetch_snapshot.matching_request_stage(resource_type, &info.url)
@@ -421,6 +424,9 @@ fn prepare_subresource_fetch_pause_sources(
             document_url,
             resource_type: info.resource_type,
             websocket_socket_id: info.websocket_socket_id,
+            is_http_redirect: redirect
+                .as_ref()
+                .is_some_and(super::helpers::is_http_redirect),
             request_stage_chain: None,
         };
         let blocked_intercepts = fetch_snapshot.matching_network_intercepts(
@@ -457,6 +463,7 @@ fn prepare_subresource_fetch_pause_sources(
                 Some(Box::new(PendingSubresourceFetchRequestStageChain {
                     header_override: None,
                     url: info.url.clone(),
+                    url_overridden: false,
                     method: info.method.clone(),
                     headers: info.request_headers.clone(),
                     body: info.request_body.clone(),
@@ -926,6 +933,7 @@ mod tests {
             document_url: info.document_url.clone(),
             resource_type: info.resource_type,
             websocket_socket_id: None,
+            is_http_redirect: false,
             request_stage_chain: None,
         };
         let network_output = TargetSubresourceFetchPauseNetworkOutput::from_pending_fetch_info(
