@@ -764,21 +764,26 @@ fn form_has_named_item_or_past_name(
         || runtime.form_past_named_item(form_handle, key).is_some()
 }
 
+fn form_indexed_control<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    form: v8::Local<'s, v8::Object>,
+    index: u32,
+) -> Option<(*mut PageScriptHost, DomHandle)> {
+    let (runtime_ptr, form_handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, form).ok()?;
+    let control = form_control_elements(unsafe { &*runtime_ptr }, form_handle)
+        .get(index as usize)
+        .copied()?;
+    Some((runtime_ptr, control))
+}
+
 pub(in crate::native_bridge) fn form_indexed_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     index: u32,
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, form_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    let runtime = unsafe { &mut *runtime_ptr };
-    let Some(control_handle) = form_control_elements(runtime, form_handle)
-        .get(index as usize)
-        .copied()
+    let Some((runtime_ptr, control_handle)) = form_indexed_control(scope, args.holder(), index)
     else {
         return v8::Intercepted::kNo;
     };
@@ -797,12 +802,7 @@ pub(in crate::native_bridge) fn form_indexed_query<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Integer>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, form_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    if form_control_elements(unsafe { &*runtime_ptr }, form_handle).len() <= index as usize {
+    if form_indexed_control(scope, args.holder(), index).is_none() {
         return v8::Intercepted::kNo;
     }
     // HTMLFormElement indexed supported properties report configurable
@@ -824,12 +824,7 @@ pub(in crate::native_bridge) fn form_indexed_setter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, form_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    if form_control_elements(unsafe { &*runtime_ptr }, form_handle).len() <= index as usize {
+    if form_indexed_control(scope, args.holder(), index).is_none() {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
@@ -842,15 +837,7 @@ pub(in crate::native_bridge) fn form_indexed_descriptor<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, form_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    let runtime = unsafe { &mut *runtime_ptr };
-    let Some(control_handle) = form_control_elements(runtime, form_handle)
-        .get(index as usize)
-        .copied()
+    let Some((runtime_ptr, control_handle)) = form_indexed_control(scope, args.holder(), index)
     else {
         return v8::Intercepted::kNo;
     };
@@ -873,12 +860,7 @@ pub(in crate::native_bridge) fn form_indexed_deleter<'s>(
     args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Boolean>,
 ) -> v8::Intercepted {
-    let Ok((runtime_ptr, form_handle)) =
-        node_runtime_and_handle_from_object_or_detached(scope, args.holder())
-    else {
-        return v8::Intercepted::kNo;
-    };
-    if form_control_elements(unsafe { &*runtime_ptr }, form_handle).len() <= index as usize {
+    if form_indexed_control(scope, args.holder(), index).is_none() {
         return v8::Intercepted::kNo;
     }
     rv.set_bool(false);
