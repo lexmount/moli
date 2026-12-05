@@ -3,8 +3,12 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
-use crate::types::SubresourcePolicyContext;
+use crate::types::{
+    SubresourcePolicyContext, SubresourceRequestInitiatorType, SubresourceResourceType,
+};
+use anyhow::{Result, anyhow};
 use moli_cookie_jar::BrowserCookieFacadeContext;
+use moli_fetch::Request;
 use parking_lot::{Mutex, RwLock};
 
 use crate::network::loads::{
@@ -153,8 +157,81 @@ struct DocumentResourceLoaderLifecycle {
 
 impl DocumentResourceLoaderAuthority {
     pub(crate) fn allows_local_files(&self) -> bool {
-        self.allows_local_files
-            && self.lifecycle.lock().state == DocumentResourceLoaderState::Active
+        self.allows_local_files && self.accepts_ordinary_loads()
+    }
+
+    fn state(&self) -> DocumentResourceLoaderState {
+        self.lifecycle.lock().state
+    }
+
+    pub(crate) fn accepts_ordinary_loads(&self) -> bool {
+        self.state() == DocumentResourceLoaderState::Active
+    }
+
+    pub(crate) fn fetch_context(&self) -> DocumentFetchContext {
+        self.lifecycle.lock().context.clone()
+    }
+
+    /// Request admission fixes identity and output independently of Fetch policy.
+    /// It may run before the resource task is first polled.
+    pub(in crate::network) fn begin_resource_load(
+        &self,
+        client: &ResourceRequestClient,
+        request: &Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+    ) -> Result<ResourceLoadLease> {
+        let load = resource_load
+            .or_else(|| {
+                self.register_load(
+                    client,
+                    resource_type.into(),
+                    ResourceLoadDisposition::Ordinary,
+                    None,
+                )
+            })
+            .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
+        let (output, frame_id, document_url) = {
+            let lifecycle = self.lifecycle.lock();
+            (
+                lifecycle.network_output.clone(),
+                lifecycle.frame_id.clone(),
+                lifecycle.context.document_url().clone(),
+            )
+        };
+        load.begin_network_request(
+            output,
+            frame_id,
+            document_url,
+            request,
+            resource_type,
+            request_initiator_type,
+        )
+        .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
+        Ok(load)
+    }
+
+    pub(crate) fn task_runner(&self) -> RendererResourceTaskRunner {
+        self.loads.task_runner()
+    }
+
+    pub(crate) fn register_load(
+        &self,
+        request_client: &ResourceRequestClient,
+        kind: ResourceLoadKind,
+        disposition: ResourceLoadDisposition,
+        cancel_handle: Option<moli_fetch::FetchCancelHandle>,
+    ) -> Option<ResourceLoadLease> {
+        if !self.accepts_ordinary_loads() {
+            return None;
+        }
+        self.loads.register(
+            kind,
+            disposition,
+            request_client.frozen_request_client(),
+            cancel_handle,
+        )
     }
 }
 
@@ -256,16 +333,6 @@ impl DocumentResourceLoader {
         }
     }
 
-    pub(crate) fn from_authority(
-        request_client: ResourceRequestClient,
-        authority: Arc<DocumentResourceLoaderAuthority>,
-    ) -> Self {
-        Self {
-            request_client,
-            authority,
-        }
-    }
-
     pub(crate) fn bind_resource_output(
         &self,
         mut network_output: crate::network::ResourceNetworkOutput,
@@ -290,19 +357,6 @@ impl DocumentResourceLoader {
 
     pub(crate) fn network_output(&self) -> crate::network::ResourceNetworkOutput {
         self.authority.lifecycle.lock().network_output.clone()
-    }
-
-    pub(crate) fn interception_context(
-        &self,
-    ) -> (
-        Option<crate::network::interception_output::ResourceInterceptionContext>,
-        Option<String>,
-    ) {
-        let lifecycle = self.authority.lifecycle.lock();
-        (
-            lifecycle.network_output.protocol(),
-            lifecycle.frame_id.clone(),
-        )
     }
 
     pub(crate) fn identity(&self) -> DocumentResourceLoaderIdentity {
@@ -597,7 +651,7 @@ impl DocumentResourceLoader {
     }
 
     pub(crate) fn accepts_ordinary_loads(&self) -> bool {
-        self.state() == DocumentResourceLoaderState::Active
+        self.authority.accepts_ordinary_loads()
     }
 
     pub fn loader_id_for_diagnostics(&self) -> u64 {
@@ -613,7 +667,7 @@ impl DocumentResourceLoader {
     }
 
     pub(crate) fn fetch_context(&self) -> DocumentFetchContext {
-        self.authority.lifecycle.lock().context.clone()
+        self.authority.fetch_context()
     }
 
     /// The settings object's creation URL is unaffected by history changes,
@@ -643,7 +697,7 @@ impl DocumentResourceLoader {
     }
 
     pub(crate) fn task_runner(&self) -> RendererResourceTaskRunner {
-        self.authority.loads.task_runner()
+        self.authority.task_runner()
     }
 
     pub(crate) fn spawn_resource_task(
@@ -663,14 +717,23 @@ impl DocumentResourceLoader {
         disposition: ResourceLoadDisposition,
         cancel_handle: Option<moli_fetch::FetchCancelHandle>,
     ) -> Option<ResourceLoadLease> {
-        if self.state() != DocumentResourceLoaderState::Active {
-            return None;
-        }
-        self.authority.loads.register(
-            kind,
-            disposition,
-            self.request_client.frozen_request_client(),
-            cancel_handle,
+        self.authority
+            .register_load(&self.request_client, kind, disposition, cancel_handle)
+    }
+
+    pub(crate) fn begin_resource_load(
+        &self,
+        request: &Request,
+        resource_type: SubresourceResourceType,
+        request_initiator_type: SubresourceRequestInitiatorType,
+        resource_load: Option<ResourceLoadLease>,
+    ) -> Result<ResourceLoadLease> {
+        self.authority.begin_resource_load(
+            self.request_client(),
+            request,
+            resource_type,
+            request_initiator_type,
+            resource_load,
         )
     }
 
@@ -729,7 +792,7 @@ impl DocumentResourceLoader {
     }
 
     pub fn state(&self) -> DocumentResourceLoaderState {
-        self.authority.lifecycle.lock().state
+        self.authority.state()
     }
 
     pub fn diagnostics(&self) -> DocumentResourceLoaderDiagnostics {

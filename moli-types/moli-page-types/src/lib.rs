@@ -4294,6 +4294,12 @@ mod tests {
             redirect_chain: Vec::new(),
             network_response_extra_info: None,
             negotiated_http_version: None,
+            preload_state: Default::default(),
+            resource_timing_body_visible: false,
+            resource_timing_response: None,
+            resource_timing_allowed: false,
+            resource_timing_redirected: false,
+            resource_timing_protocol: None,
         };
         let before = snapshot.renderer_transport_charge_bytes();
         snapshot.redirect_chain.push(request.redirect.unwrap());

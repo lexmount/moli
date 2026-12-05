@@ -15,8 +15,7 @@ use crate::service_worker_runtime::{
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerNotificationAction,
     ServiceWorkerNotificationMetadata, ServiceWorkerPushSubscriptionSnapshot,
     ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart, ServiceWorkerVersionId,
-    ServiceWorkerWindowClientDocument,
-    service_worker_fetch_request_metadata,
+    ServiceWorkerWindowClientDocument, service_worker_fetch_request_metadata,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{AsyncSubresourceNetworkContext, SubresourceResourceType};

@@ -9,27 +9,16 @@ use super::{
     events::{
         ServiceWorkerClientFocus, ServiceWorkerClientMessage, ServiceWorkerClientNavigate,
         ServiceWorkerClientsOpenWindow, ServiceWorkerCloseNotification,
-    ServiceWorkerFetchCompletion,
-    ServiceWorkerFetchStreamStarted,
-    ServiceWorkerGetNotifications,
-    ServiceWorkerLifecycleCompletion,
-    ServiceWorkerMessageCompletion,
-    ServiceWorkerNotificationCompletion,
-    ServiceWorkerPeriodicSyncCompletion,
-    ServiceWorkerPeriodicSyncGetTags,
-    ServiceWorkerPeriodicSyncRegistration,
-    ServiceWorkerPeriodicSyncUnregistration,
-    ServiceWorkerPushCompletion,
-    ServiceWorkerPushGetSubscription,
-    ServiceWorkerPushSubscribe,
-    ServiceWorkerPushUnsubscribe,
-    ServiceWorkerRegistrationUpdate,
-    ServiceWorkerShowNotification,
-    ServiceWorkerSyncCompletion,
-    ServiceWorkerSyncGetTags,
-    ServiceWorkerSyncRegistration,
-    ServiceWorkerWorkerMessage,
-    ServiceWorkerFetchLifetimeUpdate,
+        ServiceWorkerFetchCompletion, ServiceWorkerFetchLifetimeUpdate,
+        ServiceWorkerFetchStreamStarted, ServiceWorkerGetNotifications,
+        ServiceWorkerLifecycleCompletion, ServiceWorkerMessageCompletion,
+        ServiceWorkerNotificationCompletion, ServiceWorkerPeriodicSyncCompletion,
+        ServiceWorkerPeriodicSyncGetTags, ServiceWorkerPeriodicSyncRegistration,
+        ServiceWorkerPeriodicSyncUnregistration, ServiceWorkerPushCompletion,
+        ServiceWorkerPushGetSubscription, ServiceWorkerPushSubscribe, ServiceWorkerPushUnsubscribe,
+        ServiceWorkerRegistrationUpdate, ServiceWorkerShowNotification,
+        ServiceWorkerSyncCompletion, ServiceWorkerSyncGetTags, ServiceWorkerSyncRegistration,
+        ServiceWorkerWorkerMessage,
     },
     host::SharedRendererServiceWorkerHost,
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
@@ -76,8 +65,8 @@ enum ServiceWorkerRuntimeCompletionKind {
     },
     LifecycleEventCompleted {
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
     },
+    ActivationCommitRetry(ServiceWorkerVersionId),
     FetchEventCompleted {
         completion: ServiceWorkerFetchCompletion,
     },
@@ -277,14 +266,20 @@ impl ServiceWorkerRuntimeCompletion {
     pub(super) fn lifecycle_event_completed(
         runtime_service: WeakServiceWorkerRuntimeService,
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
     ) -> Self {
         Self {
             runtime_service,
-            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-            },
+            kind: ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion },
+        }
+    }
+
+    pub(super) fn activation_commit_retry(
+        runtime_service: WeakServiceWorkerRuntimeService,
+        version_id: ServiceWorkerVersionId,
+    ) -> Self {
+        Self {
+            runtime_service,
+            kind: ServiceWorkerRuntimeCompletionKind::ActivationCommitRetry(version_id),
         }
     }
 
@@ -730,12 +725,12 @@ impl ServiceWorkerRuntimeCompletion {
             } => self
                 .runtime_service
                 .finish_main_script_update_check_completed(registration_id, *result),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted {
-                completion,
-                can_retry_activation_commit,
-            } => self
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion } => self
                 .runtime_service
-                .finish_lifecycle_event_completed(completion, can_retry_activation_commit),
+                .finish_lifecycle_event_completed(completion),
+            ServiceWorkerRuntimeCompletionKind::ActivationCommitRetry(version_id) => self
+                .runtime_service
+                .finish_activation_commit_retry(version_id),
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => {
                 self.runtime_service
                     .finish_fetch_event_completed(completion);
@@ -972,12 +967,16 @@ impl fmt::Debug for ServiceWorkerRuntimeCompletion {
                 .field("registration_id", registration_id)
                 .field("result_is_ok", &result.is_ok())
                 .finish_non_exhaustive(),
-            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion, .. } => f
+            ServiceWorkerRuntimeCompletionKind::LifecycleEventCompleted { completion } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::LifecycleEventCompleted")
                 .field("event_id", &completion.event_id)
                 .field("owner", &completion.owner)
                 .field("kind", &completion.kind)
                 .finish_non_exhaustive(),
+            ServiceWorkerRuntimeCompletionKind::ActivationCommitRetry(version_id) => f
+                .debug_tuple("ServiceWorkerRuntimeCompletion::ActivationCommitRetry")
+                .field(version_id)
+                .finish(),
             ServiceWorkerRuntimeCompletionKind::FetchEventCompleted { completion } => f
                 .debug_struct("ServiceWorkerRuntimeCompletion::FetchEventCompleted")
                 .field("event_id", &completion.event_id)

@@ -2351,10 +2351,10 @@ impl PageScriptHost {
         if changes.is_empty() {
             return;
         }
-        self.note_realtime_layout_input_change();
         let dom_host = self.dom_host() as *const _;
         self.style_engine
             .invalidate_focus_state_changes(unsafe { &*dom_host }, changes);
+        self.note_realtime_focus_style_change();
     }
 
     pub(crate) fn note_target_style_activity(

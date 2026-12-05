@@ -249,7 +249,10 @@ impl ServiceWorkerRuntimeService {
     ) -> Option<ServiceWorkerRegistrationId> {
         stored_versions.retain(|stored| {
             super::super::static_router::within_registration_limit(&stored.router_rules)
-                && stored.router_rules.iter().all(|rule| rule.condition.verify())
+                && stored
+                    .router_rules
+                    .iter()
+                    .all(|rule| rule.condition.verify())
         });
         let stored = stored_versions.last()?;
         if launch_config.storage_bucket_store.is_none() {

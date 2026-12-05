@@ -130,6 +130,8 @@ impl ServiceWorkerRuntimeService {
                         version_id,
                         ServiceWorkerLifecycleEventKind::Install,
                     )
+                    .transpose()
+                    .expect("starting install does not promote the stored version")
                 } else {
                     None
                 };
@@ -876,7 +878,7 @@ impl ServiceWorkerRuntimeService {
                 ServiceWorkerRegisterJob::send_all(callbacks, Err(register_error));
             }
             let queue_progress = if failed_installing_version {
-                self.cleanup_failed_install_version_locked(&mut state, registration_id, version_id)
+                self.cleanup_failed_version_locked(&mut state, registration_id, version_id)
             } else {
                 self.advance_registration_job_queue_locked(&mut state, registration_id)
             };

@@ -135,13 +135,15 @@ impl ParserScriptSourceResultOwner<PendingParsingBlockingClassicScriptContext>
         if let (Some(urls), Some(network_result)) =
             (action.network_record_urls(), action.network_result())
         {
-            self.page_vm.vm_mut().record_script_resource_timing_with_attribution(
-                urls.initiator_url().clone(),
-                urls.script_url().clone(),
-                crate::types::SubresourceRequestInitiatorType::Parser,
-                action.source_script(),
-                network_result,
-            );
+            self.page_vm
+                .vm_mut()
+                .record_script_resource_timing_with_attribution(
+                    urls.initiator_url().clone(),
+                    urls.script_url().clone(),
+                    crate::types::SubresourceRequestInitiatorType::Parser,
+                    action.source_script(),
+                    network_result,
+                );
         }
         Some(notification)
     }

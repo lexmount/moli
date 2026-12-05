@@ -45,6 +45,7 @@ enum BodyState {
 #[derive(Debug)]
 enum BodyTransport {
     Network(Box<StreamingRawResponse>),
+    Stream(InterceptedByteStream),
     Pipe {
         chunks: mpsc::Receiver<Vec<u8>>,
         completion: oneshot::Receiver<Result<()>>,
@@ -59,6 +60,14 @@ impl BodyTransport {
                     return Ok(Some(bytes));
                 }
                 response.finish().await?;
+            }
+            Self::Stream(stream) => {
+                return stream
+                    .0
+                    .next()
+                    .await
+                    .transpose()
+                    .map_err(|error| anyhow!(error));
             }
             Self::Pipe { chunks, completion } => {
                 if let Some(bytes) = chunks.recv().await {
@@ -211,8 +220,8 @@ impl ResourceInterceptionBody {
     ) -> Self {
         Self {
             cancel,
-            state: Arc::new(Mutex::new(BodyState::Stream(InterceptedByteStream(
-                Box::pin(stream),
+            state: Arc::new(Mutex::new(BodyState::Receiving(BodyTransport::Stream(
+                InterceptedByteStream(Box::pin(stream)),
             )))),
             captured: Arc::new(parking_lot::Mutex::new(BodyCapture::Receiving(
                 SubresourceResponseBodyWriter::with_disk_pool(disk_pool),
@@ -255,7 +264,7 @@ impl ResourceInterceptionBody {
     pub fn cancel(&self) {
         self.cancel.cancel();
         if let Ok(mut state) = self.state.try_lock()
-            && matches!(*state, BodyState::Receiving(_) | BodyState::Stream(_))
+            && matches!(*state, BodyState::Receiving(_))
         {
             // Retained protocol handles must not keep a retired transport or
             // its runtime lease alive. An active reader takes this same path
@@ -302,7 +311,7 @@ impl ResourceInterceptionBody {
                     return Ok(body);
                 }
                 BodyState::Failed(error) => return Err(anyhow!(error.clone())),
-                BodyState::Receiving(_) | BodyState::Stream(_) => {
+                BodyState::Receiving(_) => {
                     ensure!(
                         self.captured.lock().len() <= limit,
                         "response body exceeds materialization limit"
@@ -330,7 +339,7 @@ impl ResourceInterceptionBody {
                     return Ok((bytes, eof));
                 }
                 BodyState::Failed(error) => return Err(anyhow!(error.clone())),
-                BodyState::Receiving(_) | BodyState::Stream(_) => {
+                BodyState::Receiving(_) => {
                     let available = {
                         let captured = self.captured.lock();
                         (offset < captured.len() || size == 0)
@@ -362,8 +371,6 @@ impl ResourceInterceptionBody {
                     BodyState::Receiving(response) => {
                         response.next_chunk().await
                     }
-                    BodyState::Stream(stream) => stream.0.next().await.transpose().map_err(|error| anyhow!(error)),
-
                     BodyState::Complete | BodyState::Failed(_) => Ok(None),
                 }
             } => next,

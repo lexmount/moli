@@ -3,7 +3,7 @@ use crate::service_worker_request_ids::request_id_for_test;
 
 #[test]
 fn service_worker_registration_order_survives_store_writes_and_lazy_restore() {
-    let store = new_shared_service_worker_resource_store();
+    let store = ServiceWorkerResourceStore::new_for_test();
     let observer = new_service_worker_runtime_service_with_resource_store(
         store.clone(),
         test_worker_context_runtime(),
@@ -450,7 +450,7 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
         resource_store.clone(),
         test_worker_context_runtime(),
     );
-    let cache_store = crate::context_bootstrap::new_shared_storage_bucket_store();
+    let cache_store = moli_storage_service::new_test_storage_bucket_store(None);
     observer_service.bind_storage_bucket_store(cache_store.clone());
     assert_eq!(
         observer_service.diagnostics_snapshot().registration_count,
@@ -531,7 +531,7 @@ fn resource_store_lazily_restores_registration_added_after_startup() {
 
 #[test]
 fn startup_restored_worker_launch_uses_partition_cache_storage() {
-    let resource_store = new_shared_service_worker_resource_store();
+    let resource_store = ServiceWorkerResourceStore::new_for_test();
     let writer = new_service_worker_runtime_service_with_resource_store(
         resource_store.clone(),
         test_worker_context_runtime(),
@@ -545,7 +545,7 @@ fn startup_restored_worker_launch_uses_partition_cache_storage() {
         registration_id,
         version_id,
         script.clone(),
-        scope,
+        scope.clone(),
         [],
     );
     writer
@@ -566,8 +566,9 @@ fn startup_restored_worker_launch_uses_partition_cache_storage() {
         resource_store,
         test_worker_context_runtime(),
     );
-    let cache_store = crate::context_bootstrap::new_shared_storage_bucket_store();
+    let cache_store = moli_storage_service::new_test_storage_bucket_store(None);
     reader.bind_storage_bucket_store(cache_store.clone());
+    assert!(reader.matching_registration_for_client(&scope).is_some());
     let state = reader.inner.state.lock();
     let version = state.versions.values().next().unwrap();
     let registration = state.registrations.get(&version.registration_id).unwrap();
@@ -1103,11 +1104,11 @@ fn script_resource_map_snapshot_preserves_aliases_and_requires_exact_run() {
     for name in ["a.js", "b.js"] {
         let mut resource = test_script_resource(&url(&format!("https://example.test/{name}")));
         resource.metadata.final_url = url("https://example.test/common.js");
-        resource.classic_script = Some(crate::worker::WorkerStoredClassicScript {
-            source: format!("self.name = '{name}';").into(),
+        resource.metadata.classic_context = Some(crate::worker::WorkerClassicScriptContext {
             muted_errors: false,
             redirect_urls: vec![resource.metadata.final_url.clone()],
         });
+        resource.retain_classic_script(format!("self.name = '{name}';").into());
         service.finish_imported_script_loaded(registration_id, version_id, run.clone(), resource);
     }
     let snapshot = service.script_resource_map_snapshot(&owner).unwrap();

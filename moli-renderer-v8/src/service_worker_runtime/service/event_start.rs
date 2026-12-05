@@ -1,3 +1,5 @@
+use rusqlite::ErrorCode;
+
 use super::*;
 
 impl ServiceWorkerRuntimeService {
@@ -232,6 +234,7 @@ impl ServiceWorkerRuntimeService {
                 }
             });
         }
+        publish_controller_change_for_controlled_clients_locked(state, registration_id);
         execute_pending_clear_locked(state, registration_id)
     }
 
@@ -255,7 +258,7 @@ impl ServiceWorkerRuntimeService {
         state: &mut ServiceWorkerRuntimeState,
         version_id: ServiceWorkerVersionId,
         kind: ServiceWorkerLifecycleEventKind,
-    ) -> Option<ServiceWorkerLifecycleStart> {
+    ) -> Option<anyhow::Result<ServiceWorkerLifecycleStart>> {
         let (registration_id, scope_url, storage_key) = {
             let version = state.versions.get(&version_id)?;
             let registration = state.registrations.get(&version.registration_id)?;
@@ -303,8 +306,7 @@ impl ServiceWorkerRuntimeService {
             StartStopped,
         }
 
-        let version = state.versions.get_mut(&version_id)?;
-
+        let version = state.versions.get(&version_id)?;
         let running_action = match &version.running_state {
             ServiceWorkerVersionRunningState::Running { host } if host.has_running_worker() => {
                 LifecycleRunningAction::Dispatch(host.clone())
@@ -316,19 +318,34 @@ impl ServiceWorkerRuntimeService {
             ServiceWorkerVersionRunningState::Running { .. } => return None,
         };
 
-        match running_action {
+        // Make the installed script durable as the active version before
+        // exposing the new controller or dispatching its activate event.
+        if kind == ServiceWorkerLifecycleEventKind::Activate
+            && version.main_script_resource.is_some()
+            && let Err(error) = self.inner.resource_store.promote_version(
+                state.registrations[&registration_id].key(),
+                version_id,
+                version.fetch_handler_existence,
+                version.fetch_handler_type,
+            )
+        {
+            return Some(Err(error));
+        }
+
+        let version = state.versions.get_mut(&version_id).unwrap();
+        let start = match running_action {
             LifecycleRunningAction::Dispatch(host) => {
                 Self::begin_version_event_locked(version);
                 let event_id =
                     ServiceWorkerEventId(self.inner.next_event_id.fetch_add(1, Ordering::Relaxed));
-                Some(ServiceWorkerLifecycleStart::Dispatch((
+                ServiceWorkerLifecycleStart::Dispatch((
                     host,
                     ServiceWorkerLifecycleEvent {
                         event_id,
                         owner: version.run_owner(),
                         kind,
                     },
-                )))
+                ))
             }
             LifecycleRunningAction::QueueStarting => {
                 Self::begin_version_event_locked(version);
@@ -343,7 +360,7 @@ impl ServiceWorkerRuntimeService {
                             kind,
                         },
                     ));
-                Some(ServiceWorkerLifecycleStart::Queued)
+                ServiceWorkerLifecycleStart::Queued
             }
             LifecycleRunningAction::StartStopped => {
                 let owner = version.replace_run_owner();
@@ -371,15 +388,14 @@ impl ServiceWorkerRuntimeService {
                     ));
                 version.running_state =
                     ServiceWorkerVersionRunningState::Starting { host: host.clone() };
-                Some(ServiceWorkerLifecycleStart::Start(Box::new(
-                    ServiceWorkerQueuedLaunch {
-                        params,
-                        host,
-                        preloaded_script: None,
-                    },
-                )))
+                ServiceWorkerLifecycleStart::Start(Box::new(ServiceWorkerQueuedLaunch {
+                    params,
+                    host,
+                    preloaded_script: None,
+                }))
             }
-        }
+        };
+        Some(Ok(start))
     }
 
     pub(super) fn start_message_event_locked(
@@ -733,25 +749,100 @@ impl ServiceWorkerRuntimeService {
         registration_id: ServiceWorkerRegistrationId,
         version_id: ServiceWorkerVersionId,
     ) -> Option<Vec<LifecycleProgress>> {
-        let version = state.versions.get(&version_id)?;
-        if version.registration_id != registration_id {
-            return None;
-        }
-        let registration = state.registrations.get(&registration_id)?;
-        if registration
-            .active_version_id
-            .and_then(|active| state.versions.get(&active))
-            .is_some_and(|active| {
-                active.lifecycle_state == ServiceWorkerVersionLifecycleState::Activating
-            })
+        if state
+            .pending_activation_commit_retries
+            .contains(&version_id)
         {
             return None;
         }
-        let start = self.lifecycle_event_for_version_locked(
+        self.start_activation_locked(state, registration_id, version_id, true)
+    }
+
+    pub(super) fn finish_activation_commit_retry(&self, version_id: ServiceWorkerVersionId) {
+        let progress = {
+            let mut state = self.inner.state.lock();
+            if !state.pending_activation_commit_retries.remove(&version_id) {
+                return;
+            }
+            let Some(version) = state.versions.get(&version_id) else {
+                return;
+            };
+            let registration_id = version.registration_id;
+            self.start_activation_locked(&mut state, registration_id, version_id, false)
+                .unwrap_or_default()
+        };
+        for step in progress {
+            self.run_lifecycle_progress(step);
+        }
+    }
+
+    fn start_activation_locked(
+        &self,
+        state: &mut ServiceWorkerRuntimeState,
+        registration_id: ServiceWorkerRegistrationId,
+        version_id: ServiceWorkerVersionId,
+        can_retry: bool,
+    ) -> Option<Vec<LifecycleProgress>> {
+        if state.versions.get(&version_id)?.registration_id != registration_id {
+            return None;
+        }
+        let start = match self.lifecycle_event_for_version_locked(
             state,
             version_id,
             ServiceWorkerLifecycleEventKind::Activate,
-        )?;
+        )? {
+            Ok(start) => start,
+            Err(error) => {
+                if can_retry
+                    && matches!(
+                        error
+                            .downcast_ref::<rusqlite::Error>()
+                            .and_then(rusqlite::Error::sqlite_error_code),
+                        Some(
+                            ErrorCode::DatabaseBusy
+                                | ErrorCode::DatabaseLocked
+                                | ErrorCode::DiskFull
+                                | ErrorCode::SystemIoFailure
+                        )
+                    )
+                {
+                    tracing::warn!(%error, ?version_id, "retrying Service Worker activation commit");
+                    state.pending_activation_commit_retries.insert(version_id);
+                    return Some(vec![LifecycleProgress::ScheduleActivationCommitRetry(
+                        version_id,
+                    )]);
+                }
+                let message =
+                    format!("could not promote persisted Service Worker version: {error:#}");
+                tracing::warn!(%message, ?version_id);
+                state.commit_registration_lifecycle(registration_id, |state, change| {
+                    let version = state.versions.get_mut(&version_id).unwrap();
+                    change.set_worker_state(version, ServiceWorkerVersionLifecycleState::Redundant);
+                    version.last_start_error = Some(message);
+                    state
+                        .registrations
+                        .get_mut(&registration_id)
+                        .unwrap()
+                        .waiting_version_id = None;
+                });
+                self.retire_waiting_version_resources_locked(version_id);
+                let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
+                    state.take_page_load_waiters_for_version(version_id),
+                )];
+                progress.extend(self.cleanup_failed_version_locked(
+                    state,
+                    registration_id,
+                    version_id,
+                ));
+                progress.extend(
+                    self.unregistration_progress_for_registration_if_ready_locked(
+                        state,
+                        registration_id,
+                    ),
+                );
+                return Some(progress);
+            }
+        };
         let mut progress =
             self.publish_activating_version_locked(state, registration_id, version_id);
         if let Some(start) = Self::lifecycle_start_to_progress(start) {
@@ -760,8 +851,6 @@ impl ServiceWorkerRuntimeService {
         Some(progress)
     }
 
-    // The activating worker is already active. In particular, activate's
-    // waitUntil(clients.claim()) must not wait for activation to finish.
     pub(super) fn publish_activating_version_locked(
         &self,
         state: &mut ServiceWorkerRuntimeState,
@@ -819,7 +908,10 @@ impl ServiceWorkerRuntimeService {
                     })
                     .map(|(event_id, job)| ServiceWorkerFetchCompletion {
                         event_id: *event_id,
-                        owner: ServiceWorkerRunOwner::new(job.version_id(), job.run_identity().clone()),
+                        owner: ServiceWorkerRunOwner::new(
+                            job.version_id(),
+                            job.run_identity().clone(),
+                        ),
                         result: ServiceWorkerFetchResult::Failure(
                             "service worker was replaced by a newer active worker".to_owned(),
                         ),

@@ -19,12 +19,9 @@ impl ServiceWorkerRuntimeService {
         });
     }
 
-    pub(super) fn schedule_activation_commit_retry(
-        &self,
-        completion: ServiceWorkerLifecycleCompletion,
-    ) {
+    pub(super) fn schedule_activation_commit_retry(&self, version_id: ServiceWorkerVersionId) {
         self.schedule_on_service_lane(Duration::from_secs(1), move |service| {
-            service.enqueue_lifecycle_completion(completion, false);
+            service.enqueue_activation_commit_retry(version_id);
         });
     }
 

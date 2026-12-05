@@ -1,6 +1,6 @@
 use crate::abort_signal_route::AbortAlgorithm;
 use crate::event_type::{EventType, EventTypeKey};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::super::document_runtime::EventTargetHandle;
 use super::super::util::{get_private_value, set_private_value};

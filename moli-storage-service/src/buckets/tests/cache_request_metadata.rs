@@ -213,6 +213,7 @@ fn cache_null_body_is_distinct_from_an_empty_body_after_profile_reopen() -> Resu
     let store = store.lock();
     let identity = store.bucket_identity(ORIGIN, "bucket").unwrap();
     let id = store
+        .cache
         .database
         .cache_named(identity.bucket_id(), "cache")?
         .unwrap();

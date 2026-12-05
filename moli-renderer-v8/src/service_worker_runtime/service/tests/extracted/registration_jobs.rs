@@ -188,13 +188,13 @@ fn worker_registration_watch_preserves_queued_states_and_exact_run_owner() {
         registration_notifications_locked(
             &state,
             registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(Arc::new(
-                crate::types::ServiceWorkerObjectStateChange {
+            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(
+                Arc::new(crate::types::ServiceWorkerObjectStateChange {
                     version_id,
                     state: ServiceWorkerVersionLifecycleState::Installed,
                     observers: Vec::new(),
-                },
-            ))],
+                }),
+            )],
         )
     };
     // Advance the owner before draining either task: the first task must retain
@@ -287,7 +287,11 @@ fn failed_replacement_updates_only_its_registration_object() {
         request_id_for_test(11),
         register_queue.sender(),
     );
-    let observer = service.register_client(document.clone(), 1, lifecycle_queue.sender());
+    let observer = service.register_client(
+        scope.join("observer.html").unwrap(),
+        1,
+        lifecycle_queue.sender(),
+    );
     service.watch_registration_lifecycle(old_id, observer);
     service.watch_registration_lifecycle(failed_id, observer);
 
@@ -301,7 +305,8 @@ fn failed_replacement_updates_only_its_registration_object() {
     assert!(pop_register_completion(&mut register_queue).result.is_err());
     let mut saw_empty_attributes = false;
     while let Some(task) = lifecycle_queue.pop_internal() {
-        let crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(notification) = task
+        let crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(notification) =
+            task
         else {
             panic!("expected a lifecycle notification");
         };
@@ -362,7 +367,11 @@ fn queued_unregistration_after_initial_script_failure_resolves_false() {
         },
     );
     assert!(pop_register_completion(&mut register_queue).result.is_err());
-    assert!(!pop_unregister_completion(&mut unregister_queue).result);
+    assert!(
+        !pop_unregister_completion(&mut unregister_queue)
+            .result
+            .unwrap()
+    );
     assert_eq!(service.diagnostics_snapshot().registration_count, 0);
     assert_eq!(service.diagnostics_snapshot().version_count, 0);
     assert_eq!(
@@ -402,18 +411,11 @@ fn unregistered_registration_is_removed_from_persistent_map_before_clients_unloa
             .store_registration_resources_for_test(registration_id, version_id)
             .unwrap()
     );
-    assert_eq!(service.inner.resource_store.lock().registrations().len(), 1);
+    assert_eq!(service.inner.resource_store.registrations().len(), 1);
 
     assert!(service.mark_registration_unregistered(&scope_url));
-    assert!(
-        service
-            .inner
-            .resource_store
-            .lock()
-            .registrations()
-            .is_empty()
-    );
-    assert!(service.restore_all_stored_registrations().is_empty());
+    assert!(service.inner.resource_store.registrations().is_empty());
+    assert!(service.all_registrations(&document_url).is_empty());
     assert!(service.inner.state.lock().registrations[&registration_id].pending_unregistration);
     assert_eq!(
         service.matching_controller_for_document(&document_url),
@@ -488,7 +490,11 @@ fn unregistered_registration_queue_creates_replacement_before_old_client_unloads
             service.run_lifecycle_progress(action);
         }
     }
-    assert!(pop_unregister_completion(&mut unregister_queue).result);
+    assert!(
+        pop_unregister_completion(&mut unregister_queue)
+            .result
+            .unwrap()
+    );
     let launch = launch.expect("a queued replacement starts without waiting for old clients");
     assert_ne!(launch.params.registration_id, registration_id);
     assert_eq!(service.diagnostics_snapshot().queued_register_job_count, 0);
@@ -624,7 +630,7 @@ fn unregistered_registration_cleanup_preserves_replacement_resources() {
             .registrations
             .contains_key(&new_id)
     );
-    let stored = service.inner.resource_store.lock().registrations();
+    let stored = service.inner.resource_store.registrations();
     assert_eq!(
         stored.len(),
         1,
@@ -779,7 +785,7 @@ fn registration_lifecycle_subscription_keeps_fifo_across_retained_window_client_
     assert!(
         service.update_client_document_with_storage_key_and_completion_sender(
             replacement,
-            document_url,
+            document_url.into(),
             storage_key,
             ServiceWorkerClientFrameType::Nested,
             Some(owner(2)),
@@ -1073,6 +1079,7 @@ fn pending_unregistration_deletion_clears_owner_state() {
                     cancel_handle: moli_fetch::FetchCancelHandle::new(),
                     navigation_preload_cancel_handle: None,
                     router_race_request_cancel_handle: None,
+                    streaming_body_source_id: None,
                     body_transfer: None,
                     direct_completion_tx: None,
                 },

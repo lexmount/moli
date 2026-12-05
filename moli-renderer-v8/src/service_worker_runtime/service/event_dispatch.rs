@@ -386,6 +386,7 @@ impl ServiceWorkerRuntimeService {
             cancel_handle: dispatch.cancel_handle,
             navigation_preload_cancel_handle: None,
             router_race_request_cancel_handle: None,
+            streaming_body_source_id: None,
             body_transfer: None,
             direct_completion_tx: dispatch.direct_completion_tx,
         };

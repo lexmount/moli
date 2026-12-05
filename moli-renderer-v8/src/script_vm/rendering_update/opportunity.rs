@@ -25,22 +25,19 @@ impl ScriptVm {
         {
             return Ok(false);
         }
+        let documents = self
+            ._context_host
+            .borrow()
+            .rendering_opportunity_documents(id, root);
         let result = self
             .with_native_callback_scope(|scope, host_ptr| {
-                Self::run_rendering_phases(scope, host_ptr, id, root)
+                Self::run_rendering_phases(scope, host_ptr, id, root, &documents)
             })
             .and_then(|mut invoked| {
-                let mut index = 0;
-                loop {
-                    let target = self
-                        ._context_host
-                        .borrow()
-                        .rendering_document(id, root, index);
-                    let Some(target) = target else {
-                        break;
-                    };
-                    index += 1;
-                    invoked |= self.finish_document_rendering_update(target)?;
+                if !self._context_host.borrow().layout_policy().is_realtime() {
+                    for (target, _) in documents {
+                        invoked |= self.finish_document_rendering_update(target)?;
+                    }
                 }
                 Ok(invoked)
             });
@@ -56,19 +53,22 @@ impl ScriptVm {
     ) -> Result<bool> {
         let mut invoked = false;
         let host = self._context_host.borrow();
-        let realtime = host.layout_policy().is_realtime();
+        if !host.window_document_owner_is_current_for_dispatch_scope(
+            target.owner(),
+            target.dispatch_scope(),
+        ) {
+            return Ok(false);
+        }
         let Some(animation_owner) =
             host.current_window_execution_context_owner(target.dispatch_scope())
         else {
             return Ok(false);
         };
         drop(host);
-        if !realtime
-            && crate::observer_runtime::document_has_rendering_observers(
-                &mut self._context_host.borrow_mut(),
-                animation_owner,
-            )
-        {
+        if crate::observer_runtime::document_has_rendering_observers(
+            &mut self._context_host.borrow_mut(),
+            animation_owner,
+        ) {
             // Keep a single deadline across callbacks, their microtasks, error
             // reporting and repeated layout. A callback can keep adding deeper
             // targets indefinitely even though each individual broadcast ends.
@@ -169,14 +169,12 @@ impl ScriptVm {
                     moli_time::unix_epoch_millis(),
                 );
             }
-            if !realtime {
-                crate::observer_runtime::update_document_intersections(
-                    scope,
-                    host_ptr,
-                    target,
-                    animation_owner,
-                )?;
-            }
+            crate::observer_runtime::update_document_intersections(
+                scope,
+                host_ptr,
+                target,
+                animation_owner,
+            )?;
             Ok(invoked)
         })
     }
@@ -186,12 +184,13 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
+        documents: &[(WindowDocumentTaskTarget, crate::document_runtime::DomHandle)],
     ) -> Result<bool> {
         // One monotonic sample per opportunity, then each target Window's
         // internal time origin. Neither performance nor Date is read from JS.
         let epoch_ms = moli_time::monotonic_timestamp_seconds() * 1000.0;
         let mut invoked =
-            unsafe { &mut *host_ptr }.reveal_rendering_documents(scope, host_ptr, root);
+            unsafe { &mut *host_ptr }.reveal_rendering_documents(scope, host_ptr, documents);
         invoked |= Self::run_pre_animation_phases(scope, host_ptr, id, root, epoch_ms)?;
         invoked |= Self::run_video_frame_callbacks(scope, host_ptr, id, root, epoch_ms);
         let mut next_document_index = 0;
@@ -284,7 +283,7 @@ impl ScriptVm {
             // depth loop or consuming other Documents' pending RO checks.
             unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
         }
-        invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root);
+        invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root)?;
         invoked |= resize_invoked;
         if unsafe { &*host_ptr }.rendering_opportunity_is_current(id, root) {
             crate::observer_runtime::sample_realtime_intersections(scope, host_ptr)?;
@@ -361,7 +360,8 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
-    ) -> bool {
+    ) -> Result<bool> {
+        unsafe { &*host_ptr }.begin_realtime_focus_fixup();
         let mut index = 0;
         let mut invoked = false;
         while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {
@@ -372,7 +372,8 @@ impl ScriptVm {
             invoked |=
                 unsafe { &mut *host_ptr }.dispatch_rendering_focus_fixup(scope, host_ptr, target);
         }
-        invoked
+        unsafe { &*host_ptr }.finish_realtime_focus_fixup(id, root, invoked)?;
+        Ok(invoked)
     }
 
     fn admit_realtime_lazy_images(

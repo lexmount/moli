@@ -60,10 +60,12 @@ impl WorkerScriptResource {
             status_text: None,
             headers: self.metadata.headers,
             request_cookie_report: None,
+            request_include_credentials: false,
             cookie_set_reports: Vec::new(),
             redirect_chain: Vec::new(),
             from_cache: false,
             cache_state: Default::default(),
+            preload_state: Default::default(),
             negotiated_http_version: None,
         };
         moli_fetch::Response::from_head_and_lossy_body_bytes(head, bytes.into())

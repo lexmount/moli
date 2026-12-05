@@ -17,8 +17,8 @@ use crate::{
 };
 
 use super::{
-    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageMainDocumentTaskOwner, RendererPageTaskReadySignal,
-    RendererPageWindowDocumentTaskOwner,
+    RendererOwnerWakeSender, RendererOwnerWakeSource, RendererPageMainDocumentTaskOwner,
+    RendererPageTaskReadySignal, RendererPageWindowDocumentTaskOwner,
     broadcast_channel_delivery::{
         RendererPageBroadcastChannelDeliveryOwner, RendererPageBroadcastChannelDeliverySender,
         RendererPageBroadcastChannelDeliveryTask,
@@ -646,7 +646,8 @@ impl RendererPageDomManipulationSource {
             };
             matches!(
                 ready.value(),
-                RendererPageDomManipulationTask::MainDocumentLifecycle(_)
+                RendererPageDomManipulationTask::CheckDocumentCompletion(_)
+                    | RendererPageDomManipulationTask::MainDocumentLifecycle(_)
                     | RendererPageDomManipulationTask::ChildDocumentLifecycle(_)
                     | RendererPageDomManipulationTask::ChildHostLoad(_)
             ) && is_current(ready.value().owner())

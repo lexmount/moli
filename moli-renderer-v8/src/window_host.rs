@@ -25,10 +25,8 @@ use super::{
             STYLE_DECLARATION_TARGET_EMPTY_COMPUTED_SLOT, STYLE_DECLARATION_VIEWPORT_HEIGHT_SLOT,
             STYLE_DECLARATION_VIEWPORT_WIDTH_SLOT, computed_style_target_context,
             dispatched_click_activation_target, finish_legacy_activation_for_dispatched_click,
-    observable_event_relative_position,
-    perform_click_default_action_for_dispatched_event,
-    prepare_legacy_activation_for_dispatched_click,
-    queue_scroll_observable_effects,
+            observable_event_relative_position, perform_click_default_action_for_dispatched_event,
+            prepare_legacy_activation_for_dispatched_click, queue_scroll_observable_effects,
         },
         enter_active_child_window_scope, enter_top_level_lightweight_popup_scope,
         node_runtime_and_handle_from_object, throw_dom_exception,
@@ -1600,13 +1598,14 @@ fn mouse_event_relative_getter<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     }
-    if matches!(coordinate, MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY)
-        && crate::context_bootstrap::event_internal_bool_flag(
-            scope,
-            receiver,
-            crate::context_bootstrap::EVENT_MOUSE_POSITIONLESS_SLOT,
-        )
-    {
+    if matches!(
+        coordinate,
+        MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY
+    ) && crate::context_bootstrap::event_internal_bool_flag(
+        scope,
+        receiver,
+        crate::context_bootstrap::EVENT_MOUSE_POSITIONLESS_SLOT,
+    ) {
         rv.set_double(0.0);
         return;
     }
@@ -1620,7 +1619,9 @@ fn mouse_event_relative_getter<'s>(
             }
             _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
                 && !matches!(
-                    event_type_string(scope, receiver).as_deref(),
+                    event_type_value(scope, receiver)
+                        .as_ref()
+                        .and_then(EventTypeKey::as_str),
                     Some("click" | "auxclick" | "contextmenu")
                 ) =>
             {

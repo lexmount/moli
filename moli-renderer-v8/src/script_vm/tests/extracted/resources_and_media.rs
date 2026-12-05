@@ -967,6 +967,7 @@ fn inserting_a_child_source_preserves_a_deferred_media_selection() {
     let interactive = vm.finish_current_main_document_parsing(owner).unwrap();
     vm.apply_main_document_interactive_lifecycle_action(interactive)
         .unwrap();
+    vm.perform_owner_lane_task_microtask_checkpoints().unwrap();
     assert_eq!(
         vm.eval(
             r#"

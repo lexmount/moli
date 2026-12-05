@@ -109,12 +109,20 @@ impl PageScriptHost {
         if !self.document_needs_reveal(document) {
             return false;
         }
-        let target = RenderingUpdateTarget::Generation(target);
-        if self.rendering_updates.contains_target(target) {
+        let binding = RenderingUpdateTarget::Generation(target);
+        if self.rendering_updates.contains_target(binding) {
+            return true;
+        }
+        // A scheduled frame already reveals its participating Documents.
+        // Keep that demand alive even if the last rAF is cancelled.
+        if self.current_rendering_opportunity().is_some()
+            && !self.rendering_update_is_blocked(target)
+        {
+            self.request_document_frame();
             return true;
         }
         self.queue_rendering_update(
-            target,
+            binding,
             RendererPageRenderingUpdateTaskKind::DocumentReveal,
             PendingRenderingUpdatePayload::DocumentReveal,
         )
@@ -386,7 +394,8 @@ impl PageScriptHost {
         let Some(target) = self.resolve_rendering_update_target(target) else {
             return Ok(Some(false));
         };
-        let mut invoked = self.reveal_rendering_documents(scope, host_ptr, target);
+        let documents = self.document_reveal_targets_for_rendering_update(target);
+        let mut invoked = self.reveal_rendering_documents(scope, host_ptr, &documents);
         let payload = payload.into_payload();
         if self.current_rendering_update_document(target).is_none() {
             self.discard_rendering_update_payload(payload);
@@ -484,22 +493,37 @@ impl PageScriptHost {
         }
     }
 
+    /// Freeze the participating generations before any callbacks. The frame
+    /// itself survives document.open(), but work for a new generation waits
+    /// until its own turn.
+    pub(crate) fn rendering_opportunity_documents(
+        &self,
+        id: RendererPageRenderingUpdateTaskId,
+        root: WindowDocumentTaskTarget,
+    ) -> Vec<(WindowDocumentTaskTarget, DomHandle)> {
+        (0..)
+            .map_while(|index| self.rendering_document(id, root, index))
+            .filter_map(|target| {
+                let document = self.current_rendering_update_document(target)?;
+                (!super::super::document::document_is_hidden(self, document))
+                    .then_some((target, document))
+            })
+            .collect()
+    }
+
     pub(crate) fn reveal_rendering_documents(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         host_ptr: *mut PageScriptHost,
-        target: WindowDocumentTaskTarget,
+        documents: &[(WindowDocumentTaskTarget, DomHandle)],
     ) -> bool {
-        // Snapshot the eligible Documents before author code. Reveal all of
-        // them in frame-tree order before flushing autofocus or running any
-        // other rendering phase. Revalidate each captured owner after every
-        // earlier Document's listeners.
-        let documents = self.document_reveal_targets_for_rendering_update(target);
+        // Reveal in frame-tree order before flushing autofocus. Revalidate
+        // each captured owner after every earlier Document's listeners.
         let mut invoked = false;
-        for &(document_target, _) in &documents {
+        for &(document_target, _) in documents {
             invoked |= self.reveal_document_for_rendering_update(scope, host_ptr, document_target);
         }
-        for &(document_target, document) in &documents {
+        for &(document_target, document) in documents {
             if self.current_rendering_update_document(document_target) == Some(document)
                 && self.top_level_document_for_document(document) == Some(document)
                 && !super::super::document::document_is_hidden(self, document)

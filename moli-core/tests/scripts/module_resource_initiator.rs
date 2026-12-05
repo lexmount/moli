@@ -107,7 +107,7 @@ impl ModuleInitiatorServer {
 
 async fn initiators(page: &mut moli_core::page::Page, window: &str) -> Result<serde_json::Value> {
     let result = page.evaluate_runtime_expression_by_value_async(&format!(
-        "JSON.stringify({window}.performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname.endsWith('.js')).map(e=>({{path:new URL(e.name).pathname,initiator:e.initiatorUrl,type:e.initiatorType,json:e.toJSON().initiatorUrl,transfer:e.transferSize,encoded:e.encodedBodySize,status:e.responseStatus,delivery:e.deliveryType,renderBlocking:e.renderBlockingStatus}})))"
+        "JSON.stringify({window}.performance.getEntriesByType('resource').filter(e=>new URL(e.name).pathname.endsWith('.js')).map(e=>({{path:new URL(e.name).pathname,initiator:e.initiatorUrl,type:e.initiatorType,jsonHasInitiator:Object.hasOwn(e.toJSON(),'initiatorUrl'),transfer:e.transferSize,encoded:e.encodedBodySize,status:e.responseStatus,delivery:e.deliveryType,renderBlocking:e.renderBlockingStatus}})))"
     )).await?;
     Ok(serde_json::from_str(result["value"].as_str().unwrap())?)
 }
@@ -122,7 +122,7 @@ fn assert_initiator(entries: &serde_json::Value, path: &str, source: &str) {
     assert_eq!(matches.len(), 1, "one producer entry for {path}: {entries}");
     assert_eq!(matches[0]["type"], "script", "{entries}");
     assert_eq!(matches[0]["initiator"], source, "{entries}");
-    assert_eq!(matches[0]["json"], source, "{entries}");
+    assert_eq!(matches[0]["jsonHasInitiator"], false, "{entries}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

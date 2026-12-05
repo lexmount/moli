@@ -21,9 +21,9 @@ use crate::{
         RendererWorkerContextRuntime,
     },
     types::{
-        AsyncSubresourceNetworkContext, ServiceWorkerClientMessagePublication,
-        ServiceWorkerControllerChangeCompletion, ServiceWorkerReadyCompletion,
-        ServiceWorkerWindowClientTarget, ServiceWorkerWindowSubscription,
+        AsyncSubresourceNetworkContext, ServiceWorkerControllerChangeCompletion,
+        ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
+        ServiceWorkerWindowSubscription,
     },
     window_document_identity::WindowDocumentOwner,
     worker::WorkerMessage,
@@ -211,6 +211,7 @@ pub(super) struct ServiceWorkerRuntimeState {
     // A registration removed while an asynchronous read is in flight must
     // not be re-created from that read's stale rows.
     pub(super) registration_removals: u64,
+    pub(super) pending_activation_commit_retries: HashSet<ServiceWorkerVersionId>,
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) pending_fetch_body_uploads: HashMap<ServiceWorkerEventId, ServiceWorkerRunOwner>,
@@ -341,6 +342,7 @@ impl ServiceWorkerRuntimeState {
             registrations: HashMap::new(),
             versions: HashMap::new(),
             registration_removals: 0,
+            pending_activation_commit_retries: HashSet::new(),
             pending_ready_jobs: Vec::new(),
             pending_fetch_jobs: HashMap::new(),
             pending_fetch_body_uploads: HashMap::new(),
@@ -810,6 +812,7 @@ pub(super) enum LifecycleProgress {
         )>,
     ),
     ScheduleIdleTimeout(ServiceWorkerIdleTimeout),
+    ScheduleActivationCommitRetry(ServiceWorkerVersionId),
     ForceUpdatePageLoadCompleted(Vec<tokio::sync::oneshot::Sender<()>>),
     FetchFailed(Box<(ServiceWorkerFetchJob, String)>),
     StartWorker(Box<ServiceWorkerQueuedLaunch>),
@@ -915,6 +918,8 @@ pub(super) struct ServiceWorkerFetchJob {
     /// A raced handler has independent response IO authority while matching
     /// client aborts against the exact original request authority.
     pub(super) router_race_request_cancel_handle: Option<moli_fetch::FetchCancelHandle>,
+    /// The body source published by a detached router response.
+    pub(super) streaming_body_source_id: Option<crate::types::NetworkBodySourceId>,
     pub(super) body_transfer: Option<ServiceWorkerFetchBodyTransfer>,
     pub(super) direct_completion_tx: Option<super::events::ServiceWorkerDirectFetchCompletion>,
 }
@@ -961,6 +966,7 @@ impl ServiceWorkerFetchJob {
             navigation_preload_cancel_handle: None,
             router_race_request_cancel_handle: None,
             streaming_body_source_id: None,
+            body_transfer: None,
             direct_completion_tx: self.direct_completion_tx.take(),
         }
     }
@@ -1030,7 +1036,7 @@ impl ServiceWorkerReadyJob {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct ServiceWorkerDocumentSubscription {
+pub(crate) struct ServiceWorkerDocumentSubscription {
     client_id: ServiceWorkerClientId,
     initial_document_owner: WindowDocumentOwner,
 }
@@ -1079,9 +1085,11 @@ pub(super) struct ServiceWorkerLifecycleNotificationDelivery {
 
 impl ServiceWorkerLifecycleNotificationDelivery {
     pub(super) fn send(self) {
-        let _ = self.completion_tx.send(WorkerMessage::ServiceWorkerRegistrationTask(Box::new(
-            self.task,
-        )));
+        let _ = self
+            .completion_tx
+            .send(WorkerMessage::ServiceWorkerRegistrationTask(Box::new(
+                self.task,
+            )));
     }
 }
 
@@ -1181,38 +1189,6 @@ impl ServiceWorkerClientEndpoint {
             Self::Page(sender) => Some(sender.clone()),
             Self::ReservedPage { .. } | Self::PendingWorker => None,
             Self::Worker(_) => None,
-        }
-    }
-
-    pub(super) fn send_client_message(
-        &self,
-        source_for_window: Option<(ServiceWorkerWindowClientTarget, ServiceWorkerObjectInfo)>,
-        payload: crate::structured_clone::V8StructuredClonePayload,
-    ) -> bool {
-        match self {
-            Self::Page(sender) => {
-                let Some((target, source)) = source_for_window else {
-                    return false;
-                };
-                sender
-                    .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
-                        target,
-                        source,
-                        payload,
-                    })
-                    .is_ok()
-            }
-            Self::ReservedPage { .. } | Self::PendingWorker => false,
-            Self::Worker(sender) => sender
-                .send(WorkerMessage::ServiceWorkerClientMessage(Box::new(
-                    crate::types::ServiceWorkerClientMessageData {
-                        source_version_id,
-                        source_script_url,
-                        source_state,
-                        payload,
-                    },
-                )))
-                .is_ok(),
         }
     }
 }

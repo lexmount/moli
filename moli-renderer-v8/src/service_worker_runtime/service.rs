@@ -48,20 +48,11 @@ use super::events::{
     ServiceWorkerClientNavigateResult, ServiceWorkerClientsOpenWindow,
     ServiceWorkerClientsOpenWindowError, ServiceWorkerClientsOpenWindowResult,
     ServiceWorkerCloseNotification, ServiceWorkerDirectFetchResult, ServiceWorkerFetchCompletion,
-    ServiceWorkerFetchDispatch,
-    ServiceWorkerFetchEvent,
-    ServiceWorkerFetchResponse,
-    ServiceWorkerFetchResult,
-    ServiceWorkerFetchStreamStarted,
-    ServiceWorkerGetNotifications,
-    ServiceWorkerGetNotificationsResult,
-    ServiceWorkerLifecycleCompletion,
-    ServiceWorkerLifecycleEvent,
-    ServiceWorkerLifecycleEventKind,
-    ServiceWorkerMessageCompletion,
-    ServiceWorkerMessageEvent,
-    ServiceWorkerNotificationAction,
-    ServiceWorkerFetchLifetimeUpdate,
+    ServiceWorkerFetchDispatch, ServiceWorkerFetchEvent, ServiceWorkerFetchLifetimeUpdate,
+    ServiceWorkerFetchResponse, ServiceWorkerFetchResult, ServiceWorkerFetchStreamStarted,
+    ServiceWorkerGetNotifications, ServiceWorkerGetNotificationsResult,
+    ServiceWorkerLifecycleCompletion, ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind,
+    ServiceWorkerMessageCompletion, ServiceWorkerMessageEvent, ServiceWorkerNotificationAction,
     ServiceWorkerNotificationCompletion, ServiceWorkerNotificationEvent,
     ServiceWorkerNotificationEventKind, ServiceWorkerNotificationMetadata,
     ServiceWorkerNotificationSnapshot, ServiceWorkerPeriodicSyncCompletion,
@@ -121,12 +112,11 @@ use super::start_completion::ServiceWorkerRuntimeCompletion;
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
     LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientDocument,
-    ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
-    ServiceWorkerLifecycleNotificationDelivery, ServiceWorkerMessageStart,
-    ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
-    ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
-    ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
-    WeakServiceWorkerRuntimeService,
+    ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleNotificationDelivery,
+    ServiceWorkerLifecycleStart, ServiceWorkerMessageStart, ServiceWorkerNotificationStart,
+    ServiceWorkerPeriodicSyncStart, ServiceWorkerPushStart, ServiceWorkerQueuedLaunch,
+    ServiceWorkerReadyJob, ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState,
+    ServiceWorkerSyncStart, WeakServiceWorkerRuntimeService,
 };
 use super::version::{
     ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout,
@@ -670,19 +660,26 @@ fn registration_notifications_locked(
     registration_id: ServiceWorkerRegistrationId,
     events: Vec<ServiceWorkerLifecycleClientEvent>,
 ) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
-    if state.worker_lifecycle_watchers.is_empty() && state.worker_client_lifecycle_watchers.is_empty() {
+    if state.worker_lifecycle_watchers.is_empty()
+        && state.worker_client_lifecycle_watchers.is_empty()
+    {
         return Vec::new();
     }
     let Some(registration) = state.registrations.get(&registration_id) else {
         return Vec::new();
     };
     let snapshot = service_worker_registration_snapshot_for_worker(state, registration);
-    let mut deliveries = state.worker_lifecycle_watchers.iter()
+    let mut deliveries = state
+        .worker_lifecycle_watchers
+        .iter()
         .filter_map(|(version_id, watcher)| {
             let version = state.versions.get(version_id)?;
             if version.registration_id != registration_id
                 || version.run != watcher.owner.cloned_run_identity()
-                || matches!(version.running_state, ServiceWorkerVersionRunningState::Stopped)
+                || matches!(
+                    version.running_state,
+                    ServiceWorkerVersionRunningState::Stopped
+                )
             {
                 return None;
             }
@@ -714,7 +711,10 @@ fn registration_notifications_locked(
         };
         // The service worker's own registration already has an exact-run
         // subscription. A container lookup must not duplicate its events.
-        if deliveries.iter().any(|delivery| delivery.completion_tx.same_channel(&completion_tx)) {
+        if deliveries
+            .iter()
+            .any(|delivery| delivery.completion_tx.same_channel(&completion_tx))
+        {
             continue;
         }
         deliveries.push(ServiceWorkerLifecycleNotificationDelivery {
@@ -964,11 +964,7 @@ mod tests {
             registration_id,
             ServiceWorkerRegistration {
                 id: registration_id,
-                registration_order: service
-                    .inner
-                    .resource_store
-                    .lock()
-                    .allocate_registration_order(),
+                registration_order: service.inner.resource_store.allocate_registration_order(),
                 storage_key: ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
                 scope_url: scope_url.clone(),
                 script_url: script_url.clone(),
@@ -1090,6 +1086,7 @@ mod tests {
             cancel_handle,
             navigation_preload_cancel_handle: None,
             router_race_request_cancel_handle: None,
+            streaming_body_source_id: None,
             body_transfer: None,
             direct_completion_tx: None,
         }

@@ -760,7 +760,11 @@ impl ServiceWorkerRuntimeService {
                 .filter(|registration| registration.storage_key == storage_key)
                 .map(|registration| registration.id)
                 .collect::<Vec<_>>();
-            if let Err(error) = self.inner.resource_store.delete_registrations_for_storage_key(storage_key) {
+            if let Err(error) = self
+                .inner
+                .resource_store
+                .delete_registrations_for_storage_key(storage_key)
+            {
                 tracing::warn!(%error, "could not clear persisted Service Worker registrations");
             }
             let mut progress = Vec::new();
@@ -1282,16 +1286,15 @@ impl ServiceWorkerRuntimeService {
                             self.mark_registration_unregistered_locked(registration)
                         });
                     queued_job.mark_pending();
-                    if matches!(removed, Ok(true))
-                        && let Some(id) = registration_id.take()
-                    {
+                    let was_removed = matches!(removed, Ok(true));
+                    queued_job.send_all(removed);
+                    if was_removed && let Some(id) = registration_id.take() {
                         progress.extend(
                             self.unregistration_progress_for_registration_if_ready_locked(
                                 state, id,
                             ),
                         );
                     }
-                    queued_job.send_all(removed);
                 }
             }
         }
@@ -1416,6 +1419,7 @@ pub(super) fn remove_version_and_shutdown_host_locked(
     state: &mut ServiceWorkerRuntimeState,
     version_id: ServiceWorkerVersionId,
 ) -> Vec<LifecycleProgress> {
+    state.pending_activation_commit_retries.remove(&version_id);
     state.pending_devtools_launches.remove(&version_id);
     state
         .pending_devtools_evaluation_releases

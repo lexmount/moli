@@ -1060,10 +1060,28 @@ async fn resource_text_checks_cors_on_a_shared_script_cache_hit() -> Result<()> 
         .with_credentials_mode(RequestCredentialsMode::SameOrigin)
         .with_browser_request_metadata(BrowserRequestMetadata::Script)
         .with_script_fetch_metadata(ScriptFetchRequestMetadata::default());
-    loader
-        .fetch_cacheable_script_text_stream(request.clone())
+    let response = loader
+        .fetch_text_stream(request.clone().with_request_mode(RequestMode::NoCors))
         .await?;
     server.await??;
+
+    // Populate the transport cache below the script fetch's CORS check so
+    // the browser resource fetch exercises validation on a completed hit.
+    let cache_request = loader.apply_network_policy(request.clone())?;
+    let (key, lookup) = loader.lookup_cached_script_text(&cache_request, "test");
+    let super::ScriptTextCacheLookup::Owner(subscription) = lookup else {
+        panic!("the CORS script cache entry should start empty");
+    };
+    loader.complete_cached_script_text_load(
+        &key,
+        subscription.load(),
+        &cache_request,
+        Ok(response),
+    );
+    assert!(matches!(
+        loader.lookup_cached_script_text(&cache_request, "test").1,
+        super::ScriptTextCacheLookup::CompletedHit(_)
+    ));
 
     let document_outcome = loader
         .fetch_resource_text(
@@ -1073,7 +1091,10 @@ async fn resource_text_checks_cors_on_a_shared_script_cache_hit() -> Result<()> 
             None,
         )
         .await;
-    let browser_response = loader.fetch_browser_resource_text(request, None).await;
+    let browser_response = loader
+        .fetch_browser_resource_text(request, None)
+        .await
+        .map(|(response, _)| response);
     for response in [document_outcome.response, browser_response] {
         let error = response
             .expect_err("a shared transport response must still pass the resource's CORS check");
@@ -1266,7 +1287,11 @@ async fn script_load_leases_share_the_http_cache_across_pages() -> Result<()> {
 
     let owner_load = resource_load_lease_for_test(owner.clone(), None);
     let first = owner
-        .fetch_cacheable_script_text_stream_with_load(request.clone(), owner_load.clone())
+        .fetch_cacheable_script_text_stream_with_load(
+            request.clone(),
+            owner_load.clone(),
+            FetchCancelHandle::new(),
+        )
         .await?;
     owner_load.finish();
     assert_eq!(first.body_text(), body);
@@ -1276,7 +1301,11 @@ async fn script_load_leases_share_the_http_cache_across_pages() -> Result<()> {
     server.await?;
     let peer_load = resource_load_lease_for_test(peer.clone(), None);
     let cached = peer
-        .fetch_cacheable_script_text_stream_with_load(request, peer_load.clone())
+        .fetch_cacheable_script_text_stream_with_load(
+            request,
+            peer_load.clone(),
+            FetchCancelHandle::new(),
+        )
         .await?;
     peer_load.finish();
     assert_eq!(cached.body_text(), body);

@@ -119,10 +119,16 @@ async fn fetch_script(
     let client = load.request_client();
     if callback {
         let (tx, rx) = oneshot::channel();
-        client.fetch_cacheable_script_text_callback_with_load(request, load, move |result| {
-            let _ = tx.send(result);
-        })?;
-        timeout(Duration::from_secs(5), rx).await??
+        client.fetch_cacheable_script_text_callback_with_load(
+            request,
+            load.clone(),
+            move |result| {
+                let _ = tx.send(result);
+            },
+        )?;
+        let result = timeout(Duration::from_secs(5), rx).await??;
+        load.finish();
+        result
     } else {
         let result = timeout(
             Duration::from_secs(5),

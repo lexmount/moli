@@ -458,12 +458,11 @@ impl ServiceWorkerRuntimeService {
                 &storage_key,
             );
             if secure_context
-                && let Some(version_id) = select_controller_for_new_client_locked(
-                    &mut state,
-                    client_id,
-                    &current_url,
-                    &storage_key,
-                )
+                && let Some(registration_id) =
+                    matching_registration_locked(&state, &current_url, &storage_key)
+                        .map(|registration| registration.id)
+                && let Some(version_id) =
+                    assign_controller_for_new_client_locked(&mut state, client_id, registration_id)
             {
                 state.record_target_version_updated(version_id);
             }
@@ -1022,12 +1021,19 @@ fn select_initial_controller_locked(
             inherit_window_client_controller_locked(state, client_id, storage_key, source_id),
         )
     } else if !ServiceWorkerRequestDestination::from(destination).bypasses_service_worker()
-        && let Some(registration_id) = matching_registration_locked(state, document_url, storage_key)
-            .map(|registration| registration.id)
+        && let Some(registration) = matching_registration_locked(state, document_url, storage_key)
     {
-        // A persisted installation can be restored before it ever activated.
-        let progress =
-            service.activation_progress_for_registration_if_ready_locked(state, registration_id);
+        let registration_id = registration.id;
+        let has_installed_script = registration
+            .waiting_version_id
+            .and_then(|id| state.versions.get(&id))
+            .is_some_and(|version| version.main_script_resource.is_some());
+        let progress = if has_installed_script {
+            // A persisted installation can be restored before it ever activated.
+            service.activation_progress_for_registration_if_ready_locked(state, registration_id)
+        } else {
+            Vec::new()
+        };
         let version = assign_controller_for_new_client_locked(state, client_id, registration_id);
         (progress, version)
     } else {

@@ -200,7 +200,10 @@ fn installed_replacement_retires_previous_waiting_worker_before_publishing_new_w
                 && change.observes(observed.waiting.as_ref().unwrap())
     ));
     assert!(retired.change.attributes.is_none());
-    assert_eq!(observed.snapshot.waiting().unwrap().version_id(), waiting_id);
+    assert_eq!(
+        observed.snapshot.waiting().unwrap().version_id(),
+        waiting_id
+    );
     assert_eq!(
         observed.snapshot.installing().unwrap().version_id(),
         installing_id
@@ -250,22 +253,16 @@ fn installed_replacement_retires_previous_waiting_worker_before_publishing_new_w
 #[test]
 fn failed_replacement_install_keeps_previous_waiting_worker_running() {
     for storage_failure in [false, true] {
-        let failing_store = FailingJsonStorePath::new("waiting-replacement");
-        let resource_store = if storage_failure {
-            crate::new_shared_json_service_worker_resource_store(failing_store.store_path())
-                .unwrap()
-        } else {
-            new_shared_service_worker_resource_store()
-        };
-        let service = new_service_worker_runtime_service_with_resource_store(
-            resource_store,
-            test_worker_context_runtime(),
-        );
+        let service = new_service_worker_runtime_service();
         let (waiting_host, mut register_queue) = prepare_waiting_worker_replacement(&service);
         let registration_id = ServiceWorkerRegistrationId(1);
         let waiting_id = ServiceWorkerVersionId(2);
         let installing_id = ServiceWorkerVersionId(3);
         let installing_run = exact_version_run(&service, installing_id);
+
+        if storage_failure {
+            service.inner.resource_store.fail_next_persist_for_test();
+        }
 
         service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
             event_id: ServiceWorkerEventId(3),
@@ -1589,8 +1586,8 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
                 scope_url: scope_url.clone(),
                 script_url: installing_script_url.clone(),
                 installing_version_id: Some(installing_version_id),
-                waiting_version_id: None,
-                active_version_id: Some(activating_version_id),
+                waiting_version_id: Some(activating_version_id),
+                active_version_id: Some(previous_active_version_id),
                 pending_unregistration: false,
                 update_via_cache: ServiceWorkerUpdateViaCache::Imports,
                 navigation_preload_state: ServiceWorkerNavigationPreloadState::default(),
@@ -1603,7 +1600,7 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
             (
                 previous_active_version_id,
                 previous_script_url,
-                ServiceWorkerVersionLifecycleState::Redundant,
+                ServiceWorkerVersionLifecycleState::Activated,
                 0,
             ),
             (
@@ -1661,36 +1658,46 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
         &scope_url,
         ServiceWorkerRegistrationKey::storage_key_for_scope_url(&scope_url),
     );
+    let activating_run = exact_version_run(&service, activating_version_id);
     {
         let mut state = service.inner.state.lock();
         let version = state.versions.get_mut(&activating_version_id).unwrap();
-        version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
-        version.in_flight_event_count = 1;
+        version.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(activating_version_id, &activating_run),
+        };
     }
-    let activating_run = exact_version_run(&service, activating_version_id);
-    let completion = ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(2),
-        owner: test_run_owner(activating_version_id, &activating_run),
-        kind: ServiceWorkerLifecycleEventKind::Activate,
-        result: Ok(()),
-    };
     let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
     service.add_owner_wake_sender(wake_tx);
     store.fail_next_persist_for_test();
-    service.finish_lifecycle_event_completed(completion);
+    let progress = service.activation_progress_for_registration_if_ready_locked(
+        &mut service.inner.state.lock(),
+        registration_id,
+    );
+    assert!(matches!(
+        progress.as_slice(),
+        [LifecycleProgress::ScheduleActivationCommitRetry(id)] if *id == activating_version_id
+    ));
+    for step in progress {
+        service.run_lifecycle_progress(step);
+    }
     {
-        let state = service.inner.state.lock();
+        let mut state = service.inner.state.lock();
         assert_eq!(
             state.registrations[&registration_id].active_version_id,
             Some(previous_active_version_id)
         );
         assert_eq!(
             state.versions[&activating_version_id].lifecycle_state,
-            ServiceWorkerVersionLifecycleState::Activating
+            ServiceWorkerVersionLifecycleState::Installed
         );
         assert_eq!(
             state.versions[&activating_version_id].in_flight_event_count,
-            1
+            0
+        );
+        assert!(
+            service
+                .activation_progress_for_registration_if_ready_locked(&mut state, registration_id)
+                .is_empty()
         );
     }
     let stored = store.versions_for_key(&key);
@@ -1748,6 +1755,10 @@ async fn check_activation_commit_retry(retry_also_fails: bool) {
     assert_eq!(registration.waiting_version_id, None);
     assert_eq!(registration.active_version_id, Some(activating_version_id));
     assert_eq!(
+        state.versions[&activating_version_id].lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Activating
+    );
+    assert_eq!(
         state
             .versions
             .get(&previous_active_version_id)
@@ -1770,13 +1781,12 @@ fn activate_completion_resumes_newer_waiting_version_in_order() {
 }
 
 #[test]
-fn activation_commit_missing_version_releases_newer_waiter() {
+fn activation_commit_missing_version_preserves_previous_active() {
     check_activation_with_newer_waiter(true);
 }
 
 fn check_activation_with_newer_waiter(missing_activating_record: bool) {
     let service = new_service_worker_runtime_service();
-    let client_id = register_client_for_test(&service, url("https://example.test/app/page.html"));
     let registration_id = ServiceWorkerRegistrationId(1);
     let previous_active_version_id = ServiceWorkerVersionId(1);
     let activating_version_id = ServiceWorkerVersionId(2);
@@ -1796,28 +1806,28 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
                 scope_url: scope_url.clone(),
                 script_url: waiting_script_url.clone(),
                 installing_version_id: None,
-                waiting_version_id: Some(waiting_version_id),
-                active_version_id: Some(activating_version_id),
+                waiting_version_id: Some(activating_version_id),
+                active_version_id: Some(previous_active_version_id),
                 pending_unregistration: false,
                 update_via_cache: ServiceWorkerUpdateViaCache::Imports,
                 navigation_preload_state: ServiceWorkerNavigationPreloadState::default(),
                 last_update_check_time_ms: None,
                 pending_register_jobs: HashMap::new(),
-                controlled_client_ids: HashSet::from([client_id]),
+                controlled_client_ids: HashSet::new(),
             },
         );
         for (version_id, script_url, lifecycle_state, in_flight_event_count) in [
             (
                 previous_active_version_id,
                 previous_script_url,
-                ServiceWorkerVersionLifecycleState::Redundant,
+                ServiceWorkerVersionLifecycleState::Activated,
                 0,
             ),
             (
                 activating_version_id,
                 activating_script_url,
-                ServiceWorkerVersionLifecycleState::Activating,
-                1,
+                ServiceWorkerVersionLifecycleState::Installed,
+                0,
             ),
             (
                 waiting_version_id,
@@ -1856,15 +1866,53 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
         }
     }
     if missing_activating_record {
-        for id in [previous_active_version_id, waiting_version_id] {
-            make_version_persistable(&service, id);
-            assert!(
-                service
-                    .store_registration_resources_for_test(registration_id, id)
-                    .unwrap()
-            );
-        }
+        make_version_persistable(&service, previous_active_version_id);
+        assert!(
+            service
+                .store_registration_resources_for_test(registration_id, previous_active_version_id)
+                .unwrap()
+        );
         make_version_persistable(&service, activating_version_id);
+    }
+    let progress = service.activation_progress_for_registration_if_ready_locked(
+        &mut service.inner.state.lock(),
+        registration_id,
+    );
+    if missing_activating_record {
+        for step in progress {
+            service.run_lifecycle_progress(step);
+        }
+        let state = service.inner.state.lock();
+        let registration = &state.registrations[&registration_id];
+        assert!(!state.versions.contains_key(&activating_version_id));
+        assert_eq!(registration.waiting_version_id, None);
+        assert_eq!(
+            registration.active_version_id,
+            Some(previous_active_version_id)
+        );
+        let stored = service
+            .inner
+            .resource_store
+            .versions_for_key(&registration.key());
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].version_id, previous_active_version_id);
+        return;
+    }
+    assert!(
+        !progress.is_empty(),
+        "the first waiting version should start"
+    );
+    {
+        let mut state = service.inner.state.lock();
+        state
+            .registrations
+            .get_mut(&registration_id)
+            .unwrap()
+            .waiting_version_id = Some(waiting_version_id);
+        let waiting = state.versions.get_mut(&waiting_version_id).unwrap();
+        waiting.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(waiting_version_id, &waiting.run),
+        };
     }
     let activating_run = exact_version_run(&service, activating_version_id);
     assert!(
@@ -1887,35 +1935,12 @@ fn check_activation_with_newer_waiter(missing_activating_record: bool) {
     let state = service.inner.state.lock();
     let registration = state.registrations.get(&registration_id).unwrap();
     assert_eq!(registration.installing_version_id, None);
-    assert_eq!(registration.waiting_version_id, Some(waiting_version_id));
-    if missing_activating_record {
-        assert!(!state.versions.contains_key(&activating_version_id));
-        assert_eq!(
-            registration.active_version_id,
-            Some(previous_active_version_id)
-        );
-        assert_eq!(
-            state.versions[&previous_active_version_id].lifecycle_state,
-            ServiceWorkerVersionLifecycleState::Activated
-        );
-        let stored = service
-            .inner
-            .resource_store
-            .versions_for_key(&registration.key());
-        assert_eq!(
-            stored
-                .iter()
-                .map(|version| version.version_id)
-                .collect::<Vec<_>>(),
-            vec![previous_active_version_id, waiting_version_id]
-        );
-    } else {
-        assert_eq!(registration.active_version_id, Some(activating_version_id));
-        assert_eq!(
-            state.versions[&previous_active_version_id].lifecycle_state,
-            ServiceWorkerVersionLifecycleState::Redundant
-        );
-    }
+    assert_eq!(registration.waiting_version_id, None);
+    assert_eq!(registration.active_version_id, Some(waiting_version_id));
+    assert_eq!(
+        state.versions[&activating_version_id].lifecycle_state,
+        ServiceWorkerVersionLifecycleState::Redundant
+    );
     assert_eq!(
         state
             .versions
@@ -2653,7 +2678,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 fetch_handler_existence: ServiceWorkerFetchHandlerExistence::Unknown,
                 fetch_handler_type: ServiceWorkerFetchHandlerType::NoHandler,
                 launch_config: test_launch_config(&service, &waiting_script_url, &scope_url),
-                lifecycle_state: ServiceWorkerVersionLifecycleState::Activating,
+                lifecycle_state: ServiceWorkerVersionLifecycleState::Installed,
                 running_state: ServiceWorkerVersionRunningState::Stopped,
                 pending_start_events: VecDeque::new(),
                 pending_activation_fetch_events: VecDeque::new(),
@@ -2735,24 +2760,34 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
             .version_id(),
         waiting_version_id
     );
-    assert!(lifecycle.events.is_empty());
+    let [redundant, activating] = lifecycle.worker_states.as_slice() else {
+        panic!("publish both the retiring and activating worker states");
+    };
     assert_eq!(
-        lifecycle
-            .worker_states
-            .iter()
-            .map(|change| (change.version_id, change.state))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                waiting_version_id,
-                ServiceWorkerVersionLifecycleState::Activated
-            ),
-            (
-                active_version_id,
-                ServiceWorkerVersionLifecycleState::Redundant
-            ),
-        ]
+        (redundant.version_id, redundant.state),
+        (
+            active_version_id,
+            ServiceWorkerVersionLifecycleState::Redundant
+        )
     );
+    assert_eq!(
+        (activating.version_id, activating.state),
+        (
+            waiting_version_id,
+            ServiceWorkerVersionLifecycleState::Activating
+        )
+    );
+    let waiting_observation = before_activation.waiting.as_ref().unwrap();
+    let active_observation = before_activation.active.as_ref().unwrap();
+    assert!(redundant.observes(active_observation));
+    assert!(activating.observes(waiting_observation));
+    assert!(matches!(
+        lifecycle.events.as_slice(),
+        [
+            ServiceWorkerLifecycleClientEvent::WorkerStateChanged(previous),
+            ServiceWorkerLifecycleClientEvent::WorkerStateChanged(current),
+        ] if Arc::ptr_eq(previous, redundant) && Arc::ptr_eq(current, activating)
+    ));
 
     let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::ControllerChange(
         completion,
@@ -2764,38 +2799,22 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     let controller = completion
         .controller
         .expect("new active worker is the controller");
-    let waiting_observation = before_activation.waiting.as_ref().unwrap();
-    let active_observation = before_activation.active.as_ref().unwrap();
-    assert!(lifecycle.worker_states[0].observes(waiting_observation));
-    assert!(lifecycle.worker_states[1].observes(active_observation));
-    assert!(!lifecycle.worker_states[0].observes(&controller.observation));
-    assert!(
-        !lifecycle.worker_states[0].observes(
-            lifecycle
-                .attributes
-                .as_ref()
-                .unwrap()
-                .active
-                .as_ref()
-                .unwrap()
-        )
+    assert_eq!(
+        controller.snapshot.lifecycle_state(),
+        ServiceWorkerVersionLifecycleState::Activating
     );
+    assert!(!activating.observes(&controller.observation));
 
     let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) =
         client_queue.pop_internal()
     else {
-        panic!("dispatch statechange after controllerchange");
+        panic!("publish activation completion after controllerchange");
     };
     let lifecycle = lifecycle.change;
     assert_eq!(lifecycle.registration_id, registration_id);
     assert!(lifecycle.attributes.is_none());
-    assert!(lifecycle.worker_states.is_empty());
-    let [
-        ServiceWorkerLifecycleClientEvent::WorkerStateChanged(activated),
-        ServiceWorkerLifecycleClientEvent::WorkerStateChanged(redundant),
-    ] = lifecycle.events.as_slice()
-    else {
-        panic!("expected one statechange per existing observation");
+    let [activated] = lifecycle.worker_states.as_slice() else {
+        panic!("publish the worker's completed activation");
     };
     assert_eq!(
         (activated.version_id, activated.state),
@@ -2804,15 +2823,12 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
             ServiceWorkerVersionLifecycleState::Activated
         )
     );
-    assert_eq!(
-        (redundant.version_id, redundant.state),
-        (
-            active_version_id,
-            ServiceWorkerVersionLifecycleState::Redundant
-        )
-    );
     assert!(activated.observes(waiting_observation));
-    assert!(redundant.observes(active_observation));
-    assert!(!activated.observes(&controller.observation));
+    assert!(activated.observes(&controller.observation));
+    assert!(matches!(
+        lifecycle.events.as_slice(),
+        [ServiceWorkerLifecycleClientEvent::WorkerStateChanged(change)]
+            if Arc::ptr_eq(change, activated)
+    ));
     assert!(!client_queue.has_ready_task());
 }

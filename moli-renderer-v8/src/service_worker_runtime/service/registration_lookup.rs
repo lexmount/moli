@@ -407,24 +407,10 @@ impl ServiceWorkerRuntimeService {
     ) -> Result<(), ServiceWorkerNavigationPreloadStateError> {
         let mut state = self.inner.state.lock();
         self.restore_stored_registration_scope(&mut state, scope_url);
-        let Some(registration_id) = state
-            .registrations
-            .values()
-            .find(|registration| {
-                registration.scope_url == *scope_url && !registration.pending_unregistration
-            })
-            .map(|registration| registration.id)
+        let Some(registration_id) = active_registration_id_for_scope_locked(&state, scope_url)
         else {
             return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
         };
-        if state
-            .registrations
-            .get(&registration_id)
-            .and_then(|registration| navigation_preload_version_id(&state, registration))
-            .is_none()
-        {
-            return Err(ServiceWorkerNavigationPreloadStateError::InvalidState);
-        }
         let registration = state
             .registrations
             .get_mut(&registration_id)
@@ -457,7 +443,6 @@ impl ServiceWorkerRuntimeService {
         self.matching_registration_for_client_with_storage_key(client_url, &storage_key)
     }
 
-    #[cfg(test)]
     pub(crate) fn matching_registration_for_client_with_storage_key(
         &self,
         client_url: &Url,
@@ -483,7 +468,6 @@ impl ServiceWorkerRuntimeService {
         self.all_registrations_with_storage_key(document_url, &storage_key)
     }
 
-    #[cfg(test)]
     pub(crate) fn all_registrations_with_storage_key(
         &self,
         document_url: &Url,

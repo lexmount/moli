@@ -73,20 +73,15 @@ impl ServiceWorkerRuntimeService {
         &self,
         completion: ServiceWorkerLifecycleCompletion,
     ) {
-        self.enqueue_lifecycle_completion(completion, true);
+        self.enqueue_service_lane_completion(
+            ServiceWorkerRuntimeCompletion::lifecycle_event_completed(self.downgrade(), completion),
+        );
+        self.signal_service_lane_wake();
     }
 
-    pub(super) fn enqueue_lifecycle_completion(
-        &self,
-        completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
-    ) {
+    pub(super) fn enqueue_activation_commit_retry(&self, version_id: ServiceWorkerVersionId) {
         self.enqueue_service_lane_completion(
-            ServiceWorkerRuntimeCompletion::lifecycle_event_completed(
-                self.downgrade(),
-                completion,
-                can_retry_activation_commit,
-            ),
+            ServiceWorkerRuntimeCompletion::activation_commit_retry(self.downgrade(), version_id),
         );
         self.signal_service_lane_wake();
     }
@@ -581,12 +576,20 @@ impl WeakServiceWorkerRuntimeService {
     pub(in crate::service_worker_runtime) fn finish_lifecycle_event_completed(
         &self,
         completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
     ) {
         let Some(service) = self.upgrade() else {
             return;
         };
-        service.finish_lifecycle_completion(completion, can_retry_activation_commit);
+        service.finish_lifecycle_event_completed(completion);
+    }
+
+    pub(in crate::service_worker_runtime) fn finish_activation_commit_retry(
+        &self,
+        version_id: ServiceWorkerVersionId,
+    ) {
+        if let Some(service) = self.upgrade() {
+            service.finish_activation_commit_retry(version_id);
+        }
     }
 
     pub(in crate::service_worker_runtime) fn finish_fetch_event_completed(

@@ -31,7 +31,7 @@ pub struct HttpCacheEntryMetadata {
     pub headers: Vec<(String, Vec<u8>)>,
     /// Original encoded size; cache body files contain decoded bytes. Older
     /// entries lack this fact and cannot reconstruct compressed sizes.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoded_body_size: Option<u64>,
     pub stored_at_unix_ms: u64,
     pub last_used_at_unix_ms: u64,

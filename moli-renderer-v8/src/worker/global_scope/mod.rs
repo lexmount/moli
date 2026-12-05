@@ -186,11 +186,8 @@ pub(super) use extendable_events::{
     PendingServiceWorkerFetchEvent, PendingServiceWorkerLifecycleEvent,
     PendingServiceWorkerMessageEvent, PendingServiceWorkerNavigationPreload,
     PendingServiceWorkerNotificationEvent, PendingServiceWorkerPeriodicSyncEvent,
-    PendingServiceWorkerPushEvent,
-    PendingServiceWorkerSyncEvent,
-    ServiceWorkerResponsePipe,
-    ServiceWorkerResponseStream,
-    ServiceWorkerFetchResponseDelivery,
+    PendingServiceWorkerPushEvent, PendingServiceWorkerSyncEvent,
+    ServiceWorkerFetchResponseDelivery, ServiceWorkerResponsePipe, ServiceWorkerResponseStream,
 };
 pub(in crate::worker) use fetch_events::initialize_native_fetch_event;
 use fetch_events::install_service_worker_fetch_event_constructor;

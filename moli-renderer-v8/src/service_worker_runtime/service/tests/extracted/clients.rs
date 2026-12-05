@@ -326,6 +326,7 @@ fn local_window_inherits_only_its_parents_controller_in_the_same_partition() {
                     id.as_u64()
                 )),
                 test_completion_sender(),
+                None,
             ));
             id
         };
@@ -874,6 +875,7 @@ fn clients_get_waits_for_reserved_window_commit_or_discard() {
             ServiceWorkerClientFrameType::TopLevel,
             Some(crate::native_bridge::WindowDocumentOwner::for_test(3)),
             page_tasks.sender(),
+            None,
         )
     );
     service.unregister_client(discarded);
@@ -2388,7 +2390,7 @@ fn focus_target_document_owner_for_test(
         .lock()
         .live_clients
         .get(&client)
-        .and_then(|client| client.document_owner)
+        .and_then(ServiceWorkerClient::document_owner)
 }
 
 fn focused_native_window_state_for_test()
@@ -2508,8 +2510,8 @@ fn client_focus_browser_activation_requires_original_document_storage_key_and_ru
         .live_clients
         .get_mut(&client_id)
         .unwrap()
-        .document_owner = Some(crate::window_document_identity::WindowDocumentOwner::Frame(
-        replacement,
+        .window_document = Some(ServiceWorkerClientDocument::new(
+        crate::window_document_identity::WindowDocumentOwner::Frame(replacement),
     ));
     assert!(
         !current(),
@@ -2522,7 +2524,7 @@ fn client_focus_browser_activation_requires_original_document_storage_key_and_ru
         .live_clients
         .get_mut(&client_id)
         .unwrap()
-        .document_owner = Some(target.document_owner);
+        .window_document = Some(ServiceWorkerClientDocument::new(target.document_owner));
     assert!(current());
     service
         .inner

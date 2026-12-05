@@ -22,6 +22,7 @@ use crate::context_bootstrap::{
 };
 use crate::diagnostics::ErrorReportOutcome;
 use crate::exception_reporting::{V8ExceptionReport, log_unhandled_promise_rejection};
+use crate::html_timer::{HtmlTimerTask, with_html_timer_task};
 use crate::network::ResourceInterceptionBody;
 use crate::network_host::{
     BodyChunkSink, MaterializedResponseBody, MaterializedResponseHead,
@@ -34,28 +35,15 @@ use crate::network_host::{
 };
 use crate::network_host::{ServiceWorkerNativeBody, take_service_worker_native_body};
 use crate::runtime::{
-    ServiceWorkerEventId,
-    ServiceWorkerFetchCompletion,
-    ServiceWorkerFetchEvent,
-    ServiceWorkerFetchResult,
-    ServiceWorkerFetchStreamStarted,
-    ServiceWorkerLifecycleCompletion,
-    ServiceWorkerLifecycleEvent,
-    ServiceWorkerLifecycleEventKind,
-    ServiceWorkerMessageCompletion,
-    ServiceWorkerMessageEvent,
-    ServiceWorkerNavigationPreloadFailure,
-    ServiceWorkerNavigationPreloadResponseStarted,
-    ServiceWorkerNavigationPreloadStreamChunk,
-    ServiceWorkerNavigationPreloadStreamFinished,
-    ServiceWorkerNotificationCompletion,
-    ServiceWorkerNotificationEvent,
-    ServiceWorkerPeriodicSyncCompletion,
-    ServiceWorkerPeriodicSyncEvent,
-    ServiceWorkerPushCompletion,
-    ServiceWorkerPushEvent,
-    ServiceWorkerSyncCompletion,
-    ServiceWorkerSyncEvent,
+    ServiceWorkerEventId, ServiceWorkerFetchCompletion, ServiceWorkerFetchEvent,
+    ServiceWorkerFetchResult, ServiceWorkerFetchStreamStarted, ServiceWorkerLifecycleCompletion,
+    ServiceWorkerLifecycleEvent, ServiceWorkerLifecycleEventKind, ServiceWorkerMessageCompletion,
+    ServiceWorkerMessageEvent, ServiceWorkerNavigationPreloadFailure,
+    ServiceWorkerNavigationPreloadResponseStarted, ServiceWorkerNavigationPreloadStreamChunk,
+    ServiceWorkerNavigationPreloadStreamFinished, ServiceWorkerNotificationCompletion,
+    ServiceWorkerNotificationEvent, ServiceWorkerPeriodicSyncCompletion,
+    ServiceWorkerPeriodicSyncEvent, ServiceWorkerPushCompletion, ServiceWorkerPushEvent,
+    ServiceWorkerSyncCompletion, ServiceWorkerSyncEvent,
 };
 use crate::service_worker_runtime::ServiceWorkerFetchLifetimeUpdate;
 use crate::structured_clone::V8StructuredClonePayload;
@@ -2590,7 +2578,7 @@ fn service_worker_response_pipe(
 fn service_worker_fetch_response_from_materialized(
     head: MaterializedResponseHead,
     body: Vec<u8>,
-) -> ServiceWorkerFetchResponse {
+) -> moli_fetch_types::FetchResponse {
     head.with_body(body)
 }
 
@@ -3249,9 +3237,9 @@ fn service_worker_respond_with_body_settled_for_event(
             let _ = pipe.completion.send(result);
         }
         let result = match body {
-            Ok(ServiceWorkerBodyCompletion::Bytes(body)) => {
-                ServiceWorkerFetchResult::Response(service_worker_fetch_response_from_materialized(head, body))
-            }
+            Ok(ServiceWorkerBodyCompletion::Bytes(body)) => ServiceWorkerFetchResult::Response(
+                service_worker_fetch_response_from_materialized(head, body),
+            ),
             Ok(ServiceWorkerBodyCompletion::Streamed(body_len)) => {
                 ServiceWorkerFetchResult::Streamed { head, body_len }
             }
@@ -4158,16 +4146,32 @@ pub(super) fn fire_timer_callback(
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
     script_url: &str,
 ) {
+    fire_worker_callback(
+        isolate,
+        &timer.callback,
+        &timer.extra_args,
+        timer.html_timer,
+        parent_tx,
+        script_url,
+    );
+}
+
+pub(super) fn fire_worker_callback(
+    isolate: &mut v8::OwnedIsolate,
+    callback: &super::super::timer_callback::WorkerTimerCallback,
+    extra_args: &[v8::Global<v8::Value>],
+    html_timer: Option<HtmlTimerTask>,
+    parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
+    script_url: &str,
+) {
     let scope = pin!(v8::HandleScope::new(isolate));
     let scope = &mut scope.init();
-    let ctx = timer.callback.target_context(scope);
+    let ctx = callback.target_context(scope);
     let scope = &mut v8::ContextScope::new(scope, ctx);
 
     run_worker_task(scope, |scope| {
-        crate::html_timer::with_html_timer_task(scope, timer.html_timer, |scope| {
-            if let WorkerTimerCallbackOutcome::Threw(report) =
-                timer.callback.invoke(scope, &timer.extra_args)
-            {
+        with_html_timer_task(scope, html_timer, |scope| {
+            if let WorkerTimerCallbackOutcome::Threw(report) = callback.invoke(scope, extra_args) {
                 trace!(message = report.summary.as_str(), "worker callback error");
                 let global = ctx.global(scope);
                 let exception = report

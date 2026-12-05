@@ -641,15 +641,21 @@ fn navigation_preload_state_survives_initial_activation() {
             .store_registration_resources_for_test(registration_id, version_id)
             .expect("install must persist the waiting version before activation")
     );
-    {
+    let activation_event = {
         let mut state = service.inner.state.lock();
-        let registration = state.registrations.get_mut(&registration_id).unwrap();
-        registration.waiting_version_id = None;
-        registration.active_version_id = Some(version_id);
         let version = state.versions.get_mut(&version_id).unwrap();
-        version.lifecycle_state = ServiceWorkerVersionLifecycleState::Activating;
-        version.in_flight_event_count = 1;
-    }
+        version.running_state = ServiceWorkerVersionRunningState::Running {
+            host: new_running_test_host(version_id, &version.run),
+        };
+        service
+            .activation_progress_for_registration_if_ready_locked(&mut state, registration_id)
+            .into_iter()
+            .find_map(|step| match step {
+                LifecycleProgress::Dispatch((_, event)) => Some(event),
+                _ => None,
+            })
+            .expect("activation must promote the persisted version before dispatch")
+    };
     assert_eq!(
         service.navigation_preload_state_for_scope(&scope_url),
         Some(ServiceWorkerNavigationPreloadState::default())
@@ -668,10 +674,9 @@ fn navigation_preload_state_survives_initial_activation() {
         service.navigation_preload_state_for_scope(&scope_url),
         Some(expected.clone())
     );
-    let run = exact_version_run(&service, version_id);
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
-        event_id: ServiceWorkerEventId(1),
-        owner: test_run_owner(version_id, &run),
+        event_id: activation_event.event_id,
+        owner: activation_event.owner,
         kind: ServiceWorkerLifecycleEventKind::Activate,
         result: Ok(()),
     });
@@ -921,6 +926,7 @@ fn pending_unregistration_waits_for_active_fetch_to_complete_before_delete() {
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -1413,6 +1419,7 @@ fn restart_start_failure_rejects_pending_fetch_job() {
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -2631,6 +2638,7 @@ fn empty_fetch_handler_pending_start_fetch_falls_back_after_worker_start() {
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: Some(
                     crate::service_worker_runtime::ServiceWorkerDirectFetchCompletion::buffered(
@@ -2771,6 +2779,7 @@ fn fetch_wait_until_settlement_schedules_idle_timeout_for_running_active_worker(
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -3028,6 +3037,7 @@ fn active_fetch_completion_queues_waiting_activation_after_controllees_are_gone(
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -3231,6 +3241,7 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
                     cancel_handle: moli_fetch::FetchCancelHandle::new(),
                     navigation_preload_cancel_handle: None,
                     router_race_request_cancel_handle: None,
+                    streaming_body_source_id: None,
                     body_transfer: None,
                     direct_completion_tx: None,
                 },
@@ -3415,8 +3426,8 @@ fn activating_new_worker_fails_replaced_active_fetch_and_pending_start_events() 
     assert!(!completion_queue.has_ready_completion());
 }
 
-#[test]
-fn static_cache_route_uses_the_version_storage_authority_without_starting_the_worker() {
+#[tokio::test]
+async fn static_cache_route_uses_the_version_storage_authority_without_starting_the_worker() {
     use crate::service_worker_runtime::static_router::{RouterCondition, RouterRule, RouterSource};
     let service = new_service_worker_runtime_service();
     let registration_id = ServiceWorkerRegistrationId(1);
@@ -3432,8 +3443,8 @@ fn static_cache_route_uses_the_version_storage_authority_without_starting_the_wo
         [document.clone()],
     );
     let client = client_id_for_document(&service, &document);
-    let default_store = crate::context_bootstrap::new_shared_storage_bucket_store();
-    let version_store = crate::context_bootstrap::new_shared_storage_bucket_store();
+    let default_store = moli_storage_service::new_test_storage_bucket_store(None);
+    let version_store = moli_storage_service::new_test_storage_bucket_store(None);
     service.bind_storage_bucket_store(default_store.clone());
     let storage_key = service
         .inner
@@ -3455,9 +3466,8 @@ fn static_cache_route_uses_the_version_storage_authority_without_starting_the_wo
                 moli_storage_service::IMPLICIT_DEFAULT_BUCKET_INTERNAL_NAME,
             )
             .unwrap();
-        store.open_cache_for_identity(&identity, "route").unwrap();
         store
-            .put_cache_entry_with_request_for_identity(
+            .seed_cache_entry_with_request_for_test(
                 &identity,
                 "route",
                 resource.as_str(),
@@ -3515,6 +3525,14 @@ fn static_cache_route_uses_the_version_storage_authority_without_starting_the_wo
         service
             .dispatch_controlled_fetch_job(job, test_fetch_request(client, resource))
             .is_ok()
+    );
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            completion.wait_for_arrival_without_timeout(),
+        )
+        .await
+        .expect("the cache route should complete its storage read")
     );
     let response = pop_async_subresource_completion(&mut completion);
     assert_eq!(

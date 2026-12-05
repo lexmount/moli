@@ -52,6 +52,11 @@ fn timer_nesting_resets_after_a_callback_throws() {
 
 fn run_first_six_callbacks(vm: &mut ScriptVm) {
     for _ in 0..6 {
+        // A zero-delay interval can rearm with a positive delay.
+        let deadline = vm
+            .next_timeout_deadline()
+            .expect("a timer should be pending");
+        vm.promote_due_timeouts(deadline);
         assert!(
             vm.run_next_timeout_for_test()
                 .expect("timer callback should run")

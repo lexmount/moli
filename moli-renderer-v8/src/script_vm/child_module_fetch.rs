@@ -278,12 +278,7 @@ impl<'vm> ChildModuleFetchOwner<'vm> {
         let fetch_start = root.into_external_fetch_start(realm_id, start);
         context_host
             .borrow_mut()
-            .start_child_parser_module_root_fetch(
-                &loader,
-                fetch_start,
-                request,
-                target,
-            );
+            .start_child_parser_module_root_fetch(&loader, fetch_start, request, target);
     }
 
     pub(super) fn apply_current_dependency_fetch_start(
@@ -569,27 +564,26 @@ impl FrameDocumentModulepreloadStartActionHooks for ScriptVmChildModulepreloadSt
                 .send_child_modulepreload_fetch(completion);
             return;
         };
-        let context = match self.vm.capture_module_fetch_context(
-            crate::native_bridge::OwnerDispatchScope::Child(target.child_handle()),
-            request.module_kind(),
-            request.fetch_metadata(),
-            request.csp_source_location().cloned(),
-        ) {
-            Ok(context) => context,
-            Err(error) => {
-                let _ = self
-                    .vm
-                    ._context_host
-                    .borrow()
-                    .resource_completion_sender()
-                    .send_child_modulepreload_fetch(ChildModulepreloadFetchCompletion::new(
-                        target,
-                        load_id,
-                        Err(error),
-                    ));
-                return;
-            }
-        };
+        let context =
+            match self.vm.capture_module_fetch_context(
+                crate::native_bridge::OwnerDispatchScope::Child(target.child_handle()),
+                request.module_kind(),
+                request.fetch_metadata(),
+                request.csp_source_location().cloned(),
+            ) {
+                Ok(context) => context,
+                Err(error) => {
+                    let _ =
+                        self.vm
+                            ._context_host
+                            .borrow()
+                            .resource_completion_sender()
+                            .send_child_modulepreload_fetch(
+                                ChildModulepreloadFetchCompletion::new(target, load_id, Err(error)),
+                            );
+                    return;
+                }
+            };
         self.vm
             .resource_scheduler()
             .with_module_fetch_context(context)

@@ -175,6 +175,7 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
         .dom_host_mut()
         .initialize_document_clone_metadata(clone_handle, &metadata)
         .then_some(())?;
+    crate::native_bridge::document::inherit_detached_document_origin(scope, cloned, source);
     Some(cloned)
 }
 

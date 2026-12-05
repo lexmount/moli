@@ -1928,7 +1928,7 @@ pub(super) struct ChildClassicScriptLoadCompletion {
     pub(super) handle: NativeNodeId,
     pub(super) script_handle: NativeNodeId,
     pub(super) outcome: crate::planning::PreparedScriptSourceLoadOutcome,
-    pub(super) resource_timing: Option<crate::context_bootstrap::ResourcePerformanceEntry>,
+    pub(super) resource_timing: Option<Box<crate::context_bootstrap::ResourcePerformanceEntry>>,
 }
 
 #[derive(Debug)]

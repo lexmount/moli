@@ -185,32 +185,29 @@ impl DocumentRuntime {
         let client_id = host.service_worker_client_id_for_subresource_owner(scope);
         let service_worker =
             loader.service_worker_context(host.browser_context_runtime(), client_id);
-        let fetcher = crate::stylesheet_blocking::RendererStylesheetFetcher::new(
-            loader,
-            Some(service_worker),
-        )
-        .with_quirks_mode(
-            host.dom_host()
-                .owner_document_handle(owner)
-                .and_then(|document| host.dom_host().node(document))
-                .and_then(Node::as_document)
-                .map(|document| document.quirks_mode())
-                .unwrap_or(style::context::QuirksMode::NoQuirks),
-        )
-        .with_request_initiator_type(request_initiator_type)
-        .with_document_referrer_policy(
+        let fetcher = crate::stylesheet_blocking::RendererStylesheetFetcher::new(loader, Some(service_worker))
+            .with_quirks_mode(
                 host.dom_host()
                     .owner_document_handle(owner)
-                    .and_then(|document| {
-                        crate::context_bootstrap::document_referrer_policy_for_native_document(
-                            host, document,
-                        )
-                    }),
+                    .and_then(|document| host.dom_host().node(document))
+                    .and_then(Node::as_document)
+                    .map(|document| document.quirks_mode())
+                    .unwrap_or(style::context::QuirksMode::NoQuirks),
             )
+            .with_request_initiator_type(request_initiator_type)
+            .with_document_referrer_policy(host.dom_host().owner_document_handle(owner).and_then(
+                |document| {
+                    crate::context_bootstrap::document_referrer_policy_for_native_document(
+                        host, document,
+                    )
+                },
+            ))
             .with_document_character_set(
                 host.dom_host()
                     .owner_document_handle(owner)
-                    .and_then(|document| host.dom_host().document_character_set_for_handle(document))
+                    .and_then(|document| {
+                        host.dom_host().document_character_set_for_handle(document)
+                    })
                     .map(str::to_owned),
             );
         if let crate::native_bridge::OwnerDispatchScope::Child(child) = scope

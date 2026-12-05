@@ -1,5 +1,3 @@
-use rusqlite::ErrorCode;
-
 use super::registration_jobs::remove_version_and_shutdown_host_locked;
 use super::*;
 
@@ -7,14 +5,6 @@ impl ServiceWorkerRuntimeService {
     pub(super) fn finish_lifecycle_event_completed(
         &self,
         completion: ServiceWorkerLifecycleCompletion,
-    ) {
-        self.finish_lifecycle_completion(completion, true);
-    }
-
-    pub(super) fn finish_lifecycle_completion(
-        &self,
-        completion: ServiceWorkerLifecycleCompletion,
-        can_retry_activation_commit: bool,
     ) {
         let version_id = completion.owner.version_id();
         let run = completion.owner.cloned_run_identity();
@@ -35,93 +25,6 @@ impl ServiceWorkerRuntimeService {
                 return;
             }
             let registration_id = version.registration_id;
-            if completion.kind == ServiceWorkerLifecycleEventKind::Activate {
-                if version.lifecycle_state != ServiceWorkerVersionLifecycleState::Activating {
-                    return;
-                }
-                let Some(registration) = state.registrations.get(&registration_id) else {
-                    return;
-                };
-                if version.main_script_resource.is_some()
-                    && let Err(error) = self.inner.resource_store.promote_version(
-                        registration.key(),
-                        version_id,
-                        version.fetch_handler_existence,
-                        version.fetch_handler_type,
-                    )
-                {
-                    if can_retry_activation_commit
-                        && matches!(
-                            error
-                                .downcast_ref::<rusqlite::Error>()
-                                .and_then(rusqlite::Error::sqlite_error_code),
-                            Some(
-                                ErrorCode::DatabaseBusy
-                                    | ErrorCode::DatabaseLocked
-                                    | ErrorCode::DiskFull
-                                    | ErrorCode::SystemIoFailure
-                            )
-                        )
-                    {
-                        tracing::warn!(%error, ?version_id, "retrying Service Worker activation commit");
-                        drop(state);
-                        self.schedule_activation_commit_retry(completion);
-                        return;
-                    }
-                    let message =
-                        format!("could not promote persisted Service Worker version: {error:#}");
-                    tracing::warn!(%message, ?version_id);
-                    let (failed_starts, failed_fetches) =
-                        state.commit_registration_lifecycle(registration_id, |state, change| {
-                            let version = state.versions.get_mut(&version_id).unwrap();
-                            change.set_worker_state(
-                                version,
-                                ServiceWorkerVersionLifecycleState::Redundant,
-                            );
-                            version.last_start_error = Some(message.clone());
-                            version.in_flight_event_count =
-                                version.in_flight_event_count.saturating_sub(1);
-                            let failed_starts = version.pending_start_events.drain(..).collect();
-                            let failed_fetches =
-                                version.pending_activation_fetch_events.drain(..).collect();
-                            let registration =
-                                state.registrations.get_mut(&registration_id).unwrap();
-                            if registration.waiting_version_id == Some(version_id) {
-                                registration.waiting_version_id = None;
-                            }
-                            if registration.active_version_id == Some(version_id) {
-                                registration.active_version_id = None;
-                            }
-                            (failed_starts, failed_fetches)
-                        });
-                    self.retire_waiting_version_resources_locked(version_id);
-                    let mut progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                        state.take_page_load_waiters_for_version(version_id),
-                    )];
-                    progress.extend(self.cleanup_failed_version_locked(
-                        &mut state,
-                        registration_id,
-                        version_id,
-                    ));
-                    progress.extend(
-                        self.unregistration_progress_for_registration_if_ready_locked(
-                            &mut state,
-                            registration_id,
-                        ),
-                    );
-                    progress.extend(self.activation_progress_for_registration_if_ready_locked(
-                        &mut state,
-                        registration_id,
-                    ));
-                    drop(state);
-                    self.fail_pending_start_events(failed_starts, &message);
-                    self.dispatch_pending_activation_fetch_events(failed_fetches);
-                    for progress in progress {
-                        self.run_lifecycle_progress(progress);
-                    }
-                    return;
-                }
-            }
             let version = state.versions.get_mut(&version_id).unwrap();
             let mut activated_pending_fetch_events = Vec::new();
             let mut activated_pending_events = Vec::new();
@@ -280,11 +183,10 @@ impl ServiceWorkerRuntimeService {
                         state.record_target_version_updated(version_id);
                     });
                     activated_registration_id = Some(registration_id);
-                    let progress = vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
-                        state.take_page_load_waiters_for_version(version_id),
-                    )];
                     state.publish_ready_registrations();
-                    progress
+                    vec![LifecycleProgress::ForceUpdatePageLoadCompleted(
+                        state.take_page_load_waiters_for_version(version_id),
+                    )]
                 }
             };
             let unregistration_progress =
@@ -341,6 +243,9 @@ impl ServiceWorkerRuntimeService {
             }
             LifecycleProgress::ScheduleIdleTimeout(idle_timeout) => {
                 self.schedule_idle_timeout(idle_timeout);
+            }
+            LifecycleProgress::ScheduleActivationCommitRetry(version_id) => {
+                self.schedule_activation_commit_retry(version_id);
             }
             LifecycleProgress::ForceUpdatePageLoadCompleted(waiters) => {
                 for waiter in waiters {

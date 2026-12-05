@@ -2364,9 +2364,12 @@ async fn service_worker_cancelled_opaque_response_clone_preserves_cache_body() {
                 crate::network_host::FetchResponseRequest {
                     method: "GET",
                     mode: moli_fetch::RequestMode::NoCors,
+                    redirect_mode: moli_fetch::RequestRedirectMode::Follow,
                 },
                 moli_fetch::ResponseHead {
                     final_url: Url::parse("https://upstream.test/body").unwrap(),
+                    request_include_credentials: false,
+                    preload_state: Default::default(),
                     status: 200,
                     status_text: None,
                     headers: Vec::new(),

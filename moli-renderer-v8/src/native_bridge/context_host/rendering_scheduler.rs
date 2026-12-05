@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use moli_layout::LayoutFlushReason;
+use moli_layout::{LayoutError, LayoutFlushReason};
 
 use super::animation_frames::AnimationFrames;
 use super::rendering_environment::RenderingEnvironment;
@@ -63,6 +63,7 @@ struct RunningFrame {
     documents: Vec<WindowDocumentTaskTarget>,
     sample_all_intersections: bool,
     source_changed: bool,
+    focus_fixup_start: Option<u64>,
 }
 
 #[derive(Default)]
@@ -620,8 +621,61 @@ impl PageScriptHost {
             documents,
             sample_all_intersections: scheduled.sample_all_intersections,
             source_changed: frame.source_requested,
+            focus_fixup_start: None,
         });
         Ok(true)
+    }
+
+    pub(super) fn note_realtime_focus_style_change(&self) {
+        if self.realtime_layout_state.is_none() {
+            self.note_realtime_layout_input_change();
+            return;
+        }
+        // Let the screen restyle classify the focus damage against the
+        // published styles before deciding whether geometry needs rebuilding.
+        self.invalidate_layout_projection();
+        if let FramePhase::Running(running) = &mut self.rendering.frame.borrow_mut().phase
+            && running.focus_fixup_start.is_some()
+        {
+            running.sample_all_intersections = true;
+            running.source_changed = true;
+            return;
+        }
+        self.request_realtime_rendering_opportunity();
+    }
+
+    pub(crate) fn begin_realtime_focus_fixup(&self) {
+        let mut frame = self.rendering.frame.borrow_mut();
+        if let FramePhase::Running(running) = &mut frame.phase {
+            running.focus_fixup_start = Some(self.layout_snapshot_cache_publishes.get());
+        }
+    }
+
+    pub(crate) fn finish_realtime_focus_fixup(
+        &self,
+        id: RendererPageRenderingUpdateTaskId,
+        root: WindowDocumentTaskTarget,
+        invoked: bool,
+    ) -> Result<(), LayoutError> {
+        if !self.rendering_opportunity_is_current(id, root) {
+            return Ok(());
+        }
+        let start = {
+            let mut frame = self.rendering.frame.borrow_mut();
+            let FramePhase::Running(running) = &mut frame.phase else {
+                return Ok(());
+            };
+            running.focus_fixup_start.take()
+        };
+        if invoked && let Some(start) = start {
+            self.ensure_current_screen_layout(LayoutFlushReason::RenderingOpportunity)?;
+            if self.layout_snapshot_cache_publishes.get() != start {
+                // A focus selector or a blur callback can change geometry
+                // after this frame's ResizeObserver loop has finished.
+                crate::observer_runtime::request_realtime_resize_observer_checks(self);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn realtime_intersection_sample(&self) -> (Instant, bool) {

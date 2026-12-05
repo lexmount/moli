@@ -231,7 +231,6 @@ fn prepend_worker_main_redirects(
     let skip = if has_prefix { redirects.len() } else { 0 };
     response.redirect_chain = redirects
         .into_iter()
-        .map(Into::into)
         .chain(existing.into_iter().skip(skip))
         .collect();
     response.redirected |= !response.redirect_chain.is_empty();
@@ -763,8 +762,10 @@ impl ServiceWorkerRuntimeService {
                     // Buffered responses still use the navigation and redirect
                     // admission in complete_fetch_with_service_worker_response.
                     if forward
-                        && let Some(message) =
-                            service_worker_fetch_response_head_rejection(job, &started.response_head)
+                        && let Some(message) = service_worker_fetch_response_head_rejection(
+                            job,
+                            &started.response_head,
+                        )
                     {
                         return Err(message);
                     }
@@ -792,47 +793,47 @@ impl ServiceWorkerRuntimeService {
                 self.mark_fetch_event_router_source(job);
             }
             let streaming_started = forward.then(|| AsyncSubresourceStreamingStarted {
-                        capture: Some(started.body.clone()),
-                        skip_fetch_security_validation: true,
-                        response_filter: service_worker_response_type_filter(
-                            &started.response_head.metadata,
-                        ),
-                        internal_id: job.internal_id,
-                        request_url: job.request.url.clone(),
-                        request_method: job.request.method.clone(),
-                        request_headers: job.request.request_headers.clone(),
-                        request_body: request_body_text(&job.request.body),
-                        body_source_id: started.body_source_id,
-                        network_request_headers: None,
-                        head: service_worker_fetch_stream_response_head(
-                            job,
-                            &started.response_head,
-                        ),
+                capture: Some(started.body.clone()),
+                skip_fetch_security_validation: true,
+                response_filter: service_worker_response_type_filter(
+                    &started.response_head.metadata,
+                ),
+                internal_id: job.internal_id,
+                request_url: job.request.url.clone(),
+                request_method: job.request.method.clone(),
+                request_headers: job.request.request_headers.clone(),
+                request_body: request_body_text(&job.request.body),
+                body_source_id: started.body_source_id,
+                network_request_headers: None,
+                head: service_worker_fetch_stream_response_head(job, &started.response_head),
             });
-            let direct = forward.then(|| job.direct_completion_tx.take()).flatten().map(|completion| {
-                let (sender, events) = tokio::sync::mpsc::unbounded_channel();
-                job.direct_streaming_tx = Some(sender.clone());
-                let service_worker_response_head = completion
-                    .router_race_event_id
-                    .map(|_| Box::new(started.response_head.clone()));
-                (
-                    completion,
-                    sender,
-                    super::super::events::ServiceWorkerDirectFetchStream {
-                        service_worker_response_head,
-                        body_source_id: started.body_source_id,
-                        head: service_worker_fetch_stream_response_head(
-                            job,
-                            &started.response_head,
-                        ),
-                        response_filter: service_worker_fetch_response_filter(
-                            &started.response_head,
-                            job.request.redirect_mode(),
-                        ),
-                        events,
-                    },
-                )
-            });
+            let direct = forward
+                .then(|| job.direct_completion_tx.take())
+                .flatten()
+                .map(|completion| {
+                    let (sender, events) = tokio::sync::mpsc::unbounded_channel();
+                    job.direct_streaming_tx = Some(sender.clone());
+                    let service_worker_response_head = completion
+                        .router_race_event_id
+                        .map(|_| Box::new(started.response_head.clone()));
+                    (
+                        completion,
+                        sender,
+                        super::super::events::ServiceWorkerDirectFetchStream {
+                            service_worker_response_head,
+                            body_source_id: started.body_source_id,
+                            head: service_worker_fetch_stream_response_head(
+                                job,
+                                &started.response_head,
+                            ),
+                            response_filter: service_worker_fetch_response_filter(
+                                &started.response_head,
+                                job.request.redirect_mode(),
+                            ),
+                            events,
+                        },
+                    )
+                });
             job.body_transfer = Some(super::super::state::ServiceWorkerFetchBodyTransfer {
                 source_id: started.body_source_id,
                 forwarded: forward,
@@ -852,12 +853,14 @@ impl ServiceWorkerRuntimeService {
             if completion.router_race_event_id.is_none() {
                 request_client.observe_service_worker_response_links(&request, &stream.head);
             }
-            if completion.send(ServiceWorkerDirectFetchResult::Stream(Box::new(stream))).is_err() {
+            if !completion.send(ServiceWorkerDirectFetchResult::Stream(Box::new(stream))) {
                 cancel.cancel();
             }
             sender
         });
-        if direct_sender.is_none() && let Some(streaming_started) = streaming_started {
+        if direct_sender.is_none()
+            && let Some(streaming_started) = streaming_started
+        {
             request_client.observe_service_worker_response_links(&request, &streaming_started.head);
             let event = AsyncSubresourceFetchEvent::StreamingStarted(Box::new(streaming_started));
             if completion_tx.send_async_subresource_event(event).is_err() {
@@ -1205,6 +1208,10 @@ impl ServiceWorkerRuntimeService {
             }
             job.cancel_handle.cancel();
         }
+        if let Some(body_source_id) = job.streaming_body_source_id.take() {
+            finish_forwarded_service_worker_body(&job, body_source_id, Err(message));
+            return;
+        }
         if let Some(completion_tx) = job.direct_completion_tx.take() {
             let _ = completion_tx.send(ServiceWorkerDirectFetchResult::Failure(message));
             return;
@@ -1230,7 +1237,9 @@ impl ServiceWorkerRuntimeService {
 async fn deliver_direct_service_worker_body(
     body: &crate::network::ResourceInterceptionBody,
     cancel: &moli_fetch::FetchCancelHandle,
-    sender: &tokio::sync::mpsc::UnboundedSender<super::super::events::ServiceWorkerDirectFetchStreamEvent>,
+    sender: &tokio::sync::mpsc::UnboundedSender<
+        super::super::events::ServiceWorkerDirectFetchStreamEvent,
+    >,
 ) -> Result<(), String> {
     use super::super::events::ServiceWorkerDirectFetchStreamEvent;
 
@@ -1250,7 +1259,10 @@ async fn deliver_direct_service_worker_body(
         };
         if !bytes.is_empty() {
             offset += bytes.len();
-            if sender.send(ServiceWorkerDirectFetchStreamEvent::Chunk(bytes)).is_err() {
+            if sender
+                .send(ServiceWorkerDirectFetchStreamEvent::Chunk(bytes))
+                .is_err()
+            {
                 body.cancel();
                 return Err("service worker response body channel closed".to_owned());
             }
@@ -1267,7 +1279,8 @@ fn finish_forwarded_service_worker_body(
     result: Result<(), String>,
 ) {
     if let Some(direct) = job.direct_streaming_tx.as_ref() {
-        let _ = direct.send(super::super::events::ServiceWorkerDirectFetchStreamEvent::Finished(result));
+        let _ = direct
+            .send(super::super::events::ServiceWorkerDirectFetchStreamEvent::Finished(result));
         return;
     }
     let _ = job.completion_tx.send_async_subresource_event(
@@ -1743,6 +1756,7 @@ mod tests {
                 cancel_handle: moli_fetch::FetchCancelHandle::new(),
                 navigation_preload_cancel_handle: None,
                 router_race_request_cancel_handle: None,
+                streaming_body_source_id: None,
                 body_transfer: None,
                 direct_completion_tx: None,
             },
@@ -1986,8 +2000,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fetch_integrity_defers_service_worker_stream_handover() {
+    #[tokio::test]
+    async fn fetch_integrity_defers_service_worker_stream_handover() {
         let service = new_service_worker_runtime_service();
         let event_id = ServiceWorkerEventId(21);
         let version_id = ServiceWorkerVersionId(1);
@@ -2004,6 +2018,21 @@ mod tests {
             .unwrap()
             .metadata
             .integrity = "sha1-ignored".to_owned();
+        let response_head = MaterializedServiceWorkerFetchResponseHead {
+            body_is_null: false,
+            metadata: moli_fetch_types::FetchResponseMetadata {
+                cors_exposed_header_names: None,
+                request_include_credentials: false,
+                response_type: moli_fetch_types::FetchResponseType::Default,
+                timing_allow_passed: true,
+                url_list: (Some(final_url)).into_iter().collect(),
+                redirected: false,
+            },
+            status: 200,
+            status_text: "OK".to_owned(),
+            headers: Vec::new(),
+        };
+        let (body, chunks, finish) = test_body_pipe();
         service.finish_fetch_stream_started(ServiceWorkerFetchStreamStarted {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(
@@ -2011,61 +2040,35 @@ mod tests {
                 run.clone(),
             ),
             body_source_id: 77,
-            response_head: MaterializedServiceWorkerFetchResponseHead {
-                body_is_null: false,
-                metadata: moli_fetch_types::FetchResponseMetadata {
-                    cors_exposed_header_names: None,
-
-                    request_include_credentials: false,
-
-                    response_type: moli_fetch_types::FetchResponseType::Default,
-                    timing_allow_passed: true,
-                    url_list: (Some(final_url.clone())).into_iter().collect(),
-                    redirected: false,
-                },
-                status: 200,
-                status_text: "OK".to_owned(),
-                headers: Vec::new(),
-            },
+            response_head: response_head.clone(),
+            body,
+            drained: None,
         });
         assert!(queue.pop_next_async_subresource_event().is_none());
-        service.finish_fetch_stream_chunk(ServiceWorkerFetchStreamChunk {
-            event_id,
-            body_source_id: 77,
-            bytes: b"hello".to_vec(),
-        });
+        let payload = b"hello integrity";
+        chunks.send(payload.to_vec()).await.unwrap();
         assert!(queue.pop_next_async_subresource_event().is_none());
+        drop(chunks);
+        finish.send(Ok(())).unwrap();
         service.finish_fetch_event_completed(ServiceWorkerFetchCompletion {
             event_id,
             owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(version_id, run),
-            result: ServiceWorkerFetchResult::Response(ServiceWorkerFetchResponse {
-                head: moli_fetch_types::FetchResponseHead {
-                    body_is_null: false,
-
-                    metadata: moli_fetch_types::FetchResponseMetadata {
-                        cors_exposed_header_names: None,
-
-                        request_include_credentials: false,
-
-                        response_type: moli_fetch_types::FetchResponseType::Default,
-                        timing_allow_passed: true,
-                        url_list: (Some(final_url)).into_iter().collect(),
-                        redirected: false,
-                    },
-                    status: 200,
-                    status_text: "OK".to_owned(),
-                    headers: Vec::new(),
-                },
-                body: b"hello integrity".to_vec(),
-            }),
+            result: ServiceWorkerFetchResult::Streamed {
+                head: response_head,
+                body_len: payload.len(),
+            },
         });
-        let completion = pop_async_subresource_completion(&mut queue);
+        let AsyncSubresourceFetchEvent::Completion(completion) =
+            wait_for_stream_event(&mut queue).await
+        else {
+            panic!("expected a completed response");
+        };
         assert_eq!(
             completion
                 .result
                 .expect("completed integrity response")
                 .body_bytes(),
-            b"hello integrity"
+            payload
         );
         assert!(queue.pop_next_async_subresource_event().is_none());
     }
@@ -3072,6 +3075,7 @@ mod tests {
             cancel_handle: moli_fetch::FetchCancelHandle::new(),
             navigation_preload_cancel_handle: None,
             router_race_request_cancel_handle: None,
+            streaming_body_source_id: None,
             body_transfer: None,
             direct_completion_tx: None,
         };

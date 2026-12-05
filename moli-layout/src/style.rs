@@ -1599,9 +1599,20 @@ impl ResolvedLayoutStyle {
         self.vertical_align
     }
 
+    pub(crate) fn repaint_style(&self, computed: ServoArc<ComputedValues>) -> Option<Self> {
+        let mut next = Self::from_stylo(computed);
+        if self.overflow_modes() != next.overflow_modes() {
+            return None;
+        }
+        // Keep the numeric overflow already used by the published box,
+        // including adjustments for scroll containers and the viewport.
+        next.numeric.set_numeric_overflow(self.numeric().overflow());
+        self.can_repaint_with(&next).then_some(next)
+    }
+
     /// Some paint damage can still change data baked into our published
     /// geometry or resource references. Preserve those projection inputs.
-    pub(crate) fn can_repaint_with(&self, next: &Self) -> bool {
+    fn can_repaint_with(&self, next: &Self) -> bool {
         let (Some(old), Some(new)) = (self.stylo_computed_values(), next.stylo_computed_values())
         else {
             return false;

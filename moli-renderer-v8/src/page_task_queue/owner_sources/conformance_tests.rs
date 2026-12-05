@@ -102,8 +102,6 @@ use crate::page_task_queue::{
     RendererPageHashChangeDeliverySender, RendererPageImageLoadEventKind,
     RendererPageImageLoadEventSender, RendererPageImageLoadEventTaskId,
     RendererPageStorageEventData, RendererPageStorageEventDeliverySender,
-    RendererPageTextTrackDefaultModeSender, RendererPageTextTrackDefaultModeTaskId,
-    RendererPageTextTrackDefaultModeTaskKind,
 };
 
 /// Common queue contract for every typed ordinary Page source admitted by the
@@ -2109,7 +2107,6 @@ fn dom_manipulation_source_preserves_cross_api_fifo_and_one_readiness_epoch() {
     let storage = RendererPageStorageEventDeliverySender::new(route.clone(), document_token(1));
     let hash_change = RendererPageHashChangeDeliverySender::new(route.clone(), document_token(1));
     let image = RendererPageImageLoadEventSender::new(route.clone(), document_token(1));
-    let text_track = RendererPageTextTrackDefaultModeSender::new(route.clone(), document_token(1));
     let file_entry = RendererPageFileEntryFileCallbackSender::new(route, document_token(1));
     let storage_target = WindowTaskTarget::new(
         OwnerDispatchScope::Child(DomHandle::new(74)),
@@ -2140,13 +2137,6 @@ fn dom_manipulation_source_preserves_cross_api_fifo_and_one_readiness_epoch() {
             RendererPageImageLoadEventKind::Load,
         )
         .expect("image load should share the ready DOM source");
-    text_track
-        .send(
-            image_target,
-            RendererPageTextTrackDefaultModeTaskId::from_raw(80),
-            RendererPageTextTrackDefaultModeTaskKind::Apply,
-        )
-        .expect("text-track default mode should share the ready DOM source");
     file_entry
         .send(
             image_target,
@@ -2163,7 +2153,7 @@ fn dom_manipulation_source_preserves_cross_api_fifo_and_one_readiness_epoch() {
             ),
         )
         .expect("hashchange should share the ready DOM source");
-    broadcast.send(12).expect("seventh DOM task should enqueue");
+    broadcast.send(12).expect("final DOM task should enqueue");
 
     assert!(wake_rx.try_recv().is_ok(), "empty to ready must wake once");
     assert!(
@@ -2186,13 +2176,6 @@ fn dom_manipulation_source_preserves_cross_api_fifo_and_one_readiness_epoch() {
             if task.owner().target() == image_target
                 && task.owner().root_document() == document_token(1)
                 && task.task_id().sequence() == ImageLoadEventId::new(79)
-    ));
-    assert!(matches!(
-        source.pop_front().map(|(_, task)| task),
-        Some(RendererPageDomManipulationTask::TextTrackDefaultMode(task))
-            if task.owner().target() == image_target
-                && task.owner().root_document() == document_token(1)
-                && task.task_id() == RendererPageTextTrackDefaultModeTaskId::from_raw(80)
     ));
     assert!(matches!(
         source.pop_front().map(|(_, task)| task),
@@ -2252,16 +2235,6 @@ fn dom_manipulation_source_preserves_cross_api_fifo_and_one_readiness_epoch() {
             )
             .is_err(),
         "a retired shared DOM consumer must close image routes without fallback"
-    );
-    assert!(
-        text_track
-            .send(
-                image_target,
-                RendererPageTextTrackDefaultModeTaskId::from_raw(81),
-                RendererPageTextTrackDefaultModeTaskKind::Apply,
-            )
-            .is_err(),
-        "a retired shared DOM consumer must close text-track routes without fallback"
     );
     assert!(
         wake_rx.try_recv().is_err(),

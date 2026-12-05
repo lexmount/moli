@@ -735,7 +735,7 @@ fn initialize(connection: &mut Connection) -> Result<u64> {
 }
 
 fn initialize_registration_order(connection: &Connection) -> Result<u64> {
-    let last: u64 = connection.query_row(
+    let last: i64 = connection.query_row(
         "SELECT coalesce(max(json_extract(options, '$.registration_order')), 0) FROM registrations",
         [],
         |row| row.get(0),
@@ -753,7 +753,7 @@ fn initialize_registration_order(connection: &Connection) -> Result<u64> {
           FROM missing WHERE r.storage_key=missing.storage_key AND r.scope_url=missing.scope_url",
         [last],
     )?;
-    Ok(last + added as u64 + 1)
+    Ok(u64::try_from(last)? + added as u64 + 1)
 }
 
 fn encode_registration_options(
