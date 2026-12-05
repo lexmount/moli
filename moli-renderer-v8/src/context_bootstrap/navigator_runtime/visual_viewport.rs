@@ -1,8 +1,6 @@
 use super::super::media_queries::initialize_simple_event_target;
 use super::super::*;
-use crate::util::{
-    callback_data_index_value, callback_data_item, get_private_value, throw_type_error,
-};
+use crate::util::{callback_data_index_value, callback_data_item, get_private_value};
 use crate::web_api_interfaces;
 use moli_webapi::window_values::{
     VISUAL_VIEWPORT_HEIGHT_SLOT, VISUAL_VIEWPORT_OFFSET_LEFT_SLOT, VISUAL_VIEWPORT_OFFSET_TOP_SLOT,
@@ -109,10 +107,6 @@ fn visual_viewport_attribute_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::VisualViewport::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
