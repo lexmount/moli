@@ -4,7 +4,7 @@ use super::super::media_queries::{
 use super::super::*;
 use crate::util::{
     callback_data_index_value, callback_data_item, context_host_ptr_from_global_bridge,
-    get_private_value, set_private_value, throw_type_error,
+    get_private_value, set_private_value,
 };
 use crate::web_api_interfaces;
 use crate::webidl;
@@ -93,10 +93,6 @@ fn screen_orientation_lock_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::ScreenOrientation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(resolver) = v8::PromiseResolver::new(scope) else {
         rv.set(v8::undefined(scope).into());
         return;
@@ -120,15 +116,11 @@ fn screen_orientation_lock_callback<'s>(
 }
 
 fn screen_orientation_unlock_callback<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _scope: &mut v8::PinScope<'s, '_>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::ScreenOrientation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    rv.set(v8::undefined(scope).into());
+    rv.set_undefined();
 }
 
 pub(in crate::context_bootstrap) fn install_screen_template_bindings<'s>(
@@ -181,10 +173,6 @@ fn screen_attribute_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::Screen::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(slot) = callback_data_item(scope, &args, SCREEN_ATTRIBUTE_SLOTS, "Screen slots")
     else {
         rv.set_undefined();
@@ -300,10 +288,6 @@ fn screen_orientation_attribute_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::ScreenOrientation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -352,10 +336,6 @@ fn screen_orientation_onchange_getter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::ScreenOrientation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     rv.set(
         get_private_value(scope, args.this(), SCREEN_ORIENTATION_ONCHANGE_SLOT)
             .unwrap_or_else(|| v8::undefined(scope).into()),
@@ -367,10 +347,6 @@ fn screen_orientation_onchange_setter_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !web_api_interfaces::ScreenOrientation::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     super::super::simple_object_event_set_handler(
         scope,
         args.this(),
