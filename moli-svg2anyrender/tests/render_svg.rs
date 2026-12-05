@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use anyrender::{ImageRenderer, Paint, recording::RenderCommand};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use moli_svg_layout::SvgImageDocument;
+use moli_svg_dom::SvgImageDocument;
 use moli_svg2anyrender::{
     LayoutSize, LayoutTransform2D, PaintError, PaintScene, PaintViewport, Scene, SvgPaintScene,
     SvgRenderError, render_svg,

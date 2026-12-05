@@ -8,7 +8,7 @@ use moli_fetch::{
     RequestResourceType, ensure_http_status_success,
 };
 use moli_layout::LayoutSize;
-use moli_svg_layout::SvgImageDocument;
+use moli_svg_dom::SvgImageDocument;
 use url::Url;
 
 const ICON_PIXELS: u32 = 32;

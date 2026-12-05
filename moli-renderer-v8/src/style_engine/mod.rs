@@ -1089,7 +1089,7 @@ impl MoliStyleEngine {
         property: style::properties::LonghandId,
         expected: &url::Url,
     ) -> Option<bool> {
-        moli_svg_layout::specified_svg_url_is_local(
+        moli_svg_dom::specified_svg_url_is_local(
             self.dom_adapter.shared_lock(),
             computed,
             property,
@@ -1102,7 +1102,7 @@ impl MoliStyleEngine {
         computed: &style::properties::ComputedValues,
         property: style::properties::LonghandId,
     ) -> bool {
-        moli_svg_layout::overrides_presentation_attribute(
+        moli_svg_dom::overrides_presentation_attribute(
             self.dom_adapter.shared_lock(),
             computed,
             property,

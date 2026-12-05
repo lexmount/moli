@@ -530,7 +530,7 @@ fn native_svg_scene(
     width: f32,
     height: f32,
 ) -> Arc<moli_layout::svg::SvgPaintScene> {
-    moli_svg_layout::SvgImageDocument::parse(source, url::Url::parse("about:blank").unwrap())
+    moli_svg_dom::SvgImageDocument::parse(source, url::Url::parse("about:blank").unwrap())
         .expect("fixture SVG should parse")
         .layout(moli_layout::LayoutSize::new(width, height))
         .expect("fixture SVG should lay out")
