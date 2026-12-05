@@ -1167,6 +1167,16 @@ impl ServiceWorkerWindowReceiver {
         self.pending_controller.lock().take()
     }
 
+    #[cfg(test)]
+    pub(crate) fn pending_controller_state_for_test(
+        &self,
+    ) -> Option<ServiceWorkerVersionLifecycleState> {
+        self.pending_controller
+            .lock()
+            .as_ref()
+            .map(|info| info.snapshot.lifecycle_state())
+    }
+
     pub(super) fn update_pending_controller(
         &self,
         storage_key: &str,

@@ -510,6 +510,15 @@ async fn activate_service_worker_with_window_tasks_paused(
 
 #[tokio::test]
 async fn service_worker_retained_window_controller_starts_at_its_navigation_state() {
+    assert_service_worker_retained_window_controller(false).await;
+}
+
+#[tokio::test]
+async fn service_worker_retained_window_preserves_installing_worker_and_queued_transitions() {
+    assert_service_worker_retained_window_controller(true).await;
+}
+
+async fn assert_service_worker_retained_window_controller(observe_installing: bool) {
     let (base_url, server) = spawn_service_worker_response_server(vec![
         (
             "/app/worker.js",
@@ -560,12 +569,27 @@ async fn service_worker_retained_window_controller_starts_at_its_navigation_stat
         const child = frame.contentWindow;
         const originalDocument = frame.contentDocument;
         const container = child.navigator.serviceWorker;
-        let oldLookupSettled = false;
-        container.getRegistration('/app/frame.html').then(() => { oldLookupSettled = true; });
-        installing.postMessage('finish');
+        let retainedRegistration, retainedWorker;
+        const retainedStates = [];
+        container.getRegistration('/app/frame.html').then(registration => {
+          retainedRegistration = registration;
+          retainedWorker = registration.installing;
+          retainedWorker.addEventListener('statechange', () => retainedStates.push(retainedWorker.state));
+        });
         "#,
     )
     .unwrap();
+    if observe_installing {
+        drain_service_worker_test_until_eval_equals(
+            &mut vm,
+            &runtime,
+            &loader,
+            "retainedWorker?.state === 'installing'",
+            "true",
+        )
+        .await;
+    }
+    vm.eval("installing.postMessage('finish')").unwrap();
     activate_service_worker_with_window_tasks_paused(&runtime).await;
 
     vm.eval("frame.src = '/app/frame.html'").unwrap();
@@ -585,14 +609,28 @@ async fn service_worker_retained_window_controller_starts_at_its_navigation_stat
     })
     .await
     .expect("first script should execute while service worker tasks are paused");
+    let first_state = if observe_installing {
+        "installing"
+    } else {
+        "activated"
+    };
     assert_eq!(
-        vm.eval("[frame.contentWindow === child, frame.contentDocument !== originalDocument, child.firstController === container.controller, child.controllerStates.join(',')].join('|')").unwrap(),
-        "true|true|true|activated",
+        vm.eval(
+            r#"[
+            frame.contentWindow === child,
+            frame.contentDocument !== originalDocument,
+            child.firstController === container.controller,
+            retainedWorker === undefined || child.firstController === retainedWorker,
+            child.controllerStates.join(','),
+        ].join('|')"#
+        )
+        .unwrap(),
+        format!("true|true|true|true|{first_state}"),
     );
     vm.eval(
         r#"
-        let finalController;
-        container.getRegistration('/app/frame.html').then(r => { finalController = r.active; });
+        let finalRegistration;
+        container.getRegistration('/app/frame.html').then(r => { finalRegistration = r; });
         "#,
     )
     .unwrap();
@@ -601,10 +639,23 @@ async fn service_worker_retained_window_controller_starts_at_its_navigation_stat
         .await
         .unwrap()
     {}
+    let expected = if observe_installing {
+        "true|true|true|installing,installed,activating,activated|installed,activating,activated"
+    } else {
+        "false|true|true|activated|"
+    };
     assert_eq!(
-        vm.eval("[oldLookupSettled, finalController === child.firstController, child.controllerStates.join(',')].join('|')")
-            .unwrap(),
-        "false|true|activated",
+        vm.eval(
+            r#"[
+        retainedRegistration !== undefined,
+        finalRegistration.active === child.firstController,
+        retainedRegistration === undefined || retainedRegistration === finalRegistration,
+        child.controllerStates.join(','),
+        retainedStates.join(','),
+    ].join('|')"#
+        )
+        .unwrap(),
+        expected
     );
     server.await.unwrap();
 }
@@ -733,6 +784,117 @@ async fn service_worker_pending_controller_keeps_its_observation_when_exposed() 
         .unwrap(),
         "true|activated|redundant"
     );
+}
+
+#[tokio::test]
+async fn service_worker_pending_controller_consumes_a_real_activation_before_exposure() {
+    use crate::{
+        native_bridge::OwnerDispatchScope,
+        service_worker_runtime::ServiceWorkerVersionLifecycleState,
+    };
+
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        ("/app/first.js", "text/javascript", "self.version = 1;"),
+        (
+            "/app/replacement.js",
+            "text/javascript",
+            "self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));",
+        ),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut registrar, runtime) =
+        new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+            &format!("{base_url}/observer.html"),
+            &loader,
+        );
+    registrar
+        .eval(
+            r#"
+        let registration;
+        navigator.serviceWorker.register('/app/first.js').then(r => { registration = r; });
+    "#,
+        )
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut registrar,
+        &runtime,
+        &loader,
+        "registration?.active?.state",
+        "activated",
+    )
+    .await;
+
+    let mut reader =
+        crate::runtime::PageVmTaskExecutorTestHarness::new_with_browser_context_runtime(
+            url::Url::parse(&format!("{base_url}/app/reader.html")).unwrap(),
+            &loader,
+            runtime.handle(),
+        );
+    let target = reader
+        .service_worker_internal_window_client_target_for_test(OwnerDispatchScope::Top)
+        .unwrap();
+    let subscription = runtime
+        .service_worker_runtime()
+        .window_subscription(target.client_id, target.document_owner)
+        .unwrap();
+    let receiver = &subscription.receiver;
+    assert_eq!(
+        receiver.pending_controller_state_for_test(),
+        Some(ServiceWorkerVersionLifecycleState::Activated)
+    );
+
+    registrar
+        .eval("navigator.serviceWorker.register('/app/replacement.js'); undefined")
+        .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut registrar, &runtime, &loader,
+        "registration.active?.scriptURL.endsWith('/app/replacement.js') && registration.active.state === 'activated'",
+        "true",
+    ).await;
+
+    // The replacement applies both Worker states before its controllerchange
+    // task. Stop at that boundary, while the old controller is still pending.
+    while receiver.pending_controller_state_for_test()
+        != Some(ServiceWorkerVersionLifecycleState::Redundant)
+    {
+        assert!(
+            reader
+                .run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .unwrap(),
+            "the old pending controller should receive its redundant state before controllerchange"
+        );
+    }
+    assert!(
+        reader
+            .service_worker_container_observer_for_test(OwnerDispatchScope::Top)
+            .is_none()
+    );
+    assert_eq!(reader.eval(r#"
+        const container = navigator.serviceWorker;
+        const original = container.controller;
+        const events = [];
+        original.addEventListener('statechange', () => events.push(`state:${original.state}`));
+        container.addEventListener('controllerchange', () => {
+          const current = container.controller;
+          events.push(`controller:${current.state}:${current.scriptURL.endsWith('/app/replacement.js')}`);
+        });
+        [original.scriptURL.endsWith('/app/first.js'), original.state].join('|');
+    "#).unwrap(), "true|redundant");
+    assert!(receiver.pending_controller_state_for_test().is_none());
+    while reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        reader
+            .eval("[container.controller !== original, original.state, ...events].join('|')")
+            .unwrap(),
+        "true|redundant|controller:activated:true"
+    );
+    server.await.unwrap();
 }
 
 #[tokio::test]
