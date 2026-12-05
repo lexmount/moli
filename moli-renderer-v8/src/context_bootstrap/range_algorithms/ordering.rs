@@ -3,35 +3,49 @@ use crate::native_bridge::NativeNodeReference;
 use crate::range_boundary::RangeBoundaryPoint as NativeRangeBoundaryPoint;
 use crate::util::{object_chain_contains, walk_object_chain};
 
+#[derive(Clone, Copy)]
+pub(in crate::context_bootstrap) enum RangePoint<'s> {
+    Tree(NativeRangeBoundaryPoint),
+    Attr {
+        identity: v8::Local<'s, v8::Object>,
+        offset: u32,
+    },
+}
+
 pub(in crate::context_bootstrap) fn native_boundary_point_from_node<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     node: v8::Local<'s, v8::Object>,
     offset: u32,
-) -> Option<NativeRangeBoundaryPoint> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    NativeRangeBoundaryPoint::new_for_offset_validation(
-        unsafe { &*host_ptr }.dom_host(),
-        node_handle_for_tree_op(scope, node)?,
+) -> Option<RangePoint<'s>> {
+    if let Some(handle) = node_handle_for_tree_op(scope, node) {
+        let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+        return NativeRangeBoundaryPoint::new_for_offset_validation(
+            unsafe { &*host_ptr }.dom_host(),
+            handle,
+            offset,
+        )
+        .map(RangePoint::Tree);
+    }
+    let NativeNodeReference::Attr(attr) = NativeNodeReference::from_object(scope, node)? else {
+        return None;
+    };
+    Some(RangePoint::Attr {
+        identity: attr.identity(),
         offset,
-    )
+    })
 }
 
 pub(in crate::context_bootstrap) fn native_boundary_point_from_range_boundary<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
     side: RangeBoundarySide,
-) -> Option<NativeRangeBoundaryPoint> {
+) -> Option<RangePoint<'s>> {
     if let Some(point) = native_range_boundary_point(scope, range, side) {
-        return Some(point);
+        return Some(RangePoint::Tree(point));
     }
     let container = range_boundary_container_object(scope, range, side)?;
     let offset = range_boundary_offset(scope, range, side) as u32;
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    NativeRangeBoundaryPoint::new(
-        unsafe { &*host_ptr }.dom_host(),
-        node_handle_for_tree_op(scope, container)?,
-        offset,
-    )
+    native_boundary_point_from_node(scope, container, offset)
 }
 
 pub(in crate::context_bootstrap) fn root_handle(
@@ -46,16 +60,28 @@ pub(in crate::context_bootstrap) fn root_handle(
 
 pub(in crate::context_bootstrap) fn native_boundary_points_share_root(
     scope: &mut v8::PinScope<'_, '_>,
-    a: NativeRangeBoundaryPoint,
-    b: NativeRangeBoundaryPoint,
+    a: RangePoint<'_>,
+    b: RangePoint<'_>,
 ) -> bool {
-    root_handle(scope, a.container()) == root_handle(scope, b.container())
+    match (a, b) {
+        (RangePoint::Tree(a), RangePoint::Tree(b)) => {
+            root_handle(scope, a.container()) == root_handle(scope, b.container())
+        }
+        (RangePoint::Attr { identity: a, .. }, RangePoint::Attr { identity: b, .. }) => {
+            a.strict_equals(b.into())
+        }
+        _ => false,
+    }
 }
 
 pub(in crate::context_bootstrap) fn native_boundary_point_is_valid(
     scope: &mut v8::PinScope<'_, '_>,
-    mut point: NativeRangeBoundaryPoint,
+    point: RangePoint<'_>,
 ) -> bool {
+    let mut point = match point {
+        RangePoint::Tree(point) => point,
+        RangePoint::Attr { offset, .. } => return offset == 0,
+    };
     let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
         return false;
     };
@@ -68,21 +94,36 @@ pub(in crate::context_bootstrap) fn native_boundary_point_is_valid(
 
 pub(in crate::context_bootstrap) fn native_boundary_point_is_doctype(
     scope: &mut v8::PinScope<'_, '_>,
-    point: NativeRangeBoundaryPoint,
+    point: RangePoint<'_>,
 ) -> bool {
-    node_type_for_handle(scope, point.container()) == Some(NodeType::DocumentType)
+    matches!(point, RangePoint::Tree(point) if node_type_for_handle(scope, point.container()) == Some(NodeType::DocumentType))
 }
 
 pub(in crate::context_bootstrap) fn native_boundary_point_order(
     scope: &mut v8::PinScope<'_, '_>,
-    mut a: NativeRangeBoundaryPoint,
-    mut b: NativeRangeBoundaryPoint,
+    a: RangePoint<'_>,
+    b: RangePoint<'_>,
 ) -> Option<std::cmp::Ordering> {
-    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
-    let dom_host = unsafe { &*host_ptr }.dom_host();
-    let a_offset = a.offset(dom_host)?;
-    let b_offset = b.offset(dom_host)?;
-    point_order_handles(scope, a.container(), a_offset, b.container(), b_offset)
+    match (a, b) {
+        (RangePoint::Tree(mut a), RangePoint::Tree(mut b)) => {
+            let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+            let dom_host = unsafe { &*host_ptr }.dom_host();
+            let a_offset = a.offset(dom_host)?;
+            let b_offset = b.offset(dom_host)?;
+            point_order_handles(scope, a.container(), a_offset, b.container(), b_offset)
+        }
+        (
+            RangePoint::Attr {
+                identity: a,
+                offset: a_offset,
+            },
+            RangePoint::Attr {
+                identity: b,
+                offset: b_offset,
+            },
+        ) if a.strict_equals(b.into()) => Some(a_offset.cmp(&b_offset)),
+        _ => None,
+    }
 }
 
 fn handle_chain(scope: &mut v8::PinScope<'_, '_>, mut handle: DomHandle) -> Vec<DomHandle> {
@@ -211,7 +252,15 @@ pub(in crate::context_bootstrap) fn range_intersects_node_native<'s>(
     range: v8::Local<'s, v8::Object>,
     node: v8::Local<'s, v8::Object>,
 ) -> Option<bool> {
-    let boundaries = native_range_boundary_handles(scope, range)?;
+    let Some(boundaries) = native_range_boundary_handles(scope, range) else {
+        let start =
+            native_boundary_point_from_range_boundary(scope, range, RangeBoundarySide::Start)?;
+        if matches!(start, RangePoint::Attr { .. }) {
+            let node = native_boundary_point_from_node(scope, node, 0)?;
+            return Some(native_boundary_points_share_root(scope, start, node));
+        }
+        return None;
+    };
     let node_handle = node_handle_for_tree_op(scope, node)?;
     if root_handle(scope, node_handle) != root_handle(scope, boundaries.start.container) {
         return Some(false);

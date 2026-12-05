@@ -8,15 +8,30 @@ pub(in crate::context_bootstrap) fn range_insert_node_at_boundary<'s>(
     offset: u32,
     new_node: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
-    let container_handle = node_handle_for_tree_op(scope, container)?;
+    let container_handle = range_insertion_container_handle(scope, container)?;
     let (parent, _) = range_insert_target(scope, container_handle, offset, None)?;
     let document_handle = document_handle_for_node_handle_or_self(scope, parent);
+    if crate::web_api_interfaces::Attr::is_instance(scope, new_node) {
+        throw_range_insert_hierarchy_error(scope);
+        return None;
+    }
     let Some(new_node_handle) = node_handle_for_range_insert(scope, document_handle, new_node)
     else {
         crate::util::throw_type_error(scope, "Range.insertNode requires a Node");
         return None;
     };
     range_insert_node_handle_at_boundary(scope, range, container_handle, offset, new_node_handle)
+}
+
+pub(in crate::context_bootstrap::range_algorithms) fn range_insertion_container_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    container: v8::Local<'s, v8::Object>,
+) -> Option<DomHandle> {
+    let handle = node_handle_for_tree_op(scope, container);
+    if handle.is_none() && crate::web_api_interfaces::Attr::is_instance(scope, container) {
+        throw_range_insert_hierarchy_error(scope);
+    }
+    handle
 }
 
 pub(in crate::context_bootstrap::range_algorithms) fn range_insert_node_handle_at_boundary<'s>(

@@ -47,11 +47,15 @@ pub(in crate::context_bootstrap) fn range_surround_contents<'s>(
     range: v8::Local<'s, v8::Object>,
     new_parent: v8::Local<'s, v8::Object>,
 ) -> Option<()> {
-    let snapshot = range_boundary_snapshot(scope, range)?;
-    if range_partially_contains_non_text_node(scope, &snapshot) {
-        throw_surround_invalid_state_error(scope);
-        return None;
-    }
+    let document_handle = if let Some(snapshot) = range_boundary_snapshot(scope, range) {
+        if range_partially_contains_non_text_node(scope, &snapshot) {
+            throw_surround_invalid_state_error(scope);
+            return None;
+        }
+        document_handle_for_node_handle_or_self(scope, snapshot.start_container)
+    } else {
+        Some(range_attribute_document_handle(scope, range)?)
+    };
     if surround_new_parent_type_is_invalid(scope, new_parent) {
         throw_surround_invalid_node_type_error(scope);
         return None;
@@ -59,7 +63,6 @@ pub(in crate::context_bootstrap) fn range_surround_contents<'s>(
 
     let fragment = range_extract_contents(scope, range)?;
     let fragment_handle = node_handle_for_tree_op(scope, fragment)?;
-    let document_handle = document_handle_for_node_handle_or_self(scope, snapshot.start_container);
     let Some(new_parent_handle) = node_handle_for_range_insert(scope, document_handle, new_parent)
     else {
         crate::util::throw_type_error(scope, "Range.surroundContents requires a Node");
@@ -68,7 +71,7 @@ pub(in crate::context_bootstrap) fn range_surround_contents<'s>(
 
     remove_all_children(scope, new_parent_handle)?;
     let start_container = range_boundary_container_object(scope, range, RangeBoundarySide::Start)?;
-    let start_container_handle = node_handle_for_tree_op(scope, start_container)?;
+    let start_container_handle = range_insertion_container_handle(scope, start_container)?;
     let start_offset = range_boundary_offset(scope, range, RangeBoundarySide::Start) as u32;
     range_insert_node_handle_at_boundary(
         scope,
@@ -117,8 +120,19 @@ fn process_contents<'s>(
     action: RangeContentsAction,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<Option<v8::Local<'s, v8::Object>>> {
-    let snapshot = range_boundary_snapshot(scope, range)?;
-    process_contents_from_snapshot(scope, action, range, snapshot)
+    if let Some(snapshot) = range_boundary_snapshot(scope, range) {
+        return process_contents_from_snapshot(scope, action, range, snapshot);
+    }
+    let document_handle = range_attribute_document_handle(scope, range)?;
+    let fragment = if action.produces_fragment() {
+        Some(create_document_fragment_handle(
+            scope,
+            Some(document_handle),
+        )?)
+    } else {
+        None
+    };
+    finish_fragment(scope, range, fragment)
 }
 
 fn range_boundary_snapshot<'s>(
