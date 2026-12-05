@@ -174,6 +174,15 @@ fn wheel_respects_containment_only_on_scroll_containers() {
             r#"<table><caption id="boundary">wheel target</caption><tr><td>cell</td></tr></table>"#;
         let no_scroll_modes: &[&str] = &[];
         let scroll_modes: &[&str] = &["hidden", "auto", "scroll", "hidden auto", "scroll hidden"];
+        // The native listbox has a scrollport when overflow is visible.
+        let listbox_scroll_modes: &[&str] = &[
+            "visible",
+            "hidden",
+            "auto",
+            "scroll",
+            "hidden auto",
+            "scroll hidden",
+        ];
         let table_scroll_modes: &[&str] = &["hidden"];
         for (markup, display, scroll_container_modes) in [
             (span, "inline", no_scroll_modes),
@@ -196,9 +205,9 @@ fn wheel_respects_containment_only_on_scroll_containers() {
                 no_scroll_modes,
             ),
             (
-                r#"<select size="3"><option>Option</option></select>"#,
+                r#"<select size="3"><option id="wheel-target">Option</option></select>"#,
                 "inline-block",
-                scroll_modes,
+                listbox_scroll_modes,
             ),
             (table, "table", table_scroll_modes),
             (table, "inline-table", table_scroll_modes),

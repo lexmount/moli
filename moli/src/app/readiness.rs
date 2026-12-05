@@ -140,10 +140,13 @@ fn resolve_wait_script(args: &FetchArgs) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ReadinessPlan, resolve_wait_script};
+    use super::{Browser, ReadinessPlan, RenderedDomWaitUntil, resolve_wait_script};
+    use crate::app::{with_fetch_context, write_error_report};
     use crate::cli::{Cli, Commands};
     use anyhow::Result;
     use clap::Parser;
+    use moli_core::page::SubresourceResponseWaitCriteria;
+    use std::time::Duration;
 
     fn fetch_args(extra: &[&str]) -> Box<crate::cli::FetchArgs> {
         let mut raw = vec!["moli", "fetch"];
@@ -181,6 +184,59 @@ mod tests {
         let plan = ReadinessPlan::from_fetch_args(&args, None)?;
 
         assert!(!plan.has_page_waits());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn page_wait_timeout_reports_the_active_phase() -> Result<()> {
+        let browser = Browser::new(Default::default())?;
+        let url = "data:text/html,%3C!doctype%20html%3E%3Cbody%3Eready%3C/body%3E";
+        let mut page = browser
+            .fetch_with_wait_until(url, RenderedDomWaitUntil::Load, Duration::from_secs(60))
+            .await?;
+
+        let missing_response = SubresourceResponseWaitCriteria {
+            url_contains: Some("/response-that-never-arrives".to_owned()),
+            ..Default::default()
+        };
+        let cases: [(&[&str], Option<_>, &str); 4] = [
+            (
+                &[],
+                Some(missing_response),
+                "waiting for a subresource response",
+            ),
+            (
+                &["--wait-selector", "#selector-that-never-appears"],
+                None,
+                "waiting for a selector",
+            ),
+            (
+                &["--wait-script", "globalThis.scriptThatNeverBecomesTruthy"],
+                None,
+                "waiting for a script to become truthy",
+            ),
+            (
+                &["--wait-script", "() => false"],
+                None,
+                "waiting for a script to become truthy",
+            ),
+        ];
+        for (extra, response, phase) in cases {
+            // Start the phase budget once the Page has reached Load.
+            let mut args = vec!["--timeout", "100"];
+            args.extend_from_slice(extra);
+            let plan = ReadinessPlan::from_fetch_args(&fetch_args(&args), response)?;
+            let error = plan.wait_for_page(&browser, &mut page).await.unwrap_err();
+            let mut report = Vec::new();
+            write_error_report(&mut report, &with_fetch_context(error, url))?;
+            assert_eq!(
+                String::from_utf8(report)?,
+                format!(
+                    "Error: failed to fetch `{url}`\nReason: fetch readiness timed out after 100 ms while {phase}\n"
+                )
+            );
+        }
+        page.close_async().await?;
         Ok(())
     }
 

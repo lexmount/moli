@@ -526,14 +526,14 @@ pub(super) async fn streaming_chunked_html_page() -> Response {
 }
 
 pub(super) async fn streaming_slow_html_tail_page() -> Response {
-    streaming_html_tail_response(Duration::from_secs(1))
+    streaming_html_tail_response(sleep(Duration::from_secs(1)))
 }
 
 pub(super) async fn streaming_stalled_html_tail_page() -> Response {
-    streaming_html_tail_response(Duration::from_secs(30))
+    streaming_html_tail_response(std::future::pending())
 }
 
-fn streaming_html_tail_response(tail_delay: Duration) -> Response {
+fn streaming_html_tail_response(tail: impl Future<Output = ()> + Send + 'static) -> Response {
     let (tx, rx) = tokio::sync::mpsc::channel(2);
     tokio::spawn(async move {
         if tx
@@ -549,7 +549,7 @@ fn streaming_html_tail_response(tail_delay: Duration) -> Response {
         // continuation long enough for a caller-owned readiness deadline to
         // cancel the fetch and synchronously tear down the browser context.
         tokio::select! {
-            _ = sleep(tail_delay) => {}
+            _ = tail => {}
             _ = tx.closed() => return,
         }
         let _ = tx
