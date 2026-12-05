@@ -1,13 +1,10 @@
 use std::{cell::RefCell, sync::Arc};
 
 use moli_layout::{
-    DocumentLayoutServices, LayoutFlushReason, LayoutPassRequest, LayoutQuad, LayoutRect,
-    LayoutSize, LayoutSource, LayoutTransform2D, LayoutViewport, NoEmbeddedFrames,
-    PaintCaptureRequest, PaintColor,
-    svg::{SvgEmbeddedContent, SvgSceneNode, SvgViewport, svg_positioning_rect},
+    DocumentLayoutServices, LayoutFlushReason, LayoutPassRequest, LayoutQuad, LayoutSize,
+    LayoutSource, LayoutViewport, NoEmbeddedFrames, PaintCaptureRequest, PaintColor,
+    svg::solver::SvgForeignObjectLayout,
 };
-use moli_svg_layout::{SvgForeignObjectLayout, clips_svg_overflow};
-use style::properties::ComputedValues;
 
 use crate::{document_runtime::DomHandle, native_bridge::element::StyleObservation};
 
@@ -21,12 +18,10 @@ const MAX_FOREIGN_OBJECT_GEOMETRY_BYTES: usize = 16 * 1024 * 1024;
 pub(super) fn layout_svg_foreign_object(
     reads: &RefCell<StyleObservation<'_>>,
     root: DomHandle,
-    computed: &ComputedValues,
-    svg_viewport: SvgViewport,
+    size: LayoutSize,
+    clips_overflow: bool,
     services: &mut DocumentLayoutServices,
-    element_index: usize,
-    elements: &mut Vec<DomHandle>,
-) -> Option<SvgForeignObjectLayout> {
+) -> Option<SvgForeignObjectLayout<DomHandle>> {
     let runtime = reads.borrow().runtime();
     let dom = runtime.dom_host();
     if dom.svg_use_resource_source_for_node(root).is_some() {
@@ -48,47 +43,6 @@ pub(super) fn layout_svg_foreign_object(
         return None;
     }
     let document = dom.owner_document_handle(root)?;
-    let region = svg_positioning_rect(computed, svg_viewport)?;
-    let local_transform = moli_layout::svg::resolve_svg_transform(computed, svg_viewport, || {
-        Some(moli_svg::SvgGeometryBox {
-            x: region.x.into(),
-            y: region.y.into(),
-            width: region.width.into(),
-            height: region.height.into(),
-        })
-    })?;
-    let zoom = computed.effective_zoom.value();
-    let size = LayoutSize::new(region.width * zoom, region.height * zoom);
-    let bounds = LayoutRect::new(0.0, 0.0, size.width, size.height);
-    let unzoom = 1.0 / f64::from(zoom);
-    let placement = LayoutTransform2D::new([
-        unzoom,
-        0.0,
-        0.0,
-        unzoom,
-        f64::from(region.x),
-        f64::from(region.y),
-    ]);
-    let transform = local_transform.concatenate(placement);
-    let clipping = clips_svg_overflow(computed);
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return Some(SvgForeignObjectLayout {
-            node: SvgSceneNode::Container {
-                element_index,
-                transform,
-                clip: None,
-                effects: None,
-                blend: moli_layout::PaintBlendMode::Normal,
-                opacity: 1.0,
-                children: Vec::new(),
-            },
-            subtree: None,
-        });
-    }
-    if !transform.is_finite() || !size.width.is_finite() || !size.height.is_finite() {
-        return None;
-    }
-
     let css_images = runtime.css_image_paint_snapshot();
     let source = NativeLayoutSourceView::with_paint_resources(
         runtime,
@@ -118,7 +72,7 @@ pub(super) fn layout_svg_foreign_object(
     let capture = PaintCaptureRequest {
         base_background_color: PaintColor::TRANSPARENT,
         include_viewport_controls: false,
-        ..if clipping {
+        ..if clips_overflow {
             PaintCaptureRequest::viewport()
         } else {
             PaintCaptureRequest::full_document()
@@ -145,20 +99,9 @@ pub(super) fn layout_svg_foreign_object(
         .publish_frozen_svg_geometry(project_geometry)
         .ok()?;
     pass.tree.validate_retention_budget().ok()?;
-    let content = SvgEmbeddedContent {
-        bounds,
-        clips_overflow: clipping,
-        snapshot: Arc::new(pass.take_paint_snapshot().ok()?),
-        opacity: computed.clone_opacity(),
-        blend: moli_layout::svg::svg_blend_mode(computed),
-    };
-    elements.extend(descendants);
     Some(SvgForeignObjectLayout {
-        node: SvgSceneNode::Embedded {
-            element_index,
-            transform,
-            content: Box::new(content),
-        },
-        subtree: Some(Box::new(pass.into_tree())),
+        snapshot: Arc::new(pass.take_paint_snapshot().ok()?),
+        tree: Box::new(pass.into_tree()),
+        descendants,
     })
 }

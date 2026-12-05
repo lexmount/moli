@@ -11,9 +11,12 @@ use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapsh
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
     DocumentLayoutServices, LayoutImageContent, LayoutImageResource, LayoutSize, LayoutTransform2D,
-    svg::{SvgPaintScene, SvgViewport},
+    svg::{
+        SvgPaintScene, SvgViewport,
+        solver::{SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene},
+    },
 };
-use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue};
+use moli_svg::{SvgAttributeState, SvgElementDescriptor, SvgPropertyId, SvgValue};
 use moli_web_mime::{
     MimeSniffingContext, data_url_body_and_computed_mime_type, is_image_mime_essence,
     is_svg_image_mime_essence,
@@ -25,9 +28,7 @@ use style::{
 };
 use url::Url;
 
-use crate::{
-    SvgLayoutSource, inert_style::ImageStylesheets, scene::collect_svg_image_scene, use_tree,
-};
+use crate::{inert_style::ImageStylesheets, native_source, use_tree};
 
 const MAX_SVG_IMAGE_NODES: usize = 262_144;
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
@@ -321,9 +322,36 @@ struct ImageLayoutSource<'a> {
     viewport: LayoutSize,
 }
 
-impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
-    fn dom_host(&self) -> &'dom DomHost {
-        self.host
+impl SvgLayoutSource for ImageLayoutSource<'_> {
+    type NodeId = NativeNodeId;
+
+    fn descriptor(&self, node: NativeNodeId) -> Option<&'static SvgElementDescriptor> {
+        self.host.element(node)?.svg_descriptor()
+    }
+
+    fn children(&self, node: NativeNodeId) -> impl Iterator<Item = NativeNodeId> + '_ {
+        self.host.child_handles(node)
+    }
+
+    fn parent(&self, node: NativeNodeId) -> Option<NativeNodeId> {
+        self.host.parent_node(node)
+    }
+
+    fn text(&self, node: NativeNodeId) -> Option<&str> {
+        native_source::native_svg_text(self.host, node)
+    }
+
+    fn attribute(&self, node: NativeNodeId, namespace: &str, name: &str) -> Option<&str> {
+        self.host.element(node)?.attribute_ns(namespace, name)
+    }
+
+    fn property(&self, node: NativeNodeId, property: SvgPropertyId) -> Option<SvgAttributeState> {
+        self.host.svg_element(node)?.base_value(property)
+    }
+
+    fn root_style(&self, node: NativeNodeId) -> Option<ServoArc<ComputedValues>> {
+        let document = self.host.owner_document_handle(node)?;
+        self.svg_computed_values(self.host.document_element_handle_for_document(document)?)
     }
 
     fn svg_computed_values(&self, element: NativeNodeId) -> Option<ServoArc<ComputedValues>> {
@@ -349,18 +377,33 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
         )
     }
 
-    fn specified_svg_url_is_local(
+    fn resolve_reference(
         &self,
-        style: &ComputedValues,
-        property: LonghandId,
-        url: &Url,
-    ) -> Option<bool> {
-        crate::style_values::specified_svg_url_is_local(
-            self.document.stylesheets.lock(),
-            style,
-            property,
-            url,
+        element: NativeNodeId,
+        reference: SvgReference<'_>,
+    ) -> Option<NativeNodeId> {
+        native_source::native_svg_reference_target(
+            self.host,
+            element,
+            reference,
+            |node| self.svg_computed_values(node),
+            |style, property, url| {
+                crate::style_values::specified_svg_url_is_local(
+                    self.document.stylesheets.lock(),
+                    style,
+                    property,
+                    url,
+                )
+            },
         )
+    }
+
+    fn use_instance(&self, element: NativeNodeId) -> Option<SvgUseInstance<NativeNodeId>> {
+        native_source::native_svg_use_instance(self.host, element)
+    }
+
+    fn languages(&self, _node: NativeNodeId) -> std::borrow::Cow<'_, [String]> {
+        crate::default_svg_languages()
     }
 
     fn image(&self, element: NativeNodeId) -> Option<LayoutImageResource> {
@@ -380,18 +423,6 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
                 content: LayoutImageContent::SvgSource(svg.clone()),
             },
         })
-    }
-
-    fn foreign_object(
-        &self,
-        _element: NativeNodeId,
-        _style: &ComputedValues,
-        _viewport: SvgViewport,
-        _services: &mut DocumentLayoutServices,
-        _element_index: usize,
-        _elements: &mut Vec<NativeNodeId>,
-    ) -> Option<crate::SvgForeignObjectLayout> {
-        None
     }
 
     fn max_tree_depth(&self) -> usize {

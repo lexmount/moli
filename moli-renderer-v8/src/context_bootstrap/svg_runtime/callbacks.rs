@@ -3750,7 +3750,7 @@ pub(super) fn svg_text_content_get_number_of_chars_callback<'s>(
     }
     let reads = RefCell::new(StyleObservation::new(runtime));
     let source = PageSvgLayoutSource::new(runtime, &reads);
-    rv.set_uint32(moli_svg_layout::svg_text_character_count(&source, handle).unwrap_or(0));
+    rv.set_uint32(moli_layout::svg::solver::svg_text_character_count(&source, handle).unwrap_or(0));
 }
 
 pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(

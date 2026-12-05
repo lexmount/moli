@@ -1,65 +1,46 @@
 use std::{collections::HashMap, sync::Arc};
 
-use cssparser::Parser;
-use moli_layout::{
+use crate::{
     LayoutPoint, LayoutRect, PaintBlendMode, PaintFilter,
     svg::{
         SvgFilter, SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput,
         SvgFilterNode, SvgFilterOperation, SvgViewport, resolve_svg_length,
     },
 };
-use moli_svg::{SvgAttributeState, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue};
+use cssparser::Parser;
+use moli_svg::{
+    SvgAttributeState, SvgElementKind, SvgGeometryBox, SvgLengthUnit, SvgPropertyId, SvgValue,
+};
 
-use super::gradient::{computed_svg_color, svg_fragment_target};
-use crate::SvgLayoutSource;
-use moli_dom::native::{Element, NativeNodeId, SvgElementRef};
+use super::{SvgElement, SvgLayoutSource, SvgReference, gradient::computed_svg_color};
 
-pub(super) fn svg_filter(
-    reads: &dyn SvgLayoutSource<'_>,
-    consumer: NativeNodeId,
+pub(super) fn svg_filter<S: SvgLayoutSource>(
+    reads: &S,
+    consumer: S::NodeId,
     raw: &str,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
 ) -> Option<SvgFilter> {
-    let dom = reads.dom_host();
     let mut parser = Parser::new(raw);
     let reference = parser.expect_url().ok()?;
     if !parser.is_exhausted() {
         return None;
     }
-    let document = dom
-        .svg_use_source_for_node(consumer)
-        .map(|(document, _)| document)
-        .or_else(|| dom.owner_document_handle(consumer))?;
-    let document = dom.node(document)?.as_document()?;
-    let reference = if let Some(fragment) = reference.strip_prefix('#') {
-        let mut url = document.url().clone();
-        url.set_fragment(Some(fragment));
-        url
-    } else {
-        document.base_url().join(&reference).ok()?
-    };
-    let source = svg_fragment_target(dom, consumer, &reference)?;
-    let filter = dom.svg_element(source)?;
-    let tag = dom
-        .element(source)
-        .filter(|tag| tag.is_svg_element("filter"))?;
-    if tag.svg_href().is_some() {
+    let source = reads.resolve_reference(consumer, SvgReference::Href(&reference))?;
+    let filter = SvgElement::new(reads, source)
+        .filter(|element| element.descriptor().kind == SvgElementKind::Filter)?;
+    if filter.href().is_some() {
         return None;
     }
-    let region = svg_effect_region(
-        filter,
-        tag.attribute_ns("", "filterUnits"),
-        viewport,
-        bounds,
-    )?;
-    let primitives = dom
-        .child_handles(source)
+    let region = svg_effect_region(&filter, filter.attribute("filterUnits"), viewport, bounds)?;
+    let primitives = reads
+        .children(source)
         .filter(|&node| {
-            dom.element(node).is_some_and(|tag| {
-                !tag.is_svg_element("title")
-                    && !tag.is_svg_element("desc")
-                    && !tag.is_svg_element("metadata")
+            reads.descriptor(node).is_some_and(|descriptor| {
+                !matches!(
+                    descriptor.kind,
+                    SvgElementKind::Title | SvgElementKind::Desc | SvgElementKind::Metadata
+                )
             })
         })
         .take(33)
@@ -67,8 +48,8 @@ pub(super) fn svg_filter(
     if primitives.is_empty() || primitives.len() > 32 {
         return None;
     }
-    let primitive_units = tag
-        .attribute_ns("", "primitiveUnits")
+    let primitive_units = filter
+        .attribute("primitiveUnits")
         .unwrap_or("userSpaceOnUse");
     let graph = filter_graph(
         reads,
@@ -98,16 +79,23 @@ pub(super) fn svg_filter(
     })
 }
 
-fn filter_number(element: &Element, name: &str, initial: f32) -> Option<f32> {
-    let Some(raw) = element.attribute_ns("", name) else {
+fn filter_number(
+    element: &SvgElement<'_, impl SvgLayoutSource>,
+    name: &str,
+    initial: f32,
+) -> Option<f32> {
+    let Some(raw) = element.attribute(name) else {
         return Some(initial);
     };
     let number = moli_svg::parse_number(raw)? as f32;
     number.is_finite().then_some(number)
 }
 
-fn isotropic_deviation(primitive: &Element, initial: f32) -> Option<f32> {
-    let Some(raw) = primitive.attribute_ns("", "stdDeviation") else {
+fn isotropic_deviation(
+    primitive: &SvgElement<'_, impl SvgLayoutSource>,
+    initial: f32,
+) -> Option<f32> {
+    let Some(raw) = primitive.attribute("stdDeviation") else {
         return Some(initial);
     };
     let radius = moli_svg::parse_number_list(raw)?;
@@ -119,9 +107,9 @@ fn isotropic_deviation(primitive: &Element, initial: f32) -> Option<f32> {
     (radius.is_finite() && radius >= 0.0).then_some(radius)
 }
 
-fn filter_graph(
-    reads: &dyn SvgLayoutSource<'_>,
-    primitives: &[NativeNodeId],
+fn filter_graph<S: SvgLayoutSource>(
+    reads: &S,
+    primitives: &[S::NodeId],
     primitive_units: &str,
     viewport: SvgViewport,
     bounds: SvgGeometryBox,
@@ -136,11 +124,10 @@ fn filter_graph(
         ),
         _ => return None,
     };
-    let dom = reads.dom_host();
     let mut names = HashMap::new();
     let mut nodes: Vec<SvgFilterNode> = Vec::new();
     for &handle in primitives {
-        let primitive = dom.element(handle)?;
+        let primitive = SvgElement::new(reads, handle)?;
         let previous = nodes
             .len()
             .checked_sub(1)
@@ -154,8 +141,8 @@ fn filter_graph(
             }
             Some(name) => names.get(name).copied().unwrap_or(previous),
         };
-        let primary = input(primitive.attribute_ns("", "in").map(str::trim));
-        let secondary = || input(primitive.attribute_ns("", "in2").map(str::trim));
+        let primary = input(primitive.attribute("in").map(str::trim));
+        let secondary = || input(primitive.attribute("in2").map(str::trim));
         let computed = reads.svg_computed_values(handle)?;
         let flood = || {
             computed_svg_color(
@@ -166,20 +153,20 @@ fn filter_graph(
         };
         let offset = |initial| {
             Some(LayoutPoint::new(
-                (f64::from(filter_number(primitive, "dx", initial)?) * scale[0]) as f32,
-                (f64::from(filter_number(primitive, "dy", initial)?) * scale[1]) as f32,
+                (f64::from(filter_number(&primitive, "dx", initial)?) * scale[0]) as f32,
+                (f64::from(filter_number(&primitive, "dy", initial)?) * scale[1]) as f32,
             ))
         };
         let sigma = |initial| {
             Some(
-                (f64::from(isotropic_deviation(primitive, initial)?) * scale[0].max(scale[1]))
+                (f64::from(isotropic_deviation(&primitive, initial)?) * scale[0].max(scale[1]))
                     as f32,
             )
         };
-        let operation = match primitive.local_name() {
-            "feGaussianBlur" => {
+        let operation = match primitive.descriptor().kind {
+            SvgElementKind::FeGaussianBlur => {
                 if primitive
-                    .attribute_ns("", "edgeMode")
+                    .attribute("edgeMode")
                     .is_some_and(|value| value != "none")
                 {
                     return None;
@@ -189,57 +176,58 @@ fn filter_graph(
                     sigma: sigma(0.0)?,
                 }
             }
-            "feOffset" => SvgFilterOperation::Offset {
+            SvgElementKind::FeOffset => SvgFilterOperation::Offset {
                 input: primary,
                 offset: offset(0.0)?,
             },
-            "feDropShadow" => SvgFilterOperation::DropShadow {
+            SvgElementKind::FeDropShadow => SvgFilterOperation::DropShadow {
                 input: primary,
                 offset: offset(2.0)?,
                 sigma: sigma(2.0)?,
                 color: flood(),
             },
-            "feFlood" => SvgFilterOperation::Flood(flood()),
-            "feColorMatrix" => SvgFilterOperation::Color {
+            SvgElementKind::FeFlood => SvgFilterOperation::Flood(flood()),
+            SvgElementKind::FeColorMatrix => SvgFilterOperation::Color {
                 input: primary,
-                operation: color_transform(primitive)?,
+                operation: color_transform(&primitive)?,
             },
-            "feMerge" => SvgFilterOperation::Merge(
-                dom.child_handles(handle)
-                    .filter_map(|child| {
-                        let tag = dom
-                            .element(child)
-                            .filter(|tag| tag.is_svg_element("feMergeNode"))?;
-                        Some(input(tag.attribute_ns("", "in").map(str::trim)))
+            SvgElementKind::FeMerge => SvgFilterOperation::Merge(
+                reads
+                    .children(handle)
+                    .filter(|&child| {
+                        reads
+                            .descriptor(child)
+                            .is_some_and(|node| node.kind == SvgElementKind::FeMergeNode)
                     })
+                    .map(|child| input(reads.attribute(child, "", "in").map(str::trim)))
                     .take(128)
                     .collect(),
             ),
-            "feComposite" => SvgFilterOperation::Composite {
+            SvgElementKind::FeComposite => SvgFilterOperation::Composite {
                 inputs: [primary, secondary()],
-                operation: match primitive.attribute_ns("", "operator").unwrap_or("over") {
+                operation: match primitive.attribute("operator").unwrap_or("over") {
                     "over" => SvgFilterComposite::Over,
                     "in" => SvgFilterComposite::In,
                     "out" => SvgFilterComposite::Out,
                     "atop" => SvgFilterComposite::Atop,
                     "xor" => SvgFilterComposite::Xor,
                     "arithmetic" => SvgFilterComposite::Arithmetic([
-                        filter_number(primitive, "k1", 0.0)?,
-                        filter_number(primitive, "k2", 0.0)?,
-                        filter_number(primitive, "k3", 0.0)?,
-                        filter_number(primitive, "k4", 0.0)?,
+                        filter_number(&primitive, "k1", 0.0)?,
+                        filter_number(&primitive, "k2", 0.0)?,
+                        filter_number(&primitive, "k3", 0.0)?,
+                        filter_number(&primitive, "k4", 0.0)?,
                     ]),
                     _ => return None,
                 },
             },
-            "feBlend" => SvgFilterOperation::Blend {
+            SvgElementKind::FeBlend => SvgFilterOperation::Blend {
                 inputs: [primary, secondary()],
-                mode: blend_mode(primitive.attribute_ns("", "mode").unwrap_or("normal"))?,
+                mode: blend_mode(primitive.attribute("mode").unwrap_or("normal"))?,
             },
             _ => return None,
         };
         let position = |name, axis, default, translate| -> Option<f32> {
-            let Some(raw) = primitive.attribute_ns("", name) else {
+            let Some(raw) = primitive.attribute(name) else {
                 return Some(default);
             };
             let value = moli_svg::parse_length(raw)?;
@@ -272,7 +260,7 @@ fn filter_graph(
         let linear_rgb = computed.clone_color_interpolation_filters()
             != style::computed_values::color_interpolation_filters::T::Srgb;
         if let Some(result) = primitive
-            .attribute_ns("", "result")
+            .attribute("result")
             .map(str::trim)
             .filter(|name| !name.is_empty())
         {
@@ -287,31 +275,31 @@ fn filter_graph(
     SvgFilterGraph::new(region, nodes)
 }
 
-fn color_transform(primitive: &Element) -> Option<SvgFilterColorTransform> {
+fn color_transform(
+    primitive: &SvgElement<'_, impl SvgLayoutSource>,
+) -> Option<SvgFilterColorTransform> {
     use SvgFilterColorTransform::*;
-    let raw = primitive.attribute_ns("", "values");
-    Some(
-        match primitive.attribute_ns("", "type").unwrap_or("matrix") {
-            "matrix" => Matrix(match raw {
-                None => [
-                    1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-                    0.0, 0.0, 1.0, 0.0,
-                ],
-                Some(values) => {
-                    let values: [f64; 20] = moli_svg::parse_number_list(values)?.try_into().ok()?;
-                    let values = values.map(|number| number as f32);
-                    if values.iter().any(|number| !number.is_finite()) {
-                        return None;
-                    }
-                    values
+    let raw = primitive.attribute("values");
+    Some(match primitive.attribute("type").unwrap_or("matrix") {
+        "matrix" => Matrix(match raw {
+            None => [
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+                0.0, 0.0, 1.0, 0.0,
+            ],
+            Some(values) => {
+                let values: [f64; 20] = moli_svg::parse_number_list(values)?.try_into().ok()?;
+                let values = values.map(|number| number as f32);
+                if values.iter().any(|number| !number.is_finite()) {
+                    return None;
                 }
-            }),
-            "saturate" => Saturate(filter_number(primitive, "values", 1.0)?.max(0.0)),
-            "hueRotate" => HueRotate(filter_number(primitive, "values", 0.0)?.to_radians()),
-            "luminanceToAlpha" => LuminanceToAlpha,
-            _ => return None,
-        },
-    )
+                values
+            }
+        }),
+        "saturate" => Saturate(filter_number(primitive, "values", 1.0)?.max(0.0)),
+        "hueRotate" => HueRotate(filter_number(primitive, "values", 0.0)?.to_radians()),
+        "luminanceToAlpha" => LuminanceToAlpha,
+        _ => return None,
+    })
 }
 
 fn blend_mode(value: &str) -> Option<PaintBlendMode> {
@@ -338,7 +326,7 @@ fn blend_mode(value: &str) -> Option<PaintBlendMode> {
 }
 
 pub(super) fn svg_effect_region(
-    element: SvgElementRef<'_>,
+    element: &SvgElement<'_, impl SvgLayoutSource>,
     units: Option<&str>,
     viewport: SvgViewport,
     bounds: SvgGeometryBox,

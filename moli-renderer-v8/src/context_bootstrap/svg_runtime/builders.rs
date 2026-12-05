@@ -5,12 +5,12 @@ use super::*;
 use crate::util::serialize_v8_iter_array;
 use crate::web_api_interfaces;
 use crate::{layout_renderer::PageSvgLayoutSource, native_bridge::element::StyleObservation};
+use moli_layout::svg::solver::SvgLayoutSource;
 use moli_layout::svg::{SvgViewport, resolve_absolute_svg_length, resolve_svg_length};
 use moli_svg::{
     SvgAttributeGrammar, SvgAttributeSpec, SvgAttributeState, SvgPropertyId as SvgProperty,
     SvgValue, SvgViewBox,
 };
-use moli_svg_layout::SvgLayoutSource;
 pub(super) use moli_webapi::svg_values::{
     SvgAngleObjectDeclaration, SvgAnimatedAngleObjectDeclaration,
     SvgAnimatedBooleanObjectDeclaration, SvgAnimatedLengthListObjectDeclaration,
@@ -1180,12 +1180,7 @@ fn svg_geometry_for_viewport(
     style: Option<&style::properties::ComputedValues>,
     viewport: SvgViewport,
 ) -> Option<SvgGeometryElement> {
-    moli_svg_layout::svg_geometry_for_viewport(
-        source.dom_host().svg_element(handle)?,
-        style,
-        viewport,
-        |unit| source.length_context(handle, unit),
-    )
+    moli_layout::svg::solver::svg_geometry_for_viewport(source, handle, style, viewport)
 }
 
 pub(super) fn svg_graphics_bounding_box<'s>(
