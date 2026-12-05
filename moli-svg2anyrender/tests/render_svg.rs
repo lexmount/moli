@@ -97,6 +97,30 @@ fn placed_svg_and_nested_svg_keep_vector_commands() {
 }
 
 #[test]
+fn vector_svg_appends_to_surfaces_larger_than_cpu_raster_limits() {
+    let svg = resolve_svg(
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
+            <rect width="1" height="1" fill="red"/>
+        </svg>"#,
+        1.0,
+        1.0,
+    );
+    for size in [10_000, 100_000] {
+        let mut scene = Scene::new();
+        render_svg(
+            &mut scene,
+            &svg,
+            PaintViewport::new(size, size, 1.0),
+            LayoutTransform2D::IDENTITY,
+        )
+        .unwrap();
+        assert!(scene.commands.iter().any(|command| {
+            matches!(command, RenderCommand::Fill(fill) if fill.brush == Paint::Solid(Color::from_rgba8(255, 0, 0, 255)))
+        }));
+    }
+}
+
+#[test]
 fn svg_filter_and_mask_composite_over_the_destination() {
     let svg = resolve_svg(
         br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
@@ -119,7 +143,7 @@ fn svg_filter_and_mask_composite_over_the_destination() {
             render_svg(
                 scene,
                 &svg,
-                PaintViewport::new(40, 20, 2.0),
+                PaintViewport::new(10_000, 10_000, 2.0),
                 LayoutTransform2D::translation(3.0, 1.0),
             )
             .unwrap();

@@ -120,10 +120,11 @@ pub(super) fn paint_svg_image(
     scale: f64,
     output: Rect,
     input: Rect,
-) {
+) -> Result<(), crate::PaintError> {
     if let Some(image) = svg_image_snapshot(snapshot, image) {
-        paint_svg_snapshot(scene, &image, scale, output, input);
+        paint_svg_snapshot(scene, &image, scale, output, input)?;
     }
+    Ok(())
 }
 
 pub(super) fn paint_svg_snapshot(
@@ -132,8 +133,9 @@ pub(super) fn paint_svg_snapshot(
     scale: f64,
     output: Rect,
     input: Rect,
-) {
+) -> Result<(), crate::PaintError> {
     for fragment in &image.fragments {
-        super::paint_fragment(scene, image, fragment, scale, output, input);
+        super::paint_fragment(scene, image, fragment, scale, output, input)?;
     }
+    Ok(())
 }

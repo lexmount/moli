@@ -386,7 +386,20 @@ pub(super) fn collect_input<'host>(
         targets.extend(reuse.previous.reference_targets.iter().copied());
         unresolved |= reuse.previous.has_unresolved_reference;
     }
+    // Child-list mutations are recorded on the parent. Remember the old DOM
+    // path so removing or moving a definition still invalidates its consumers.
+    let dom = runtime.dom_host();
+    let parent = |node| dom.parent_node(node).or_else(|| dom.shadow_root_host(node));
+    let mut ancestors = HashSet::new();
+    for &target in &targets {
+        for node in std::iter::successors(parent(target), |&node| parent(node)) {
+            if !ancestors.insert(node) {
+                break;
+            }
+        }
+    }
     input.reference_targets = targets.into_iter().collect();
+    input.reference_ancestors = ancestors.into_iter().collect();
     input.has_unresolved_reference = unresolved;
     Some(input)
 }

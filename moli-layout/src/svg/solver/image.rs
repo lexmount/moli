@@ -76,30 +76,34 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
         let destination = mapping
             .map_rect(LayoutRect::new(0.0, 0.0, width, height))
             .bounding_rect();
-        if let LayoutImageContent::SvgSource(svg) = image.content {
-            if let Some(scene) = svg.layout(crate::LayoutSize::new(
+        let scene = match image.content {
+            LayoutImageContent::SvgSource(svg) => svg.layout(crate::LayoutSize::new(
                 destination.width,
                 destination.height,
-            )) {
-                let image = snapshot.add_svg_image(scene);
-                snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+            )),
+            LayoutImageContent::SvgScene(scene) => Some(scene),
+            LayoutImageContent::Raster(pixels) => {
+                let image = snapshot.add_image(pixels);
+                let sampling = match style.clone_image_rendering() {
+                    image_rendering::T::CrispEdges | image_rendering::T::Pixelated => {
+                        PaintImageSampling::Nearest
+                    }
+                    _ => PaintImageSampling::Linear,
+                };
+                snapshot.push_fragment(PaintFragment::Image(PaintImage {
                     image,
                     destination,
+                    sampling,
                     transform: LayoutTransform2D::IDENTITY,
                 }));
+                None
             }
-        } else if let LayoutImageContent::Raster(pixels) = image.content {
-            let image = snapshot.add_image(pixels);
-            let sampling = match style.clone_image_rendering() {
-                image_rendering::T::CrispEdges | image_rendering::T::Pixelated => {
-                    PaintImageSampling::Nearest
-                }
-                _ => PaintImageSampling::Linear,
-            };
-            snapshot.push_fragment(PaintFragment::Image(PaintImage {
+        };
+        if let Some(scene) = scene {
+            let image = snapshot.add_svg_image(scene);
+            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
                 image,
                 destination,
-                sampling,
                 transform: LayoutTransform2D::IDENTITY,
             }));
         }

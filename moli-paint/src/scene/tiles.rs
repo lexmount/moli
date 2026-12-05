@@ -19,6 +19,7 @@ use super::{
     image::{paint_svg_snapshot, raster_brush, svg_scene_snapshot},
 };
 use crate::geometry::{device_transform, to_backend_rect};
+use crate::{PaintError, raster_buffer_layout};
 
 pub(crate) const MAX_VECTOR_TILES: usize = 4096;
 
@@ -29,31 +30,31 @@ pub(super) fn paint_tiles(
     scale: f64,
     output: Rect,
     input: Rect,
-) {
+) -> Result<(), PaintError> {
     let Some(grid) = ResolvedTileGrid::new(tiles.grid, snapshot.pixel_grid()) else {
-        return;
+        return Ok(());
     };
     let coverage = grid.coverage;
     let Some(source) = to_backend_rect(tiles.source_rect) else {
-        return;
+        return Ok(());
     };
     let transform = device_transform(tiles.transform, scale);
     let inverse = transform.inverse();
     if !inverse.is_finite() {
-        return;
+        return Ok(());
     }
     let visible = transform.transform_rect_bbox(coverage).intersect(input);
     if visible.is_zero_area() {
-        return;
+        return Ok(());
     }
 
     if let PaintTileSource::Image(id, sampling) = tiles.source {
         let Some(resource) = snapshot.image(id) else {
-            return;
+            return Ok(());
         };
         let image = &resource.image;
         if image.width == 0 || image.height == 0 {
-            return;
+            return Ok(());
         }
         let full = Rect::new(0.0, 0.0, f64::from(image.width), f64::from(image.height));
         if source == full
@@ -82,9 +83,9 @@ pub(super) fn paint_tiles(
             sampling,
             false,
         ) {
-            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse)?;
         }
-        return;
+        return Ok(());
     }
 
     let local = inverse.transform_rect_bbox(visible).intersect(coverage);
@@ -94,7 +95,7 @@ pub(super) fn paint_tiles(
     let svg = match tiles.source {
         PaintTileSource::Svg(id, viewport) => {
             let Some(resource) = snapshot.svg_image(id) else {
-                return;
+                return Ok(());
             };
             Some((&*resource.image, viewport))
         }
@@ -115,9 +116,7 @@ pub(super) fn paint_tiles(
             PaintColor::TRANSPARENT,
         );
         svg.paint_image(&mut tile, placement);
-        let Ok(image) = crate::raster_snapshot(&tile) else {
-            return;
-        };
+        let image = crate::raster_snapshot(&tile)?;
         if let Some(texture) = Texture::new(
             &image.rgba,
             width,
@@ -126,9 +125,9 @@ pub(super) fn paint_tiles(
             PaintImageSampling::Linear,
             false,
         ) {
-            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse)?;
         }
-        return;
+        return Ok(());
     }
     // Ordinary brush and SVG tiles remain vector drawing commands.
     if densely_repeated {
@@ -137,10 +136,11 @@ pub(super) fn paint_tiles(
         let height = (grid.y.axis.size * c.hypot(d)).ceil().clamp(1.0, 1024.0) as u32;
         let target = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
         let mut pixels = Vec::new();
+        let mut result = Ok(());
         let mut renderer = VelloCpuImageRenderer::new(width, height);
         renderer.render_to_vec(
             |scene| {
-                paint_vector_tile(
+                result = paint_vector_tile(
                     scene,
                     snapshot,
                     &tiles.source,
@@ -149,9 +149,13 @@ pub(super) fn paint_tiles(
                     target,
                     Affine::IDENTITY,
                 );
+                if result.is_err() {
+                    scene.reset();
+                }
             },
             &mut pixels,
         );
+        result?;
         if let Some(texture) = Texture::new(
             &pixels,
             width,
@@ -160,9 +164,9 @@ pub(super) fn paint_tiles(
             PaintImageSampling::Linear,
             true,
         ) {
-            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse);
+            paint_sampled_tiles(scene, texture, grid, visible, output, transform, inverse)?;
         }
-        return;
+        return Ok(());
     }
     for row in rows {
         let (top, bottom) = grid.y.edges(row);
@@ -179,10 +183,11 @@ pub(super) fn paint_tiles(
                     tile,
                     clip,
                     transform,
-                );
+                )?;
             }
         }
     }
+    Ok(())
 }
 
 fn source_transform(source: Rect, tile: Rect) -> Affine {
@@ -215,7 +220,7 @@ fn paint_vector_tile(
     tile: Rect,
     clip: Rect,
     transform: Affine,
-) {
+) -> Result<(), PaintError> {
     let mapping = source_transform(source_rect, tile);
     match source {
         PaintTileSource::Brush(brush) => {
@@ -230,17 +235,19 @@ fn paint_vector_tile(
         }
         PaintTileSource::Svg(id, viewport) => {
             let Some(resource) = snapshot.svg_image(*id) else {
-                return;
+                return Ok(());
             };
             let placement = svg_tile_transform(&resource.image, *viewport, transform * mapping);
             let image = svg_scene_snapshot(snapshot, &resource.image, placement);
             scene.push_clip_layer(transform, &clip);
             let output = transform.transform_rect_bbox(clip);
-            paint_svg_snapshot(scene, &image, 1.0, output, output);
+            let result = paint_svg_snapshot(scene, &image, 1.0, output, output);
             scene.pop_layer();
+            result?;
         }
         PaintTileSource::Image(..) => unreachable!("raster grids are sampled directly"),
     }
+    Ok(())
 }
 
 #[cfg(feature = "pdf")]
@@ -437,22 +444,23 @@ fn paint_sampled_tiles(
     output: Rect,
     transform: Affine,
     inverse: Affine,
-) {
+) -> Result<(), PaintError> {
+    let layout_for =
+        |bounds: Rect| raster_buffer_layout(bounds.width() as f32, bounds.height() as f32, 1.0);
     let mut bounds = visible.expand();
-    // A very large filter can expose a much larger input than the target.
-    // Keep the output samples when that extra coverage exceeds the raster budget.
-    if bounds.area() * 4.0 > crate::MAX_TRANSIENT_RASTER_BYTES as f64 {
-        let visible = visible.intersect(output);
-        if visible.is_zero_area() {
-            return;
+    let layout = match layout_for(bounds) {
+        Ok(layout) => layout,
+        Err(_) => {
+            // A filter can expose a much larger input than the target. Keep the
+            // output samples when the extra coverage exceeds the raster budget.
+            bounds = visible.intersect(output).expand();
+            if bounds.is_zero_area() {
+                return Ok(());
+            }
+            layout_for(bounds)?
         }
-        bounds = visible.expand();
-    }
-    let width = bounds.width() as u32;
-    let height = bounds.height() as u32;
-    if width == 0 || height == 0 {
-        return;
-    }
+    };
+    let (width, height) = (layout.width, layout.height);
     let sample = |x, y| {
         let location = inverse * Point::new(x, y);
         match (grid.x.position(location.x), grid.y.position(location.y)) {
@@ -515,4 +523,5 @@ fn paint_sampled_tiles(
         scene.draw_image(brush.as_ref(), Affine::translate((bounds.x0, origin_y)));
     }
     scene.pop_layer();
+    Ok(())
 }

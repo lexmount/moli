@@ -305,7 +305,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
                         1.0,
                         output,
                         output,
-                    );
+                    )?;
                     if supported(&scene) {
                         self.commands(scene)?;
                     } else {

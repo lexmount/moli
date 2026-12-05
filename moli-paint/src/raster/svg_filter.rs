@@ -34,7 +34,7 @@ pub(super) struct FilterArea {
 }
 
 impl FilterArea {
-    fn new(bounds: Rect) -> Result<Option<Self>, PaintError> {
+    pub(super) fn new(bounds: Rect) -> Result<Option<Self>, PaintError> {
         if empty(bounds) {
             return Ok(None);
         }

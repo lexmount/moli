@@ -210,6 +210,7 @@ fn collect_svg_root<S: SvgLayoutSource>(
             hit_targets: Box::default(),
             dom_metrics: Box::default(),
             reference_targets: Box::default(),
+            reference_ancestors: Box::default(),
             has_unresolved_reference: false,
             reused_node_count: 0,
             scene: SvgSceneInput {
@@ -316,6 +317,7 @@ fn collect_svg_root<S: SvgLayoutSource>(
         hit_targets,
         dom_metrics: collector.dom_metrics.into_boxed_slice(),
         reference_targets: Box::default(),
+        reference_ancestors: Box::default(),
         has_unresolved_reference: false,
         reused_node_count: collector.reused_node_count,
         scene: SvgSceneInput {
