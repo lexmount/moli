@@ -8,8 +8,9 @@ use super::{
     },
     identity::{TraversalSnapshot, traversal_identity, tree_walker_snapshot_from_object},
 };
+use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
-    bridge::throw_dom_exception, callback_value_dom_handle,
+    PageScriptHost, bridge::throw_dom_exception, callback_value_dom_handle,
     node::node_or_foreign_arg_handle_preserve_detached,
 };
 use crate::util::throw_type_error;
@@ -131,12 +132,16 @@ pub(super) fn tree_walker_current_node_setter<'s>(
         .set_tree_walker_current_node(traversal_id, handle);
 }
 
-pub(super) fn tree_walker_parent_node_callback<'s>(
+fn navigate_tree_walker<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    args: v8::FunctionCallbackArguments<'s>,
+    holder: v8::Local<'s, v8::Object>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
+    step: impl FnOnce(
+        &mut v8::PinScope<'s, '_>,
+        *mut PageScriptHost,
+        &TreeWalkerSnapshot,
+    ) -> Result<Option<DomHandle>, ()>,
 ) {
-    let holder = args.this();
     let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
         rv.set_null();
         return;
@@ -144,7 +149,7 @@ pub(super) fn tree_walker_parent_node_callback<'s>(
     if !tree_walker_begin_or_throw(scope, &snapshot) {
         return;
     }
-    let Ok(result) = tree_walker_parent_node(scope, snapshot.runtime_ptr, &snapshot.state) else {
+    let Ok(result) = step(scope, snapshot.runtime_ptr, &snapshot.state) else {
         tree_walker_end(&snapshot);
         return;
     };
@@ -161,209 +166,76 @@ pub(super) fn tree_walker_parent_node_callback<'s>(
         snapshot.state.root,
         result,
     );
+}
+
+pub(super) fn tree_walker_parent_node_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    navigate_tree_walker(scope, args.this(), rv, tree_walker_parent_node);
 }
 
 pub(super) fn tree_walker_first_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = first_accepted_descendant(
-        scope,
-        snapshot.runtime_ptr,
-        snapshot.state.current_node,
-        snapshot.state.what_to_show,
-        snapshot.state.filter.as_deref(),
-    ) else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, |scope, runtime_ptr, state| {
+        first_accepted_descendant(
+            scope,
+            runtime_ptr,
+            state.current_node,
+            state.what_to_show,
+            state.filter.as_deref(),
+        )
+    });
 }
 
 pub(super) fn tree_walker_last_child_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = last_accepted_descendant(
-        scope,
-        snapshot.runtime_ptr,
-        snapshot.state.current_node,
-        snapshot.state.what_to_show,
-        snapshot.state.filter.as_deref(),
-    ) else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, |scope, runtime_ptr, state| {
+        last_accepted_descendant(
+            scope,
+            runtime_ptr,
+            state.current_node,
+            state.what_to_show,
+            state.filter.as_deref(),
+        )
+    });
 }
 
 pub(super) fn tree_walker_next_sibling_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = tree_walker_next_sibling(scope, snapshot.runtime_ptr, &snapshot.state) else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, tree_walker_next_sibling);
 }
 
 pub(super) fn tree_walker_previous_sibling_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = tree_walker_previous_sibling(scope, snapshot.runtime_ptr, &snapshot.state)
-    else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, tree_walker_previous_sibling);
 }
 
 pub(super) fn tree_walker_next_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = tree_walker_next_node(scope, snapshot.runtime_ptr, &snapshot.state) else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, tree_walker_next_node);
 }
 
 pub(super) fn tree_walker_previous_node_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    mut rv: v8::ReturnValue<'_, v8::Value>,
+    rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let holder = args.this();
-    let Some(snapshot) = tree_walker_snapshot_from_object(scope, holder) else {
-        rv.set_null();
-        return;
-    };
-    if !tree_walker_begin_or_throw(scope, &snapshot) {
-        return;
-    }
-    let Ok(result) = tree_walker_previous_node(scope, snapshot.runtime_ptr, &snapshot.state) else {
-        tree_walker_end(&snapshot);
-        return;
-    };
-    if let Some(handle) = result {
-        unsafe { &mut *snapshot.runtime_ptr }
-            .native_bridge_mut()
-            .set_tree_walker_current_node(snapshot.id, handle);
-    }
-    tree_walker_end(&snapshot);
-    set_wrapped_traversal_node_or_null(
-        scope,
-        &mut rv,
-        snapshot.runtime_ptr,
-        snapshot.state.root,
-        result,
-    );
+    navigate_tree_walker(scope, args.this(), rv, tree_walker_previous_node);
 }
