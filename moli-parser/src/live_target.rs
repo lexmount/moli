@@ -422,7 +422,7 @@ impl ParserDomReadSink {
             data: NonNull<()>,
             document_handle: NativeNodeId,
         ) -> Option<NativeNodeId> {
-            // SAFETY: the consumer remains live and exclusive for the parser operation.
+            // SAFETY: the parser turn exclusively owns the consumer for the callback.
             unsafe { data.cast::<T>().as_mut() }
                 .document_element_handle_for_document(document_handle)
         }
@@ -610,9 +610,12 @@ impl ParserDomReadSink {
         unsafe { (self.document_base_url)(self.data, document_handle) }
     }
 
-    fn document_element_handle_for_document(self, document: NativeNodeId) -> Option<NativeNodeId> {
-        // SAFETY: the callback was bound to this live consumer for the parser operation.
-        unsafe { (self.document_element_handle_for_document)(self.data, document) }
+    fn document_element_handle_for_document(
+        self,
+        document_handle: NativeNodeId,
+    ) -> Option<NativeNodeId> {
+        // SAFETY: the callback borrows the consumer only for this parser read.
+        unsafe { (self.document_element_handle_for_document)(self.data, document_handle) }
     }
 
     fn document_body_handle_for_document(
@@ -1615,7 +1618,7 @@ impl ParserDomReadConsumer for TestMutationEffectCollector<'_> {
         &mut self,
         document_handle: NativeNodeId,
     ) -> Option<NativeNodeId> {
-        // SAFETY: the test holds the DomHost alive for this parser operation.
+        // SAFETY: the test keeps the DomHost alive throughout the parser step.
         unsafe { &*self.host }
             .dom()
             .document_element_handle_for_document(document_handle)
@@ -2035,7 +2038,7 @@ impl ParserDomReadConsumer for TestReadTrackingCollector<'_> {
         document_handle: NativeNodeId,
     ) -> Option<NativeNodeId> {
         self.record_read_event("document-element");
-        // SAFETY: the test holds the DomHost alive for this parser operation.
+        // SAFETY: the test keeps the DomHost alive throughout the parser step.
         unsafe { &*self.host }
             .dom()
             .document_element_handle_for_document(document_handle)
@@ -2666,16 +2669,16 @@ impl ParserStreamHtmlTreeSinkTarget {
         }
     }
 
-    pub(super) fn document_element_handle(&self) -> Option<NativeNodeId> {
-        let document = self.parser_root_node_id();
+    pub(super) fn read_document_element_handle(&self) -> Option<NativeNodeId> {
+        let document_handle = self.parser_owner_document_node_id();
         if let Some(owner) = &self.runtime_dom_sinks {
             owner
                 .dom_read_sink()
-                .document_element_handle_for_document(document)
+                .document_element_handle_for_document(document_handle)
         } else {
             self.dom_host()
                 .dom()
-                .document_element_handle_for_document(document)
+                .document_element_handle_for_document(document_handle)
         }
     }
 
