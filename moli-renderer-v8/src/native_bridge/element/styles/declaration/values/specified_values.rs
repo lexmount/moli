@@ -1596,7 +1596,7 @@ fn inline_font_variant_shorthand_value(runtime: &PageScriptHost, handle: DomHand
     if !has_font_variant_state {
         return String::new();
     }
-    serialize_font_variant_shorthand_values(&values).unwrap_or_default()
+    super::super::properties::serialize_font_variant_longhands(&values).unwrap_or_default()
 }
 
 fn font_variant_longhand_index(property: &str) -> Option<usize> {
@@ -1628,36 +1628,6 @@ fn font_variant_longhand_values_from_shorthand(value: &str) -> Option<Vec<String
         _ => return None,
     }
     Some(values)
-}
-
-pub(super) fn serialize_font_variant_shorthand_values(values: &[String]) -> Option<String> {
-    if values.len() != font_variant_longhands().len() {
-        return None;
-    }
-    if values.iter().any(|value| css_wide_keyword(value).is_some()) {
-        let first = values.first()?;
-        return values
-            .iter()
-            .all(|value| value == first)
-            .then(|| first.clone());
-    }
-    let non_normal = values
-        .iter()
-        .filter(|value| !value.eq_ignore_ascii_case("normal"))
-        .collect::<Vec<_>>();
-    if non_normal.is_empty() {
-        return Some("normal".to_owned());
-    }
-    if values[0].eq_ignore_ascii_case("none") {
-        return (non_normal.len() == 1).then(|| "none".to_owned());
-    }
-    Some(
-        non_normal
-            .into_iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
 }
 
 fn inline_list_style_shorthand_value(runtime: &PageScriptHost, handle: DomHandle) -> String {
