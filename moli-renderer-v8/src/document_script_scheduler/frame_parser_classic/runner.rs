@@ -169,6 +169,22 @@ impl FrameParserClassicScriptRunner {
         )
     }
 
+    fn current_script_load_delay(
+        &self,
+        scheduling: FrameDocumentClassicScriptScheduling,
+    ) -> Option<crate::frame_owner_model::DocumentLoadDelayTokenId> {
+        match scheduling {
+            FrameDocumentClassicScriptScheduling::ParserBlocking => self
+                .parser_runner
+                .current_parser_blocking_context()
+                .and_then(FrameParserClassicScriptContext::load_delay_token),
+            FrameDocumentClassicScriptScheduling::Deferred => self
+                .parser_runner
+                .current_deferred_context()
+                .and_then(FrameParserClassicScriptContext::load_delay_token),
+        }
+    }
+
     pub(crate) fn begin_ready_execution(
         &mut self,
         child_handle: DomHandle,
@@ -179,16 +195,7 @@ impl FrameParserClassicScriptRunner {
         script_handle: DomHandle,
         owner_current: bool,
     ) -> Option<FrameDocumentClassicScriptBeginExecutionAction> {
-        let load_delay_token = match scheduling {
-            FrameDocumentClassicScriptScheduling::ParserBlocking => self
-                .parser_runner
-                .current_parser_blocking_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-            FrameDocumentClassicScriptScheduling::Deferred => self
-                .parser_runner
-                .current_deferred_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-        };
+        let load_delay_token = self.current_script_load_delay(scheduling);
         let mut owner = self.parser_script_owner(
             child_handle,
             task_owner,
@@ -221,16 +228,7 @@ impl FrameParserClassicScriptRunner {
         script_handle: DomHandle,
         owner_current: bool,
     ) -> Option<FrameDocumentClassicScriptCompletionAction> {
-        let load_delay_token = match scheduling {
-            FrameDocumentClassicScriptScheduling::ParserBlocking => self
-                .parser_runner
-                .current_parser_blocking_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-            FrameDocumentClassicScriptScheduling::Deferred => self
-                .parser_runner
-                .current_deferred_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-        };
+        let load_delay_token = self.current_script_load_delay(scheduling);
         let mut owner = self.parser_script_owner(
             child_handle,
             task_owner,
@@ -263,16 +261,7 @@ impl FrameParserClassicScriptRunner {
         script_handle: DomHandle,
         owner_current: bool,
     ) -> Option<FrameDocumentClassicScriptCompletionAction> {
-        let load_delay_token = match scheduling {
-            FrameDocumentClassicScriptScheduling::ParserBlocking => self
-                .parser_runner
-                .current_parser_blocking_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-            FrameDocumentClassicScriptScheduling::Deferred => self
-                .parser_runner
-                .current_deferred_context()
-                .and_then(FrameParserClassicScriptContext::load_delay_token),
-        };
+        let load_delay_token = self.current_script_load_delay(scheduling);
         let mut owner = self.parser_script_owner(
             child_handle,
             task_owner,
