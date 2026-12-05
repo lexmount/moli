@@ -52,17 +52,19 @@ pub(crate) fn element_has_inline_css_lifecycle(
     let Some(attribute) = runtime.dom_host().dom().find_attribute(handle, "style") else {
         return false;
     };
-    let Some(style) = attribute.cssom_style() else {
-        return css_lifecycle_source_may_apply(attribute.value());
-    };
-    let state = style.read();
-    state.block.property_is_declared("animation")
-        || state.block.property_is_declared("transition")
-        || state
-            .source_entries()
-            .iter()
-            .chain(state.side_entries())
-            .any(|entry| css_lifecycle_source_may_apply(&entry.name))
+    if attribute
+        .cssom_style()
+        .is_some_and(|style| style.is_cssom_authored())
+    {
+        return runtime
+            .element_inline_style_declaration_state(handle)
+            .is_some_and(|style| {
+                style
+                    .block
+                    .with_declarations(crate::style_engine::declarations_may_have_css_lifecycle)
+            });
+    }
+    css_lifecycle_source_may_apply(attribute.value())
 }
 
 pub(crate) fn element_tree_has_inline_css_lifecycle(

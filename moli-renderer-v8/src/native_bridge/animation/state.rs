@@ -11,7 +11,6 @@ use crate::animation_model::{
 };
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{WindowDocumentOwner, WindowDocumentTaskTarget};
-use crate::page_task_queue::RendererPageRenderingUpdateEventId;
 use crate::style_engine::StyloComputedStyleSnapshot;
 use moli_animation::{AdvanceMode, AnimationEngine, AnimationUpdate, PlaybackNotification};
 
@@ -194,24 +193,6 @@ impl AnimationService {
         true
     }
 
-    pub(crate) fn take_wake(
-        &self,
-        owner: WindowDocumentOwner,
-    ) -> Option<RendererPageRenderingUpdateEventId> {
-        let mut documents = self.documents.borrow_mut();
-        let wake = documents.get_mut(&owner)?.scheduled_wake.take()?;
-        Some(wake.key)
-    }
-
-    pub(crate) fn schedule_wake(
-        &self,
-        owner: WindowDocumentOwner,
-        key: RendererPageRenderingUpdateEventId,
-        task: tokio::task::JoinHandle<()>,
-    ) {
-        self.document_mut(owner).scheduled_wake = Some(ScheduledWake { key, task });
-    }
-
     pub(super) fn remove_document(
         &self,
         owner: WindowDocumentOwner,
@@ -347,6 +328,15 @@ impl AnimationService {
         self.any_ticking_effect(|_, _| true)
     }
 
+    pub(in crate::native_bridge) fn ticking_targets(&self) -> HashSet<DomHandle> {
+        let mut targets = HashSet::new();
+        self.any_ticking_effect(|target, _| {
+            targets.insert(target);
+            false
+        });
+        targets
+    }
+
     pub(in crate::native_bridge) fn has_advancing_effects(
         &self,
         now: Instant,
@@ -426,10 +416,9 @@ impl AnimationService {
     }
 }
 
-/// Per-Document playback, publication, wake scheduling, and CSS reconciliation.
+/// Per-Document playback, publication and CSS reconciliation.
 #[derive(Default)]
 struct DocumentAnimationState {
-    scheduled_wake: Option<ScheduledWake>,
     collecting_events: bool,
     pending_updates: AnimationUpdates,
     engine: AnimationEngine<AnimationInstance>,
@@ -505,17 +494,6 @@ impl ElementAnimationState {
         self.effects()
             .filter_map(|animation| animation.borrow().playback.next_deadline(now))
             .min()
-    }
-}
-
-struct ScheduledWake {
-    key: RendererPageRenderingUpdateEventId,
-    task: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for ScheduledWake {
-    fn drop(&mut self) {
-        self.task.abort();
     }
 }
 

@@ -1,4 +1,4 @@
-use super::rendering_events::RenderingEvent;
+use super::rendering_events::{RenderingEvent, RenderingEventPhase};
 use super::window_document_tasks::WindowTaskLedger;
 use super::{OwnerDispatchScope, PageScriptHost, WindowDocumentOwner, WindowDocumentTaskTarget};
 use crate::{
@@ -9,22 +9,6 @@ use crate::{
         RendererPageRenderingUpdateTaskKind, RenderingUpdateTarget,
     },
 };
-use std::time::Instant;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum PendingRenderingUpdatePayload {
-    DocumentScrollEvents,
-    /// One coalesced CSS animation/transition rescan for the whole Document.
-    /// Style invalidation queues it so newly started or finished animations and
-    /// transitions dispatch their events on a rendering-update turn.
-    AnimationTransitionScan,
-    AnimationTransitionDeadline,
-    /// Flush the main Document's autofocus candidates after DOMContentLoaded.
-    /// The candidate is intentionally resolved at execution time.
-    PostParseAutofocus,
-    EnvironmentChange(PendingEnvironmentChange),
-    NonLayoutEnvironmentChange(PendingEnvironmentChange),
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PendingEnvironmentChange {
@@ -44,47 +28,14 @@ pub(crate) enum PostParseAutofocusAdmission {
     RouteClosed,
 }
 
-pub(super) type RenderingUpdateState = std::cell::RefCell<
-    ExactWindowDocumentTaskLedger<
-        RendererPageRenderingUpdateEventId,
-        RendererPageRenderingUpdateTaskKind,
-        PendingRenderingUpdatePayload,
-    >,
+pub(super) type RenderingUpdateState = WindowTaskLedger<
+    RendererPageRenderingUpdateEventId,
+    RendererPageRenderingUpdateTaskKind,
+    PendingEnvironmentChange,
+    RenderingUpdateTarget,
 >;
 
 impl PageScriptHost {
-    /// A normal style read can precede the first lifecycle scan. Keep that
-    /// initial style without replacing an already captured before-change style.
-    pub(crate) fn observe_initial_transition_style(
-        &self,
-        handle: crate::document_runtime::DomHandle,
-        style: &crate::style_engine::StyloComputedStyleSnapshot,
-        is_rendered: impl FnOnce() -> bool,
-    ) {
-        if !self.has_page_task_capabilities() || !self.dom_host().is_connected(handle) {
-            return;
-        }
-        let Some(dispatch_scope) = self.owner_dispatch_scope_for_node(handle) else {
-            return;
-        };
-        let Some(target) =
-            self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
-        else {
-            return;
-        };
-        // Ancestor styles are needed only for the first baseline. Retained
-        // style reads used by this predicate do not recursively admit baselines.
-        if self
-            .animation_service
-            .has_style_baseline(target.owner(), handle)
-            || !is_rendered()
-        {
-            return;
-        }
-        self.animation_service
-            .observe_initial_style(target.owner(), handle, style);
-    }
-
     /// Publish post-parse autofocus as a rendering update for the exact main
     /// Document that just completed DOMContentLoaded.
     ///
@@ -132,9 +83,38 @@ impl PageScriptHost {
         )
     }
 
-    /// Listener registration uses the same Document lifecycle scan as style
-    /// invalidation. A running animation owns one start event and one record,
-    /// regardless of which producer queued the rendering turn first.
+    /// A normal style read can precede the first lifecycle scan. Keep that
+    /// initial style without replacing an already captured before-change style.
+    pub(crate) fn observe_initial_transition_style(
+        &self,
+        handle: crate::document_runtime::DomHandle,
+        style: &crate::style_engine::StyloComputedStyleSnapshot,
+        is_rendered: impl FnOnce() -> bool,
+    ) {
+        if !self.has_page_task_capabilities() || !self.dom_host().is_connected(handle) {
+            return;
+        }
+        let Some(dispatch_scope) = self.owner_dispatch_scope_for_node(handle) else {
+            return;
+        };
+        let Some(target) =
+            self.current_window_document_task_target_for_dispatch_scope(dispatch_scope)
+        else {
+            return;
+        };
+        // Ancestor styles are needed only for the first baseline. Retained
+        // style reads used by this predicate do not recursively admit baselines.
+        if self
+            .animation_service
+            .has_style_baseline(target.owner(), handle)
+            || !is_rendered()
+        {
+            return;
+        }
+        self.animation_service
+            .observe_initial_style(target.owner(), handle, style);
+    }
+
     pub(crate) fn queue_animation_start_scan(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -225,13 +205,14 @@ impl PageScriptHost {
         &mut self,
         target: WindowDocumentTaskTarget,
     ) -> bool {
-        self.cancel_animation_transition_deadline(target.owner());
         self.animation_service
             .note_style_change(target.owner(), self.animation_time());
-        self.queue_rendering_update(
+        self.queue_rendering_events(
             target,
-            RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-            PendingRenderingUpdatePayload::AnimationTransitionScan,
+            &[RenderingEvent::Animation {
+                style_changed: true,
+                deadline: None,
+            }],
         )
     }
 
@@ -267,30 +248,13 @@ impl PageScriptHost {
         {
             return false;
         }
-        self.cancel_animation_transition_deadline(target.owner());
-        if self
-            .rendering_updates
-            .borrow()
-            .find_key(
-                target,
-                RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-                |payload| *payload == PendingRenderingUpdatePayload::AnimationTransitionScan,
-            )
-            .is_some()
-        {
-            return true;
-        }
-        self.queue_rendering_update(
+        self.queue_rendering_events(
             target,
-            RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-            PendingRenderingUpdatePayload::AnimationTransitionDeadline,
+            &[RenderingEvent::Animation {
+                style_changed: false,
+                deadline: None,
+            }],
         )
-    }
-
-    fn cancel_animation_transition_deadline(&self, owner: super::WindowDocumentOwner) {
-        if let Some(key) = self.animation_service.take_wake(owner) {
-            self.rendering_updates.borrow_mut().remove(key);
-        }
     }
 
     pub(super) fn replace_animation_document_owner(
@@ -298,63 +262,14 @@ impl PageScriptHost {
         owner: super::WindowDocumentOwner,
         replacement: Option<WindowDocumentTaskTarget>,
     ) {
-        self.cancel_animation_transition_deadline(owner);
         super::super::animation::service::replace_document_owner(self, owner, replacement);
     }
 
-    fn schedule_animation_transition_deadline(&self, target: WindowDocumentTaskTarget) {
-        if !self.window_document_owner_is_current_for_dispatch_scope(
-            target.owner(),
-            target.dispatch_scope(),
-        ) || self
-            .rendering_updates
-            .borrow()
-            .find_key(
-                target,
-                RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-                |payload| *payload == PendingRenderingUpdatePayload::AnimationTransitionScan,
-            )
-            .is_some()
-        {
-            return;
-        }
-        let Some(deadline) = self
-            .animation_service
-            .next_deadline(target.owner(), Instant::now())
+    pub(crate) fn queue_fullscreen_error(&mut self, document: DomHandle, element: DomHandle) {
+        let Some(target) = self
+            .owner_dispatch_scope_for_node(document)
+            .and_then(|owner| self.current_window_document_task_target_for_dispatch_scope(owner))
         else {
-            return;
-        };
-        // Use the owning Document's captured executor, never an ambient Tokio
-        // runtime that may not be entered on the JavaScript owner lane.
-        let Some(loader) = self.document_resource_loader_for_window_owner(target.owner()) else {
-            return;
-        };
-        let key = self.rendering_updates.borrow_mut().insert(
-            target,
-            RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-            PendingRenderingUpdatePayload::AnimationTransitionDeadline,
-        );
-        let task_id = RendererPageRenderingUpdateTaskId::Event(key);
-        let sender = self.page_rendering_update_sender().clone();
-        let task = loader.task_runner().spawn_abortable(async move {
-            tokio::time::sleep_until(deadline.into()).await;
-            let _ = sender.send(
-                target,
-                task_id,
-                RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
-            );
-        });
-        self.animation_service
-            .schedule_wake(target.owner(), key, task);
-    }
-
-    /// Capture each current Document before changing the native environment.
-    /// Repeated updates keep the first viewport/activity baseline; media lists
-    /// already retain their own last reported match.
-    pub(crate) fn queue_environment_change(&mut self) {
-        if self.layout_policy().is_realtime() {
-            // Screen commits sample and queue Realtime notifications. They
-            // must not also enter the immediate rendering-update FIFO.
             return;
         };
         self.queue_rendering_events(target, &[RenderingEvent::FullscreenError(element)]);
@@ -382,7 +297,6 @@ impl PageScriptHost {
             }
             if self
                 .rendering_updates
-                .borrow()
                 .find_key(
                     RenderingUpdateTarget::Generation(target),
                     RendererPageRenderingUpdateTaskKind::EnvironmentChange,
@@ -403,36 +317,49 @@ impl PageScriptHost {
         }
     }
 
-    fn queue_rendering_update(
+    pub(crate) fn queue_element_scroll_events(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        element: DomHandle,
+    ) {
+        let Some(target) = self.window_document_task_target_for_node(scope, element) else {
+            return;
+        };
+        self.queue_rendering_events(
+            target,
+            &[
+                RenderingEvent::ElementScroll {
+                    element,
+                    end: false,
+                },
+                RenderingEvent::ElementScroll { element, end: true },
+            ],
+        );
+    }
+
+    /// A frame and its Document-owned entries can survive document.open().
+    /// Lightweight popups already have a single owner per Web Document.
+    pub(crate) fn rendering_document_target(
         &self,
         target: WindowDocumentTaskTarget,
-        kind: RendererPageRenderingUpdateTaskKind,
-        payload: PendingRenderingUpdatePayload,
-    ) -> bool {
-        if self.layout_policy().is_realtime()
-            && (matches!(
-                payload,
-                PendingRenderingUpdatePayload::DocumentScrollEvents
-                    | PendingRenderingUpdatePayload::PostParseAutofocus
-                    | PendingRenderingUpdatePayload::AnimationTransitionScan
-            ) || (self.document_activity().visible
-                && payload == PendingRenderingUpdatePayload::AnimationTransitionDeadline))
-        {
-            return self.queue_realtime_rendering_update(target, kind, payload);
+    ) -> Option<RenderingUpdateTarget> {
+        if let WindowDocumentOwner::Frame(owner) = target.owner() {
+            return Some(RenderingUpdateTarget::Document {
+                scope: target.dispatch_scope(),
+                identity: self.frame_owner_store.document_identity(owner)?,
+            });
         }
-        if self
-            .rendering_updates
-            .borrow()
-            .find_key(target, kind, |pending| pending == &payload)
-            .is_some()
-        {
-            return true;
-        }
+        Some(RenderingUpdateTarget::Generation(target))
+    }
 
-        let key = self
-            .rendering_updates
-            .borrow_mut()
-            .insert(target, kind, payload);
+    fn publish_environment_change(
+        &mut self,
+        target: WindowDocumentTaskTarget,
+        payload: PendingEnvironmentChange,
+    ) {
+        let target = RenderingUpdateTarget::Generation(target);
+        let kind = RendererPageRenderingUpdateTaskKind::EnvironmentChange;
+        let key = self.rendering_updates.insert(target, kind, payload);
         let task_id = RendererPageRenderingUpdateTaskId::Event(key);
         if self
             .page_rendering_update_sender()
@@ -442,14 +369,8 @@ impl PageScriptHost {
             return;
         }
 
-        let removed = self
-            .rendering_updates
-            .borrow_mut()
-            .remove_exact(key, target, kind);
-        debug_assert_eq!(
-            removed.as_ref().map(|pending| pending.payload()),
-            Some(&payload)
-        );
+        let removed = self.rendering_updates.remove_exact(key, target, kind);
+        debug_assert!(removed.is_some());
         tracing::debug!(
             ?target,
             ?task_id,
@@ -467,8 +388,7 @@ impl PageScriptHost {
             let kind = RendererPageRenderingUpdateTaskKind::FrameLifecycle;
             return (id == task_id).then_some((self.rendering_document_target(target)?, kind));
         };
-        let updates = self.rendering_updates.borrow();
-        let pending = updates.pending(key)?;
+        let pending = self.rendering_updates.pending(key)?;
         let current_target = self.current_window_document_task_target_for_dispatch_scope(
             pending.target().dispatch_scope(),
         )?;
@@ -491,40 +411,24 @@ impl PageScriptHost {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return Ok(None);
         };
-        let Some(payload) = self
-            .rendering_updates
-            .borrow_mut()
-            .remove_exact(key, target, kind)
-        else {
+        let Some(payload) = self.rendering_updates.remove_exact(key, target, kind) else {
             return Ok(None);
         };
-        Ok(Some(match payload.into_payload() {
-            PendingRenderingUpdatePayload::DocumentScrollEvents => {
-                self.dispatch_authorized_document_scroll_events(scope, host_ptr, target)
+        let change = payload.into_payload();
+        let target = target
+            .generation()
+            .expect("environment tasks are generation-bound");
+        let mut dispatched =
+            self.dispatch_authorized_environment_change(scope, host_ptr, target, change)?;
+        // Hiding the page cancels frame admission. Deliver already due
+        // playback notifications (e.g. finish()) without running rAF or
+        // presenting a hidden frame. Future boundaries stay on the timeline.
+        if change.previous_activity.visible && !self.document_activity().visible {
+            for event in self.take_rendering_events(target, RenderingEventPhase::Animation) {
+                dispatched |= self.dispatch_rendering_event(scope, host_ptr, event);
             }
-            PendingRenderingUpdatePayload::AnimationTransitionScan => {
-                self.dispatch_authorized_animation_transition_scan(scope, host_ptr, target, true)
-            }
-            PendingRenderingUpdatePayload::AnimationTransitionDeadline => {
-                if self.layout_policy().is_realtime() && self.document_activity().visible {
-                    self.queue_animation_timeline_tick_for_owner(target);
-                    false
-                } else {
-                    self.dispatch_authorized_animation_transition_scan(
-                        scope, host_ptr, target, false,
-                    )
-                }
-            }
-            PendingRenderingUpdatePayload::PostParseAutofocus => {
-                self.dispatch_authorized_post_parse_autofocus(scope, host_ptr, target)
-            }
-            PendingRenderingUpdatePayload::EnvironmentChange(change) => {
-                self.dispatch_authorized_environment_change(scope, host_ptr, target, change, true)?
-            }
-            PendingRenderingUpdatePayload::NonLayoutEnvironmentChange(change) => {
-                self.dispatch_authorized_environment_change(scope, host_ptr, target, change, false)?
-            }
-        }))
+        }
+        Ok(Some(dispatched))
     }
 
     pub(crate) fn discard_pending_rendering_update_task(
@@ -534,52 +438,7 @@ impl PageScriptHost {
         let RendererPageRenderingUpdateTaskId::Event(key) = task_id else {
             return self.discard_rendering_opportunity(task_id);
         };
-        self.rendering_updates.borrow_mut().remove(key).is_some()
-    }
-
-    pub(super) fn dispatch_authorized_animation_transition_scan(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: WindowDocumentTaskTarget,
-        style_changed: bool,
-    ) -> bool {
-        self.cancel_animation_transition_deadline(target.owner());
-        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
-        else {
-            return false;
-        };
-        let scope = &mut v8::ContextScope::new(scope, resolved.context);
-        let dispatch_scope = target.dispatch_scope();
-        let previous_scope = dispatch_scope.enter(scope);
-        let dispatched = super::super::animation::service::dispatch_animation_update(
-            scope,
-            host_ptr,
-            resolved.document_handle,
-            target.owner(),
-            style_changed,
-        );
-        dispatch_scope.restore(scope, previous_scope);
-        self.schedule_animation_transition_deadline(target);
-        dispatched
-    }
-
-    pub(super) fn dispatch_authorized_post_parse_autofocus(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        host_ptr: *mut PageScriptHost,
-        target: WindowDocumentTaskTarget,
-    ) -> bool {
-        let Some(resolved) = self.resolve_authorized_window_document_task_context(scope, target)
-        else {
-            return false;
-        };
-        let scope = &mut v8::ContextScope::new(scope, resolved.context);
-        let dispatch_scope = target.dispatch_scope();
-        let previous_scope = dispatch_scope.enter(scope);
-        let focused = super::super::element::process_post_parse_autofocus(scope, host_ptr);
-        dispatch_scope.restore(scope, previous_scope);
-        focused
+        self.rendering_updates.remove(key).is_some()
     }
 
     fn dispatch_authorized_environment_change(

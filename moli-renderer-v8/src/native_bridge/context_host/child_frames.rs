@@ -77,20 +77,18 @@ pub(super) type ChildDocumentPolicyContainer = DocumentPolicyContainer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ChildPerformanceTimeOrigin {
-    epoch_millis: u64,
     monotonic: std::time::Instant,
 }
 
 impl ChildPerformanceTimeOrigin {
     pub(super) fn now() -> Self {
         Self {
-            epoch_millis: moli_time::unix_epoch_millis().to_bits(),
             monotonic: std::time::Instant::now(),
         }
     }
 
     pub(super) fn as_millis(self) -> f64 {
-        f64::from_bits(self.epoch_millis)
+        moli_time::monotonic_epoch_millis_at(self.monotonic)
     }
 }
 

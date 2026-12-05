@@ -209,7 +209,16 @@ pub(super) async fn wait_for_css_events(
                 .await
                 .unwrap()
             {
-                assert!(vm.wait_for_task_executor_work_arrival().await);
+                // The Page scheduler normally wakes at the next rendering
+                // deadline. This standalone harness owns that wait itself.
+                if let Some(deadline) = vm.next_rendering_deadline() {
+                    tokio::select! {
+                        _ = tokio::time::sleep_until(deadline.into()) => {},
+                        arrived = vm.wait_for_task_executor_work_arrival() => assert!(arrived),
+                    }
+                } else {
+                    assert!(vm.wait_for_task_executor_work_arrival().await);
+                }
             }
         }
     })

@@ -30,7 +30,6 @@ impl ScriptVm {
         let host = self._context_host.borrow();
         let now = if realtime_frame {
             host.realtime_frame_sample_time()
-                .unwrap_or_else(Instant::now)
         } else {
             Instant::now()
         };

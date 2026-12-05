@@ -64,7 +64,7 @@ pub(crate) fn has_active_realtime_intersection_observers(host: &PageScriptHost) 
                 && state
                     .callback
                     .document_target(host)
-                    .is_some_and(|target| host.realtime_rendering_target_is_runnable(target))
+                    .is_some_and(|target| host.rendering_target_is_runnable(target))
         })
 }
 

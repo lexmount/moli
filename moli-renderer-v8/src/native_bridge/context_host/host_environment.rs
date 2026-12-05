@@ -1185,7 +1185,7 @@ impl PageScriptHost {
             self.request_realtime_rendering_opportunity();
             let host_ptr = self as *mut Self;
             unsafe { &mut *self.document_runtime }
-                .apply_inline_cssom_source_change_after_invalidation(host_ptr, owner);
+                .apply_inline_cssom_source_change(host_ptr, owner);
             self.queue_animation_transition_scan_for_style_invalidation();
             return true;
         }

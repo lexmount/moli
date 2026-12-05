@@ -4,7 +4,10 @@ use std::{
     ops::ControlFlow,
     rc::Rc,
 };
-use style::{device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc};
+use style::{
+    device::Device, properties::ComputedValues, servo_arc::Arc as StyleArc,
+    values::computed::UserSelect,
+};
 
 use crate::{
     document_runtime::DomHandle,
@@ -106,7 +109,7 @@ pub(crate) struct StyleObservation<'a> {
     primary_document: Option<Rc<StyleObservationInputs<'a>>>,
     additional_documents: Vec<Rc<StyleObservationInputs<'a>>>,
     flat_tree_membership: AncestorQueries<bool>,
-    svg_resource_instance_styles: HashMap<DomHandle, ServoArc<ComputedValues>>,
+    svg_resource_instance_styles: HashMap<DomHandle, StyleArc<ComputedValues>>,
 }
 
 pub(super) struct StyleObservationInputs<'a> {
@@ -439,10 +442,10 @@ impl<'a> StyleObservation<'a> {
     pub(crate) fn allows_text_selection(
         &mut self,
         mut parent: Option<DomHandle>,
-        mut select: style::values::computed::UserSelect,
+        mut select: UserSelect,
     ) -> bool {
         let dom = self.runtime.dom_host();
-        while select == style::values::computed::UserSelect::Auto {
+        while select == UserSelect::Auto {
             let Some(element) = parent.filter(|&node| dom.element(node).is_some()) else {
                 break;
             };
@@ -452,7 +455,7 @@ impl<'a> StyleObservation<'a> {
             select = style.get_ui().user_select;
             parent = dom.flat_tree_parent(element);
         }
-        select != style::values::computed::UserSelect::None
+        select != UserSelect::None
     }
 
     pub(crate) fn for_layout_subtree(&self) -> Self {
@@ -537,7 +540,7 @@ impl<'a> StyleObservation<'a> {
     pub(crate) fn svg_computed_values(
         &mut self,
         handle: DomHandle,
-    ) -> Option<ServoArc<ComputedValues>> {
+    ) -> Option<StyleArc<ComputedValues>> {
         let dom = self.runtime.dom_host();
         let mut current = handle;
         let mut pending = Vec::new();

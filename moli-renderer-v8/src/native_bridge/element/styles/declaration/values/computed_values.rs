@@ -197,16 +197,18 @@ fn serialize_used_grid_track_list(
 pub(super) fn computed_axis_position_shorthand_value(
     runtime: &PageScriptHost,
     handle: DomHandle,
-    property_prefix: &str,
+    property: &str,
     resolution: StyleResolutionContext<'_>,
 ) -> Option<String> {
-    let axis_value = |property| {
-        let raw = resolution.raw_property(runtime, handle, property);
-        normalize_stylo_computed_style_value_with_resolution(
-            runtime, handle, property, &raw, resolution,
-        )
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| computed_style_default_value(runtime, handle, property))
+    use style::properties::LonghandId;
+
+    let axes = match property {
+        "background-position" => [
+            LonghandId::BackgroundPositionX,
+            LonghandId::BackgroundPositionY,
+        ],
+        "mask-position" => [LonghandId::MaskPositionX, LonghandId::MaskPositionY],
+        _ => return None,
     };
     let [horizontal, vertical] = axes.map(|axis| {
         let property = axis.cssom_name();
@@ -1475,12 +1477,6 @@ fn format_non_negative_used_css_px(value: f64) -> String {
         return format!("{}px", i64::MAX);
     }
     format_css_px(value)
-}
-
-pub(super) fn compress_box_shorthand_value(value: &str) -> String {
-    box_shorthand_value_components(value)
-        .and_then(|values| compress_box_components(&values))
-        .unwrap_or_else(|| value.to_owned())
 }
 
 pub(super) fn normalize_computed_color(value: &str) -> String {

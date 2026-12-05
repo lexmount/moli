@@ -13,6 +13,7 @@ mod embedding;
 
 pub mod abort_signal;
 pub mod abort_signal_values;
+pub mod audio_data;
 pub mod base64;
 pub mod blob;
 pub mod callbacks;

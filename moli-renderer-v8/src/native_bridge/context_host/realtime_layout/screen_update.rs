@@ -69,6 +69,7 @@ impl PageScriptHost {
     pub(super) fn screen_layout_context(
         &self,
         state: &RealtimeLayoutState,
+        animation_sample: Option<Instant>,
     ) -> Result<ScreenLayoutContext, LayoutError> {
         let revision = state.non_dom_revision.get().ok_or_else(|| {
             LayoutError::source_contract("screen layout", "source revision exhausted")
@@ -83,6 +84,7 @@ impl PageScriptHost {
                 scrollbars_hidden: self.scrollbars_hidden,
             },
             source_dom_version: self.dom_host().dom_version(),
+            animation_sample,
         })
     }
 
@@ -90,7 +92,7 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         frame: Option<DomHandle>,
-        environment: ScreenLayoutEnvironment,
+        context: ScreenLayoutContext,
     ) -> DocumentLayoutInputs {
         let scope = frame.map_or(OwnerDispatchScope::Top, OwnerDispatchScope::Child);
         DocumentLayoutInputs {
@@ -110,23 +112,23 @@ impl PageScriptHost {
                     .document_layout_state
                     .borrow()
                     .layout_resource_revision(document, self.document_handle()),
-                environment,
+                environment: context.environment,
+                animation_sample: context.animation_sample,
             },
         }
     }
 
     pub(super) fn screen_capture_inputs(
         &self,
-        environment: ScreenLayoutEnvironment,
+        context: ScreenLayoutContext,
     ) -> Vec<DocumentLayoutInputs> {
-        let mut documents =
-            vec![self.screen_document_inputs(self.document_handle(), None, environment)];
+        let mut documents = vec![self.screen_document_inputs(context.document, None, context)];
         documents.extend(
             self.child_browsing_context_handles_in_document_order()
                 .into_iter()
                 .filter_map(|frame| {
                     let document = self.screen_child_document(frame)?;
-                    Some(self.screen_document_inputs(document, Some(frame), environment))
+                    Some(self.screen_document_inputs(document, Some(frame), context))
                 }),
         );
         documents
@@ -144,13 +146,12 @@ impl PageScriptHost {
         context: ScreenLayoutContext,
         inputs: &[DocumentLayoutInputs],
     ) -> bool {
-        matches!(self.screen_layout_context(state), Ok(current) if current == context)
+        matches!(self.screen_layout_context(state, context.animation_sample), Ok(current) if current == context)
             && inputs.iter().all(|input| {
                 input
                     .frame
                     .is_none_or(|frame| self.screen_child_document(frame) == Some(input.document))
-                    && self.screen_document_inputs(input.document, input.frame, context.environment)
-                        == *input
+                    && self.screen_document_inputs(input.document, input.frame, context) == *input
             })
     }
 
@@ -170,9 +171,9 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime layout state");
-        let context = self.screen_layout_context(state)?;
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
         let document = context.document;
-        let input = self.screen_document_inputs(document, None, context.environment);
+        let input = self.screen_document_inputs(document, None, context);
         let (Some(root), Some(_)) = (input.root, input.owner()) else {
             return Ok(());
         };
@@ -254,8 +255,8 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime layout state");
-        let context = self.screen_layout_context(state)?;
-        let input = self.screen_document_inputs(context.document, None, context.environment);
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
+        let input = self.screen_document_inputs(context.document, None, context);
         let can_resume = request.retains_layout_world()
             && !self
                 .style_engine
@@ -348,12 +349,16 @@ impl PageScriptHost {
         mut path: Option<SmallVec<[DomHandle; 4]>>,
     ) -> Result<(), LayoutError> {
         let _active = ActiveLayoutPass::enter(&self.layout_pass_active)?;
+        let _animation_time = self
+            .common
+            .animation_clock
+            .enter_script_time(self.animation_time());
         let state = self
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let context = self.screen_layout_context(state)?;
-        let main = self.screen_document_inputs(context.document, None, context.environment);
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
+        let main = self.screen_document_inputs(context.document, None, context);
         if main.root.is_none() {
             if !self.screen_source_matches(state, context, &[main]) {
                 return Err(screen_source_changed());
@@ -401,7 +406,7 @@ impl PageScriptHost {
             let input = if frame.is_none() {
                 main
             } else {
-                self.screen_document_inputs(document, frame, context.environment)
+                self.screen_document_inputs(document, frame, context)
             };
             update.inputs.push(input);
             let Some(root) = input.root else {
@@ -590,9 +595,7 @@ impl PageScriptHost {
         let state = self.realtime_layout_state.as_ref().ok_or_else(|| {
             LayoutError::source_contract("screen layout", "layout policy changed during pass")
         })?;
-        if pass.viewport != context.viewport
-            || self.screen_capture_inputs(context.environment) != documents
-        {
+        if pass.viewport != context.viewport || self.screen_capture_inputs(context) != documents {
             return Err(screen_source_changed());
         }
         let main = documents[0];
@@ -679,6 +682,7 @@ impl PageScriptHost {
             return Err(screen_source_changed());
         }
         let mut retired_geometry = false;
+        let mut sampled_animation = context.animation_sample.is_some();
         if changes_geometry {
             let layout = self.document_layout_state.borrow();
             // The retention budget covers every retained tree, including
@@ -694,7 +698,11 @@ impl PageScriptHost {
                     retired_geometry = true;
                 } else if !update.documents.contains_key(&document) {
                     retention = retention.combined(member.retention);
+                    continue;
                 }
+                sampled_animation |= member
+                    .revisions
+                    .is_some_and(|revisions| revisions.animation_sample.is_some());
             }
             retention.validate()?;
             if state.css_images_need_preparation.get() {
@@ -764,7 +772,7 @@ impl PageScriptHost {
                 self.image_resources
                     .accept_layout(document, std::iter::empty(), |_| false);
             }
-            self.did_publish_screen_layout(state, feedback.commit());
+            self.did_publish_screen_layout(state, feedback.commit(), sampled_animation);
             state.has_complete_publication.set(false);
         } else {
             #[cfg(feature = "devtools")]
@@ -824,6 +832,9 @@ impl PageScriptHost {
             (old, can_project)
         };
         let projectable_update = can_project
+            // Reversing a transition at its start can remove the last effect
+            // in the same sample. Only elapsed time requires a fresh sample.
+            && old.animation_sample.is_none_or(|time| time == self.animation_time())
             && old.environment == input.revisions.environment
             && old.stylesheets == input.revisions.stylesheets
             && old.resources == input.revisions.resources
@@ -834,7 +845,9 @@ impl PageScriptHost {
             return false;
         }
         if style_dirty {
-            if !self.screen_styles_allow_document_reuse(document, can_project) {
+            let first_sample =
+                old.animation_sample.is_none() && input.revisions.animation_sample.is_some();
+            if !self.screen_styles_allow_document_reuse(document, can_project, first_sample) {
                 return false;
             }
             if let Some(member) = self
@@ -843,7 +856,11 @@ impl PageScriptHost {
                 .latest_layout
                 .member_mut(document)
             {
-                member.revisions = Some(input.revisions);
+                // Resolving a changed style can itself start a transition.
+                member.revisions = Some(DocumentLayoutRevisions {
+                    animation_sample: self.animation_layout_sample(),
+                    ..input.revisions
+                });
             }
             self.style_engine.consume_screen_style_work(document);
             if projectable_update {
@@ -853,7 +870,12 @@ impl PageScriptHost {
         true
     }
 
-    fn screen_styles_allow_document_reuse(&self, document: DomHandle, can_project: bool) -> bool {
+    fn screen_styles_allow_document_reuse(
+        &self,
+        document: DomHandle,
+        can_project: bool,
+        first_sample: bool,
+    ) -> bool {
         let supported_damage = if can_project {
             ServoRestyleDamage::RECALCULATE_OVERFLOW
         } else {
@@ -880,14 +902,50 @@ impl PageScriptHost {
             return true;
         }
 
-        let Some(updates) = self
+        let Some(mut updates) = self
             .style_engine
             .screen_projection_style_updates(document, supported_damage)
         else {
             return false;
         };
+        if first_sample {
+            let mut uncovered = self.animation_service().ticking_targets();
+            for (node, _) in &updates.styles {
+                uncovered.remove(node);
+            }
+            if !uncovered.is_empty() {
+                return false;
+            }
+        }
         if updates.styles.is_empty() {
             return true;
+        }
+        // Stylo damage describes the after-change cascade. Paint the same
+        // sampled values as a fresh pass, including inherited transitions.
+        let mut observation = crate::layout_renderer::layout_style_read_scope(
+            self,
+            document,
+            self.layout_viewport_for_document(document),
+            None,
+        );
+        for (node, style) in &mut updates.styles {
+            if !crate::native_bridge::animation::css::animation_style_may_apply(self, *node) {
+                continue;
+            }
+            let Some(sample) = observation.read(*node).computed_values() else {
+                return false;
+            };
+            if !style::servo_arc::Arc::ptr_eq(style, &sample) {
+                let damage = ServoRestyleDamage::compute_style_difference::<
+                    moli_selector::StyloElement<'_>,
+                >(style, &sample)
+                .damage;
+                if !supported_damage.contains(damage) {
+                    return false;
+                }
+                updates.damage |= damage;
+                *style = sample;
+            }
         }
         if ServoRestyleDamage::REPAINT.contains(updates.damage) {
             return crate::layout_renderer::with_screen_styles(self, document, |resolver| {
@@ -913,10 +971,10 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return false;
         };
-        let Ok(context) = self.screen_layout_context(state) else {
+        let Ok(context) = self.screen_layout_context(state, self.animation_layout_sample()) else {
             return false;
         };
-        let input = self.screen_document_inputs(context.document, None, context.environment);
+        let input = self.screen_document_inputs(context.document, None, context);
         if input.root.is_none() {
             return state.has_complete_publication.get()
                 && self
@@ -952,13 +1010,15 @@ impl PageScriptHost {
                 })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "devtools"))]
     pub(crate) fn realtime_screen_layout_is_current(&self) -> bool {
         if !self.realtime_main_layout_is_current() {
             return false;
         }
         let state = self.realtime_layout_state.as_ref().unwrap();
-        let context = self.screen_layout_context(state).unwrap();
+        let context = self
+            .screen_layout_context(state, self.animation_layout_sample())
+            .unwrap();
         let layout = self.document_layout_state.borrow();
         let mut frames = Vec::new();
         if let Some(main) = layout.latest_layout.main() {
@@ -968,8 +1028,7 @@ impl PageScriptHost {
             let Some(document) = self.screen_child_document(frame.source) else {
                 continue;
             };
-            let input =
-                self.screen_document_inputs(document, Some(frame.source), context.environment);
+            let input = self.screen_document_inputs(document, Some(frame.source), context);
             if input.root.is_some() {
                 if !self.screen_document_is_current(input, frame.viewport) {
                     return false;

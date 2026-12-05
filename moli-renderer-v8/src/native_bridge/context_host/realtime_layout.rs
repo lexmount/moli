@@ -188,6 +188,7 @@ struct ScreenLayoutContext {
     viewport: LayoutViewport,
     environment: ScreenLayoutEnvironment,
     source_dom_version: u64,
+    animation_sample: Option<Instant>,
 }
 
 impl PageScriptHost {
@@ -219,8 +220,8 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let context = self.screen_layout_context(state)?;
-        let documents = self.screen_capture_inputs(context.environment);
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
+        let documents = self.screen_capture_inputs(context);
         if documents[0].root.is_none() {
             self.clear_realtime_layout_working_sets();
         }
@@ -288,6 +289,7 @@ impl PageScriptHost {
         &self,
         _state: &RealtimeLayoutState,
         feedback: ScreenLayoutFeedback,
+        sampled_animation: bool,
     ) {
         if moli_trace::cpu_profile_enabled() {
             tracing::info!(
@@ -335,6 +337,12 @@ impl PageScriptHost {
                     .track_layout_changes(retain_main.then_some(main));
             }
         }
+        if sampled_animation {
+            self.document_layout_state
+                .borrow_mut()
+                .mark_visual_state_dirty();
+            self.note_realtime_animation_sample();
+        }
     }
 
     fn did_complete_screen_layout(&self, state: &RealtimeLayoutState) {
@@ -350,22 +358,14 @@ impl PageScriptHost {
                 .attach(session, &self.document_layout_state)
             && session.has_frame_subscribers()
         {
-            self.refresh_realtime_rendering_opportunity();
+            self.refresh_rendering_opportunity();
         }
     }
 
     #[cfg(feature = "devtools")]
     pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
-            return false;
-        };
         let _time = self.common.animation_clock.enter_script_time(sample);
-        state
-            .published
-            .borrow()
-            .as_ref()
-            .is_some_and(|inputs| inputs.animation_sample.is_none_or(|time| time == sample))
-            && self.realtime_screen_layout_is_current()
+        self.realtime_screen_layout_is_current()
     }
 
     #[cfg(feature = "devtools")]
@@ -385,7 +385,13 @@ impl PageScriptHost {
         }
         if let Some(session) = session {
             self.attach_screen_paint_consumer(session);
-        } else {
+        } else if !self
+            .document_layout_state
+            .borrow()
+            .latest_layout
+            .main
+            .has_pending_measurement()
+        {
             let (full_paint, has_frames) = {
                 let layout = self.document_layout_state.borrow();
                 let Some((tree, retained)) = layout.retained_screen_paint(document) else {
@@ -681,12 +687,11 @@ impl PageScriptHost {
     pub(crate) fn retained_box_tree_updates(
         &self,
         document: DomHandle,
-    ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
-        if self.animation_service().has_ticking_effects() {
-            // Sampling can change used values without a DOM mutation or Stylo restyle.
-            // Revalidate retained boxes against the sampled styles in this pass.
-            return None;
-        }
+        root: DomHandle,
+    ) -> Option<(
+        Vec<LayoutSourceChange<DomHandle>>,
+        impl Fn(DomHandle) -> Option<LayoutSourceUpdate> + '_,
+    )> {
         let host = self.dom_host();
         drop(host.tracked_layout_updates(document, root)?);
         let mut changes: Vec<_> = host
@@ -698,11 +703,35 @@ impl PageScriptHost {
                 LayoutTargetChange::Subtree => LayoutSourceChange::Subtree(target),
             })
             .collect();
+        // A second layout within one sample only needs the tracked edits.
+        // Marking an unchanged animation as a subtree edit can unnecessarily
+        // invalidate the formatting context of an unrelated DOM mutation.
+        let resample = self.animation_layout_sample().is_some_and(|time| {
+            self.document_layout_state
+                .borrow()
+                .latest_layout
+                .member(document)
+                .and_then(|member| member.revisions?.animation_sample)
+                != Some(time)
+        });
         host.merge_layout_style_updates(
             document,
             self.style_engine
                 .screen_layout_style_targets(host, document)?
                 .into_iter()
+                // An effect can change an inherited value between samples
+                // without a DOM mutation. Recheck its entire flat subtree.
+                .chain(
+                    resample
+                        .then(|| self.animation_service().ticking_targets())
+                        .into_iter()
+                        .flatten()
+                        .filter(|&node| {
+                            host.is_connected(node)
+                                && host.owner_document_handle(node) == Some(document)
+                        })
+                        .map(|node| (node, StyleInvalidationScope::Subtree)),
+                )
                 .map(|(target, scope)| {
                     let (change, update) = match scope {
                         StyleInvalidationScope::Element => (

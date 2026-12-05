@@ -94,10 +94,12 @@ static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[LonghandId]>> = LazyLock::new(|| 
     let mut longhands = ShorthandId::All
         .longhands()
         .filter(|id| {
-            !id.is_logical() && id.is_animatable() && computed_property_is_queryable(id.name())
+            !id.is_logical()
+                && id.is_animatable()
+                && computed_property_is_queryable(id.cssom_name())
         })
         .collect::<Vec<_>>();
-    longhands.sort_unstable_by_key(|id| id.name());
+    longhands.sort_unstable_by_key(|id| id.cssom_name());
     longhands.dedup();
     longhands.into_boxed_slice()
 });
@@ -128,7 +130,7 @@ pub(crate) fn transition_property_longhands(
             TransitionProperty::NonCustom(id) => {
                 let mut admit = |id: LonghandId| {
                     let id = id.to_physical(writing_mode);
-                    if id.is_animatable() && computed_property_is_queryable(id.name()) {
+                    if id.is_animatable() && computed_property_is_queryable(id.cssom_name()) {
                         matched.insert(OwnedPropertyDeclarationId::Longhand(id), index);
                     }
                 };
@@ -163,7 +165,7 @@ pub(crate) fn transition_property_order(
     use OwnedPropertyDeclarationId::{Custom, Longhand};
     match (left, right) {
         (Custom(left), Custom(right)) => (**left).cmp(right),
-        (Longhand(left), Longhand(right)) => left.name().cmp(right.name()),
+        (Longhand(left), Longhand(right)) => left.cssom_name().cmp(right.cssom_name()),
         (Custom(_), Longhand(_)) => Ordering::Less,
         (Longhand(_), Custom(_)) => Ordering::Greater,
     }
@@ -188,8 +190,10 @@ mod tests {
         let expected = ShorthandId::All
             .longhands()
             .map(|id| id.to_physical(mode))
-            .filter(|id| id.is_animatable() && super::computed_property_is_queryable(id.name()))
-            .map(|id| id.name())
+            .filter(|id| {
+                id.is_animatable() && super::computed_property_is_queryable(id.cssom_name())
+            })
+            .map(|id| id.cssom_name())
             .collect::<std::collections::BTreeSet<_>>();
         let cached = super::transition_property_longhands([TransitionProperty::all()], mode);
         assert_eq!(

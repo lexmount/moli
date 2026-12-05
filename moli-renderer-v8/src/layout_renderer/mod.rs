@@ -48,7 +48,11 @@ pub(crate) use working_sets::{
     PublishedDocumentLayout, ScreenLayoutEnvironment, SvgViewportSample, SvgViewportSampleKey,
 };
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,

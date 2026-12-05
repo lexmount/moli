@@ -21,8 +21,6 @@ use style::{
     selector_parser::PseudoElement,
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
-    stylesheets::{CssRuleType, UrlExtraData},
-    thread_state::{self, ThreadState},
     values::{
         AtomIdent, resolved,
         specified::{
@@ -1368,26 +1366,4 @@ fn serialize_computed_custom_property(style: &ComputedValues, property: &str) ->
         return Some(" ".to_owned());
     }
     Some(serialized)
-}
-
-pub(super) struct StyloLayoutThreadStateGuard {
-    entered: bool,
-}
-
-impl StyloLayoutThreadStateGuard {
-    pub(super) fn enter() -> Self {
-        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
-        if entered {
-            thread_state::enter(ThreadState::LAYOUT);
-        }
-        Self { entered }
-    }
-}
-
-impl Drop for StyloLayoutThreadStateGuard {
-    fn drop(&mut self) {
-        if self.entered {
-            thread_state::exit(ThreadState::LAYOUT);
-        }
-    }
 }

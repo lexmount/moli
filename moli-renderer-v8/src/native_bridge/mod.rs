@@ -5,7 +5,7 @@ mod bridge;
 mod child_window_surface;
 mod collections;
 mod context_host;
-pub(crate) use context_host::WindowTaskLedger;
+pub(crate) use context_host::{SvgUseLoad, WindowTaskLedger};
 mod current_input;
 #[cfg(feature = "devtools")]
 pub use context_host::RendererScreencastPaintSession;
@@ -72,7 +72,6 @@ pub(crate) use collections::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use context_host::DetachedChildBrowsingContextDocumentSnapshot;
-pub(crate) use context_host::IsolatedWindowWorldId;
 #[cfg(test)]
 pub(crate) use context_host::install_isolated_window_world_for_context;
 pub(crate) use context_host::{

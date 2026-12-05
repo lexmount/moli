@@ -372,14 +372,6 @@ pub(crate) fn perform_window_microtask_checkpoint(scope: &mut v8::PinScope<'_, '
     }
     let checkpoint_started = trace_enabled.then(Instant::now);
     crate::script_execution::perform_animation_microtask_checkpoint(scope);
-    if let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) {
-        let host = unsafe { &mut *host_ptr };
-        crate::native_bridge::restore_deferred_active_child_window_scope_if_present(scope, host);
-        crate::native_bridge::restore_deferred_active_lightweight_popup_scope_if_present(
-            scope, host,
-        );
-        host.finish_deferred_child_subresource_request_scope_pop();
-    }
     let promise_stats = if trace_enabled {
         moli_trace::take_promise_hook_stats()
     } else {

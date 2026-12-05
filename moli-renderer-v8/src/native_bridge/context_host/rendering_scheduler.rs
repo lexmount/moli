@@ -361,7 +361,7 @@ impl PageScriptHost {
             });
             frame.publish_display_tick_request();
             drop(frame);
-            self.refresh_realtime_rendering_opportunity();
+            self.refresh_rendering_opportunity();
         }
     }
 
@@ -440,12 +440,15 @@ impl PageScriptHost {
         }
         // A completed observer check clears its request, while its observed
         // targets still need the geometry from subsequent animation frames.
-        let has_animation_consumer =
-            crate::observer_runtime::has_active_realtime_resize_observers(self)
-                || crate::observer_runtime::has_active_realtime_intersection_observers(self);
+        let has_animation_consumer = realtime
+            && (crate::observer_runtime::has_active_realtime_resize_observers(self)
+                || crate::observer_runtime::has_active_realtime_intersection_observers(self));
         #[cfg(feature = "devtools")]
-        let has_animation_consumer =
-            has_animation_consumer || state.has_screencast_frame_subscribers();
+        let has_animation_consumer = has_animation_consumer
+            || self
+                .realtime_layout_state
+                .as_ref()
+                .is_some_and(|state| state.has_screencast_frame_subscribers());
         #[cfg(feature = "molio")]
         let has_animation_consumer = has_animation_consumer || frame.display_clock.is_some();
         let sample_all_intersections = frame.source_requested
@@ -477,6 +480,10 @@ impl PageScriptHost {
         } else {
             None
         };
+        let deadline = deadline
+            .into_iter()
+            .chain(self.rendering_event_deadline())
+            .min();
         let Some(deadline) = deadline else {
             frame.phase = FramePhase::Idle;
             frame.clear_cadence();
@@ -618,14 +625,8 @@ impl PageScriptHost {
             })
     }
 
-    pub(crate) fn realtime_frame_sample_time(&self) -> Option<Instant> {
-        Some(
-            self.realtime_layout_state
-                .as_ref()?
-                .frame
-                .borrow()
-                .sampled_now(),
-        )
+    pub(crate) fn realtime_frame_sample_time(&self) -> Instant {
+        self.rendering.frame.borrow().sampled_now()
     }
 
     pub(crate) fn realtime_intersection_sample(&self) -> (Instant, bool) {
@@ -635,10 +636,7 @@ impl PageScriptHost {
     }
 
     pub(super) fn note_realtime_animation_sample(&self) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
-        if let FramePhase::Running(running) = &mut state.frame.borrow_mut().phase {
+        if let FramePhase::Running(running) = &mut self.rendering.frame.borrow_mut().phase {
             running.sample_all_intersections = true;
             running.source_changed = true;
             crate::observer_runtime::request_realtime_resize_observer_checks(self);
@@ -710,9 +708,7 @@ impl PageScriptHost {
         target: WindowDocumentTaskTarget,
         succeeded: bool,
     ) {
-        let Some(state) = &self.realtime_layout_state else {
-            return;
-        };
+        let state = &self.rendering;
         #[cfg(feature = "devtools")]
         let presentation;
         {
@@ -747,14 +743,16 @@ impl PageScriptHost {
         }
         self.prune_animation_frames();
         self.prune_media_queries();
-        self.prune_realtime_environment();
-        self.prune_realtime_rendering_events();
-        crate::observer_runtime::prune_realtime_resize_observers(self);
+        self.prune_rendering_environment();
+        self.prune_rendering_events();
+        if self.layout_policy().is_realtime() {
+            crate::observer_runtime::prune_realtime_resize_observers(self);
+        }
         #[cfg(feature = "devtools")]
-        if let Some(sample) = presentation {
+        if let (Some(state), Some(sample)) = (&self.realtime_layout_state, presentation) {
             state.notify_screencast_frame_ready(sample);
         }
-        self.refresh_realtime_rendering_opportunity();
+        self.refresh_rendering_opportunity();
     }
 }
 

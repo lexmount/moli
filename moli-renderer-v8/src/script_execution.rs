@@ -37,6 +37,22 @@ pub(crate) fn construct<'s>(
     run(scope, |scope| constructor.new_instance(scope, arguments))
 }
 
+/// Keep a Web IDL callback and synchronous exception reporting inside one
+/// script entry. The relevant and incumbent scopes can unwind before the
+/// report, but a Scoped checkpoint must wait for the error handler too.
+pub(crate) fn with_callback_scope<'s, R>(
+    scope: &mut v8::PinScope<'s, '_>,
+    invoke_and_report: impl FnOnce(&mut v8::PinScope<'s, '_>) -> R,
+) -> R {
+    if scope.get_microtasks_policy() == v8::MicrotasksPolicy::Scoped {
+        let result = run(scope, invoke_and_report);
+        crate::script_vm::finish_scoped_window_callback(scope);
+        result
+    } else {
+        invoke_and_report(scope)
+    }
+}
+
 pub(crate) fn freeze_animation_time(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Option<crate::animation_clock::AnimationScriptTimeGuard> {

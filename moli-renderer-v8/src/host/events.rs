@@ -14,11 +14,18 @@ use crate::{
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 use moli_webapi::events::subclasses::error::construct_original_error_event;
-use moli_webapi::events::{
-    construct_native_event, init::EventInit, value::construct_native_animation_playback_event,
+use moli_webapi::events::{construct_native_event, init::EventInit, state::set_event_target};
+use smallvec::SmallVec;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
 };
+
+mod registry;
+use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::WebApiObject;
-use std::collections::HashSet;
+use registry::ListenerKind;
+pub(crate) use registry::{HandlerValue, HostEventTargetRegistry, ListenerTarget};
 
 #[derive(WebApiObject)]
 #[webapi(plain, data_properties, enumerable)]
@@ -38,20 +45,6 @@ struct HostTransitionEventInitDeclaration<'scope> {
     property_name: v8::Local<'scope, v8::String>,
     elapsed_time: f64,
     pseudo_element: v8::Local<'scope, v8::String>,
-}
-
-struct EventListenerEntry {
-    id: u64,
-    callback_id: crate::native_bridge::EventCallbackId,
-    function_name: String,
-    script_id: i32,
-    script_url: Option<String>,
-    line_number: Option<u32>,
-    column_number: Option<u32>,
-    capture: bool,
-    once: bool,
-    passive: bool,
-    removed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,7 +13,7 @@ Kept:
 - `README.md`
 - `src/`
 - `gen/`
-- `tools/download_file.py` (unchanged from the `v152.2.0` upstream tag; the
+- `tools/download_file.py` (unchanged from the `v158.1.0` upstream tag; the
   prebuilt build path invokes this standard-library Python downloader)
 - `v8/include/`
 

@@ -132,10 +132,10 @@ fn realtime_autofocus_and_animation_scan_share_the_ordered_frame() {
             page.vm_mut().eval("events.join('|')").unwrap(),
             "dcl|dcl-microtask|focus|focus-microtask|resize|scroll|scroll-microtask|scrollend|media|animation|raf"
         );
-        assert!(
-            page.next_rendering_opportunity_deadline_for_test()
-                .is_none()
-        );
+        let end = page
+            .next_rendering_opportunity_deadline_for_test()
+            .expect("animationend needs one future opportunity");
+        assert!(end > deadline + std::time::Duration::from_millis(500));
         assert!(
             page.claim_exact_selected_page_task_for_test(
                 PageSelectedTaskTestSelector::RenderingUpdate
@@ -422,7 +422,7 @@ fn realtime_animation_created_in_an_iframe_finishes_in_its_timing_document() {
         {
             let runtime = host.borrow();
             runtime.set_realtime_opportunity_clock_for_test(start + Duration::from_millis(150));
-            let documents = runtime.realtime_animation_frame_documents();
+            let documents = runtime.rendering_documents_in_order();
             assert_eq!(documents.len(), 2);
             for document in documents {
                 runtime.queue_animation_timeline_tick_for_owner(document);

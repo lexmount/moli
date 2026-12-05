@@ -1442,7 +1442,7 @@ addEventListener('animationcancel', event => __animationScanCancelled.push(event
     .expect("reentrant animation listener should initialize");
 
     assert!(
-        vm.run_one_rendering_update_executor_turn(&loader)
+        vm.run_animation_frame_for_test(&loader)
             .await
             .expect("window animation scan should complete")
     );
@@ -1453,11 +1453,7 @@ addEventListener('animationcancel', event => __animationScanCancelled.push(event
         "all animation starts in the style-change batch are committed before callbacks"
     );
     assert_eq!(vm.eval("__animationScanCancelled.length").unwrap(), "0");
-    assert!(
-        vm.run_one_rendering_update_executor_turn(&loader)
-            .await
-            .unwrap()
-    );
+    assert!(vm.run_animation_frame_for_test(&loader).await.unwrap());
     assert_eq!(
         vm.eval("__animationScanCancelled.join('|')").unwrap(),
         "first|second",

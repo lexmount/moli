@@ -256,19 +256,11 @@ impl DocumentLayoutState {
         &self,
         document: DomHandle,
     ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
-        self.latest_layout.member(document)?.frozen_container_sizes.clone()
-    }
-
-    pub(super) fn append_svg_geometry(
-        &mut self,
-        document: DomHandle,
-        root: DomHandle,
-        scenes: crate::layout_renderer::SvgGeometry,
-    ) -> Result<(), LayoutError> {
         self.latest_layout
-            .append_svg_geometry(document, root, scenes)
+            .member(document)?
+            .frozen_container_sizes
+            .clone()
     }
-
     #[cfg(feature = "devtools")]
     pub(super) fn frame_geometry(&self) -> Option<&std::rc::Rc<PublishedFrameGeometry>> {
         self.latest_layout.frame_geometry()

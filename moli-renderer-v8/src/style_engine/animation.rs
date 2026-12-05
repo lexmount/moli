@@ -390,7 +390,7 @@ impl MoliStyleEngine {
                 adapter.use_frozen_container_sizes(document, sizes);
             }
             world.document_state.with_retained_style_system(|retained| {
-                let _thread = super::computed::StyloLayoutThreadStateGuard::enter();
+                let _thread = moli_selector::StyloLayoutThreadGuard::enter();
                 let stylist = &retained.stylist;
                 let device = inputs.device.unwrap_or_else(|| stylist.device());
                 let parent = adapter.element(host, handle).and_then(|e| {

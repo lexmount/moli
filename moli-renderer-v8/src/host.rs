@@ -26,11 +26,11 @@ pub(crate) use self::document::*;
 use self::document::{EVENT_STOP_IMMEDIATE_SLOT, EVENT_STOP_PROPAGATION_SLOT};
 pub(crate) use self::events::{HandlerValue, ListenerTarget};
 pub(super) use self::events::{
-    DispatchStatus, HostEventTargetRegistry, PublicEventDispatchResult, create_animation_event,
-    create_animation_playback_event, create_host_event, create_transition_event,
+    HostEventTargetRegistry, ListenerDispatch, PublicEventDispatchResult, create_animation_event,
+    create_animation_playback_event, create_host_event, create_transition_event, describe_listener,
     dispatch_host_event, dispatch_public_event, dispatch_public_event_with_original_target,
-    event_dispatch_status, event_target_value, host_event_defaults, invoke_prepared_event_callback,
-    report_event_callback_exception, report_event_listener_exception,
+    event_target_value, host_event_defaults, report_event_callback_exception,
+    report_event_listener_exception,
 };
 pub(super) use self::scripts::{
     CommittedInlineClassicScript, FailedDynamicScript, HostScriptScheduler, ModuleFailurePolicy,
