@@ -9,7 +9,7 @@ use html5ever::{
     Attribute, LocalName, Namespace, QualName,
     tendril::StrTendril,
     tokenizer::BufferQueue,
-    tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink},
+    tree_builder::{ElementFlags, FragmentInsertionHooks, NodeOrText, QuirksMode, TreeSink},
 };
 use url::Url;
 
@@ -1937,7 +1937,7 @@ impl DocumentSink {
         self.flush_pending_text();
         let (delivery, streaming_fragment) = {
             let mut target = self.target.borrow_mut();
-            if target.fragment_abort_requested() {
+            if target.fragment_insertion_stopped() {
                 return;
             }
             self.committed_dom_mutations.set(true);
@@ -1967,7 +1967,7 @@ impl DocumentSink {
         let finish = self.target.borrow().mutation_finisher();
         finish.map_or(std::ops::ControlFlow::Continue(()), |finish| finish())?;
         let target = self.target.borrow();
-        if target.fragment_reference_is_invalid() || target.fragment_abort_requested() {
+        if target.fragment_insertion_stopped() {
             return std::ops::ControlFlow::Break(());
         }
         std::ops::ControlFlow::Continue(())
@@ -2044,6 +2044,24 @@ impl DocumentSink {
 
     pub(super) fn set_fragment_insertion(&self, insertion: FragmentInsertion) {
         self.target.borrow_mut().set_fragment_insertion(insertion);
+    }
+
+    pub(super) fn fragment_insertion_hooks() -> FragmentInsertionHooks<ParseHandle, Self> {
+        FragmentInsertionHooks {
+            prepare_element: |sink, location| {
+                sink.flush_pending_text();
+                sink.target.borrow_mut().prepare_fragment_element(location);
+            },
+            move_node: |sink, location, child| {
+                let mut moved = false;
+                sink.mutate_target(|target| {
+                    let (did_move, delivery) = target.move_fragment_node(location, child);
+                    moved = did_move;
+                    delivery
+                });
+                moved && !sink.target.borrow().fragment_insertion_stopped()
+            },
+        }
     }
 
     pub(super) fn clear_runtime_dom_sinks_after_parse_step(&self) {
@@ -2458,7 +2476,7 @@ impl TreeSink for DocumentSink {
         attrs: &[Attribute],
     ) -> bool {
         self.flush_pending_text();
-        if self.fragment_abort_requested() {
+        if self.target.borrow().fragment_insertion_stopped() {
             return false;
         }
         self.committed_dom_mutations.set(true);
@@ -2478,7 +2496,7 @@ impl TreeSink for DocumentSink {
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, mut attrs: Vec<Attribute>) {
         if let Some(target_id) = target.dom_node_id()
-            && !self.fragment_abort_requested()
+            && !self.target.borrow().fragment_insertion_stopped()
         {
             let mut sink = self.target.borrow_mut();
             if let Some(name) = target.element_name.as_deref() {
@@ -2501,7 +2519,7 @@ impl TreeSink for DocumentSink {
             return;
         };
         let mut sink = self.target.borrow_mut();
-        if !sink.fragment_abort_requested() {
+        if !sink.fragment_insertion_stopped() {
             sink.associate_with_form(target_id, form_id);
         }
     }

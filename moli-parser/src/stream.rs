@@ -522,8 +522,8 @@ impl HtmlTreeSinkStream {
         self.parser.install_sanitizer(config, inert_document);
     }
 
-    pub(super) fn set_fragment_insertion(&self, insertion: FragmentInsertion) {
-        self.parser.sink().set_fragment_insertion(insertion);
+    pub(super) fn set_fragment_insertion(&mut self, insertion: FragmentInsertion) {
+        self.parser.set_fragment_insertion(insertion);
     }
 
     pub(super) fn abort_fragment(&self) {

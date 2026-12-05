@@ -82,6 +82,7 @@ impl<Handle: Clone, Sink: TreeSink<Handle = Handle>> TreeBuilder<Handle, Sink> {
                 None => (prev_element.clone(), None),
             },
         };
+        self.prepare_element_insertion(&location);
         let template = create_element_with_flags(
             &self.sink,
             QualName::new(None, ns!(html), tag.name),
