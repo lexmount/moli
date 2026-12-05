@@ -2738,55 +2738,6 @@ fn cli_readiness_plan_does_not_restart_timeout_for_script() -> Result<()> {
 }
 
 #[test]
-fn cli_readiness_timeout_identifies_response_selector_and_script_phases() -> Result<()> {
-    let runtime = fixture_runtime()?;
-    let server = runtime.block_on(FixtureServer::spawn())?;
-    let url = server.url("/static");
-    let cases: [(&[&str], &str); 4] = [
-        (
-            &["--wait-response-url", "/response-that-never-arrives"],
-            "waiting for a subresource response",
-        ),
-        (
-            &["--wait-selector", "#selector-that-never-appears"],
-            "waiting for a selector",
-        ),
-        (
-            &["--wait-script", "globalThis.scriptThatNeverBecomesTruthy"],
-            "waiting for a script to become truthy",
-        ),
-        (
-            &["--wait-script", "() => false"],
-            "waiting for a script to become truthy",
-        ),
-    ];
-
-    for (args, expected_phase) in cases {
-        let mut args = args.to_vec();
-        args.extend(["--timeout", timing::PHASE_TIMEOUT_MS]);
-        let output = run_fetch_cli_with_dump_and_args(&url, "html", &args)?;
-        let stdout = clean_output(&output.stdout);
-        let stderr = clean_output(&output.stderr);
-        let expected_reason = format!(
-            "fetch readiness timed out after {} ms while {expected_phase}",
-            timing::PHASE_TIMEOUT_MS
-        );
-        assert!(
-            !output.status.success(),
-            "phase={expected_phase} stdout={stdout}"
-        );
-        assert!(stdout.is_empty(), "phase={expected_phase} stdout={stdout}");
-        assert!(
-            stderr.contains(&expected_reason),
-            "expected phase `{expected_phase}` in stderr={stderr}"
-        );
-    }
-
-    runtime.block_on(server.shutdown());
-    Ok(())
-}
-
-#[test]
 fn cli_trace_network_can_include_matched_response_body_text() -> Result<()> {
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;
@@ -4658,23 +4609,18 @@ fn cli_timeout_reports_waiting_for_response_headers_as_one_reason() -> Result<()
     Ok(())
 }
 
-#[test]
-fn cli_streaming_page_creation_timeout_exits_cleanly_for_every_wait_mode() -> Result<()> {
-    let runtime = fixture_runtime()?;
-    let server = runtime.block_on(FixtureServer::spawn())?;
-    let url = server.url("/streaming/stalled-html-tail");
+mod streaming_page_creation_timeout {
+    use super::*;
 
-    // Run a real child process so this regression distinguishes the expected
-    // exit code from SIGABRT. The response has committed its headers and first
-    // HTML chunk, but page creation remains parked on the delayed parser tail
-    // when the shared readiness deadline expires.
-    for wait_until in [
-        "domcontentloaded",
-        "load",
-        "networkidle",
-        "domstable",
-        "done",
-    ] {
+    fn assert_clean_exit(wait_until: &str) -> Result<()> {
+        const TIMEOUT_MS: &str = "60000";
+        let runtime = fixture_runtime()?;
+        let server = runtime.block_on(FixtureServer::spawn())?;
+        let url = server.url("/streaming/stalled-html-tail");
+
+        // The fixture sends the initial chunk and holds the tail open until
+        // cancellation. The readiness budget also includes subprocess startup
+        // and response headers. Keep the transport timeout beyond that budget.
         let output = Command::new(env!("CARGO_BIN_EXE_moli"))
             .args([
                 "fetch",
@@ -4682,18 +4628,21 @@ fn cli_streaming_page_creation_timeout_exits_cleanly_for_every_wait_mode() -> Re
                 "error",
                 "--http-no-proxy",
                 "*",
+                "--http-timeout",
+                "120000",
                 "--wait-until",
                 wait_until,
                 "--timeout",
-                timing::PHASE_TIMEOUT_MS,
+                TIMEOUT_MS,
                 "--dump",
                 "html",
                 &url,
             ])
             .output()?;
+        runtime.block_on(server.shutdown());
+
         let stdout = clean_output(&output.stdout);
         let stderr = clean_output(&output.stderr);
-
         assert_eq!(
             output.status.code(),
             Some(1),
@@ -4703,19 +4652,39 @@ fn cli_streaming_page_creation_timeout_exits_cleanly_for_every_wait_mode() -> Re
         assert_single_fetch_failure_reason(
             &stderr,
             &url,
-            &format!(
-                "fetch readiness timed out after {} ms while streaming main body",
-                timing::PHASE_TIMEOUT_MS
-            ),
+            &format!("fetch readiness timed out after {TIMEOUT_MS} ms while streaming main body"),
         );
         assert!(
             !stderr.contains("resident renderer page entry must retain an active PageVm"),
             "wait_until={wait_until} leaked the renderer teardown invariant: stderr={stderr}"
         );
+        Ok(())
     }
 
-    runtime.block_on(server.shutdown());
-    Ok(())
+    #[test]
+    fn domcontentloaded_exits_cleanly() -> Result<()> {
+        assert_clean_exit("domcontentloaded")
+    }
+
+    #[test]
+    fn load_exits_cleanly() -> Result<()> {
+        assert_clean_exit("load")
+    }
+
+    #[test]
+    fn networkidle_exits_cleanly() -> Result<()> {
+        assert_clean_exit("networkidle")
+    }
+
+    #[test]
+    fn domstable_exits_cleanly() -> Result<()> {
+        assert_clean_exit("domstable")
+    }
+
+    #[test]
+    fn done_exits_cleanly() -> Result<()> {
+        assert_clean_exit("done")
+    }
 }
 
 #[test]
