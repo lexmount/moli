@@ -62,21 +62,18 @@ pub(super) fn flush_current_custom_element_reaction_queue(
     host_ptr: *mut PageScriptHost,
 ) {
     unsafe { &*host_ptr }.debug_assert_not_in_structural_mutation("custom element reaction flush");
-    loop {
-        let handle = unsafe { &mut *host_ptr }
-            .custom_element_reactions_mut()
-            .next_current_element();
-        let Some(handle) = handle else {
-            break;
-        };
+    let Some(mut queue) = unsafe { &mut *host_ptr }
+        .custom_element_reactions_mut()
+        .pop_element_queue()
+    else {
+        return;
+    };
+    while let Some(handle) = queue.next() {
         invoke_custom_element_reactions_for_handle(scope, host_ptr, handle);
         unsafe { &mut *host_ptr }
             .custom_element_reactions_mut()
             .remove_reaction_queue_if_drained(handle);
     }
-    unsafe { &mut *host_ptr }
-        .custom_element_reactions_mut()
-        .pop_element_queue();
 }
 
 pub(crate) fn flush_parser_custom_element_reaction_queue(
