@@ -537,6 +537,37 @@ pub(in crate::context_bootstrap) fn entered_window_api_base_url(
     host: &crate::native_bridge::PageScriptHost,
 ) -> Url {
     let entry_scope = entered_window_dispatch_scope(scope, host);
+    window_api_base_url(scope, host, entry_scope)
+}
+
+pub(in crate::context_bootstrap) fn parse_entered_window_api_url(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &crate::native_bridge::PageScriptHost,
+    input: &str,
+) -> Result<Url, url::ParseError> {
+    let entry_scope = entered_window_dispatch_scope(scope, host);
+    let base_url = window_api_base_url(scope, host, entry_scope);
+    let options = Url::options().base_url(Some(&base_url));
+    let encoding = host
+        .window_document_handle_for_dispatch_scope(entry_scope)
+        .and_then(|document| host.document_character_set_for_handle(document))
+        .and_then(moli_encoding::form_output_encoding_for_label)
+        .filter(|encoding| *encoding != encoding_rs::UTF_8);
+    if let Some(encoding) = encoding {
+        return options
+            .encoding_override(Some(&|query| {
+                moli_encoding::encode_url_query_for_url_parser(query, encoding)
+            }))
+            .parse(input);
+    }
+    options.parse(input)
+}
+
+fn window_api_base_url(
+    scope: &mut v8::PinScope<'_, '_>,
+    host: &crate::native_bridge::PageScriptHost,
+    entry_scope: OwnerDispatchScope,
+) -> Url {
     match entry_scope {
         crate::native_bridge::OwnerDispatchScope::Child(handle) => {
             if let Some(url) = host.child_browsing_context_base_url(handle) {
