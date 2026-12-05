@@ -11,7 +11,7 @@ use crate::{
     mutation_coordinator::{
         ConnectedScriptMutationPolicy, RuntimeMutationOptions, ScriptStartRequest,
     },
-    native_bridge::PageScriptHost,
+    native_bridge::{PageScriptHost, document::XHTML_NS},
     util::context_host_ptr_from_global_bridge,
 };
 
@@ -19,6 +19,17 @@ pub(super) struct OptionOwnerSelection {
     option: DomHandle,
     select: DomHandle,
     was_selected: bool,
+}
+
+fn is_excluded_from_selectedcontent(node: &Node) -> bool {
+    node.as_element().is_some_and(|element| {
+        element.is_svg_element("script")
+            || (element.namespace() == XHTML_NS
+                && matches!(
+                    element.local_name(),
+                    "script" | "frame" | "iframe" | "embed" | "object"
+                ))
+    })
 }
 
 fn selectedcontent_update_microtask_callback(
@@ -487,9 +498,20 @@ impl DocumentRuntime {
         if let Some(option) = selected_option {
             let source_children = self.dom_host.child_handles(option).collect::<Vec<_>>();
             for source_child in source_children {
-                let Some(clone) =
-                    self.clone_node_before_upgrade(scope, host_ptr, source_child, true)
-                else {
+                if self
+                    .dom_host
+                    .node(source_child)
+                    .is_some_and(is_excluded_from_selectedcontent)
+                {
+                    continue;
+                }
+                let Some(clone) = self.clone_node_before_upgrade(
+                    scope,
+                    host_ptr,
+                    source_child,
+                    true,
+                    Some(is_excluded_from_selectedcontent),
+                ) else {
                     return false;
                 };
                 if !self
