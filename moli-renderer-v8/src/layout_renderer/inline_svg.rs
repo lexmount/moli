@@ -7,7 +7,7 @@ use std::{
 
 use moli_layout::{
     DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, InlineSvgReuse, LayoutImageContent,
-    LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle,
+    LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle, SvgIdLookup,
     svg::{
         SvgViewport,
         solver::{
@@ -36,6 +36,7 @@ pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     runtime: &'host PageScriptHost,
     reads: &'a RefCell<StyleObservation<'host>>,
     reference_targets: RefCell<HashSet<DomHandle>>,
+    id_lookups: RefCell<HashSet<SvgIdLookup<DomHandle>>>,
     has_unresolved_reference: Cell<bool>,
 }
 
@@ -48,6 +49,7 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
             runtime,
             reads,
             reference_targets: RefCell::default(),
+            id_lookups: RefCell::default(),
             has_unresolved_reference: Cell::new(false),
         }
     }
@@ -70,8 +72,12 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         self.runtime.dom_host()
     }
 
-    pub(crate) fn retained_metrics(&self, node: DomHandle) -> Option<moli_layout::SvgDomMetrics> {
-        self.runtime.retained_svg_dom_metrics(node)
+    pub(crate) fn retained_metrics(
+        &self,
+        node: DomHandle,
+        prepare_scene: bool,
+    ) -> Option<moli_layout::SvgDomMetrics> {
+        self.runtime.retained_svg_dom_metrics(node, prepare_scene)
     }
 
     pub(crate) fn element_bounds(
@@ -105,6 +111,13 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
 
     fn parent(&self, node: DomHandle) -> Option<DomHandle> {
         self.dom_host().parent_node(node)
+    }
+
+    fn invalidation_parent(&self, node: DomHandle) -> Option<DomHandle> {
+        let dom = self.dom_host();
+        dom.assigned_slot_for_node(node)
+            .or_else(|| dom.parent_node(node))
+            .or_else(|| dom.shadow_root_host(node))
     }
 
     fn text(&self, node: DomHandle) -> Option<&str> {
@@ -148,6 +161,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
         element: DomHandle,
         reference: SvgReference<'_>,
     ) -> Option<DomHandle> {
+        let mut observed_lookup = false;
         let target = native_svg_reference_target(
             self.dom_host(),
             element,
@@ -157,6 +171,14 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 self.runtime
                     .specified_svg_url_is_local(style, property, url)
             },
+            |scope, id, target| {
+                observed_lookup = true;
+                self.id_lookups.borrow_mut().insert(SvgIdLookup {
+                    scope,
+                    id: Arc::from(id),
+                    target,
+                });
+            },
         );
         if let Some(target) = target {
             let source = self
@@ -164,7 +186,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 .svg_use_source_for_node(target)
                 .map_or(target, |(_, source)| source);
             self.reference_targets.borrow_mut().insert(source);
-        } else {
+        } else if !observed_lookup {
             self.has_unresolved_reference.set(true);
         }
         target
@@ -379,11 +401,13 @@ pub(super) fn collect_input<'host>(
         reuse,
     )?;
     let mut targets = source.reference_targets.into_inner();
+    let mut lookups = source.id_lookups.into_inner();
     let mut unresolved = source.has_unresolved_reference.get();
     if input.reused_node_count > 0
         && let Some(reuse) = reuse
     {
         targets.extend(reuse.previous.reference_targets.iter().copied());
+        lookups.extend(reuse.previous.id_lookups.iter().cloned());
         unresolved |= reuse.previous.has_unresolved_reference;
     }
     // Child-list mutations are recorded on the parent. Remember the old DOM
@@ -400,6 +424,7 @@ pub(super) fn collect_input<'host>(
     }
     input.reference_targets = targets.into_iter().collect();
     input.reference_ancestors = ancestors.into_iter().collect();
+    input.id_lookups = lookups.into_iter().collect();
     input.has_unresolved_reference = unresolved;
     Some(input)
 }

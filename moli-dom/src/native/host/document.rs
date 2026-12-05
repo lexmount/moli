@@ -497,6 +497,34 @@ impl DomHost {
         }
     }
 
+    /// Releases an unexposed subtree's live indexes before retiring its arena
+    /// records. COW snapshots retain their own view of the old records.
+    pub(super) fn retire_private_nodes(&mut self, retired: &[DomHandle]) {
+        {
+            let mut ids = self.id_index.borrow_mut();
+            let mut names = self.name_index.borrow_mut();
+            let mut queries = self.element_query_index.borrow_mut();
+            let mut svg_uses = self.svg_use_candidates.borrow_mut();
+            for &handle in retired {
+                if let Some(index) = &mut *ids {
+                    Self::update_named_element_index(index, handle, None);
+                }
+                if let Some(index) = &mut *names {
+                    Self::update_named_element_index(index, handle, None);
+                }
+                if queries.has_materialized_index()
+                    && let Some(element) = self.element(handle)
+                {
+                    queries.forget_materialized(handle, element);
+                }
+                if let Some(candidates) = &mut *svg_uses {
+                    candidates.swap_remove(&handle);
+                }
+            }
+        }
+        self.dom.retire_private_nodes(retired);
+    }
+
     pub(super) fn rekey_qualified_name_query_index_candidate(
         &self,
         handle: DomHandle,
@@ -1122,6 +1150,31 @@ impl DomHost {
             return self.element_handle_by_id(id);
         }
         self.element_handle_in_subtree(root, |element| element.id() == Some(id))
+    }
+
+    /// Looks up an ID in a Document or ShadowRoot using the arena's shared
+    /// candidates. DOM tree order resolves duplicates within that scope.
+    pub fn element_handle_by_id_in_tree_scope(
+        &self,
+        root: DomHandle,
+        id: &str,
+    ) -> Option<DomHandle> {
+        if root == self.document_handle() {
+            return self.element_handle_by_id(id);
+        }
+        self.ensure_id_index();
+        let index = self.id_index.borrow();
+        index
+            .as_ref()?
+            .handles_by_value
+            .get(id)?
+            .iter()
+            .copied()
+            .filter(|&node| {
+                self.element(node).and_then(Element::id) == Some(id)
+                    && self.root_node_handle(node) == Some(root)
+            })
+            .min_by(|&left, &right| self.compare_handles_in_document_order(left, right))
     }
 
     pub fn element_handle_by_name_in_subtree(

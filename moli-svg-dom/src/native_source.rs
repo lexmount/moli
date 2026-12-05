@@ -39,6 +39,7 @@ pub fn native_svg_reference_target(
     reference: SvgReference<'_>,
     read_style: impl Fn(NativeNodeId) -> Option<Arc<ComputedValues>>,
     specified_url_is_local: impl Fn(&ComputedValues, LonghandId, &Url) -> Option<bool>,
+    mut observe_lookup: impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
 ) -> Option<NativeNodeId> {
     let (style, property, url) = match reference {
         SvgReference::Computed {
@@ -46,17 +47,18 @@ pub fn native_svg_reference_target(
             property,
             url,
         } => (style, property, url),
-        SvgReference::Href(href) => return href_target(dom, element, href),
+        SvgReference::Href(href) => return href_target(dom, element, href, &mut observe_lookup),
     };
     let url = url.url()?;
-    if let Some(target) = fragment_target(dom, element, url) {
+    if let Some(target) = fragment_target(dom, element, url, &mut observe_lookup) {
         return Some(target);
     }
     let fragment = url.fragment()?;
     // A stylesheet's url(#id) can be local to the declaration's tree even
     // when the stylesheet came from another URL. Follow style inheritance
     // into the consumer when an instance gets paint from its host <use>.
-    let declaration_target = |node| href_target(dom, node, &format!("#{fragment}"));
+    let mut declaration_target =
+        |node| href_target(dom, node, &format!("#{fragment}"), &mut observe_lookup);
     if let Some(local) = specified_url_is_local(style, property, url) {
         return local.then(|| declaration_target(element)).flatten();
     }
@@ -78,7 +80,12 @@ pub fn native_svg_reference_target(
     None
 }
 
-fn href_target(dom: &DomHost, element: NativeNodeId, href: &str) -> Option<NativeNodeId> {
+fn href_target(
+    dom: &DomHost,
+    element: NativeNodeId,
+    href: &str,
+    observe_lookup: &mut impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
+) -> Option<NativeNodeId> {
     let owner = dom
         .svg_use_source_for_node(element)
         .map(|(document, _)| document)
@@ -91,10 +98,15 @@ fn href_target(dom: &DomHost, element: NativeNodeId, href: &str) -> Option<Nativ
         document.base_url()
     };
     let url = base.join(href).ok()?;
-    fragment_target(dom, element, &url)
+    fragment_target(dom, element, &url, observe_lookup)
 }
 
-fn fragment_target(dom: &DomHost, element: NativeNodeId, url: &Url) -> Option<NativeNodeId> {
+fn fragment_target(
+    dom: &DomHost,
+    element: NativeNodeId,
+    url: &Url,
+    observe_lookup: &mut impl FnMut(NativeNodeId, &str, Option<NativeNodeId>),
+) -> Option<NativeNodeId> {
     let fragment = percent_encoding::percent_decode_str(url.fragment()?)
         .decode_utf8()
         .ok()?;
@@ -113,9 +125,20 @@ fn fragment_target(dom: &DomHost, element: NativeNodeId, url: &Url) -> Option<Na
     if absolute != document_url {
         return None;
     }
-    if dom.is_svg_use_resource_document(document) {
-        return dom.svg_use_resource_target(document, &fragment);
+    let scope = if dom.is_svg_use_resource_document(document) {
+        document
+    } else {
+        dom.containing_shadow_root(origin).unwrap_or(document)
+    };
+    let target = svg_id_target(dom, scope, &fragment);
+    observe_lookup(scope, &fragment, target);
+    target
+}
+
+pub fn svg_id_target(dom: &DomHost, scope: NativeNodeId, id: &str) -> Option<NativeNodeId> {
+    if dom.is_svg_use_resource_document(scope) {
+        dom.svg_use_resource_target(scope, id)
+    } else {
+        dom.element_handle_by_id_in_tree_scope(scope, id)
     }
-    let scope = dom.containing_shadow_root(origin).unwrap_or(document);
-    dom.element_handle_by_id_in_subtree(scope, &fragment)
 }

@@ -5,6 +5,7 @@ use std::{
 };
 
 use euclid::{Scale, Size2D};
+use moli_css_parse::parse_stylesheet_without_import_loader as parse_stylesheet;
 use style::{
     context::QuirksMode,
     device::{Device, servo::FontMetricsProvider},
@@ -16,8 +17,8 @@ use style::{
     servo_arc::Arc as ServoArc,
     shared_lock::{Locked, SharedRwLock, ToCssWithGuard},
     stylesheets::{
-        AllowImportRules, CssRule, CustomMediaMap, DocumentStyleSheet, Origin, Stylesheet,
-        StylesheetInDocument, UrlExtraData, scope_rule::ImplicitScopeRoot,
+        CssRule, CustomMediaMap, DocumentStyleSheet, Origin, Stylesheet, StylesheetInDocument,
+        scope_rule::ImplicitScopeRoot,
     },
     stylist::Stylist,
     values::{
@@ -35,7 +36,6 @@ use crate::{document_runtime::DomHandle, dom::native::DomHost};
 use super::{
     StyleViewport, StyloStyleEnvironment,
     active_stylesheets::{ActiveStylesheet, ActiveStylesheetCollection, ActiveWebFontResource},
-    media_list::parse_media_query_list_with_context,
     source::store::StyloStylesheetSource,
     source_id::{StyleSourceId, StyleSourceKind},
     world_key::{DEFAULT_VIEWPORT_HEIGHT, DEFAULT_VIEWPORT_WIDTH},
@@ -433,29 +433,6 @@ fn author_stylesheet_for_source(
         quirks_mode,
         source.media_text(),
     ))
-}
-
-fn parse_stylesheet(
-    shared_lock: &SharedRwLock,
-    base_url: &url::Url,
-    css_text: &str,
-    origin: Origin,
-    quirks_mode: QuirksMode,
-    media_text: &str,
-) -> Stylesheet {
-    let media = parse_media_query_list_with_context(media_text, base_url, quirks_mode);
-    let media = ServoArc::new(shared_lock.wrap(media));
-    Stylesheet::from_str(
-        css_text,
-        UrlExtraData::from(base_url.clone()),
-        origin,
-        media,
-        shared_lock.clone(),
-        None,
-        None,
-        quirks_mode,
-        AllowImportRules::No,
-    )
 }
 
 impl FontMetricsProvider for HeadlessFontMetricsProvider {

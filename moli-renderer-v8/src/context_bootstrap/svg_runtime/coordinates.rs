@@ -1,10 +1,7 @@
 use std::cell::RefCell;
 
 use moli_layout::svg::solver::{SvgLayoutSource, svg_nested_viewport, svg_viewport_mapping};
-use moli_layout::{
-    LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutTransform2D,
-    svg::SvgViewport,
-};
+use moli_layout::{LayoutTransform2D, svg::SvgViewport};
 use moli_svg::{SvgAttributeState, SvgElementKind, SvgPropertyId, SvgValue};
 
 use crate::{
@@ -107,8 +104,9 @@ fn graphics_transform_in_space(
     if root_element.descriptor().kind != SvgElementKind::Svg {
         return None;
     }
+    let has_retained_transform = runtime.retained_svg_dom_metrics(handle, true).is_some();
     let (viewport, screen_transform) = layout_root_viewport(runtime, root)?;
-    if runtime.layout_policy().is_realtime()
+    if has_retained_transform
         && let Some(document) = dom.owner_document_handle(root)
         && let Some(Some(transform)) =
             runtime.with_latest_layout_tree_for_document(document, |tree| {
@@ -168,38 +166,12 @@ fn layout_root_viewport(
     source: DomHandle,
 ) -> Option<(SvgViewport, LayoutTransform2D)> {
     let document = runtime.dom_host().owner_document_handle(source)?;
-    let result = crate::native_bridge::element::observable_geometry_batch(
-        runtime,
-        document,
-        &LayoutQueryBatch::new(vec![
-            LayoutQuery::BoxModel { source },
-            LayoutQuery::ResizeObserverMetrics { source },
-        ]),
-    )
-    .ok()?;
-    let [
-        LayoutQueryAnswer::BoxModel(Some(model)),
-        LayoutQueryAnswer::ResizeObserverMetrics(Some(metrics)),
-    ] = result.answers.as_slice()
-    else {
-        return None;
-    };
-    let width = f64::from(metrics.content_rect.width);
-    let height = f64::from(metrics.content_rect.height);
-    if width <= 0.0 || height <= 0.0 {
-        return None;
-    }
-    let [origin, horizontal, _, vertical] = model.content.points;
-    let axis = |end: LayoutPoint, size| {
-        (
-            (f64::from(end.x) - f64::from(origin.x)) / size,
-            (f64::from(end.y) - f64::from(origin.y)) / size,
-        )
-    };
-    let (a, b) = axis(horizontal, width);
-    let (c, d) = axis(vertical, height);
+    runtime.ensure_observable_document_layout(document).ok()?;
+    let (size, transform) = runtime.with_latest_layout_tree_for_document(document, |tree| {
+        tree.svg_viewport_coordinates(source)
+    })??;
     Some((
-        SvgViewport::new(width, height),
-        LayoutTransform2D::new([a, b, c, d, origin.x.into(), origin.y.into()]),
+        SvgViewport::new(f64::from(size.width), f64::from(size.height)),
+        transform,
     ))
 }

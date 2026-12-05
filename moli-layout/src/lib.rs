@@ -111,7 +111,7 @@ pub use source::{
     LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
     LayoutSourceKind, LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection,
     ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics,
-    html_display_contents_is_none,
+    SvgIdLookup, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,

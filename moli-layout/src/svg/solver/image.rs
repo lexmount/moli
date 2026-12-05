@@ -49,7 +49,7 @@ pub(super) fn svg_image_node<S: SvgLayoutSource>(
                 effects: None,
                 blend: crate::PaintBlendMode::Normal,
                 opacity: 1.0,
-                children: Vec::new(),
+                children: Default::default(),
             },
             rect,
             outer,

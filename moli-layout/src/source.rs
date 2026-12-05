@@ -723,6 +723,11 @@ pub trait LayoutSource {
         self.css_image_resource(resolved_url)
             .map_or(LayoutCssImageState::Unrequested, LayoutCssImageState::Ready)
     }
+
+    /// Resolves an SVG fragment ID in the scope sampled by an earlier solve.
+    fn svg_id_target(&self, _scope: Self::NodeId, _id: &str) -> Option<Self::NodeId> {
+        None
+    }
 }
 
 /// One inline SVG's element identities and immutable paint input.
@@ -736,10 +741,19 @@ pub struct InlineSvgInput<N> {
     pub reference_targets: Box<[N]>,
     /// Parents sampled with the definitions, including their former tree scopes.
     pub reference_ancestors: Box<[N]>,
-    /// Inserting or renaming an element can resolve a previously missing reference.
+    /// Local ID lookups include misses and changes to the first duplicate ID.
+    pub id_lookups: Box<[SvgIdLookup<N>]>,
+    /// A failed reference could not be tied to a single local ID lookup.
     pub has_unresolved_reference: bool,
-    /// Leaves retained from this root's immediately preceding solve.
+    /// Source records retained from this root's immediately preceding solve.
     pub reused_node_count: usize,
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct SvgIdLookup<N> {
+    pub scope: N,
+    pub id: Arc<str>,
+    pub target: Option<N>,
 }
 
 /// SVG DOM metrics in the node's user space, before clipping and paint effects.
@@ -752,10 +766,12 @@ pub struct SvgDomMetrics {
 }
 
 /// A CSS subtree placed by an SVG foreignObject in the same Document.
+#[derive(Clone)]
 pub struct InlineSvgEmbeddedLayout<N> {
     pub(crate) element_index: usize,
     pub(crate) descendants: Range<usize>,
-    pub(crate) tree: Box<crate::FrozenLayoutTree<N>>,
+    pub(crate) tree: Arc<crate::FrozenLayoutTree<N>>,
+    pub(crate) to_svg_viewport: crate::LayoutTransform2D,
     retention: crate::LayoutTreeRetentionMetrics,
 }
 
@@ -769,7 +785,8 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
         Self {
             element_index,
             descendants,
-            tree,
+            tree: Arc::from(tree),
+            to_svg_viewport: crate::LayoutTransform2D::IDENTITY,
             retention,
         }
     }
@@ -816,6 +833,13 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
             .saturating_add(size_of_val(self.dom_metrics.as_ref()))
             .saturating_add(size_of_val(self.reference_targets.as_ref()))
             .saturating_add(size_of_val(self.reference_ancestors.as_ref()))
+            .saturating_add(size_of_val(self.id_lookups.as_ref()))
+            .saturating_add(
+                self.id_lookups
+                    .iter()
+                    .map(|lookup| lookup.id.len())
+                    .sum::<usize>(),
+            )
             .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
         self.embedded.iter().fold(
             crate::LayoutTreeRetentionMetrics {
@@ -841,28 +865,18 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
             .filter(|&(index, _)| index != 0)
             .map(|(index, bounds)| (self.elements[index], bounds))
             .collect();
-        for (index, transform) in projection.embedded {
-            let Ok(index) = self
-                .embedded
-                .binary_search_by_key(&index, |subtree| subtree.element_index)
-            else {
-                continue;
-            };
-            let subtree = &self.embedded[index];
-            let sources = &self.elements[subtree.descendants.clone()];
-            objects.extend(
-                subtree
-                    .tree
-                    .client_rects_for_sources(sources)
-                    .map(|(source, quad)| {
-                        (
-                            source,
-                            crate::LayoutQuad {
-                                points: quad.points.map(|point| transform.map_point(point)),
-                            },
-                        )
-                    }),
-            );
+        if geometry {
+            for subtree in &self.embedded {
+                let sources = &self.elements[subtree.descendants.clone()];
+                objects.extend(subtree.tree.client_rects_for_sources(sources).map(
+                    |(source, quad)| {
+                        let points = quad
+                            .points
+                            .map(|point| subtree.to_svg_viewport.map_point(point));
+                        (source, crate::LayoutQuad { points })
+                    },
+                ));
+            }
         }
         (paint, objects)
     }

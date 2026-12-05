@@ -7,6 +7,7 @@ use std::{
     cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     hash::Hash,
+    ops::Range,
     sync::Arc,
 };
 
@@ -15,10 +16,10 @@ use crate::{
     LayoutSize, LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule, SvgDomMetrics,
     svg::{
         SvgBrush, SvgEffects, SvgEmbeddedContent, SvgHitTarget, SvgMarker, SvgMask, SvgMaskScene,
-        SvgMaskSource, SvgPattern, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers,
-        SvgShapeStroke, SvgTextSpanGeometry, SvgViewport, resolve_svg_image_transform,
-        resolve_svg_stroke, resolve_svg_transform, svg_blend_mode, svg_children_bounds,
-        svg_css_filter, svg_positioning_rect,
+        SvgMaskSource, SvgPattern, SvgSceneChildren, SvgSceneInput, SvgSceneNode, SvgShapeInput,
+        SvgShapeMarkers, SvgShapeStroke, SvgTextSpanGeometry, SvgViewport,
+        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
+        svg_children_bounds, svg_css_filter, svg_positioning_rect,
     },
 };
 use moli_svg::{
@@ -91,7 +92,7 @@ pub fn svg_element_bounds<S: SvgLayoutSource>(
     let mut collector = SvgCollector::new(source, element, text_services, SvgPurpose::Geometry);
     match descriptor.kind {
         Svg | G | A | Switch | Symbol => {
-            svg_children_bounds(&collector.children(element, viewport, 1)?)
+            svg_children_bounds(&collector.children(element, viewport, 1, None)?)
         }
         Use => {
             let instance = collector.use_content(element, computed, viewport, 1)?;
@@ -211,6 +212,7 @@ fn collect_svg_root<S: SvgLayoutSource>(
             dom_metrics: Box::default(),
             reference_targets: Box::default(),
             reference_ancestors: Box::default(),
+            id_lookups: Box::default(),
             has_unresolved_reference: false,
             reused_node_count: 0,
             scene: SvgSceneInput {
@@ -227,8 +229,15 @@ fn collect_svg_root<S: SvgLayoutSource>(
         SvgViewport::new(size.width.into(), size.height.into()),
     )?;
     let mut collector = SvgCollector::new(reads, root, text_services, kind);
-    collector.reuse = reuse.map(|reuse| SvgReusableLeaves::new(reads, reuse));
-    let mut children = collector.children(root, viewport, 1)?;
+    collector.reuse = reuse
+        .filter(|reuse| reuse.previous.elements.first() == Some(&root))
+        .map(|reuse| SvgReusableBranches::new(reads, reuse));
+    let previous = collector
+        .reuse
+        .as_ref()
+        .filter(|reuse| !reuse.changed.contains(&root))
+        .map(SvgReusableBranches::root_children);
+    let mut children = collector.children(root, viewport, 1, previous)?;
     let bounds = OnceCell::new();
     let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
     let root_mask = if let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice()
@@ -271,7 +280,7 @@ fn collect_svg_root<S: SvgLayoutSource>(
             opacity,
             blend: PaintBlendMode::Normal,
             effects,
-            children,
+            children: children.into(),
         }];
     }
     let transform = if image {
@@ -295,22 +304,26 @@ fn collect_svg_root<S: SvgLayoutSource>(
             },
         );
     }
-    let hit_targets = if image {
-        Box::default()
-    } else {
-        collector
-            .elements
-            .iter()
-            .map(|&element| {
-                reads.descriptor(element)?;
-                let style = reads.svg_computed_values(element)?;
-                Some(SvgHitTarget::from_style(reads.hit_target(element)?, &style))
-            })
-            .collect()
-    };
+    let hit_targets = collector.hit_targets();
     collector
         .dom_metrics
         .sort_unstable_by_key(|&(slot, _)| slot);
+    let scene = SvgSceneInput {
+        transform,
+        clips_overflow: image || clips_svg_overflow(computed),
+        root_mask,
+        children,
+    };
+    if !collector.embedded.is_empty() {
+        scene.for_each_embedded_transform(|index, transform| {
+            if let Ok(index) = collector
+                .embedded
+                .binary_search_by_key(&index, InlineSvgEmbeddedLayout::element_index)
+            {
+                collector.embedded[index].to_svg_viewport = transform;
+            }
+        });
+    }
     Some(InlineSvgInput {
         elements: collector.elements,
         embedded: collector.embedded,
@@ -318,14 +331,14 @@ fn collect_svg_root<S: SvgLayoutSource>(
         dom_metrics: collector.dom_metrics.into_boxed_slice(),
         reference_targets: Box::default(),
         reference_ancestors: Box::default(),
+        id_lookups: Box::default(),
         has_unresolved_reference: false,
-        reused_node_count: collector.reused_node_count,
-        scene: SvgSceneInput {
-            transform,
-            clips_overflow: image || clips_svg_overflow(computed),
-            root_mask,
-            children,
-        },
+        reused_node_count: collector
+            .reused_ranges
+            .iter()
+            .map(|(range, _)| range.len())
+            .sum(),
+        scene,
     })
 }
 
@@ -337,8 +350,8 @@ struct SvgCollector<'a, 'services, S: SvgLayoutSource> {
     purpose: SvgPurpose,
     dom_metrics: Vec<(usize, SvgDomMetrics)>,
     incomplete_bounds: usize,
-    reuse: Option<SvgReusableLeaves<'a, S::NodeId>>,
-    reused_node_count: usize,
+    reuse: Option<SvgReusableBranches<'a, S::NodeId>>,
+    reused_ranges: Vec<(Range<usize>, usize)>,
     retained_bytes: usize,
     resources: &'a [S::NodeId],
     context_paint: Option<[PaintColor; 2]>,
@@ -358,74 +371,104 @@ struct SvgUseContent {
     clip: Option<LayoutRect>,
 }
 
-struct SvgReusableLeaves<'a, N> {
+struct SvgReusableBranches<'a, N> {
     previous: &'a InlineSvgInput<N>,
-    leaves: HashMap<N, &'a SvgSceneNode>,
     changed: HashSet<N>,
     dirty_ancestors: HashSet<N>,
 }
 
-impl<'a, N: Copy + Eq + Hash> SvgReusableLeaves<'a, N> {
+#[derive(Clone, Copy)]
+struct SvgPreviousChildren<'a> {
+    nodes: &'a [SvgSceneNode],
+    offset: isize,
+    end: usize,
+}
+
+#[derive(Clone, Copy)]
+struct SvgPreviousBranch<'a> {
+    node: &'a SvgSceneNode,
+    offset: isize,
+    start: usize,
+    end: usize,
+}
+
+impl<'a> SvgPreviousBranch<'a> {
+    fn children(self) -> Option<SvgPreviousChildren<'a>> {
+        let SvgSceneNode::Container { children, .. } = self.node else {
+            return None;
+        };
+        Some(SvgPreviousChildren {
+            nodes: children.nodes(),
+            offset: self.offset + children.index_offset,
+            end: self.end,
+        })
+    }
+}
+
+impl<'a, N: Copy + Eq + Hash> SvgReusableBranches<'a, N> {
     fn new(reads: &impl SvgLayoutSource<NodeId = N>, reuse: InlineSvgReuse<'a, N>) -> Self {
         let changed: HashSet<_> = reuse.changed_nodes.iter().copied().collect();
         let dirty_ancestors = changed
             .iter()
             .copied()
             .flat_map(|node| {
-                std::iter::successors(Some(node), |&node| reads.parent(node))
+                std::iter::successors(Some(node), |&node| reads.invalidation_parent(node))
                     .take(reads.max_tree_depth())
             })
             .collect();
-        let mut leaves = HashMap::new();
-        Self::collect(
-            &reuse.previous.scene.children,
-            &reuse.previous.elements,
-            &mut leaves,
-        );
         Self {
             previous: reuse.previous,
-            leaves,
             changed,
             dirty_ancestors,
         }
     }
 
-    fn collect(
-        nodes: &'a [SvgSceneNode],
-        elements: &[N],
-        leaves: &mut HashMap<N, &'a SvgSceneNode>,
-    ) {
-        for node in nodes {
-            let slot = match node {
-                SvgSceneNode::Shape(shape) => shape.element_index,
-                SvgSceneNode::Text { element_index, .. } => *element_index,
-                SvgSceneNode::Container { children, .. } => {
-                    Self::collect(children, elements, leaves);
-                    continue;
-                }
-                SvgSceneNode::Embedded { .. } => continue,
+    fn root_children(&self) -> SvgPreviousChildren<'a> {
+        let nodes = self.previous.scene.children.as_slice();
+        let end = self.previous.elements.len();
+        // A root effect can wrap the whole list replayed for inline paint.
+        if let [
+            SvgSceneNode::Container {
+                element_index: 0,
+                children,
+                ..
+            },
+        ] = nodes
+        {
+            return SvgPreviousChildren {
+                nodes: children.nodes(),
+                offset: children.index_offset,
+                end,
             };
-            if let Some(&element) = elements.get(slot) {
-                leaves.insert(element, node);
-            }
+        }
+        SvgPreviousChildren {
+            nodes,
+            offset: 0,
+            end,
         }
     }
 
-    fn leaf(
-        &self,
-        reads: &impl SvgLayoutSource<NodeId = N>,
-        node: N,
-    ) -> Option<(&'a InlineSvgInput<N>, &'a SvgSceneNode)> {
-        let leaf = *self.leaves.get(&node)?;
-        if self.dirty_ancestors.contains(&node)
-            || reads.hit_target(node) != Some(node)
-            || std::iter::successors(Some(node), |&node| reads.parent(node))
-                .take(reads.max_tree_depth())
-                .any(|ancestor| self.changed.contains(&ancestor))
-        {
-            return None;
-        }
-        Some((self.previous, leaf))
+    fn branches(&self, children: SvgPreviousChildren<'a>) -> HashMap<N, SvgPreviousBranch<'a>> {
+        let index =
+            |node: &SvgSceneNode| node.element_index().saturating_add_signed(children.offset);
+        children
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(sibling, node)| {
+                let start = index(node);
+                let end = children.nodes.get(sibling + 1).map_or(children.end, index);
+                (
+                    self.previous.elements[start],
+                    SvgPreviousBranch {
+                        node,
+                        offset: children.offset,
+                        start,
+                        end,
+                    },
+                )
+            })
+            .collect()
     }
 }
 
@@ -445,7 +488,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             dom_metrics: Vec::new(),
             incomplete_bounds: 0,
             reuse: None,
-            reused_node_count: 0,
+            reused_ranges: Vec::new(),
             retained_bytes: 0,
             resources: &[],
             context_paint: None,
@@ -461,11 +504,37 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         }
     }
 
+    fn hit_targets(&self) -> Box<[Option<SvgHitTarget<S::NodeId>>]> {
+        if self.purpose == SvgPurpose::Image {
+            return Box::default();
+        }
+        let target = |&element| {
+            self.reads.descriptor(element)?;
+            let style = self.reads.svg_computed_values(element)?;
+            Some(SvgHitTarget::from_style(
+                self.reads.hit_target(element)?,
+                &style,
+            ))
+        };
+        let mut targets = Vec::with_capacity(self.elements.len());
+        if let Some(reuse) = &self.reuse {
+            for (range, previous_start) in &self.reused_ranges {
+                targets.extend(self.elements[targets.len()..range.start].iter().map(target));
+                targets.extend_from_slice(
+                    &reuse.previous.hit_targets[*previous_start..*previous_start + range.len()],
+                );
+            }
+        }
+        targets.extend(self.elements[targets.len()..].iter().map(target));
+        targets.into_boxed_slice()
+    }
+
     fn children(
         &mut self,
         parent: S::NodeId,
         viewport: SvgViewport,
         depth: usize,
+        previous: Option<SvgPreviousChildren<'a>>,
     ) -> Option<Vec<SvgSceneNode>> {
         if depth >= self.reads.max_tree_depth() {
             return None;
@@ -476,8 +545,27 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             .descriptor(parent)
             .filter(|tag| tag.kind == SvgElementKind::Switch)
             .map(|_| svg_switch_child(reads, parent));
+        let previous = previous
+            .zip(self.reuse.as_ref())
+            .map(|(children, reuse)| reuse.branches(children));
         for child in reads.children(parent) {
             if switch.is_some_and(|selected| selected != Some(child)) {
+                continue;
+            }
+            let previous_branch = previous
+                .as_ref()
+                .and_then(|nodes| nodes.get(&child))
+                .copied();
+            if let Some(branch) = previous_branch
+                && self
+                    .reuse
+                    .as_ref()
+                    .is_some_and(|reuse| !reuse.dirty_ancestors.contains(&child))
+            {
+                children.push(self.reuse_branch(branch));
+                if self.retained_bytes > MAX_SVG_SCENE_BYTES {
+                    return None;
+                }
                 continue;
             }
             let Some(element) = SvgElement::new(reads, child) else {
@@ -500,15 +588,24 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             let element_index = self.elements.len();
             let before = self.retained_bytes;
             let metrics_before = self.dom_metrics.len();
+            let reuse_before = self.reused_ranges.len();
             self.retained_bytes = self
                 .retained_bytes
                 .saturating_add(size_of::<S::NodeId>() + size_of::<SvgSceneNode>());
             self.elements.push(child);
-            let Some(node) = self.child(element, &computed, viewport, depth, element_index) else {
+            let Some(node) = self.child(
+                element,
+                &computed,
+                viewport,
+                depth,
+                element_index,
+                previous_branch,
+            ) else {
                 // A node without a usable scene must not suppress independent
                 // graphics in the same viewport or leave source-index holes.
                 self.elements.truncate(element_index);
                 self.dom_metrics.truncate(metrics_before);
+                self.reused_ranges.truncate(reuse_before);
                 self.incomplete_bounds += 1;
                 while self
                     .embedded
@@ -535,13 +632,10 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         viewport: SvgViewport,
         depth: usize,
         element_index: usize,
+        previous: Option<SvgPreviousBranch<'a>>,
     ) -> Option<SvgSceneNode> {
         use SvgElementKind::*;
         let child = element.handle();
-        if let Some(node) = self.reuse_leaf(child, element_index) {
-            self.reused_node_count += 1;
-            return Some(node);
-        }
         let descriptor = element.descriptor();
         let is_geometry = descriptor.capabilities.contains(SvgCapabilities::GEOMETRY);
         let node = if is_geometry {
@@ -730,9 +824,18 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 (viewport, LayoutTransform2D::IDENTITY, None)
             };
             let incomplete = self.incomplete_bounds;
-            let children = self.children(child, child_viewport, depth + 1)?;
-            let bounds = OnceCell::new();
-            let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
+            let previous = previous.and_then(SvgPreviousBranch::children).filter(|_| {
+                self.reuse
+                    .as_ref()
+                    .is_some_and(|reuse| !reuse.changed.contains(&child))
+            });
+            let children = SvgSceneChildren::from(self.children(
+                child,
+                child_viewport,
+                depth + 1,
+                previous,
+            )?);
+            let bounds = || children.bounds();
             let local = resolve_svg_transform(computed, viewport, bounds)?;
             let effects = self.effects(child, computed, child_viewport, depth, bounds)?;
             let transform = local.concatenate(mapping);
@@ -766,18 +869,20 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
         Some(node)
     }
 
-    fn reuse_leaf(&mut self, node: S::NodeId, element_index: usize) -> Option<SvgSceneNode> {
-        let (previous, leaf) = self.reuse.as_ref()?.leaf(self.reads, node)?;
-        let (slot, node) = match leaf {
+    fn reuse_branch(&mut self, branch: SvgPreviousBranch<'_>) -> SvgSceneNode {
+        let previous = self.reuse.as_ref().expect("previous SVG").previous;
+        let start = self.elements.len();
+        self.elements
+            .extend_from_slice(&previous.elements[branch.start..branch.end]);
+        let shift = start as isize - branch.start as isize;
+        let index_offset = branch.offset + shift;
+        let node = match branch.node {
             SvgSceneNode::Shape(shape) => {
-                let slot = shape.element_index;
                 let mut shape = shape.clone();
-                shape.element_index = element_index;
-                self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
-                (slot, SvgSceneNode::Shape(shape))
+                shape.element_index = start;
+                SvgSceneNode::Shape(shape)
             }
             SvgSceneNode::Text {
-                element_index: slot,
                 transform,
                 text,
                 brushes,
@@ -785,54 +890,95 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 opacity,
                 blend,
                 effects,
+                ..
             } => {
-                let span_count = spans.len();
                 let spans = spans
                     .iter()
                     .map(|span| {
                         let mut span = span.clone();
-                        let old_index = span.element_index;
-                        span.element_index = self.elements.len();
-                        self.elements.push(previous.elements[old_index]);
-                        if let Some(metrics) = previous.dom_metrics(old_index) {
-                            self.record_dom_metrics(span.element_index, metrics);
-                        }
+                        span.element_index = span.element_index.saturating_add_signed(index_offset);
                         span
                     })
                     .collect();
-                self.retained_bytes = self
-                    .retained_bytes
-                    .saturating_add(text.retained_bytes())
-                    .saturating_add(
-                        span_count * (size_of::<S::NodeId>() + size_of::<SvgTextSpanGeometry>()),
-                    )
-                    .saturating_add(brushes.iter().map(SvgBrush::retained_bytes).sum::<usize>())
-                    .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
-                (
-                    *slot,
-                    SvgSceneNode::Text {
-                        element_index,
-                        transform: *transform,
-                        text: text.clone(),
-                        brushes: brushes.clone(),
-                        spans,
-                        opacity: *opacity,
-                        blend: *blend,
-                        effects: effects.clone(),
-                    },
-                )
+                SvgSceneNode::Text {
+                    element_index: start,
+                    transform: *transform,
+                    text: text.clone(),
+                    brushes: brushes.clone(),
+                    spans,
+                    opacity: *opacity,
+                    blend: *blend,
+                    effects: effects.clone(),
+                }
             }
-            _ => return None,
+            SvgSceneNode::Embedded {
+                transform, content, ..
+            } => SvgSceneNode::Embedded {
+                element_index: start,
+                transform: *transform,
+                content: content.clone(),
+            },
+            SvgSceneNode::Container {
+                transform,
+                clip,
+                opacity,
+                blend,
+                effects,
+                children,
+                ..
+            } => {
+                let mut children = children.clone();
+                children.index_offset += index_offset;
+                SvgSceneNode::Container {
+                    element_index: start,
+                    transform: *transform,
+                    clip: *clip,
+                    opacity: *opacity,
+                    blend: *blend,
+                    effects: effects.clone(),
+                    children,
+                }
+            }
         };
-        if let Some(metrics) = previous.dom_metrics(slot) {
-            if metrics.object_bounds.is_none() {
-                self.incomplete_bounds += 1;
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add((branch.end - branch.start) * size_of::<S::NodeId>())
+            .saturating_add(size_of::<SvgSceneNode>())
+            .saturating_add(node.retained_payload_bytes());
+        let first = previous
+            .dom_metrics
+            .partition_point(|&(slot, _)| slot < branch.start);
+        for &(slot, metrics) in &previous.dom_metrics[first..] {
+            if slot >= branch.end {
+                break;
             }
-            self.record_dom_metrics(element_index, metrics);
-        } else {
+            self.record_dom_metrics(slot.saturating_add_signed(shift), metrics);
+        }
+        if previous
+            .dom_metrics(branch.start)
+            .is_none_or(|metrics| metrics.object_bounds.is_none())
+        {
             self.incomplete_bounds += 1;
         }
-        Some(node)
+        let first = previous
+            .embedded
+            .partition_point(|layout| layout.element_index < branch.start);
+        for layout in &previous.embedded[first..] {
+            if layout.element_index >= branch.end {
+                break;
+            }
+            let mut layout = layout.clone();
+            layout.element_index = layout.element_index.saturating_add_signed(shift);
+            layout.descendants = layout.descendants.start.saturating_add_signed(shift)
+                ..layout.descendants.end.saturating_add_signed(shift);
+            self.retained_bytes = self
+                .retained_bytes
+                .saturating_add(layout.retention_metrics().estimated_geometry_bytes);
+            self.embedded.push(layout);
+        }
+        self.reused_ranges
+            .push((start..self.elements.len(), branch.start));
+        node
     }
 
     fn foreign_object(
@@ -880,7 +1026,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 effects: None,
                 blend: PaintBlendMode::Normal,
                 opacity: 1.0,
-                children: Vec::new(),
+                children: SvgSceneChildren::default(),
             });
         }
         if !transform.is_finite() || !size.width.is_finite() || !size.height.is_finite() {
@@ -933,7 +1079,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             if style.clone_display().is_none() {
                 (Vec::new(), None)
             } else {
-                let children = self.children(target, placement.viewport, depth)?;
+                let children = self.children(target, placement.viewport, depth, None)?;
                 let clip = clips_svg_overflow(&style).then_some(rect);
                 let effects = self.effects(target, &style, placement.viewport, depth, || {
                     svg_children_bounds(&children)
@@ -952,13 +1098,13 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                         opacity: style.clone_opacity(),
                         blend: svg_blend_mode(&style),
                         effects,
-                        children,
+                        children: children.into(),
                     }],
                     clip,
                 )
             }
         } else {
-            (self.children(root, placement.viewport, depth)?, None)
+            (self.children(root, placement.viewport, depth, None)?, None)
         };
         Some(SvgUseContent {
             children,
@@ -1016,7 +1162,7 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             opacity: style.clone_opacity(),
             blend: svg_blend_mode(style),
             effects,
-            children,
+            children: children.into(),
         })
     }
 
@@ -1453,12 +1599,12 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
             dom_metrics: Vec::new(),
             incomplete_bounds: 0,
             reuse: None,
-            reused_node_count: 0,
+            reused_ranges: Vec::new(),
             retained_bytes: 0,
             resources: &resources,
             context_paint,
         };
-        content.children(target, viewport, depth + 1)
+        content.children(target, viewport, depth + 1, None)
     }
 }
 

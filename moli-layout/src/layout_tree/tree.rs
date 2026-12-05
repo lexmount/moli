@@ -306,6 +306,42 @@ where
         })
     }
 
+    /// The used CSS viewport of an outer SVG and its placement in this
+    /// publication. Embedded CSS layouts contribute their local transforms.
+    pub fn svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
+        if let Some(coordinates) = self.local_svg_viewport_coordinates(source) {
+            return Some(coordinates);
+        }
+        let frozen = self.frozen_inline_svg.as_ref()?;
+        let &(root, index) = frozen.owners.get(&source)?;
+        let subtree = frozen
+            .input(root)?
+            .embedded
+            .iter()
+            .find(|subtree| subtree.descendants.contains(&index))?;
+        let (size, local) = subtree.tree.svg_viewport_coordinates(source)?;
+        let (_, outer) = self.local_svg_viewport_coordinates(root)?;
+        let transform = outer
+            .concatenate(subtree.to_svg_viewport)
+            .concatenate(local);
+        Some((size, transform))
+    }
+
+    fn local_svg_viewport_coordinates(&self, source: N) -> Option<(LayoutSize, LayoutTransform2D)> {
+        let viewport = self.svg_viewports.get(&source)?;
+        let geometry = self.box_geometry(viewport.owner)?;
+        let space = self.coordinate_space(geometry.coordinate_space)?;
+        let content = geometry.content_box;
+        let zoom = f64::from(geometry.effective_zoom);
+        Some((
+            viewport.size,
+            space
+                .local_to_viewport
+                .concatenate(LayoutTransform2D::translation(content.x, content.y))
+                .concatenate(LayoutTransform2D::scale(zoom, zoom)),
+        ))
+    }
+
     /// Locate a scene by the descendant identity from the sampled DOM.
     pub fn pending_frozen_svg_input(
         &self,

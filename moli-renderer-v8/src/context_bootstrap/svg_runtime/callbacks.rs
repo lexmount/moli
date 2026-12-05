@@ -3764,7 +3764,7 @@ pub(super) fn svg_text_content_get_computed_text_length_callback<'s>(
             .and_then(|(runtime, handle)| {
                 let runtime = unsafe { &*runtime };
                 if let Some(advance) = runtime
-                    .retained_svg_dom_metrics(handle)
+                    .retained_svg_dom_metrics(handle, true)
                     .and_then(|metrics| metrics.text_advance)
                 {
                     return Some(f64::from(advance));
