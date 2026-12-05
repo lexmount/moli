@@ -69,7 +69,7 @@ impl ScriptVm {
                     tree.viewport,
                     pending,
                 );
-                tree.append_svg_geometry(tree.source_root(), geometry)?;
+                tree.append_inline_svg_geometry(tree.source_root(), geometry)?;
             }
             let mut rect = node_quads(tree, handle)
                 .iter()
@@ -187,7 +187,7 @@ fn prepare_inspection_svg_geometry(
     if !pending.is_empty()
         && let Some(document) = runtime.layout_document_for_source(tree.source_root())
     {
-        tree.append_svg_geometry(
+        tree.append_inline_svg_geometry(
             tree.source_root(),
             crate::layout_renderer::prepare_svg_geometry(runtime, document, tree.viewport, pending),
         )?;

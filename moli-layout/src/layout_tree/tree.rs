@@ -5,6 +5,7 @@ use std::{
     fmt::Debug,
     hash::Hash,
     ops::Deref,
+    sync::Arc,
 };
 
 use crate::{LayoutDisplay, LayoutError, LayoutListMarkerPosition};
@@ -125,6 +126,16 @@ impl LayoutTreeRetentionMetrics {
         }
     }
 
+    fn without(self, other: Self) -> Self {
+        Self {
+            box_count: self.box_count.saturating_sub(other.box_count),
+            fragment_count: self.fragment_count.saturating_sub(other.fragment_count),
+            estimated_geometry_bytes: self
+                .estimated_geometry_bytes
+                .saturating_sub(other.estimated_geometry_bytes),
+        }
+    }
+
     pub fn validate(self) -> Result<(), LayoutError> {
         validate_retention_metrics(self)
     }
@@ -150,25 +161,29 @@ pub enum ScrollProjectionRefresh {
 
 /// Inputs retained by a frozen snapshot until a descendant requests geometry.
 pub(crate) struct FrozenInlineSvgInputs<N> {
-    inputs: HashMap<N, crate::InlineSvgInput<N>>,
+    inputs: HashMap<N, Arc<crate::InlineSvgInput<N>>>,
     owners: HashMap<N, N>,
-    payload_bytes: usize,
+    payload: LayoutTreeRetentionMetrics,
 }
 
-impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
+impl<N: Copy + Debug + Eq + Hash> FrozenInlineSvgInputs<N> {
     pub(crate) fn new() -> Self {
         Self {
             inputs: HashMap::new(),
             owners: HashMap::new(),
-            payload_bytes: 0,
+            payload: LayoutTreeRetentionMetrics::default(),
         }
     }
 
-    pub(crate) fn insert(&mut self, root: N, input: crate::InlineSvgInput<N>) {
+    pub(crate) fn insert(&mut self, root: N, input: Arc<crate::InlineSvgInput<N>>) {
         for element in input.elements.iter().copied().skip(1) {
             self.owners.insert(element, root);
         }
-        self.payload_bytes = self.payload_bytes.saturating_add(input.estimated_bytes());
+        self.insert_input(root, input);
+    }
+
+    pub(crate) fn insert_input(&mut self, root: N, input: Arc<crate::InlineSvgInput<N>>) {
+        self.payload = self.payload.combined(input.retention_metrics());
         let previous = self.inputs.insert(root, input);
         debug_assert!(
             previous.is_none(),
@@ -176,14 +191,14 @@ impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
         );
     }
 
-    pub(crate) fn input(&self, root: N) -> Option<&crate::InlineSvgInput<N>> {
+    pub(crate) fn input(&self, root: N) -> Option<&Arc<crate::InlineSvgInput<N>>> {
         self.inputs.get(&root)
     }
 
     fn remove(&mut self, root: N) {
         if let Some(input) = self.inputs.remove(&root) {
-            self.payload_bytes -= input.estimated_bytes();
-            for element in input.elements.into_iter().skip(1) {
+            self.payload = self.payload.without(input.retention_metrics());
+            for element in input.elements.iter().copied().skip(1) {
                 if self.owners.get(&element) == Some(&root) {
                     self.owners.remove(&element);
                 }
@@ -191,19 +206,21 @@ impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
         }
     }
 
-    fn estimated_bytes(&self) -> usize {
+    fn retention_metrics(&self) -> LayoutTreeRetentionMetrics {
         let keys = self
             .inputs
             .capacity()
-            .saturating_mul(std::mem::size_of::<(N, crate::InlineSvgInput<N>)>());
+            .saturating_mul(std::mem::size_of::<(N, Arc<crate::InlineSvgInput<N>>)>());
         let owners = self
             .owners
             .capacity()
             .saturating_mul(std::mem::size_of::<(N, N)>());
-        std::mem::size_of::<Self>()
-            .saturating_add(keys)
-            .saturating_add(owners)
-            .saturating_add(self.payload_bytes)
+        self.payload.combined(LayoutTreeRetentionMetrics {
+            estimated_geometry_bytes: size_of::<Self>()
+                .saturating_add(keys)
+                .saturating_add(owners),
+            ..Default::default()
+        })
     }
 }
 
@@ -216,10 +233,7 @@ impl<N: Copy + Eq + Hash> FrozenInlineSvgInputs<N> {
 /// hit-test indexes are derived from the box provenance and fragments.
 /// A scroll refresh updates the coordinate mappings and scroll extents for
 /// the existing box structure, local sizes, and fragments.
-pub struct FrozenLayoutTree<N>
-where
-    N: Copy + Debug + Eq + Hash,
-{
+pub struct FrozenLayoutTree<N> {
     source_root: N,
     pub viewport: LayoutViewport,
     pub viewport_scroll: LayoutPoint,
@@ -270,8 +284,15 @@ where
         !self.svg_viewports.is_empty()
     }
 
+    pub fn inline_svg_input(&self, root: N) -> Option<&Arc<crate::InlineSvgInput<N>>> {
+        self.frozen_inline_svg.as_ref()?.input(root)
+    }
+
     /// Locate a scene by the descendant identity from the sampled DOM.
-    pub fn pending_frozen_svg_input(&self, element: N) -> Option<(N, &crate::InlineSvgInput<N>)> {
+    pub fn pending_frozen_svg_input(
+        &self,
+        element: N,
+    ) -> Option<(N, &Arc<crate::InlineSvgInput<N>>)> {
         let frozen = self.frozen_inline_svg.as_ref()?;
         let root = *frozen.owners.get(&element)?;
         self.pending_svg_viewport(root)?;
@@ -287,6 +308,108 @@ where
     ) -> Result<(), LayoutError> {
         let mut metrics = self.retention_metrics();
         self.append_svg_geometry_with_metrics(root, scenes, &mut metrics)
+    }
+
+    pub fn append_inline_svg_geometry(
+        &mut self,
+        root: N,
+        layouts: Vec<crate::InlineSvgGeometry<N>>,
+    ) -> Result<(), LayoutError> {
+        if layouts.is_empty() {
+            return Ok(());
+        }
+        let mut metrics = self.retention_metrics();
+        self.append_inline_svg_geometry_with_metrics(root, layouts, &mut metrics)
+    }
+
+    pub fn append_inline_svg_geometry_with_metrics(
+        &mut self,
+        root: N,
+        layouts: Vec<crate::InlineSvgGeometry<N>>,
+        metrics: &mut LayoutTreeRetentionMetrics,
+    ) -> Result<(), LayoutError> {
+        let mut inputs = Vec::new();
+        let scenes = layouts
+            .into_iter()
+            .map(|layout| {
+                if let Some(input) = layout.input {
+                    inputs.push((layout.root, input));
+                }
+                (layout.root, layout.objects)
+            })
+            .collect();
+        self.append_svg_geometry_with_metrics(root, scenes, metrics)?;
+        self.keep_inline_svg_inputs(inputs, metrics);
+        Ok(())
+    }
+
+    fn keep_inline_svg_inputs(
+        &mut self,
+        inputs: Vec<(N, Arc<crate::InlineSvgInput<N>>)>,
+        metrics: &mut LayoutTreeRetentionMetrics,
+    ) {
+        for (root, input) in inputs {
+            if input.hit_targets.is_empty() || !self.svg_viewports.contains_key(&root) {
+                continue;
+            }
+            if metrics
+                .combined(input.retention_metrics())
+                .validate()
+                .is_err()
+            {
+                continue;
+            }
+            let before = self
+                .frozen_inline_svg
+                .as_ref()
+                .map_or_else(LayoutTreeRetentionMetrics::default, |frozen| {
+                    frozen.retention_metrics()
+                });
+            let frozen = self
+                .frozen_inline_svg
+                .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()));
+            if frozen.input(root).is_some() {
+                continue;
+            }
+            let capacity = frozen.inputs.capacity();
+            frozen.insert_input(root, input);
+            let updated = metrics.without(before).combined(frozen.retention_metrics());
+            if updated.validate().is_err() {
+                frozen.remove(root);
+                if frozen.inputs.is_empty() {
+                    self.frozen_inline_svg = None;
+                } else {
+                    frozen.inputs.shrink_to(capacity);
+                    *metrics = metrics.without(before).combined(frozen.retention_metrics());
+                }
+            } else {
+                *metrics = updated;
+            }
+        }
+    }
+
+    /// Resolve embedded SVG geometry even when paint culled its box. The SVG
+    /// inputs remain available to point queries in this embedded CSS subtree.
+    pub fn publish_frozen_svg_geometry(
+        &mut self,
+        mut project: impl FnMut(&crate::InlineSvgInput<N>) -> Vec<(N, LayoutQuad)>,
+    ) -> Result<(), LayoutError> {
+        let Some(frozen) = self.frozen_inline_svg.as_ref() else {
+            return Ok(());
+        };
+        let scenes = frozen
+            .inputs
+            .iter()
+            .filter_map(|(&root, input)| {
+                self.pending_svg_viewport(root)?;
+                Some(crate::InlineSvgGeometry {
+                    root,
+                    objects: project(input),
+                    input: Some(input.clone()),
+                })
+            })
+            .collect();
+        self.append_inline_svg_geometry(self.source_root(), scenes)
     }
 
     /// Updates the caller's retained metrics for this exact tree on success.
@@ -320,45 +443,50 @@ where
         let frozen_before = member
             .frozen_inline_svg
             .as_ref()
-            .map_or(0, |frozen| frozen.estimated_bytes());
-        let released = member.frozen_inline_svg.as_ref().map_or(0, |frozen| {
-            let mut count = 0;
-            let mut bytes = 0usize;
-            for (source, _) in &scenes {
-                if let Some(input) = frozen.input(*source) {
-                    count += 1;
-                    bytes = bytes.saturating_add(input.estimated_bytes());
+            .map_or_else(LayoutTreeRetentionMetrics::default, |frozen| {
+                frozen.retention_metrics()
+            });
+        let released = member.frozen_inline_svg.as_ref().map_or_else(
+            LayoutTreeRetentionMetrics::default,
+            |frozen| {
+                let mut count = 0;
+                let mut released = LayoutTreeRetentionMetrics::default();
+                for (source, _) in &scenes {
+                    if let Some(input) = frozen.input(*source) {
+                        count += 1;
+                        released = released.combined(input.retention_metrics());
+                    }
                 }
-            }
-            if count == frozen.inputs.len() {
-                frozen_before
-            } else {
-                bytes
-            }
-        });
+                if count == frozen.inputs.len() {
+                    frozen_before
+                } else {
+                    released
+                }
+            },
+        );
         let geometry_size = std::mem::size_of::<LayoutObjectGeometry<N>>();
-        let fragment_count = metrics.fragment_count.saturating_add(additional);
-        validate_retention_metrics(LayoutTreeRetentionMetrics {
-            fragment_count,
-            estimated_geometry_bytes: metrics
-                .estimated_geometry_bytes
-                .saturating_sub(released)
-                .saturating_add(growth.saturating_mul(geometry_size)),
-            ..*metrics
-        })?;
+        let quads = |growth: usize| LayoutTreeRetentionMetrics {
+            fragment_count: additional,
+            estimated_geometry_bytes: growth.saturating_mul(geometry_size),
+            ..Default::default()
+        };
+        metrics
+            .without(released)
+            .combined(quads(growth))
+            .validate()?;
 
         member.apply_svg_geometry(scenes, additional);
         let frozen_after = member
             .frozen_inline_svg
             .as_ref()
-            .map_or(0, |frozen| frozen.estimated_bytes());
+            .map_or_else(LayoutTreeRetentionMetrics::default, |frozen| {
+                frozen.retention_metrics()
+            });
         let growth = member.object_geometry.capacity() - capacity;
-        metrics.fragment_count = fragment_count;
-        metrics.estimated_geometry_bytes = metrics
-            .estimated_geometry_bytes
-            .saturating_sub(frozen_before)
-            .saturating_add(frozen_after)
-            .saturating_add(growth.saturating_mul(geometry_size));
+        *metrics = metrics
+            .without(frozen_before)
+            .combined(frozen_after)
+            .combined(quads(growth));
         Ok(())
     }
 
@@ -413,6 +541,7 @@ where
     pub fn clear_inline_svg_geometry(&mut self) {
         if !self.svg_viewports.is_empty() {
             self.object_geometry.clear();
+            self.frozen_inline_svg = None;
             for svg in self.svg_viewports.values_mut() {
                 svg.prepared = false;
             }
@@ -484,11 +613,6 @@ where
             .saturating_add(allocation::<(N, crate::pass::InlineSvgViewport)>(
                 self.svg_viewports.capacity(),
             ))
-            .saturating_add(
-                self.frozen_inline_svg
-                    .as_ref()
-                    .map_or(0, |frozen| frozen.estimated_bytes()),
-            )
             .saturating_add(allocation::<(N, LayoutOutputBoxId)>(
                 self.scroll_proxy_links.capacity(),
             ))
@@ -502,14 +626,17 @@ where
                     .as_ref()
                     .map_or(0, |projection| projection.estimated_bytes()),
             );
-        LayoutTreeRetentionMetrics {
+        let own = LayoutTreeRetentionMetrics {
             box_count: self.boxes.len(),
             fragment_count: self
                 .fragments
                 .len()
                 .saturating_add(self.object_geometry.len()),
             estimated_geometry_bytes: own_estimated_geometry_bytes,
-        }
+        };
+        self.frozen_inline_svg
+            .as_ref()
+            .map_or(own, |frozen| own.combined(frozen.retention_metrics()))
     }
 
     /// Rejects a tree that would make the single latest-layout slot an

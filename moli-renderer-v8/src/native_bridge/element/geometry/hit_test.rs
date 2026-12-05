@@ -140,6 +140,7 @@ pub(crate) fn input_surface_hit_test(
         });
     }
     runtime.ensure_observable_layout()?;
+    runtime.prepare_svg_point(document, point)?;
     runtime
         .with_latest_layout_tree_for_document(document, |tree| {
             input_surface_hit_test_in_tree(

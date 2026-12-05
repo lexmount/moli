@@ -430,33 +430,28 @@ impl PageScriptHost {
         };
         let replaced_image =
             |source, kind| crate::layout_renderer::native_replaced_image(self, source, kind);
+        let solve_svg = |root, viewport, node, style: &moli_layout::ResolvedLayoutStyle, size| {
+            crate::layout_renderer::solve_svg_layout(self, root, viewport, node, style, size)
+        };
         let inline_svg =
-            |root,
-             viewport,
-             node,
-             style: &moli_layout::ResolvedLayoutStyle,
-             size,
-             _input: Option<&moli_layout::InlineSvgInput<DomHandle>>| {
+            |node, input: &std::sync::Arc<moli_layout::InlineSvgInput<DomHandle>>, size| {
                 let collect_geometry = tree.pending_svg_viewport(node).is_some();
-                let (image, objects) = crate::layout_renderer::prepare_svg_paint(
-                    self,
-                    root,
-                    viewport,
-                    node,
-                    style,
-                    size,
-                    collect_geometry,
-                )
-                .map_or_else(
-                    || (None, Vec::new()),
-                    |(image, objects)| (Some(image), objects),
-                );
+                let (image, objects) =
+                    crate::layout_renderer::project_svg_paint(input, size, collect_geometry)
+                        .map_or_else(
+                            || (None, Vec::new()),
+                            |(image, objects)| (Some(image), objects),
+                        );
                 if collect_geometry {
                     paint_geometry
                         .borrow_mut()
-                        .entry(root)
+                        .entry(tree.source_root())
                         .or_default()
-                        .push((node, objects));
+                        .push(moli_layout::InlineSvgGeometry {
+                            root: node,
+                            objects,
+                            input: Some(input.clone()),
+                        });
                 }
                 image
             };
@@ -466,6 +461,7 @@ impl PageScriptHost {
             cull_rect,
             &css_image,
             &replaced_image,
+            &solve_svg,
             &inline_svg,
             &mut |frame, capture, cull_rect| {
                 let Some(document) = self.child_browsing_context_document_handle(frame.source)

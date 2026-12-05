@@ -9,13 +9,13 @@ use std::{
 };
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgInput, LayoutRect, LayoutSize, LayoutTransform2D,
-    PaintBlendMode, PaintColor, PaintFillRule,
+    DocumentLayoutServices, InlineSvgEmbeddedLayout, InlineSvgInput, LayoutRect, LayoutSize,
+    LayoutTransform2D, PaintBlendMode, PaintColor, PaintFillRule,
     svg::{
-        SvgBrush, SvgEffects, SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource, SvgPattern,
-        SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke, SvgViewport,
-        resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform, svg_blend_mode,
-        svg_children_bounds, svg_css_filter,
+        SvgBrush, SvgEffects, SvgHitTarget, SvgMarker, SvgMask, SvgMaskScene, SvgMaskSource,
+        SvgPattern, SvgSceneInput, SvgSceneNode, SvgShapeInput, SvgShapeMarkers, SvgShapeStroke,
+        SvgViewport, resolve_svg_image_transform, resolve_svg_stroke, resolve_svg_transform,
+        svg_blend_mode, svg_children_bounds, svg_css_filter,
     },
 };
 use moli_svg::{
@@ -109,6 +109,9 @@ fn collect_svg_root(
     if image && computed.clone_display().is_none() {
         return Some(InlineSvgInput {
             elements: vec![root],
+            embedded: Vec::new(),
+            hit_targets: Box::default(),
+            depends_on_document: false,
             scene: SvgSceneInput {
                 transform: LayoutTransform2D::IDENTITY,
                 clips_overflow: true,
@@ -125,6 +128,8 @@ fn collect_svg_root(
         reads,
         text_services,
         elements: vec![root],
+        embedded: Vec::new(),
+        collect_hit_targets: !image,
         retained_bytes: 0,
         resources: &[],
         context_paint: None,
@@ -182,8 +187,28 @@ fn collect_svg_root(
     } else {
         mapping
     };
+    let hit_targets = if image {
+        Box::default()
+    } else {
+        collector
+            .elements
+            .iter()
+            .map(|&element| {
+                dom.svg_element(element)?;
+                let style = reads.svg_computed_values(element)?;
+                let mut source = element;
+                while dom.svg_use_source_for_node(source).is_some() {
+                    source = dom.shadow_root_host(dom.containing_shadow_root(source)?)?;
+                }
+                Some(SvgHitTarget::from_style(source, &style))
+            })
+            .collect()
+    };
     Some(InlineSvgInput {
         elements: collector.elements,
+        embedded: collector.embedded,
+        hit_targets,
+        depends_on_document: false,
         scene: SvgSceneInput {
             transform,
             clips_overflow: image || clips_svg_overflow(computed),
@@ -197,6 +222,8 @@ struct NativeSvgCollector<'a, 'dom, 'services> {
     reads: &'a dyn SvgLayoutSource<'dom>,
     text_services: Option<&'a RefCell<&'services mut DocumentLayoutServices>>,
     elements: Vec<NativeNodeId>,
+    embedded: Vec<InlineSvgEmbeddedLayout<NativeNodeId>>,
+    collect_hit_targets: bool,
     retained_bytes: usize,
     resources: &'a [NativeNodeId],
     context_paint: Option<[PaintColor; 2]>,
@@ -259,6 +286,13 @@ impl NativeSvgCollector<'_, '_, '_> {
                 // A node without a usable scene must not suppress independent
                 // graphics in the same viewport or leave source-index holes.
                 self.elements.truncate(element_index);
+                while self
+                    .embedded
+                    .last()
+                    .is_some_and(|layout| layout.element_index() >= element_index)
+                {
+                    self.embedded.pop();
+                }
                 self.retained_bytes = before;
                 continue;
             };
@@ -287,7 +321,8 @@ impl NativeSvgCollector<'_, '_, '_> {
             self.retained_bytes = self.retained_bytes.saturating_add(shape.retained_bytes());
             SvgSceneNode::Shape(shape)
         } else if descriptor.kind == ForeignObject {
-            let node = self.reads.foreign_object(
+            let first_descendant = self.elements.len();
+            let layout = self.reads.foreign_object(
                 child,
                 computed,
                 viewport,
@@ -295,6 +330,18 @@ impl NativeSvgCollector<'_, '_, '_> {
                 element_index,
                 &mut self.elements,
             )?;
+            let node = layout.node;
+            if let Some(tree) = layout.subtree {
+                let embedded = InlineSvgEmbeddedLayout::new(
+                    element_index,
+                    first_descendant..self.elements.len(),
+                    tree,
+                );
+                self.retained_bytes = self
+                    .retained_bytes
+                    .saturating_add(embedded.retention_metrics().estimated_geometry_bytes);
+                self.embedded.push(embedded);
+            }
             if let SvgSceneNode::Embedded { content, .. } = &node {
                 self.retained_bytes = self.retained_bytes.saturating_add(content.retained_bytes());
             }
@@ -611,6 +658,20 @@ impl NativeSvgCollector<'_, '_, '_> {
         } else {
             None
         };
+        let hit_stroke = if self.collect_hit_targets
+            && stroke.is_none()
+            && SvgHitTarget::from_style(element.handle(), computed).can_hit_stroke()
+        {
+            resolve_svg_stroke(
+                computed,
+                viewport,
+                &geometry,
+                element.as_geometry()?.path_length(),
+            )
+            .map(Box::new)
+        } else {
+            None
+        };
         Some(SvgShapeInput {
             element_index,
             effects,
@@ -618,6 +679,7 @@ impl NativeSvgCollector<'_, '_, '_> {
             transform,
             fill,
             fill_rule,
+            hit_stroke,
             opacity,
             blend: svg_blend_mode(computed),
             crisp_edges: computed.clone_shape_rendering()
@@ -922,6 +984,8 @@ impl NativeSvgCollector<'_, '_, '_> {
             reads: self.reads,
             text_services: self.text_services,
             elements: Vec::new(),
+            embedded: Vec::new(),
+            collect_hit_targets: false,
             retained_bytes: 0,
             resources: &resources,
             context_paint,

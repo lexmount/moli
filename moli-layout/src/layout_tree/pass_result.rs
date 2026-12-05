@@ -177,9 +177,13 @@ where
         self.tree.retention_metrics()
     }
 
-    /// Records quads parsed by paint while the pass is still being assembled.
-    pub fn record_painted_svg_geometry(&mut self, scenes: Vec<(N, Vec<(N, crate::LayoutQuad)>)>) {
-        self.tree.record_painted_svg_geometry(scenes);
+    /// Publishes the geometry of SVG boxes that paint already resolved.
+    pub fn record_painted_svg_geometry(
+        &mut self,
+        scenes: Vec<crate::InlineSvgGeometry<N>>,
+    ) -> Result<(), LayoutError> {
+        self.tree
+            .append_inline_svg_geometry(self.tree.source_root(), scenes)
     }
 
     pub fn validate_retention_budget(&self) -> Result<(), LayoutError> {

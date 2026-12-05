@@ -1,4 +1,4 @@
-use std::{fmt::Debug, hash::Hash, sync::Arc};
+use std::{fmt::Debug, hash::Hash, ops::Range, sync::Arc};
 
 use crate::{LayoutDisplay, LayoutError, ResolvedLayoutStyle};
 
@@ -729,42 +729,147 @@ pub trait LayoutSource {
 pub struct InlineSvgInput<N> {
     pub elements: Vec<N>,
     pub scene: crate::svg::SvgSceneInput,
+    pub embedded: Vec<InlineSvgEmbeddedLayout<N>>,
+    pub hit_targets: Box<[Option<crate::svg::SvgHitTarget<N>>]>,
+    /// External references and document services can change outside this box.
+    pub depends_on_document: bool,
 }
 
-impl<N> InlineSvgInput<N> {
-    pub(crate) fn estimated_bytes(&self) -> usize {
-        let elements = self.elements.capacity().saturating_mul(size_of::<N>());
-        elements.saturating_add(self.scene.estimated_bytes())
+/// A CSS subtree placed by an SVG foreignObject in the same Document.
+pub struct InlineSvgEmbeddedLayout<N> {
+    pub(crate) element_index: usize,
+    pub(crate) descendants: Range<usize>,
+    pub(crate) tree: Box<crate::FrozenLayoutTree<N>>,
+    retention: crate::LayoutTreeRetentionMetrics,
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgEmbeddedLayout<N> {
+    pub fn new(
+        element_index: usize,
+        descendants: Range<usize>,
+        tree: Box<crate::FrozenLayoutTree<N>>,
+    ) -> Self {
+        let retention = tree.retention_metrics();
+        Self {
+            element_index,
+            descendants,
+            tree,
+            retention,
+        }
+    }
+
+    pub const fn retention_metrics(&self) -> crate::LayoutTreeRetentionMetrics {
+        self.retention
+    }
+
+    pub const fn element_index(&self) -> usize {
+        self.element_index
     }
 }
 
-pub type InlineSvgInputLookup<'a, N> =
-    dyn Fn(N, &ResolvedLayoutStyle, crate::LayoutSize) -> Option<InlineSvgInput<N>> + 'a;
+pub struct InlineSvgGeometry<N> {
+    pub root: N,
+    pub objects: Vec<(N, crate::LayoutQuad)>,
+    pub input: Option<Arc<InlineSvgInput<N>>>,
+}
+
+impl<N> Debug for InlineSvgInput<N> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InlineSvgInput")
+            .field("element_count", &self.elements.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
+    pub(crate) fn retention_metrics(&self) -> crate::LayoutTreeRetentionMetrics {
+        let elements = self.elements.capacity().saturating_mul(size_of::<N>());
+        let bytes = size_of::<Self>()
+            .saturating_add(elements)
+            .saturating_add(self.scene.estimated_bytes())
+            .saturating_add(size_of_val(self.hit_targets.as_ref()))
+            .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
+        self.embedded.iter().fold(
+            crate::LayoutTreeRetentionMetrics {
+                estimated_geometry_bytes: bytes,
+                ..Default::default()
+            },
+            |metrics, subtree| metrics.combined(subtree.retention),
+        )
+    }
+
+    pub fn project(
+        &self,
+        viewport: Option<crate::LayoutSize>,
+        geometry: bool,
+    ) -> (
+        Option<crate::svg::SvgPaintScene>,
+        Vec<(N, crate::LayoutQuad)>,
+    ) {
+        let (paint, projection) = self.scene.project(viewport, geometry);
+        let mut objects: Vec<_> = projection
+            .objects
+            .into_iter()
+            .filter(|&(index, _)| index != 0)
+            .map(|(index, bounds)| (self.elements[index], bounds))
+            .collect();
+        for (index, transform) in projection.embedded {
+            let Ok(index) = self
+                .embedded
+                .binary_search_by_key(&index, |subtree| subtree.element_index)
+            else {
+                continue;
+            };
+            let subtree = &self.embedded[index];
+            let sources = &self.elements[subtree.descendants.clone()];
+            objects.extend(
+                subtree
+                    .tree
+                    .client_rects_for_sources(sources)
+                    .map(|(source, quad)| {
+                        (
+                            source,
+                            crate::LayoutQuad {
+                                points: quad.points.map(|point| transform.map_point(point)),
+                            },
+                        )
+                    }),
+            );
+        }
+        (paint, objects)
+    }
+}
+
+/// Solve an SVG using the used content size of its CSS box.
+pub type InlineSvgInputLookup<'a, N> = dyn Fn(
+        N,
+        crate::LayoutViewport,
+        N,
+        &ResolvedLayoutStyle,
+        crate::LayoutSize,
+    ) -> Option<Arc<InlineSvgInput<N>>>
+    + 'a;
 
 pub struct InlineSvgConsumers<'a, N> {
-    pub freeze: Option<&'a InlineSvgInputLookup<'a, N>>,
+    pub solve: Option<&'a InlineSvgInputLookup<'a, N>>,
+    pub freeze: bool,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
 }
 
 impl<N> Default for InlineSvgConsumers<'_, N> {
     fn default() -> Self {
         Self {
-            freeze: None,
+            solve: None,
+            freeze: false,
             paint: None,
         }
     }
 }
 
-/// Paint supplies inline SVG images only when it reaches their drawable boxes.
-pub type InlineSvgImageLookup<'a, N> = dyn Fn(
-        N,
-        crate::LayoutViewport,
-        N,
-        &ResolvedLayoutStyle,
-        crate::LayoutSize,
-        Option<&InlineSvgInput<N>>,
-    ) -> Option<LayoutImageResource>
-    + 'a;
+/// Project paint from the resolved SVG owned by a CSS box.
+pub type InlineSvgImageLookup<'a, N> =
+    dyn Fn(N, &Arc<InlineSvgInput<N>>, crate::LayoutSize) -> Option<LayoutImageResource> + 'a;
 
 /// One element's primary style and the pseudo styles eagerly cascaded with it.
 ///

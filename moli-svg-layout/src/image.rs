@@ -110,7 +110,6 @@ pub(super) fn svg_image_node(
         bounds,
         clips_overflow: true,
         snapshot: Arc::new(snapshot),
-        geometry: Vec::new(),
         blend: moli_layout::svg::svg_blend_mode(style),
         opacity: style.clone_opacity(),
     };
