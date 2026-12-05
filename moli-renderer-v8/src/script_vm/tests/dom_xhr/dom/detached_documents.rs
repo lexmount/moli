@@ -1530,3 +1530,36 @@ fn detached_templates_share_their_inert_owner_document() {
 
     assert_eq!(result, "true|true|true|true|true|true|true|true|true");
 }
+
+#[test]
+fn attribute_node_replacement_changes_prefix_without_reordering() {
+    let mut vm = new_storage_test_vm("https://attribute-node-replacement.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const namespace = 'urn:attribute-test';
+  return [document, document.implementation.createHTMLDocument('')].every(doc => {
+    const element = doc.createElement('div');
+    element.setAttributeNS(namespace, 'p:id', 'same');
+    element.setAttributeNS(null, 'id', 'plain');
+    const old = element.getAttributeNodeNS(namespace, 'id');
+    element.setAttributeNS(namespace, 'q:id', 'same');
+    if (old.prefix !== 'p' || element.getAttribute('p:id') !== 'same') return false;
+
+    const replacement = doc.createAttributeNS(namespace, 'id');
+    replacement.value = 'same';
+    return element.attributes.setNamedItemNS(replacement) === old &&
+      old.ownerElement === null && old.prefix === 'p' &&
+      replacement.ownerElement === element &&
+      element.getAttribute('p:id') === null &&
+      element.getAttributeNode('id') === replacement &&
+      element.getAttributeNS(null, 'id') === 'plain' &&
+      element.attributes[0] === replacement;
+  });
+})()
+"#,
+        )
+        .expect("replace equal-value attributes in both document types");
+    assert_eq!(result, "true");
+}

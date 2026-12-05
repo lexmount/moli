@@ -152,6 +152,7 @@ fn clone_element_attributes(
                 attribute.local_name(),
                 &qualified_name,
                 attribute.value(),
+                false,
             );
         let attribute_was_cloned = unsafe { &*host_ptr }
             .dom_host()

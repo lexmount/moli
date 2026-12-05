@@ -781,6 +781,30 @@ pub(in crate::native_bridge) fn set_live_element_attribute_ns_appending_to_curre
     qualified_name: &str,
     value: &str,
 ) -> bool {
+    set_live_element_attribute_ns_with_prefix_mode(
+        scope,
+        runtime_ptr,
+        handle,
+        namespace,
+        prefix,
+        local_name,
+        qualified_name,
+        value,
+        false,
+    )
+}
+
+pub(in crate::native_bridge) fn set_live_element_attribute_ns_with_prefix_mode(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    namespace: Option<&str>,
+    prefix: Option<&str>,
+    local_name: &str,
+    qualified_name: &str,
+    value: &str,
+    replace_existing_prefix: bool,
+) -> bool {
     if namespace.is_none() {
         clear_detached_iframe_context_before_navigation_attribute_change(
             scope,
@@ -805,6 +829,7 @@ pub(in crate::native_bridge) fn set_live_element_attribute_ns_appending_to_curre
         local_name,
         qualified_name,
         value,
+        replace_existing_prefix,
     );
     if did_set && namespace.is_none() && local_name.eq_ignore_ascii_case("style") {
         runtime.set_element_inline_style_current_base_url(handle);

@@ -1375,15 +1375,31 @@ impl Element {
         prefix: Option<String>,
         value: String,
     ) -> bool {
+        self.set_attribute_ns_with_prefix_mode(local_name, namespace, prefix, value, false)
+    }
+
+    pub(super) fn set_attribute_ns_with_prefix_mode(
+        &mut self,
+        local_name: String,
+        namespace: String,
+        prefix: Option<String>,
+        value: String,
+        replace_existing_prefix: bool,
+    ) -> bool {
         self.synchronize_element_reference_attribute(&namespace, &local_name);
         let next_value = value.clone();
         if let Some(index) = self.attributes.iter().position(|attribute| {
             attribute.local_name() == local_name && attribute.namespace() == namespace
         }) {
-            if self.attributes[index].value() == value {
+            let attribute = &mut self.attributes[index];
+            let prefix_changed = replace_existing_prefix && attribute.prefix() != prefix.as_deref();
+            if !prefix_changed && attribute.value() == value {
                 return false;
             }
-            self.attributes[index].set_value(value);
+            if prefix_changed {
+                attribute.prefix = prefix.map(Into::into);
+            }
+            attribute.set_value(value);
             self.sync_control_state_from_attribute(&local_name, Some(&next_value), false);
             return true;
         }
