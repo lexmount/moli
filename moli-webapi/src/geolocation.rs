@@ -326,34 +326,9 @@ pub struct PositionOptions {
     #[webidl(name = "enableHighAccuracy", default = false)]
     pub enable_high_accuracy: bool,
 
-    #[webidl(with = clamped_unsigned_long_position_option)]
+    #[webidl(converter = "clamped_unsigned_long", default = u32::MAX)]
     pub timeout: u32,
 
-    #[webidl(name = "maximumAge", with = clamped_unsigned_long_position_option)]
+    #[webidl(name = "maximumAge", converter = "clamped_unsigned_long", default = 0)]
     pub maximum_age: u32,
-}
-
-fn clamped_unsigned_long_position_option<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    name: &'static str,
-) -> std::result::Result<u32, webidl::WebIdlError> {
-    let default = if name == "timeout" { u32::MAX } else { 0 };
-    let value = webidl::optional_member::<webidl::UnrestrictedDouble>(
-        scope,
-        object,
-        name,
-        webidl::Context::member("PositionOptions", name),
-    )?;
-    Ok(value.map_or(default, |value| clamp_unsigned_long(value.0)))
-}
-
-fn clamp_unsigned_long(value: f64) -> u32 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    if value >= f64::from(u32::MAX) {
-        return u32::MAX;
-    }
-    value.round_ties_even() as u32
 }
