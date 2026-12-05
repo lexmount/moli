@@ -1846,7 +1846,6 @@ fn no_content_navigation_retains_response_metadata_with_live_progress() {
                 "frameId": "FRAME-1", "loaderId": "LOADER-1",
             })),
             frame_id: "FRAME-1".to_owned(),
-            session_id: Some("SID-1".to_owned()),
             request_id: Some("REQ-1".to_owned()),
             loader_id: "LOADER-1".to_owned(),
             request_announced: false,

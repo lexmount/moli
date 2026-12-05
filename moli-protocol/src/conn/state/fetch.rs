@@ -136,19 +136,12 @@ impl TargetFetchState {
             && Self::pending_owner_matches_disable(owner_session_id, session_id)
     }
 
-    fn navigation_owner_matches_disable(
-        owner_session_id: &Option<String>,
-        session_id: Option<&str>,
-    ) -> bool {
-        session_id.is_none() || Self::pending_owner_matches_disable(owner_session_id, session_id)
-    }
-
     fn auth_navigation_owner_matches_disable(
         pending: &PendingFetchAuthNavigation,
         session_id: Option<&str>,
     ) -> bool {
         pending.owner_kind.drains_on_fetch_disable()
-            && Self::navigation_owner_matches_disable(&pending.owner_session_id, session_id)
+            && pending.owner_session_id.as_deref() == session_id
     }
 
     fn auth_navigation_action_matches(
@@ -185,9 +178,7 @@ impl TargetFetchState {
         let request_ids = self
             .pending_fetch_navigations
             .iter()
-            .filter(|(_, pending)| {
-                Self::navigation_owner_matches_disable(&pending.interception_session_id, session_id)
-            })
+            .filter(|(_, pending)| pending.interception_session_id.as_deref() == session_id)
             .map(|(request_id, _)| request_id.clone())
             .collect::<Vec<_>>();
         let mut drained = Vec::new();
@@ -586,11 +577,18 @@ impl TargetFetchState {
         request_id: String,
         document_navigation_token: Option<super::DocumentNavigationToken>,
         navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.pending_fetch_request_ids.insert(request_id.clone());
         self.pending_fetch_response_transfers
-            .register_pending_navigation(request_id, document_navigation_token, navigation, body);
+            .register_pending_navigation(
+                request_id,
+                document_navigation_token,
+                navigation,
+                interception_session_id,
+                body,
+            );
     }
 
     pub(crate) fn take_fetch_response_transfer_for_cancellation(
@@ -2066,14 +2064,26 @@ impl TargetFetchOwner {
         request_id: String,
         document_navigation_token: Option<super::DocumentNavigationToken>,
         navigation: NavigationDispatchState,
+        interception_session_id: Option<String>,
         body: DocumentBodySource,
     ) {
         self.pending.register_pending_fetch_response_navigation(
             request_id,
             document_navigation_token,
             navigation,
+            interception_session_id,
             body,
         );
+    }
+
+    pub(crate) fn document_response_matches_action_session(
+        &self,
+        request_id: &str,
+        session_id: Option<&str>,
+    ) -> bool {
+        self.pending
+            .pending_fetch_response_transfers
+            .matches_action_session(request_id, session_id)
     }
 
     pub(crate) fn take_fetch_response_transfer_for_cancellation(
@@ -2622,7 +2632,6 @@ mod tests {
                     json!({"frameId": "FRAME-1", "loaderId": "LOADER-1"}),
                 ),
                 frame_id: "FRAME-1".to_owned(),
-                session_id: owner_session_id.map(str::to_owned),
                 request_id: Some(format!("NETWORK-{request_id}")),
                 loader_id: "LOADER-1".to_owned(),
                 request_announced: false,

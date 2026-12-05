@@ -678,7 +678,6 @@ async fn page_navigate_network_failure_commits_error_document() {
             owner: crate::conn::CommandOwnerScope::for_session("SID-1"),
             result_projection: crate::conn::NavigationResultProjection::Cdp(json!({})),
             frame_id: "TID-1".to_owned(),
-            session_id: Some("SID-1".to_owned()),
             request_id: Some(stale_request_id.to_owned()),
             loader_id: old_document_token.loader_id.clone(),
             request_announced: true,

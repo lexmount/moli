@@ -369,21 +369,22 @@ impl MainDocumentNavigationActivity {
 
     fn emit_download_frame_stop_background_events(
         &mut self,
+        conn: &CdpConnection,
         out: &mut Vec<BackgroundProtocolEvent>,
     ) {
-        let frame_id = self.state.frame_id.clone();
-        let loader_id = self.state.loader_id.clone();
-        let session_id = self.state.session_id.clone();
         let mut output = MainDocumentProgressBackgroundEventBarrier::background_events(
             out,
             &mut self.progress_gate,
         );
-        page::emit_navigation_frame_stop_after_download_background_events(
-            output.events_after_progress(),
-            session_id.as_deref(),
-            &frame_id,
-            &loader_id,
-        );
+        let events = output.events_after_progress();
+        for session_id in conn.subscribed_page_event_session_ids_for_owner(&self.state.owner) {
+            page::emit_navigation_frame_stop_after_download_background_events(
+                events,
+                session_id.as_deref(),
+                &self.state.frame_id,
+                &self.state.loader_id,
+            );
+        }
     }
 
     fn emit_navigation_result_into_buffer(
@@ -634,7 +635,7 @@ impl PreparedMainDocumentDownload {
         output.extend_background_events_after_messages(prefix);
         activity.emit_download_navigation_result_into_buffer(&mut output);
         let mut events = Vec::new();
-        activity.emit_download_frame_stop_background_events(&mut events);
+        activity.emit_download_frame_stop_background_events(conn, &mut events);
         activity.flush_body_complete_activity_background_events(&mut events);
         output.extend_background_events_after_messages(events);
         let pending = match conn.prepare_navigation_download_delivery(
@@ -693,7 +694,6 @@ mod tests {
                 json!({ "frameId": "FRAME-1", "loaderId": "LID-1" }),
             ),
             frame_id: "FRAME-1".to_owned(),
-            session_id: Some("SID-page".to_owned()),
             request_id: Some("REQ-1".to_owned()),
             loader_id: "LID-1".to_owned(),
             request_announced: false,

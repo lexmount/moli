@@ -663,7 +663,6 @@ async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
                 json!({"frameId": "TID-1", "loaderId": LOADER_ID}),
             ),
             frame_id: "TID-1".to_owned(),
-            session_id: Some("SID-1".to_owned()),
             request_id: Some("REQ-1".to_owned()),
             loader_id: LOADER_ID.to_owned(),
             request_announced: true,
@@ -677,6 +676,7 @@ async fn clear_browser_cache_keeps_pending_response_navigation_transfer() {
             timestamp: 0.0,
             source_document_security: Default::default(),
         },
+        Some("SID-1".to_owned()),
         DocumentBodySource::BufferedRaw {
             requested_url: url.clone(),
             request_method: "GET".to_owned(),

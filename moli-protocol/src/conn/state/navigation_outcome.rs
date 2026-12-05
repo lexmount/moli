@@ -367,7 +367,6 @@ pub struct NavigationDispatchState {
     pub(crate) owner: CommandOwnerScope,
     pub(crate) result_projection: NavigationResultProjection,
     pub frame_id: String,
-    pub session_id: Option<String>,
     pub request_id: Option<String>,
     pub loader_id: String,
     pub request_announced: bool,
