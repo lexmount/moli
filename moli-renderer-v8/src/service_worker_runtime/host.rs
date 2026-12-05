@@ -114,7 +114,6 @@ impl RendererServiceWorkerHost {
                             params.run_owner.version_id(),
                             &params.script_url,
                         )
-                        .map_err(super::errors::ServiceWorkerRegistrationError::network)
                         .and_then(|installed| {
                             if let Some((resource, bytes)) = installed {
                                 Ok(loaded_installed_script(resource, bytes))

@@ -54,8 +54,8 @@ transport.getStats().catch(e=>order.push(e.name));
 'queued'
 "#,
         )?;
-        let deadline = due_timer_deadline(&page_vm);
-        let body = page_vm.apply_selected_page_timer_turn(deadline, ANY_READY_TIMER)?;
+        let deadline = due_timer_head(&mut page_vm);
+        let body = page_vm.apply_selected_page_timer_turn(deadline)?;
         assert!(matches!(body.action, PageTimerTurnAction::Consumed { .. }));
         assert_eq!(
             page_vm
@@ -72,7 +72,7 @@ transport.getStats().catch(e=>order.push(e.name));
             "closed|ready",
             "connection cleanup owns its checkpoint"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -103,7 +103,7 @@ oldTransport.ready.catch(()=>order.push('old'));
 'queued'
 "#,
         )?;
-        let old_deadline = due_timer_deadline(&page_vm);
+        let old_deadline = due_timer_head(&mut page_vm);
         page_vm.vm_mut().eval(
             r#"
 document.open();document.write('<!doctype html><body>replacement');document.close();
@@ -118,7 +118,7 @@ replacement.ready.catch(()=>order.push('replacement'));
             "old",
             "document.open preserves the relevant Window and its queued task"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(page_vm.vm_mut().eval("order.join('|')")?, "old|replacement");
         Ok::<_, anyhow::Error>(())
@@ -145,7 +145,7 @@ oldTransport.ready.catch(()=>order.push('retired child'));
 'queued'
 "#,
         )?;
-        let old_deadline = due_timer_deadline(&page_vm);
+        let old_deadline = due_timer_head(&mut page_vm);
         page_vm.vm_mut().eval(
             r#"
 frame.remove();
@@ -160,7 +160,7 @@ replacement.ready.catch(()=>order.push('replacement'));
             "",
             "removed child Window must lose task authority"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(page_vm.vm_mut().eval("order.join('|')")?, "replacement");
         Ok::<_, anyhow::Error>(())

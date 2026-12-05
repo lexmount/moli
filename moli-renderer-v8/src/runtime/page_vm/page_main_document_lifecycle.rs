@@ -13,7 +13,7 @@ use crate::{
 use super::{IntoPageTaskCompletion, PageTaskCompletion, PageVm};
 
 /// Event bodies finish their own checkpoints through the lifecycle coordinator.
-/// A blocked or stale task does not enter page code.
+/// A stale task does not enter page code.
 impl IntoPageTaskCompletion for PageMainDocumentLifecycleTurnAction {
     fn into_page_task_completion(self) -> PageTaskCompletion {
         PageTaskCompletion::NoCompletion
@@ -65,33 +65,6 @@ impl PageVm {
         task: RendererPageMainDocumentLifecycleTask,
     ) -> anyhow::Result<PageMainDocumentLifecycleTurnOutcome> {
         let RendererPageMainDocumentLifecycleTask { owner, completion } = task;
-        if owner.root_document == self.document_lifecycle.identity().document
-            && let MainDocumentLifecycleBody::WindowLoad {
-                owner: document_owner,
-            } = owner.body
-            && self
-                .vm_mut()
-                .main_document_window_load_task_is_ready(document_owner)
-                == Some(false)
-        {
-            // The DOM queue may have run a producer since admission. Do not
-            // open the milestone journal or consume its boundary token while
-            // the exact Document has a new load delay.
-            let completion =
-                completion.expect("queued Window load must retain its lifecycle driver");
-            let _ = completion.send(RendererPageMainDocumentLifecycleCompletion::LoadBlocked {
-                owner: document_owner,
-            });
-            return Ok(PageMainDocumentLifecycleTurnOutcome::new(
-                PageMainDocumentLifecycleTurnAction {
-                    owner,
-                    target: MainDocumentLifecycleTargetEffect::NotApplied {
-                        reason: MainDocumentLifecycleTargetRejection::TransitionRejected,
-                        current_owner: self.vm().current_main_document_task_owner(),
-                    },
-                },
-            ));
-        }
         let target = if owner.root_document == self.document_lifecycle.identity().document {
             let run = super::main_document_lifecycle_completion::execute_main_document_lifecycle_on_owner_local_task(
                 self, owner.body,
@@ -116,20 +89,7 @@ impl PageVm {
         };
         if let Some(completion) = completion {
             // Replacement may have retired the receiver during this task.
-            let receipt = match owner.body {
-                MainDocumentLifecycleBody::WindowLoad {
-                    owner: document_owner,
-                } if self
-                    .vm()
-                    .current_main_document_load_waits_for_resources(document_owner) =>
-                {
-                    RendererPageMainDocumentLifecycleCompletion::LoadBlocked {
-                        owner: document_owner,
-                    }
-                }
-                _ => RendererPageMainDocumentLifecycleCompletion::Executed,
-            };
-            let _ = completion.send(receipt);
+            let _ = completion.send(RendererPageMainDocumentLifecycleCompletion::Executed);
         }
         Ok(PageMainDocumentLifecycleTurnOutcome::new(
             PageMainDocumentLifecycleTurnAction { owner, target },

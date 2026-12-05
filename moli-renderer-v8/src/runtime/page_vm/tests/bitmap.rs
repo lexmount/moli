@@ -92,6 +92,38 @@ async fn bitmap_blob_decodes_bytes_and_settles_in_a_later_task_in_the_intrinsic_
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn image_bitmap_copies_the_native_image_data_pixels() {
+    run_page_vm_async_test(async move {
+        let mut page_vm = test_page_vm();
+        page_vm.vm_mut().eval(
+            r#"
+(() => {
+  const input = new ImageData(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1);
+  const promise = createImageBitmap(input);
+  input.data.fill(0);
+  promise.then(bitmap => {
+    const target = new OffscreenCanvas(1, 1).getContext("2d");
+    target.drawImage(bitmap, 0, 0);
+    globalThis.imageDataBitmapResult =
+      [bitmap.width, bitmap.height, ...target.getImageData(0, 0, 1, 1).data];
+  });
+})()
+"#,
+        )?;
+        run_ready_bitmap_task(&mut page_vm).await?;
+        assert_eq!(
+            page_vm
+                .vm_mut()
+                .eval("JSON.stringify(imageDataBitmapResult)")?,
+            "[1,1,10,20,30,255]"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("ImageData bitmap should preserve the captured pixels");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn bitmap_snapshots_pixels_crops_resizes_and_rejects_closed_sources() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();

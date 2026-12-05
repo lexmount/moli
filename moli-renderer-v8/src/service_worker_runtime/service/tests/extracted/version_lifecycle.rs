@@ -203,7 +203,10 @@ fn installed_replacement_retires_previous_waiting_worker_before_publishing_new_w
                 && change.observes(observed.waiting.as_ref().unwrap())
     ));
     assert!(retired.change.attributes.is_none());
-    assert_eq!(observed.snapshot.waiting().unwrap().version_id(), waiting_id);
+    assert_eq!(
+        observed.snapshot.waiting().unwrap().version_id(),
+        waiting_id
+    );
     assert_eq!(
         observed.snapshot.installing().unwrap().version_id(),
         installing_id

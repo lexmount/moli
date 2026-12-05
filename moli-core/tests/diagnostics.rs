@@ -702,7 +702,13 @@ async fn restored_service_worker_exceptions_reach_browser_diagnostics() -> Resul
                 r#"(async () => {
                     await navigator.serviceWorker.register("/restored-sw.js");
                     const registration = await navigator.serviceWorker.ready;
-                    return registration.active.scriptURL;
+                    const worker = registration.active;
+                    if (worker.state === "activating") {
+                        await new Promise(resolve =>
+                            worker.addEventListener("statechange", resolve, {once: true}));
+                    }
+                    if (worker.state !== "activated") throw new Error("expected an activated worker");
+                    return worker.scriptURL;
                 })()"#,
                 true,
             ),

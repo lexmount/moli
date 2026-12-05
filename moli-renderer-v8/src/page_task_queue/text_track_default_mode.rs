@@ -13,13 +13,6 @@ slotmap::new_key_type! {
     pub(crate) struct RendererPageTextTrackDefaultModeTaskId;
 }
 
-#[cfg(test)]
-impl RendererPageTextTrackDefaultModeTaskId {
-    pub(crate) fn from_raw(raw: u64) -> Self {
-        slotmap::KeyData::from_ffi(raw).into()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum RendererPageTextTrackDefaultModeTaskKind {
     Apply,

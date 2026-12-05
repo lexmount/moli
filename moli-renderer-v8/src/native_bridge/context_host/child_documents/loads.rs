@@ -250,33 +250,34 @@ impl PageScriptHost {
                 bypass_response_csp: self.bypass_content_security_policy(),
             },
         };
-        let fetch = ChildDocumentFetch {
-            response_body: None,
-            initial_request: None,
-            download_policy,
-            blob_resource,
-            target_snapshot: target_snapshot.clone(),
-            timing_origin,
-            target,
-            network_attribution,
-            network_info: None,
-            redirect: None,
-            request: child_document_load_request(bootstrap)
-                .map(|request| {
-                    let parent = self.parent_document_resource_loader_for_child_context(handle);
-                    let file_from_frame_owner = target_url.scheme() == "file"
-                        && initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
-                        && parent.as_ref().is_some_and(|loader| {
-                            loader.request_client().has_document_file_access()
-                        });
-                    let request = if file_from_frame_owner {
-                        request.with_local_file_navigation_access(
-                            moli_fetch::LocalFileNavigationAccess::BrowserGranted,
-                        )
-                    } else {
-                        request
-                    };
-                    target_snapshot
+        let fetch =
+            ChildDocumentFetch {
+                response_body: None,
+                initial_request: None,
+                download_policy,
+                blob_resource,
+                target_snapshot: target_snapshot.clone(),
+                timing_origin,
+                target,
+                network_attribution,
+                network_info: None,
+                redirect: None,
+                request: child_document_load_request(bootstrap)
+                    .map(|request| {
+                        let parent = self.parent_document_resource_loader_for_child_context(handle);
+                        let file_from_frame_owner = target_url.scheme() == "file"
+                            && initiator == ChildDocumentNavigationInitiator::FrameOwnerElement
+                            && parent.as_ref().is_some_and(|loader| {
+                                loader.request_client().has_document_file_access()
+                            });
+                        let request = if file_from_frame_owner {
+                            request.with_local_file_navigation_access(
+                                moli_fetch::LocalFileNavigationAccess::BrowserGranted,
+                            )
+                        } else {
+                            request
+                        };
+                        target_snapshot
                         .configure_request(
                             configure_child_document_navigation_request(
                                 request,
@@ -2473,6 +2474,7 @@ mod tests {
             let body = moli_fetch::ResponseBody::materialized_bytes(Vec::new());
             let outcome = child_document_load_outcome_from_response(
                 ChildDocumentRequestSnapshot {
+                    initial_request: None,
                     request: moli_fetch::Request::get_with_url(url.clone()),
                     target: Default::default(),
                     source_policy: None,
@@ -2514,6 +2516,7 @@ mod tests {
             )];
             let outcome = child_document_load_outcome_from_response(
                 ChildDocumentRequestSnapshot {
+                    initial_request: None,
                     request: moli_fetch::Request::get_with_url(url.clone()),
                     target: Default::default(),
                     source_policy: None,

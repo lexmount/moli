@@ -449,7 +449,7 @@ async fn image_resource_timing_retains_element_type_without_splitting_reuse() {
         let entries: Vec<serde_json::Value> = serde_json::from_str(
             &page
                 .eval(&format!(
-                    "JSON.stringify(performance.getEntriesByName({encoded_url}).map(e=>e.toJSON()))"
+                    "JSON.stringify(performance.getEntriesByName({encoded_url}).map(e=>({{...e.toJSON(),initiatorUrl:e.initiatorUrl}})))"
                 ))
                 .unwrap(),
         )

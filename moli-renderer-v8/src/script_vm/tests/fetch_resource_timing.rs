@@ -605,9 +605,11 @@ fn resource_timing_initiator_retains_the_triggering_script_until_publication() {
         "resource timing must capture the caller, not the callee or publication-time script"
     );
     assert_eq!(
-        vm.eval("performance.getEntriesByType('resource')[0].toJSON().initiatorUrl")
-            .unwrap(),
-        "https://resource-initiator.test/caller.js"
+        vm.eval(
+            "Object.hasOwn(performance.getEntriesByType('resource')[0].toJSON(), 'initiatorUrl')"
+        )
+        .unwrap(),
+        "false"
     );
 }
 
@@ -673,11 +675,11 @@ fn resource_timing_initiator_survives_promises_and_keeps_its_source_url() {
             r#"(() => {
         const entry = performance.getEntriesByType('resource')[0];
         Object.defineProperty(entry, 'initiatorUrl', {get() { throw Error('author getter'); }});
-        return entry.toJSON().initiatorUrl;
+        return Object.hasOwn(entry.toJSON(), 'initiatorUrl');
     })()"#
         )
         .unwrap(),
-        "https://resource-initiator.test/caller.js"
+        "false"
     );
 }
 

@@ -3,12 +3,12 @@ use super::*;
 #[test]
 fn parser_resource_timing_uses_document_source_only_for_fresh_same_origin_responses() {
     use crate::types::SubresourceRequestInitiatorType::{Parser, Script};
-    use moli_fetch::ResponseCacheState::{Local, None, Validated};
+    use moli_fetch::ResponseCacheState::{Local, None as Uncached, Validated};
     let document = Url::parse("https://parser-timing.test/page").unwrap();
     for (initiator, cache, resource, expected) in [
         (
             Parser,
-            None,
+            Uncached,
             "https://parser-timing.test/script.js",
             document.as_str(),
         ),
@@ -19,8 +19,8 @@ fn parser_resource_timing_uses_document_source_only_for_fresh_same_origin_respon
             "https://parser-timing.test/script.js",
             "",
         ),
-        (Parser, None, "https://other.test/script.js", ""),
-        (Script, None, "https://parser-timing.test/script.js", ""),
+        (Parser, Uncached, "https://other.test/script.js", ""),
+        (Script, Uncached, "https://parser-timing.test/script.js", ""),
     ] {
         let mut vm = new_storage_test_vm(document.as_str());
         let resource = Url::parse(resource).unwrap();
@@ -31,10 +31,11 @@ fn parser_resource_timing_uses_document_source_only_for_fresh_same_origin_respon
             "void 0".to_owned(),
         );
         response.cache_state = cache;
-        vm.record_script_resource_timing_with_initiator(
+        vm.record_script_resource_timing_with_attribution(
             document.clone(),
             resource,
             initiator,
+            None,
             &Ok(response),
         );
         assert_eq!(vm.eval("JSON.stringify(performance.getEntriesByType('resource').map(e => [e.initiatorUrl,Object.hasOwn(e.toJSON(), 'initiatorUrl')]))").unwrap(),

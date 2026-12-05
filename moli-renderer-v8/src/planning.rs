@@ -9,6 +9,7 @@ use moli_web_mime::{
 };
 use parking_lot::Mutex;
 use tokio::sync::Notify;
+use url::Url;
 
 use crate::{
     network::{RendererResourceTaskRunner, ResourceRequestClient},

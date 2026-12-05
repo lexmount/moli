@@ -47,7 +47,7 @@ impl AbortAlgorithm {
     }
 }
 
-// Scheduled work owns the callback until it runs or its destination retires.
+/// Registers an algorithm whose producer retains the callback for its lifetime.
 pub(crate) fn register_weak_algorithm<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     signal: ResolvedAbortSignal<'s>,
@@ -209,22 +209,6 @@ pub(crate) fn register_rethrowing_algorithm<'s>(
         scope,
         algorithm.into(),
         RETHROW_ABORT_ALGORITHM,
-        v8::Boolean::new(scope, true).into(),
-    );
-    signal.register_algorithm(scope, algorithm)
-}
-
-/// The producer traces this callback itself. Its private subscription
-/// signal must not add a Rust root that outlives a discarded subscription.
-pub(crate) fn register_weak_algorithm<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    signal: ResolvedAbortSignal<'s>,
-    algorithm: v8::Local<'s, v8::Function>,
-) -> bool {
-    crate::util::set_private_value(
-        scope,
-        algorithm.into(),
-        WEAK_ABORT_ALGORITHM,
         v8::Boolean::new(scope, true).into(),
     );
     signal.register_algorithm(scope, algorithm)

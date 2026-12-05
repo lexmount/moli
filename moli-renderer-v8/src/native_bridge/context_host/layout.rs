@@ -241,7 +241,7 @@ impl PageScriptHost {
     }
 
     pub(crate) fn invalidate_layout_inputs(&self, change: LayoutInputChange) {
-        self.note_realtime_document_layout_input_change(document);
+        self.note_realtime_layout_input_change();
         match change {
             LayoutInputChange::StyleEnvironment => self
                 .style_engine
@@ -759,7 +759,9 @@ impl PageScriptHost {
                 .lightweight_popup_layout_cache(document)
                 .map(|cache| cache.borrow());
             let cache = popup_cache.as_deref().unwrap_or(&state.latest_layout);
-            let tree = cache.get(document).expect("published Document has its local tree");
+            let tree = cache
+                .get(document)
+                .expect("published Document has its local tree");
             self.collect_frame_layout_publication(
                 document,
                 tree,
@@ -1154,7 +1156,7 @@ impl PageScriptHost {
         let Some(frame) = self.child_browsing_context_host_for_document_handle(document) else {
             return false;
         };
-        self.child_browsing_context_child_is_same_origin(None, frame)
+        self.child_browsing_context_is_same_origin_with_top(frame)
     }
 
     fn layout_services_for_document(

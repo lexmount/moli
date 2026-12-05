@@ -1,7 +1,6 @@
 use tokio::sync::oneshot;
 
 use crate::{
-    frame_owner_model::FrameDocumentTaskOwner,
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
     script_vm::{MainDocumentLifecycleBody, MainDocumentLifecycleTargetEffect},
 };
@@ -17,14 +16,9 @@ pub(crate) struct RendererPageMainDocumentLifecycleOwner {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageMainDocumentLifecycleCompletion {
     Executed,
-    /// An earlier DOM task added a load delay after this task was admitted.
-    /// Return the exact load boundary to its driver without completing it.
-    LoadBlocked {
-        owner: FrameDocumentTaskOwner,
-    },
 }
 
-/// An admitted HTML lifecycle task, after parser/defer and load prerequisites.
+/// An admitted DOMContentLoaded task, after parser and defer prerequisites.
 /// Its receipt releases the driver's completion token only after execution.
 #[derive(Debug)]
 pub(crate) struct RendererPageMainDocumentLifecycleTask {
@@ -55,8 +49,8 @@ impl RendererPageMainDocumentLifecycleSender {
         completion: Option<oneshot::Sender<RendererPageMainDocumentLifecycleCompletion>>,
     ) -> anyhow::Result<()> {
         anyhow::ensure!(
-            !matches!(body, MainDocumentLifecycleBody::Interactive(_)),
-            "interactive readiness belongs to parser completion"
+            matches!(body, MainDocumentLifecycleBody::DomContentLoaded { .. }),
+            "expected a DOMContentLoaded task"
         );
         self.route
             .send(RendererPageDomManipulationTask::MainDocumentLifecycle(

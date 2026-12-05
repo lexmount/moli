@@ -574,8 +574,7 @@ impl NativeModuleGraphFetchRequest {
                 Option<crate::types::AsyncSubresourceFetchResponseFilter>,
                 bool,
             )>,
-                  native_timing: Option<moli_fetch::FetchResponseTiming>,
-                  network_observed: bool| {
+                  native_timing: Option<moli_fetch::FetchResponseTiming>| {
                 let mut network_result: Option<SharedNavigationResponseResult> = None;
                 let result = response
                 .map_err(|error| {
@@ -683,7 +682,7 @@ impl NativeModuleGraphFetchRequest {
                     Ok(ModuleGraphFetchedSource::new(head.final_url, source)
                         .with_response_referrer_policy(response_referrer_policy))
                 });
-                if !network_observed && network_result.is_none()
+                if network_result.is_none()
                     && let Err(error) = &result
                 {
                     network_result = Some(std::sync::Arc::new(Err(error.clone())));
@@ -695,11 +694,16 @@ impl NativeModuleGraphFetchRequest {
                 && let Err(error) = context.check_initial(&self.source_url)
             {
                 load.finish();
-                completion(Err(anyhow::anyhow!(error)), None, false);
+                completion(Err(anyhow::anyhow!(error)), None);
                 return Ok(());
             }
-            context.fetch(load, request, self.request_initiator_type, self.blob_resource.clone(), completion);
-            Ok(())
+            context.fetch(
+                load,
+                request,
+                self.request_initiator_type,
+                self.blob_resource.clone(),
+                completion,
+            )
         } else if let Some(resource) = self.blob_resource.clone() {
             let url = self.source_url.clone();
             load.task_runner().spawn(async move {
@@ -724,7 +728,6 @@ impl NativeModuleGraphFetchRequest {
                     completion(
                         response.map(|response| (NavigationResponse::from(response), None, false)),
                         None,
-                        false,
                     )
                 },
             )

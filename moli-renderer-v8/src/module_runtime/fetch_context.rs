@@ -12,9 +12,8 @@ use crate::{
         DocumentContentSecurityPolicyViolation, DocumentRequestPolicySnapshot,
         document_content_security_policy_error_message,
     },
-    dynamic_script_owner::DynamicScriptServiceWorkerContext,
     native_bridge::{OwnerDispatchScope, PageScriptHost},
-    network::loads::ResourceLoadLease,
+    network::{ResourceServiceWorkerContext, loads::ResourceLoadLease},
     network_host::{FetchCspRedirectState, WindowCspReportRequestContext},
     page_task_queue::RendererResourceCompletionSender,
     protocol_types::NavigationResponse,
@@ -32,7 +31,7 @@ pub(crate) struct NativeModuleFetchContext {
     redirects: FetchCspRedirectState,
     completion_tx: RendererResourceCompletionSender,
     source_location: Option<ContentSecurityPolicySourceLocation>,
-    service_worker: DynamicScriptServiceWorkerContext,
+    service_worker: ResourceServiceWorkerContext,
     request_origin: moli_url::WebOrigin,
     web_security_disabled: bool,
     destination: ServiceWorkerRequestDestination,
@@ -79,11 +78,10 @@ impl NativeModuleFetchContext {
             redirects,
             completion_tx: host.resource_completion_sender(),
             source_location,
-            service_worker: DynamicScriptServiceWorkerContext {
-                browser_context_runtime: host.browser_context_runtime(),
-                client_id: host.service_worker_client_id_for_subresource_owner(owner),
-                document_url: loader.fetch_context().document_url().clone(),
-            },
+            service_worker: loader.service_worker_context(
+                host.browser_context_runtime(),
+                host.service_worker_client_id_for_subresource_owner(owner),
+            ),
             request_origin: loader.fetch_context().request_origin(),
             web_security_disabled: loader.request_client().web_security_disabled(),
             destination: match kind {
@@ -256,18 +254,28 @@ impl NativeModuleFetchContext {
                 bool,
             )>,
             Option<moli_fetch::FetchResponseTiming>,
-            bool,
         ) + Send
         + 'static,
-    ) {
+    ) -> anyhow::Result<()> {
         let request_client = load.request_client();
+        if blob_resource.is_none() {
+            request_client.admit_document_resource_load(
+                &request,
+                self.resource_type,
+                request_initiator_type,
+                Some(load.clone()),
+            )?;
+        }
         load.task_runner().spawn(Box::pin(async move {
             if let Some(resource) = blob_resource
                 && let Some(response) = resource.response(&request.url, "GET", &[]).await
             {
                 let native = load.response_timing();
                 load.finish();
-                callback(response.map(|response| (response.into(), None, false)), native, false);
+                callback(
+                    response.map(|response| (response.into(), None, false)),
+                    native,
+                );
                 return;
             }
             let service_worker = crate::network::ResourceServiceWorkerContext {
@@ -276,31 +284,31 @@ impl NativeModuleFetchContext {
                 document_url: self.service_worker.document_url.clone(),
                 destination: Some(self.destination),
             };
-            let outcome = request_client.fetch_resource_text_with_service_worker(
-                request,
-                self.resource_type,
-                request_initiator_type,
-                Some(load.clone()),
-                Some(service_worker),
-            ).await;
-            let native = load.response_timing();
-            load.finish();
+            let outcome = request_client
+                .fetch_resource_text_with_service_worker(
+                    request,
+                    self.resource_type,
+                    request_initiator_type,
+                    Some(load.clone()),
+                    Some(service_worker),
+                )
+                .await;
+            let native = outcome.native_timing.or_else(|| load.response_timing());
             let from_service_worker = matches!(
                 &outcome.source,
                 crate::network::ResourceResponseSource::ServiceWorker { .. },
             );
             let filter = outcome.source.filter().cloned();
             let result = outcome.response.map(|response| {
-                let response = NavigationResponse::from(response);
-                let response = if outcome.network_observed {
-                    response.with_observed_network()
-                } else {
-                    response
-                };
-                (response, filter, from_service_worker)
+                (
+                    NavigationResponse::from(response),
+                    filter,
+                    from_service_worker,
+                )
             });
-            callback(result, native, outcome.network_observed);
+            callback(result, native);
         }));
+        Ok(())
     }
 }
 

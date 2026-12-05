@@ -663,6 +663,7 @@ async fn service_worker_fetch_response_pipe_blocks_producer_until_consumed() {
     let event_id = ServiceWorkerEventId::from_u64_for_worker(23);
     handle.dispatch_service_worker_fetch_event(ServiceWorkerFetchEvent {
         event_id,
+        client_ids: Default::default(),
         owner: crate::service_worker_runtime::ServiceWorkerRunOwner::new(
             ServiceWorkerVersionId::from_u64_for_test(1),
             crate::runtime::RendererServiceWorkerRunIdentity::fresh(),
@@ -2324,6 +2325,7 @@ async fn service_worker_opaque_headers_precede_orb_validation_and_cache_preserve
         let mut handle = spawn_test_worker_with_options(
             WorkerSpawnOptions::new(source, "https://example.test/app/sw.js".to_owned())
                 .with_request_client(loader)
+                .with_test_buckets()
                 .with_global_kind(crate::worker::WorkerGlobalKind::Service {
                     registration_id: ServiceWorkerRegistrationId::from_u64_for_test(1),
                     version_id: ServiceWorkerVersionId::from_u64_for_test(1),
@@ -2367,20 +2369,12 @@ async fn service_worker_opaque_headers_precede_orb_validation_and_cache_preserve
             );
         }
         release.send(()).unwrap();
-        let response = loop {
-            match timeout(TIMEOUT, handle.recv()).await.unwrap().unwrap() {
-                WorkerToParentMessage::ServiceWorkerFetchCompleted(completion)
-                | WorkerToParentMessage::ServiceWorkerFetchLifetimeUpdated(
-                    ServiceWorkerFetchLifetimeUpdate::ResponseReady(completion),
-                ) => match completion.result {
-                    ServiceWorkerFetchResult::Response(response) => break response,
-                    other => panic!("expected cached opaque response for {mime}: {other:?}"),
-                },
-                WorkerToParentMessage::Error(WorkerErrorReport { message, .. }) => {
-                    panic!("{mime}: {message}")
-                }
-                _ => {}
-            }
+        let completion = recv_service_worker_fetch_completion_for_test(&mut handle).await;
+        let ServiceWorkerFetchResult::Response(response) = completion.result else {
+            panic!(
+                "expected cached opaque response for {mime}: {:?}",
+                completion.result
+            );
         };
         assert_eq!(
             response.head.metadata.response_type.as_str(),
@@ -2496,6 +2490,7 @@ async fn service_worker_fetch_respond_with_body_accessed_opaque_response_keeps_i
             "https://example.test/app/sw.js".to_owned(),
         )
         .with_request_client(loader)
+        .with_test_buckets()
         .with_global_kind(crate::worker::WorkerGlobalKind::Service {
             registration_id: ServiceWorkerRegistrationId::from_u64_for_test(1),
             version_id: ServiceWorkerVersionId::from_u64_for_test(1),

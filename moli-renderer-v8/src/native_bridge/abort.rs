@@ -1,6 +1,10 @@
 use crate::abort_signal_route::AbortAlgorithm;
 use crate::event_type::{EventType, EventTypeKey};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 use super::super::document_runtime::EventTargetHandle;
 use super::super::util::{get_private_value, set_private_value};
@@ -392,14 +396,19 @@ impl AbortStore {
         let Some(state) = owner.signal_state_mut(signal_id) else {
             return;
         };
-        state
-            .linked_target_listeners
-            .push(AbortLinkedTargetListener {
-                target,
-                event_type: event_type.to_event_type(),
-                callback_id,
-                capture,
-            });
+        let link = Rc::new(RefCell::new(AbortLinkedTargetListener {
+            target,
+            event_type: event_type.to_event_type(),
+            callback_id,
+            capture,
+            adopted_node,
+        }));
+        let links = &mut state.linked_target_listeners;
+        if links.len() == links.capacity() {
+            links.retain(|entry| entry.strong_count() > 0);
+        }
+        links.push(Rc::downgrade(&link));
+        self.target_listeners.insert(callback_id, link);
     }
 
     pub(super) fn adopt_target_listener(
@@ -407,18 +416,16 @@ impl AbortStore {
         scope: &mut v8::PinScope<'_, '_>,
         source: &mut Self,
         old_id: super::EventCallbackId,
-        new_id: super::EventCallbackId,
         node: crate::document_runtime::DomHandle,
         wrapper: v8::Local<'_, v8::Object>,
     ) {
         if let Some(link) = source.target_listeners.remove(&old_id) {
             {
                 let mut listener = link.borrow_mut();
-                listener.callback_id = new_id;
                 listener.target = EventTargetHandle::Node(node);
                 listener.adopted_node = Some(crate::util::RealmObjectHandle::weak(scope, wrapper));
             }
-            self.target_listeners.insert(new_id, link);
+            self.target_listeners.insert(old_id, link);
         }
     }
 
@@ -533,22 +540,27 @@ pub(crate) fn abort_signal<'s>(
         let error = {
             v8::tc_scope!(let scope, scope);
             if event::invoke_abort_algorithms(scope, signal, reason, dispatch.algorithms) {
-                for linked in dispatch.linked_target_listeners {
-                    let (host_ptr, target) = match linked.target {
-                        EventTargetHandle::Node(handle) => {
-                            let Some((owner, handle)) = unsafe { &*host_ptr }
-                                .native_bridge()
-                                .identity
-                                .resolve_node_ownership(scope, host_ptr, handle)
-                            else {
-                                continue;
-                            };
-                            (owner, EventTargetHandle::Node(handle))
+                for link in dispatch
+                    .linked_target_listeners
+                    .into_iter()
+                    .filter_map(|link| link.upgrade())
+                {
+                    let linked = link.borrow();
+                    let owner = if let Some(wrapper) = &linked.adopted_node {
+                        let Some((owner, node)) = wrapper.to_local(scope).and_then(|object| {
+                            super::node::node_runtime_and_handle_from_object(scope, object).ok()
+                        }) else {
+                            continue;
+                        };
+                        if linked.target != EventTargetHandle::Node(node) {
+                            continue;
                         }
-                        target => (host_ptr, target),
+                        owner
+                    } else {
+                        host_ptr
                     };
-                    unsafe { &mut *host_ptr }.remove_registered_event_listener_by_id(
-                        target,
+                    unsafe { &mut *owner }.remove_registered_event_listener_by_id(
+                        linked.target,
                         &linked.event_type,
                         linked.callback_id,
                         linked.capture,

@@ -17,31 +17,10 @@ struct EventCallbackRecord {
     callback: WebIdlCallbackInterface,
     kind: EventCallbackKind,
     resource_initiator: Option<crate::resource_initiator::CallbackInitiator>,
-    // The identity is scoped to the callback's host, which may differ from
-    // the registry storing this record after adoption or a cross-Page setter.
-    foreign: bool,
     relevant_identity: Option<WindowExecutionContextIdentity>,
     registration_identity: Option<WindowExecutionContextIdentity>,
     #[cfg(test)]
     incumbent_identity: Option<WindowExecutionContextIdentity>,
-}
-
-impl EventCallbackRecord {
-    fn is_current(&self, scope: &mut v8::PinScope<'_, '_>, host: &PageScriptHost) -> bool {
-        let owner = if self.foreign {
-            let Some(owner) =
-                context_host_ptr_from_context_slot(self.callback.relevant_context(scope))
-            else {
-                return false;
-            };
-            // The context slot checks the original host's lifetime on access.
-            unsafe { &*owner }
-        } else {
-            host
-        };
-        self.relevant_identity
-            .is_none_or(|id| owner.window_execution_context_identity_is_current(id))
-    }
 }
 
 pub(crate) struct PreparedEventCallback {
@@ -151,19 +130,19 @@ impl EventCallbackRegistry {
         EventCallbackId(id)
     }
 
-    fn take_owned_by(&mut self, owner: WindowExecutionContextOwner) -> HashSet<EventCallbackId> {
-        let owned = self
-            .records
-            .iter()
-            .filter_map(|(id, record)| {
-                record
-                    .registration_identity
-                    .is_some_and(|identity| identity.owner() == owner)
-                    .then_some(*id)
-            })
-            .collect::<HashSet<_>>();
-        self.records.retain(|id, _| !owned.contains(id));
-        owned
+    fn take_matching(
+        &mut self,
+        matches: impl Fn(WindowExecutionContextIdentity) -> bool,
+    ) -> HashSet<EventCallbackId> {
+        let mut retired = HashSet::new();
+        self.records.retain(|id, record| {
+            if record.registration_identity.is_some_and(&matches) {
+                retired.insert(*id);
+                return false;
+            }
+            true
+        });
+        retired
     }
 }
 
@@ -205,6 +184,48 @@ impl PageScriptHost {
             })
     }
 
+    pub(crate) fn adopt_node_listeners(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        source: &mut Self,
+        old_node: crate::document_runtime::DomHandle,
+        new_node: crate::document_runtime::DomHandle,
+        wrapper: v8::Local<'_, v8::Object>,
+    ) {
+        crate::host::ListenerDispatch::node_adopted(scope, source, old_node, self, new_node);
+        let Some(mut registrations) = self.events.take_node_from(&mut source.events, old_node)
+        else {
+            return;
+        };
+        registrations.move_callbacks(|old_id| {
+            let mut record = source
+                .event_callbacks
+                .records
+                .remove(&old_id)
+                .expect("live listener owns a callback");
+            // The callback keeps its relevant realm. Its registration moves
+            // with the target and must outlive the source Document.
+            record.registration_identity = wrapper.get_creation_context(scope).and_then(|owner| {
+                self.window_execution_context_identity_for_v8_context(scope, owner)
+            });
+            assert!(
+                self.event_callbacks
+                    .records
+                    .insert(old_id, record)
+                    .is_none()
+            );
+            self.bridge.abort.adopt_target_listener(
+                scope,
+                &mut source.bridge.abort,
+                old_id,
+                new_node,
+                wrapper,
+            );
+            old_id
+        });
+        self.events.install_adopted_node(new_node, registrations);
+    }
+
     pub(crate) fn register_target_event_listener<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -217,25 +238,14 @@ impl PageScriptHost {
         once: bool,
         passive: bool,
     ) -> Option<EventCallbackId> {
-        let candidates = match target {
-            crate::document_runtime::EventTargetHandle::ChildWindow(target) => {
-                if !self.child_window_event_target_is_current(target) {
-                    return None;
-                }
-                self.child_window_event_listener_callback_ids(
-                    target.child_handle(),
-                    event_type,
-                    capture,
-                )
-            }
-            crate::document_runtime::EventTargetHandle::Window
-            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
-            | crate::document_runtime::EventTargetHandle::Node(_) => {
-                self.event_listener_callback_ids(target, event_type, capture)
-            }
-        };
-        if candidates
-            .into_iter()
+        if let crate::document_runtime::EventTargetHandle::ChildWindow(child) = target
+            && !self.child_window_event_target_is_current(child)
+        {
+            return None;
+        }
+        if self
+            .events
+            .listener_callback_ids(target, event_type, capture)
             .any(|id| self.event_callback_matches(scope, id, callback))
         {
             return None;
@@ -244,29 +254,29 @@ impl PageScriptHost {
         let callback_id =
             self.register_event_callback(scope, callback, relevant_context, incumbent_context);
         self.capture_event_callback_initiator(scope, callback_id);
-        match target {
-            crate::document_runtime::EventTargetHandle::ChildWindow(target) => {
-                self.insert_child_window_event_listener(
-                    target,
-                    event_type,
-                    callback_id,
-                    capture,
-                    once,
-                );
-            }
-            crate::document_runtime::EventTargetHandle::Window
-            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
-            | crate::document_runtime::EventTargetHandle::Node(_) => {
-                let registration = crate::host::EventListenerRegistration::new(
-                    scope,
-                    callback_id,
-                    callback,
-                    capture,
-                    once,
-                    passive,
-                );
-                self.insert_event_listener(target, event_type, registration);
-            }
+        self.ensure_inline_handlers(target);
+        let world = super::isolated_window_world_for_context(incumbent_context);
+        let id = self.events.insert_listener(
+            target,
+            event_type,
+            callback_id,
+            world,
+            capture,
+            once,
+            passive,
+        );
+        if moli_trace::cdp_nav_timing_enabled() {
+            let (function_name, script_id, script_url, line_number, column_number) =
+                crate::host::describe_listener(scope, callback);
+            tracing::info!(
+                target: "moli_cdp_nav_timing",
+                stage = "event_listener_registered",
+                id, event_type = %event_type, ?target, capture, passive,
+                function_name = function_name.as_str(), script_id,
+                script_url = script_url.as_deref().unwrap_or(""),
+                line_number = line_number.map(u64::from),
+                column_number = column_number.map(u64::from),
+            );
         }
         Some(callback_id)
     }
@@ -279,39 +289,16 @@ impl PageScriptHost {
         callback: v8::Local<'s, v8::Object>,
         capture: bool,
     ) -> bool {
-        let candidates = match target {
-            crate::document_runtime::EventTargetHandle::ChildWindow(target) => self
-                .child_window_event_listener_callback_ids(
-                    target.child_handle(),
-                    event_type,
-                    capture,
-                ),
-            crate::document_runtime::EventTargetHandle::Window
-            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
-            | crate::document_runtime::EventTargetHandle::Node(_) => {
-                self.event_listener_callback_ids(target, event_type, capture)
-            }
-        };
-        let Some(callback_id) = candidates
-            .into_iter()
+        let Some(callback_id) = self
+            .events
+            .listener_callback_ids(target, event_type, capture)
             .find(|id| self.event_callback_matches(scope, *id, callback))
         else {
             return false;
         };
-        let removed = match target {
-            crate::document_runtime::EventTargetHandle::ChildWindow(target) => self
-                .remove_child_window_event_listener_by_id(
-                    target.child_handle(),
-                    event_type,
-                    callback_id,
-                    capture,
-                ),
-            crate::document_runtime::EventTargetHandle::Window
-            | crate::document_runtime::EventTargetHandle::PopupWindow(_)
-            | crate::document_runtime::EventTargetHandle::Node(_) => {
-                self.remove_event_listener_by_id(target, event_type, callback_id, capture)
-            }
-        };
+        let removed = self
+            .events
+            .remove_listener_by_id(target, event_type, callback_id, capture);
         if removed {
             self.unregister_abort_target_listener(callback_id);
             self.release_event_callback(callback_id);
@@ -353,27 +340,33 @@ impl PageScriptHost {
         }
     }
 
-    pub(crate) fn set_registered_content_attribute_event_handler_property<'s>(
+    pub(crate) fn finish_inline_handler_compilation<'s>(
         &mut self,
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
         event_type: &(impl EventTypeKey + ?Sized),
         handler: Option<v8::Local<'s, v8::Function>>,
         target_context: v8::Local<'s, v8::Context>,
-    ) {
-        let callback_id = handler.map(|handler| {
-            self.register_event_handler_callback(
-                scope,
-                handler.into(),
-                target_context,
-                target_context,
-            )
-        });
-        if let Some(previous) =
-            self.set_compiled_event_handler_property(target, event_type, callback_id)
-        {
-            self.release_event_callback(previous);
+    ) -> Option<v8::Local<'s, v8::Function>> {
+        use crate::host::HandlerValue;
+        // A syntax error can invoke author code. Do not overwrite an assignment
+        // or a new document installed by that code.
+        if !matches!(
+            self.events.handler(target, event_type, None),
+            Some(HandlerValue::Null)
+        ) {
+            return None;
         }
+        let handler = handler?;
+        let id = self.register_event_handler_callback(
+            scope,
+            handler.into(),
+            target_context,
+            target_context,
+        );
+        self.events
+            .set_handler(target, event_type, None, Some(HandlerValue::Compiled(id)));
+        Some(handler)
     }
 
     fn set_registered_event_handler_property_with_contexts<'s>(
@@ -417,9 +410,12 @@ impl PageScriptHost {
         target: crate::document_runtime::EventTargetHandle,
         event_type: &(impl EventTypeKey + ?Sized),
     ) -> Option<v8::Local<'s, v8::Value>> {
-        match self.event_handler_property_callback_id(target, event_type)? {
-            Some(callback_id) => self.event_callback_value(scope, callback_id),
-            None => Some(v8::null(scope).into()),
+        use crate::host::HandlerValue;
+        let world = super::isolated_window_world_for_context(scope.get_current_context());
+        match self.events.handler(target, event_type, world) {
+            Some(HandlerValue::Compiled(id)) => self.event_callback_value(scope, id),
+            Some(HandlerValue::Uncompiled(_)) => None,
+            Some(HandlerValue::Null) | None => Some(v8::null(scope).into()),
         }
     }
 
@@ -490,7 +486,6 @@ impl PageScriptHost {
                 callback,
                 kind,
                 resource_initiator: None,
-                foreign,
                 relevant_identity,
                 registration_identity,
                 #[cfg(test)]
@@ -598,30 +593,7 @@ impl PageScriptHost {
         })
     }
 
-    pub(in crate::native_bridge) fn transfer_node_event_callbacks_from(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        source: &mut Self,
-        callbacks: &HashSet<EventCallbackId>,
-        owner: v8::Local<'_, v8::Context>,
-    ) {
-        let registration_identity =
-            self.window_execution_context_identity_for_v8_context(scope, owner);
-        for id in callbacks {
-            let mut record = source
-                .event_callbacks
-                .records
-                .remove(id)
-                .expect("native event registration has a callback record");
-            // The target's lifetime moves; the callback's captured relevant and
-            // incumbent realms do not. Callback IDs are unique across hosts,
-            // so retained AbortSignal registrations continue to identify it.
-            record.registration_identity = registration_identity;
-            assert!(self.event_callbacks.records.insert(*id, record).is_none());
-        }
-    }
-
-    pub(in crate::native_bridge::context_host) fn retire_event_callbacks_for_execution_context(
+    pub(in crate::native_bridge::context_host) fn retire_event_callbacks_matching(
         &mut self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
     ) {

@@ -739,7 +739,11 @@ impl ServiceWorkerRuntimeService {
                 .filter(|registration| registration.storage_key == storage_key)
                 .map(|registration| registration.id)
                 .collect::<Vec<_>>();
-            if let Err(error) = self.inner.resource_store.delete_registrations_for_storage_key(storage_key) {
+            if let Err(error) = self
+                .inner
+                .resource_store
+                .delete_registrations_for_storage_key(storage_key)
+            {
                 tracing::warn!(%error, "could not clear persisted Service Worker registrations");
             }
             let mut progress = Vec::new();
@@ -1231,16 +1235,15 @@ impl ServiceWorkerRuntimeService {
                             self.mark_registration_unregistered_locked(registration)
                         });
                     queued_job.mark_pending();
-                    if matches!(removed, Ok(true))
-                        && let Some(id) = registration_id.take()
-                    {
+                    let was_removed = matches!(removed, Ok(true));
+                    queued_job.send_all(removed);
+                    if was_removed && let Some(id) = registration_id.take() {
                         progress.extend(
                             self.unregistration_progress_for_registration_if_ready_locked(
                                 state, id,
                             ),
                         );
                     }
-                    queued_job.send_all(removed);
                 }
             }
         }

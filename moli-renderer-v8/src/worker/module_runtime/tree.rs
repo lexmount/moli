@@ -279,7 +279,7 @@ pub(super) fn tree_key(key: &WorkerModuleKey) -> module_tree::ModuleMapKey {
     )
 }
 
-fn native_key(
+pub(super) fn native_key(
     key: &module_tree::ModuleMapKey,
 ) -> Result<WorkerModuleKey, module_tree::ModuleLoadError> {
     worker_module_key_for_attributes(

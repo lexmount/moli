@@ -405,6 +405,9 @@ pub fn content_security_policy_url_violation_for_checked_url_with_redirect_statu
     policies.iter().find_map(|policy| {
         let (effective_directive, source_list) =
             effective_source_list_with_directive(policy, kind)?;
+        if kind.allows_dynamic_worker(&source_list) {
+            return None;
+        }
         let allowed = if kind == ContentSecurityPolicyResourceKind::DocumentPrefetch {
             source_list_allows(
                 source_list,
@@ -421,7 +424,7 @@ pub fn content_security_policy_url_violation_for_checked_url_with_redirect_statu
                 request,
             )
         };
-        if kind.allows_dynamic_worker(&source_list) || allowed {
+        if allowed {
             return None;
         }
         let document_uri = csp_url_for_report(protected_url);

@@ -728,13 +728,8 @@ async fn response_modulepreload_reports_csp_without_dispatching_into_replacement
                  .addEventListener('securitypolicyviolation', () => modulepreloadCspEvents++);",
             )?;
             let root = page_vm.document_lifecycle.identity().document;
-            let completion = test_child_modulepreload_completion_for_target(
-                target,
-                701,
-                "modulepreload-csp-realm",
-                Some(&error),
-            )
-            .with_fetch_context(Some(context));
+            let completion = ChildModulepreloadFetchCompletion::new(target, 701, Err(error))
+                .with_fetch_context(Some(context));
             let mut source = page_vm.page_resource_completion_queue();
             source.enqueue_local_for_test(
                 RendererPageResourceCompletion::child_modulepreload_fetch(root, completion),

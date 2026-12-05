@@ -256,8 +256,7 @@ pub(crate) use self::dom_manipulation::{
     HtmlFragmentModuleTaskTarget, HtmlFragmentScriptTask, HtmlFragmentScriptTaskKind,
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageDocumentCompletionSender, RendererPageDomManipulationCancellation,
-    RendererPageDomManipulationOwner,
-    RendererPageDomManipulationRoute,
+    RendererPageDomManipulationOwner, RendererPageDomManipulationRoute,
     RendererPageDomManipulationSender, RendererPageDomManipulationTask,
     RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId, RendererPageSvgUseEvent,
 };

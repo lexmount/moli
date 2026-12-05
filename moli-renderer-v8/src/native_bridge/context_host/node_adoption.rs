@@ -66,8 +66,25 @@ impl PageScriptHost {
             target_host
                 .canvas_resources
                 .transfer_from(&mut source_host.canvas_resources, handles);
-            let callbacks = target_host.transfer_native_event_targets_from(source_host, handles);
-            target_host.transfer_node_event_callbacks_from(scope, source_host, &callbacks, owner);
+            for (&previous, &next) in handles {
+                if source_host
+                    .events
+                    .contains_target(crate::document_runtime::EventTargetHandle::Node(previous))
+                {
+                    let wrapper = target_host
+                        .native_bridge_mut()
+                        .wrap_handle(scope, target, next)?;
+                    target_host.adopt_node_listeners(scope, source_host, previous, next, wrapper);
+                } else {
+                    crate::host::ListenerDispatch::node_adopted(
+                        scope,
+                        source_host,
+                        previous,
+                        target_host,
+                        next,
+                    );
+                }
+            }
             target_host
                 .bridge
                 .identity

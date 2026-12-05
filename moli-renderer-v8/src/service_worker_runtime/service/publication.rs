@@ -152,27 +152,11 @@ impl ServiceWorkerRuntimeState {
                     ..Default::default()
                 },
             );
-        } else if change.replace_controller {
-            self.publish_worker_registration_lifecycle(registration_id, worker_events);
-            // controllerchange observes the new active phase and Worker state.
-            // Worker statechange callbacks follow controllerchange.
-            self.publish_registration_lifecycle(
-                registration_id,
-                RegistrationPublication {
-                    attributes_changed,
-                    apply_worker_states: Some(&worker_changes),
-                    ..Default::default()
-                },
-            );
-            publish_controller_change_for_controlled_clients_locked(self, registration_id);
-            self.publish_registration_lifecycle(
-                registration_id,
-                RegistrationPublication {
-                    dispatch_worker_events: Some(&worker_changes),
-                    ..Default::default()
-                },
-            );
-        } else if attributes_changed || !worker_changes.is_empty() || !worker_events.is_empty() {
+        } else if attributes_changed
+            || !worker_changes.is_empty()
+            || !worker_events.is_empty()
+            || change.replace_controller
+        {
             self.publish_worker_registration_lifecycle(registration_id, worker_events);
             self.publish_registration_lifecycle(
                 registration_id,
@@ -184,6 +168,9 @@ impl ServiceWorkerRuntimeState {
                     ..Default::default()
                 },
             );
+            if change.replace_controller {
+                publish_controller_change_for_controlled_clients_locked(self, registration_id);
+            }
         }
         result
     }
