@@ -8,6 +8,42 @@ mod select_state_styles;
 mod wrappers;
 
 #[test]
+fn required_select_uses_the_first_empty_option_outside_an_optgroup() {
+    let mut vm = new_storage_html_test_vm("https://wrapped-select-placeholder.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const select = document.createElement("select");
+  select.required = true;
+  select.innerHTML = '<div><option value="" selected>Choose</option><option>Ready</option></div>';
+  document.body.append(select);
+  const [placeholder, ready] = select.options;
+  const wrapper = placeholder.parentElement;
+  const wrappedPlaceholderMissing = select.validity.valueMissing;
+  ready.selected = true;
+  const readyValid = select.checkValidity();
+  placeholder.selected = true;
+  const group = document.createElement("optgroup");
+  select.prepend(group);
+  group.append(wrapper);
+  const groupedEmptyValid = select.checkValidity();
+  select.prepend(wrapper);
+  select.multiple = true;
+  placeholder.selected = true;
+  const multipleDefaultValid = select.checkValidity();
+  select.size = 1;
+  const multipleSizeOneMissing = select.validity.valueMissing;
+  return [wrappedPlaceholderMissing, readyValid, groupedEmptyValid,
+          multipleDefaultValid, multipleSizeOneMissing].join("|");
+})()
+"#,
+        )
+        .expect("wrapped select placeholder validity should evaluate");
+    assert_eq!(result, "true|true|true|true|true");
+}
+
+#[test]
 fn selectedcontent_captures_option_children_at_parser_stack_removal() {
     let mut vm = new_parsed_test_vm("https://selectedcontent-parser.test/", "<!doctype html>");
     let result = vm
