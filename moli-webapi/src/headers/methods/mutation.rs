@@ -1,6 +1,6 @@
 use super::super::store::{
     header_allowed_by_guard, header_append_allowed_by_guard, headers_are_immutable, headers_guard,
-    headers_list, normalized_header_value_or_throw, set_headers_entries,
+    headers_list, set_headers_entries, validated_header_entry_or_throw,
     validated_header_name_or_throw,
 };
 use super::*;
@@ -45,26 +45,22 @@ pub fn headers_set_callback<'s>(
     let Some(parsed) = webidl::parse_args::<HeadersNameValueArgs>(scope, &args) else {
         return;
     };
-    let name = parsed.name;
-    let value = parsed.value;
-    let Some(name) = validated_header_name_or_throw(scope, &name) else {
-        return;
-    };
-    let Some(value) = normalized_header_value_or_throw(scope, &value) else {
+    let Some((name, value)) = validated_header_entry_or_throw(scope, parsed.name, parsed.value)
+    else {
         return;
     };
     let guard = headers_guard(scope, this);
-    if !header_allowed_by_guard(guard, name, &value) {
+    if !header_allowed_by_guard(guard, &name, &value) {
         return;
     }
     let mut entries = headers_list(scope, this);
     let insert_at = entries
         .iter()
-        .position(|(entry_name, _)| entry_name.eq_ignore_ascii_case(name))
+        .position(|(entry_name, _)| entry_name.eq_ignore_ascii_case(&name))
         .unwrap_or(entries.len());
     let name = entries
         .get(insert_at)
-        .map_or_else(|| name.to_owned(), |(entry_name, _)| entry_name.clone());
+        .map_or(name, |(entry_name, _)| entry_name.clone());
     entries.retain(|(entry_name, _)| !entry_name.eq_ignore_ascii_case(&name));
     entries.insert(insert_at.min(entries.len()), (name, value));
     set_headers_entries(scope, this, &entries);
@@ -103,19 +99,15 @@ pub fn headers_append_callback<'s>(
     let Some(parsed) = webidl::parse_args::<HeadersNameValueArgs>(scope, &args) else {
         return;
     };
-    let name = parsed.name;
-    let value = parsed.value;
-    let Some(name) = validated_header_name_or_throw(scope, &name) else {
-        return;
-    };
-    let Some(value) = normalized_header_value_or_throw(scope, &value) else {
+    let Some((name, value)) = validated_header_entry_or_throw(scope, parsed.name, parsed.value)
+    else {
         return;
     };
     let guard = headers_guard(scope, this);
     let mut entries = headers_list(scope, this);
-    if !header_append_allowed_by_guard(guard, name, &value, &entries) {
+    if !header_append_allowed_by_guard(guard, &name, &value, &entries) {
         return;
     }
-    entries.push((name.to_owned(), value));
+    entries.push((name, value));
     set_headers_entries(scope, this, &entries);
 }

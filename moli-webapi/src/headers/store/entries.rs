@@ -224,7 +224,7 @@ pub fn validated_header_name_or_throw<'a>(
     }
 }
 
-pub fn normalized_header_value_or_throw(
+fn normalized_header_value_or_throw(
     scope: &mut v8::PinScope<'_, '_>,
     value: &str,
 ) -> Option<String> {
@@ -237,7 +237,7 @@ pub fn normalized_header_value_or_throw(
     }
 }
 
-pub(super) fn validated_header_entry_or_throw(
+pub(in crate::headers) fn validated_header_entry_or_throw(
     scope: &mut v8::PinScope<'_, '_>,
     name: String,
     value: String,
