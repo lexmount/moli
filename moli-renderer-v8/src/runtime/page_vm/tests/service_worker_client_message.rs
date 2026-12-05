@@ -42,9 +42,8 @@ void 0;
                 crate::native_bridge::OwnerDispatchScope::Top,
             )?;
             let root = page.document_lifecycle.identity().document;
-            let sender = page.service_worker_task_sender_for_root_for_test(root);
             let first = page.vm_mut().service_worker_client_message_payload_for_test("first")?;
-            sender.send_service_worker_client_message(service_worker_client_message(target, first)).unwrap();
+            publish_client_message(&mut page, root, service_worker_client_message(target, first))?;
             let task = page.take_service_worker_client_message_body_task_for_test().unwrap();
             let result = page.apply_selected_page_service_worker_client_message_turn(task)?;
             assert_eq!(result.action.target_effect, PageServiceWorkerClientMessageTargetEffect::QueuedForClientMessageQueue);
@@ -55,7 +54,7 @@ void 0;
             // This incoming message is already resident before the older
             // disabled message is rescheduled by the enabling call.
             let second = page.vm_mut().service_worker_client_message_payload_for_test("second")?;
-            sender.send_service_worker_client_message(service_worker_client_message(target, second)).unwrap();
+            publish_client_message(&mut page, root, service_worker_client_message(target, second))?;
             page.vm_mut().eval(&format!("{enable}; Promise.resolve().then(() => received.push('enabled-microtask')); void 0;"))?;
             assert_eq!(page.vm_mut().eval("received.join('|')")?, "enabled-microtask", "{enable} must not dispatch synchronously");
             let newer = page.take_service_worker_client_message_body_task_for_test().unwrap();
@@ -91,7 +90,7 @@ async fn service_worker_client_queue_discards_pending_messages_when_document_ope
         let root = page.document_lifecycle.identity().document;
         let old = page.vm().service_worker_client_message_target_for_test(crate::native_bridge::OwnerDispatchScope::Top)?;
         let payload = page.vm_mut().service_worker_client_message_payload_for_test("retired")?;
-        page.service_worker_task_sender_for_root_for_test(root).send_service_worker_client_message(service_worker_client_message(old, payload)).unwrap();
+        publish_client_message(&mut page, root, service_worker_client_message(old, payload))?;
         let task = page.take_service_worker_client_message_body_task_for_test().unwrap();
         let result = page.apply_selected_page_service_worker_client_message_turn(task)?;
         assert_eq!(result.action.target_effect, PageServiceWorkerClientMessageTargetEffect::QueuedForClientMessageQueue);
@@ -101,7 +100,7 @@ async fn service_worker_client_queue_discards_pending_messages_when_document_ope
         assert_ne!(old.document_owner, current.document_owner);
         assert!(page.take_service_worker_client_message_body_task_for_test().is_none());
         let payload = page.vm_mut().service_worker_client_message_payload_for_test("current")?;
-        page.service_worker_task_sender_for_root_for_test(root).send_service_worker_client_message(service_worker_client_message(current, payload)).unwrap();
+        publish_client_message(&mut page, root, service_worker_client_message(current, payload))?;
         let task = page.take_service_worker_client_message_body_task_for_test().unwrap();
         let result = page.apply_selected_page_service_worker_client_message_turn(task)?;
         assert!(matches!(result.action.target_effect, PageServiceWorkerClientMessageTargetEffect::EventDispatchedToCurrentTarget { .. }));

@@ -165,9 +165,6 @@ impl PageTask {
     pub(crate) fn as_script(&self) -> Option<&PreparedScript> {
         match *self {}
     }
-    pub(crate) fn is_window_load_task(&self) -> bool {
-        match *self {}
-    }
     pub(crate) fn is_waiting_for_source_load(&self) -> bool {
         match *self {}
     }

@@ -485,7 +485,7 @@ impl ServiceWorkerRuntimeService {
 fn response_from_head(
     head: super::super::events::MaterializedServiceWorkerFetchResponseHead,
     body: Vec<u8>,
-) -> super::super::ServiceWorkerFetchResponse {
+) -> super::super::events::ServiceWorkerFetchResponse {
     head.with_body(body)
 }
 

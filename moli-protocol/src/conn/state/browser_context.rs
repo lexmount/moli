@@ -578,16 +578,11 @@ impl BrowserContext {
         renderer_runtime_owner: RendererOwner,
     ) -> Self {
         let storage_partition = BrowserContextStoragePartition::new(identity, partition);
-        let renderer_runtime_owner =
-            RendererBrowserContextRuntime::new_with_debugger_enabled(debugger_enabled);
-        renderer_runtime_owner
-            .owner_access()
-            .runtime()
-            .bind_site_storage(
-                storage_partition.web_storage_store(),
-                storage_partition.indexed_db_manager(),
-                storage_partition.storage_bucket_store().clone(),
-            );
+        renderer_runtime_owner.access().runtime().bind_site_storage(
+            storage_partition.web_storage_store(),
+            storage_partition.indexed_db_manager(),
+            storage_partition.storage_bucket_store().clone(),
+        );
 
         Self {
             id,

@@ -53,9 +53,12 @@ impl StaticRouterDispatch {
         job.resource_task_runner.clone().spawn(async move {
             let client = CacheStorageClient::new(store);
             let (response_tx, response_rx) = tokio::sync::oneshot::channel();
-            if client.dispatch(operation, move |result| {
-                let _ = response_tx.send(result);
-            }).is_err() {
+            if client
+                .dispatch(operation, move |result| {
+                    let _ = response_tx.send(result);
+                })
+                .is_err()
+            {
                 service.dispatch_fetch_fallback(job);
                 return;
             }

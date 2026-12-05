@@ -36,7 +36,7 @@ fn font_response(resource: &StylesheetSubresourceRequest) -> CompletedStylesheet
 
 // These regressions exercise explicit Lazy layout, rather than changing
 // the legacy snapshot freshness contract to satisfy a Realtime fixture.
-pub(super) fn refresh_child_geometry_without_paint(vm: &StandaloneScriptVmHarness) {
+pub(super) fn refresh_child_geometry_without_paint(vm: &ScriptVm) {
     let host = vm._context_host.borrow();
     let document = host.document_handle();
     let request = moli_layout::LayoutPassRequest::new(
@@ -151,7 +151,7 @@ async fn child_document_fonts_ready_waits_for_its_own_resource() {
     let document_url = font_url.replace("/print-only.woff2", "/page");
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     loader.set_optional_resource_fetch_mask(OptionalResourceFetchMask::FONT);
-    let (mut vm, mut completions) = new_parsed_test_vm_with_loader_and_resource_completion_queue(
+    let mut vm = new_parsed_page_task_executor_test_vm(
         &document_url,
         "<!doctype html><span id=parentTarget style='display:inline-block;font:20px ChildReady,serif'>iiii</span><iframe id=frame></iframe>",
         &loader,
@@ -177,6 +177,14 @@ async fn child_document_fonts_ready_waits_for_its_own_resource() {
         .await
         .unwrap()
         .unwrap();
+    assert!(
+        vm.run_one_exact_selected_page_task_executor_turn(
+            crate::runtime::PageSelectedTaskTestSelector::FontLoading,
+            &loader,
+        )
+        .await
+        .unwrap()
+    );
     assert_eq!(vm.eval("JSON.stringify([rootReady,childReady,document.fonts.status,child.document.fonts.status,childPromise===child.document.fonts.ready,childFace.status,childFaceLoaded])").unwrap(), r#"[true,false,"loaded","loading",true,"loading",false]"#);
     refresh_child_geometry_without_paint(&vm);
     let fallback = vm.eval("String(childTarget.offsetWidth)").unwrap();
@@ -184,23 +192,21 @@ async fn child_document_fonts_ready_waits_for_its_own_resource() {
     let parent = vm.eval("String(parentTarget.offsetWidth)").unwrap();
     release_tx.send(()).unwrap();
     server.await.unwrap();
-    assert!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            completions.wait_for_arrival_without_timeout()
-        )
-        .await
-        .unwrap()
-    );
-    let completion = completions.pop_next_async_subresource_event().unwrap();
-    let _ = vm
-        .complete_async_subresource_fetch_event_body(completion)
-        .unwrap();
-    vm.perform_owner_lane_task_microtask_checkpoints().unwrap();
+    wait_for_one_page_resource_completion_selected_task_executor_test_turn(
+        &mut vm,
+        &loader,
+        "child font terminal",
+    )
+    .await;
     refresh_child_geometry_without_paint(&vm);
     assert_eq!(vm.eval("childReady").unwrap(), "false");
-    run_child_document_lifecycle_and_host_load_for_test(&mut vm, "font readiness child load").await;
-    run_font_tasks(&mut vm);
+    assert!(
+        vm.drain_ready_page_task_executor_turns_for_setup(&loader, 32)
+            .await
+            .unwrap()
+            < 32
+    );
+    assert_eq!(vm.eval("child.document.readyState").unwrap(), "complete");
     assert_eq!(vm.eval("JSON.stringify([rootReady,childReady,child.document.fonts.status,childTarget.offsetWidth,childFace.status,childFaceLoaded])").unwrap(), r#"[true,true,"loaded",48,"loaded",true]"#);
     assert_eq!(vm.eval("String(parentTarget.offsetWidth)").unwrap(), parent);
     assert_eq!(vm.document_web_font_counts_for_test(), (0, 0, 0));

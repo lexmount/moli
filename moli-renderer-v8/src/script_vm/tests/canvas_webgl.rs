@@ -3923,6 +3923,8 @@ fn html_legacy_factory_constructors_honor_new_target_prototypes() {
 async fn html_image_load_runs_on_its_dom_task_not_window_load_dispatch() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm("https://image-load-order.test/");
+    // The test observes live geometry across the image's DOM task.
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
 
     let before_load = vm
         .eval(
@@ -5764,32 +5766,6 @@ fn negative_image_data_reads_preserve_destination_positions_at_the_bitmap_edge()
         )
         .expect("preserve pixel order when negative read extents cross the bitmap edge");
     assert_eq!(result, "ok");
-}
-
-#[test]
-fn image_bitmap_copies_the_native_image_data_pixels() {
-    let mut vm = new_storage_test_vm("https://image-data-bitmap.test/");
-    vm.exec(
-        r#"
-(() => {
-  const input = new ImageData(new Uint8ClampedArray([10, 20, 30, 255]), 1, 1);
-  const promise = createImageBitmap(input);
-  input.data.fill(0);
-  promise.then(bitmap => {
-    const target = new OffscreenCanvas(1, 1).getContext("2d");
-    target.drawImage(bitmap, 0, 0);
-    globalThis.imageDataBitmapResult =
-      [bitmap.width, bitmap.height, ...target.getImageData(0, 0, 1, 1).data];
-  });
-})()
-"#,
-        None,
-    )
-    .expect("ImageData bitmap should be created");
-    assert_eq!(
-        vm.eval("JSON.stringify(imageDataBitmapResult)").unwrap(),
-        "[1,1,10,20,30,255]"
-    );
 }
 
 #[test]

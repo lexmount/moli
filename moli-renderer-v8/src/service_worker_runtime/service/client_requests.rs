@@ -1,4 +1,5 @@
 use super::*;
+use crate::types::{ServiceWorkerClientMessageData, ServiceWorkerClientMessagePublication};
 
 impl ServiceWorkerRuntimeService {
     pub(super) fn finish_client_message(&self, message: ServiceWorkerClientMessage) {
@@ -9,20 +10,40 @@ impl ServiceWorkerRuntimeService {
         let Some(version) = state.versions.get(&message.source_version_id) else {
             return;
         };
-        let registration_id = version.registration_id;
-        let snapshot = service_worker_version_snapshot(Some(version)).unwrap();
-        let target = client.window_completion_target();
-        let endpoint = client.endpoint.clone();
-        let source_for_window = target.and_then(|target| {
-            let window = state.window_subscription_for_client(target.client_id)?;
-            Some((
-                target,
-                state.export_worker(registration_id, snapshot, &window),
-            ))
-        });
-        // Publish the source on the same lane as registrations and state
-        // changes. The Page queues the user message after this publication.
-        endpoint.send_client_message(source_for_window, message.payload);
+        match &client.endpoint {
+            ServiceWorkerClientEndpoint::Page(sender) => {
+                let Some(target) = client.window_completion_target() else {
+                    return;
+                };
+                let sender = sender.clone();
+                let registration_id = version.registration_id;
+                let snapshot = service_worker_version_snapshot(Some(version)).unwrap();
+                let Some(window) = state.window_subscription_for_client(target.client_id) else {
+                    return;
+                };
+                let source = state.export_worker(registration_id, snapshot, &window);
+                // Publish the source before the Page queues the user message.
+                let _ = sender.publish_service_worker_client_message(
+                    ServiceWorkerClientMessagePublication {
+                        target,
+                        source,
+                        payload: message.payload,
+                    },
+                );
+            }
+            ServiceWorkerClientEndpoint::Worker(sender) => {
+                let _ = sender.send(crate::worker::WorkerMessage::ServiceWorkerClientMessage(
+                    Box::new(ServiceWorkerClientMessageData {
+                        source_version_id: message.source_version_id,
+                        source_script_url: version.script_url.clone(),
+                        source_state: version.lifecycle_state.as_str(),
+                        payload: message.payload,
+                    }),
+                ));
+            }
+            ServiceWorkerClientEndpoint::ReservedPage { .. }
+            | ServiceWorkerClientEndpoint::PendingWorker => {}
+        }
     }
 
     pub(super) fn finish_worker_message(&self, message: ServiceWorkerWorkerMessage) {
@@ -495,7 +516,7 @@ impl ServiceWorkerRuntimeService {
         if client.client_type != ServiceWorkerClientType::Window {
             return Err(ServiceWorkerClientFocusError::not_found());
         }
-        if client.document_owner != document_owner {
+        if client.document_owner() != document_owner {
             return Err(ServiceWorkerClientFocusError::not_found());
         }
         if client.storage_key != source_registration.storage_key {

@@ -507,14 +507,6 @@ impl PageScriptHost {
             && !self.media_delays_document_load_event(self.document_handle())
     }
 
-    pub(crate) fn current_main_document_load_waits_for_resources(
-        &self,
-        owner: FrameDocumentTaskOwner,
-    ) -> bool {
-        self.frame_owner_store
-            .current_main_document_load_waits_for_resources(owner)
-    }
-
     pub(crate) fn begin_current_main_document_load_dispatch(
         &mut self,
         owner: FrameDocumentTaskOwner,

@@ -1081,6 +1081,9 @@ where
         let horizontal_range = (scroll_size.width - scrollport.width).max(0.0);
         let vertical_range = (scroll_size.height - scrollport.height).max(0.0);
         let is_scroll_container = self.world.establishes_scroll_container(id);
+        let internal_text_scroller = self.world.boxes[id]
+            .element_semantics()
+            .is_some_and(crate::LayoutElementSemantics::has_internal_text_control_scroller);
         let (minimum_offset, maximum_offset) = if is_scroll_container {
             // A reversed axis can still pan toward the far edge of the
             // CSS viewport when the mobile frame is smaller.
@@ -1200,10 +1203,17 @@ where
             maximum_offset,
             is_scroll_container,
             allows_user_scroll_x: is_scroll_container
+                && !internal_text_scroller
                 && self.allows_user_scroll(id, LayoutScrollbarAxis::Horizontal),
             allows_user_scroll_y: is_scroll_container
+                && !internal_text_scroller
                 && self.allows_user_scroll(id, LayoutScrollbarAxis::Vertical),
-            allows_scroll_chaining: self.world.boxes[id].style.scroll_chaining_axes(),
+            // Let wheel input reach the parent of an internal text editor.
+            allows_scroll_chaining: if internal_text_scroller {
+                [true; 2]
+            } else {
+                self.world.boxes[id].style.scroll_chaining_axes()
+            },
             clips_overflow: self.clips_overflow(id),
             scrollbar_controls,
         }

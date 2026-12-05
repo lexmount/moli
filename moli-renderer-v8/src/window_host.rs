@@ -1564,7 +1564,14 @@ fn mouse_event_relative_getter<'s>(
             MouseRelativeCoordinate::LayerX | MouseRelativeCoordinate::LayerY => {
                 rv.set_int32(value.floor() as i32);
             }
-            MouseRelativeCoordinate::OffsetX | MouseRelativeCoordinate::OffsetY => {
+            _ if event_subclass_kind(scope, receiver) == Some(EventSubclassKind::PointerEvent)
+                && !matches!(
+                    event_type_value(scope, receiver)
+                        .as_ref()
+                        .and_then(EventTypeKey::as_str),
+                    Some("click" | "auxclick" | "contextmenu")
+                ) =>
+            {
                 rv.set_double(value);
             }
         }

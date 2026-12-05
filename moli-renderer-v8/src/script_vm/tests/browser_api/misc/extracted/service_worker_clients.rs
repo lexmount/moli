@@ -224,9 +224,6 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                 await navigator.serviceWorker.register("worker.js", { scope: "./" });
                 await __moliTestActivatedServiceWorker();
                 const frame = document.createElement("iframe");
-                (document.body || document.documentElement || document).appendChild(frame);
-                const container = frame.contentWindow.navigator.serviceWorker;
-                const originalReady = container.ready;
                 const frameURL = new URL("frame.html", location.href).href;
                 const loaded = new Promise((resolve, reject) => {
                   frame.onload = () => {
@@ -235,6 +232,9 @@ async fn navigator_service_worker_child_frame_controller_uses_child_client() {
                   frame.onerror = () => reject(new Error("frame load failed"));
                 });
                 frame.src = frameURL;
+                (document.body || document.documentElement || document).appendChild(frame);
+                const container = frame.contentWindow.navigator.serviceWorker;
+                const originalReady = container.ready;
                 await loaded;
                 const controller = container.controller;
                 if (container.ready !== originalReady) throw new Error("ready Promise was replaced");

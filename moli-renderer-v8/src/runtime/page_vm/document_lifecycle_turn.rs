@@ -12,7 +12,10 @@ use anyhow::Result;
 use crate::PageVmInitStage;
 use crate::local_executor::is_on_named_owner_execution_lane_for;
 use crate::page_task_queue::PostParsePageOwnedWork;
-use crate::runtime::{DocumentReplacementLifecycleActionSnapshot, RendererDocumentLifecycleIdentity, RendererDocumentLifecycleWaitOutcome};
+use crate::runtime::{
+    DocumentReplacementLifecycleActionSnapshot, RendererDocumentLifecycleIdentity,
+    RendererDocumentLifecycleWaitOutcome,
+};
 use crate::script_vm::{PostParseLifecycleAdvance, PostParseLifecycleCompletionAction};
 
 use super::super::document_lifecycle_turn::{
@@ -349,16 +352,10 @@ impl PageVm {
             .expect("post-parse lifecycle state should remain installed");
         if let Some(waiting) = pending.awaiting_dom_task.as_mut() {
             match waiting.completion.try_recv() {
-                Ok(crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion::Executed) => {
+                Ok(
+                    crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion::Executed,
+                ) => {
                     pending.completed_task = Some(pending.awaiting_dom_task.take().unwrap().task);
-                }
-                Ok(crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion::LoadBlocked { owner }) => {
-                    // The attempt did not execute the load boundary. Its token
-                    // must never tell the driver that this stage was reached.
-                    pending.awaiting_dom_task = None;
-                    self.page_task_queue.enqueue_front_post_parse_work_preserving_order(vec![
-                        PostParsePageOwnedWork::main_document_window_load(owner),
-                    ]);
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
                     return Ok(DocumentLifecycleTurnOutcome::blocked(

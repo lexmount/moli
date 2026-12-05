@@ -877,19 +877,15 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         r#"
         (() => {
           const frame = document.createElement("iframe");
+          frame.srcdoc = "<p>initial pending document</p>";
           (document.body || document.documentElement || document).appendChild(frame);
           globalThis.__serviceWorkerClientOwnerFrame = frame;
+          void frame.contentWindow;
         })();
         "frame-ready"
         "#,
     )
     .expect("service worker client owner frame should schedule");
-    assert_initial_about_blank_child_completed_through_page_for_test(
-        &mut vm,
-        &loader,
-        "service worker client owner setup",
-    )
-    .await;
 
     let child_handle = {
         let host = vm._context_host.borrow();
@@ -967,13 +963,25 @@ async fn service_worker_controller_change_targets_exact_child_document() {
         "#,
     )
     .expect("child replacement should schedule");
-    run_page_realm_prerequisite_then_expected_child_frame_semantic_turn(
-        &mut vm,
-        &loader,
-        ChildFrameSemanticTurnKind::NavigationCommit,
-        "child replacement must commit before stale client completion",
-    )
-    .await;
+    // The superseded initial srcdoc request can retire before the
+    // replacement reaches the navigation commit source.
+    for _ in 0..2 {
+        run_page_realm_prerequisite_then_expected_child_frame_semantic_turn(
+            &mut vm,
+            &loader,
+            ChildFrameSemanticTurnKind::NavigationCommit,
+            "child replacement must commit before stale client completion",
+        )
+        .await;
+        if vm
+            ._context_host
+            .borrow()
+            .current_child_document_task_owner(child_handle)
+            != Some(child_owner)
+        {
+            break;
+        }
+    }
     let (replacement_owner, replacement_client_id) = {
         let host = vm._context_host.borrow();
         let snapshot = host
@@ -990,8 +998,8 @@ async fn service_worker_controller_change_targets_exact_child_document() {
     };
     assert_ne!(replacement_owner, child_owner);
     assert_eq!(
-        replacement_owner.local_window_id,
-        child_owner.local_window_id
+        replacement_owner.local_window_id, child_owner.local_window_id,
+        "the first navigation should retain the transient LocalWindow"
     );
     assert_eq!(
         replacement_client_id, child_client_id,

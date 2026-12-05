@@ -233,6 +233,7 @@ impl ServiceWorkerRuntimeService {
                 }
             });
         }
+        publish_controller_change_for_controlled_clients_locked(state, registration_id);
         execute_pending_clear_locked(state, registration_id)
     }
 
