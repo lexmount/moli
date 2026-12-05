@@ -13,6 +13,7 @@ use style::{
 
 use crate::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutImageResource, LayoutSize, PaintSnapshot,
+    SvgReferenceDependencies,
 };
 
 /// One consistent view of the SVG inputs for a layout pass. The source owns
@@ -98,6 +99,15 @@ pub trait SvgLayoutSource {
         _reference: SvgReference<'_>,
     ) -> Option<Self::NodeId> {
         None
+    }
+
+    /// Observe the references read by one scene node, including its transitive
+    /// resource lookups. A nested observation belongs to a separately reusable node.
+    fn observe_references<T>(
+        &self,
+        solve: impl FnOnce() -> T,
+    ) -> (T, Option<SvgReferenceDependencies<Self::NodeId>>) {
+        (solve(), None)
     }
 
     fn use_instance(&self, _use_element: Self::NodeId) -> Option<SvgUseInstance<Self::NodeId>> {

@@ -737,14 +737,8 @@ pub struct InlineSvgInput<N> {
     pub embedded: Vec<InlineSvgEmbeddedLayout<N>>,
     pub hit_targets: Box<[Option<crate::svg::SvgHitTarget<N>>]>,
     pub(crate) dom_metrics: Box<[(usize, SvgDomMetrics)]>,
-    /// Definition nodes outside the solved subtree can invalidate this result.
-    pub reference_targets: Box<[N]>,
-    /// Parents sampled with the definitions, including their former tree scopes.
-    pub reference_ancestors: Box<[N]>,
-    /// Local ID lookups include misses and changes to the first duplicate ID.
-    pub id_lookups: Box<[SvgIdLookup<N>]>,
-    /// A failed reference could not be tied to a single local ID lookup.
-    pub has_unresolved_reference: bool,
+    /// Reference observations grouped by the element slot that consumed them.
+    pub(crate) reference_dependencies: Vec<(usize, Arc<SvgReferenceDependencies<N>>)>,
     /// Source records retained from this root's immediately preceding solve.
     pub reused_node_count: usize,
 }
@@ -754,6 +748,17 @@ pub struct SvgIdLookup<N> {
     pub scope: N,
     pub id: Arc<str>,
     pub target: Option<N>,
+}
+
+pub struct SvgReferenceDependencies<N> {
+    /// Definition nodes sampled while solving the consumer.
+    pub targets: Box<[N]>,
+    /// Former ancestor paths allow a removal or move to invalidate the consumer.
+    pub ancestors: Box<[N]>,
+    /// Local fragment lookups include misses and changes to the first duplicate ID.
+    pub id_lookups: Box<[SvgIdLookup<N>]>,
+    /// A reference could not be tied to a specific local lookup or target.
+    pub unresolved: bool,
 }
 
 /// SVG DOM metrics in the node's user space, before clipping and paint effects.
@@ -831,16 +836,24 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
             .saturating_add(self.scene.estimated_bytes())
             .saturating_add(size_of_val(self.hit_targets.as_ref()))
             .saturating_add(size_of_val(self.dom_metrics.as_ref()))
-            .saturating_add(size_of_val(self.reference_targets.as_ref()))
-            .saturating_add(size_of_val(self.reference_ancestors.as_ref()))
-            .saturating_add(size_of_val(self.id_lookups.as_ref()))
-            .saturating_add(
-                self.id_lookups
-                    .iter()
-                    .map(|lookup| lookup.id.len())
-                    .sum::<usize>(),
-            )
             .saturating_add(self.embedded.capacity() * size_of::<InlineSvgEmbeddedLayout<N>>());
+        let bytes = self
+            .reference_dependencies
+            .iter()
+            .fold(bytes, |bytes, (_, deps)| {
+                bytes
+                    .saturating_add(size_of::<(usize, Arc<SvgReferenceDependencies<N>>)>())
+                    .saturating_add(size_of_val(deps.as_ref()))
+                    .saturating_add(size_of_val(deps.targets.as_ref()))
+                    .saturating_add(size_of_val(deps.ancestors.as_ref()))
+                    .saturating_add(size_of_val(deps.id_lookups.as_ref()))
+                    .saturating_add(
+                        deps.id_lookups
+                            .iter()
+                            .map(|lookup| lookup.id.len())
+                            .sum::<usize>(),
+                    )
+            });
         self.embedded.iter().fold(
             crate::LayoutTreeRetentionMetrics {
                 estimated_geometry_bytes: bytes,
@@ -889,7 +902,7 @@ pub type InlineSvgInputLookup<'a, N> = dyn Fn(
         N,
         &ResolvedLayoutStyle,
         crate::LayoutSize,
-        Option<InlineSvgReuse<'_, N>>,
+        InlineSvgSolveOptions<'_, N>,
     ) -> Option<Arc<InlineSvgInput<N>>>
     + 'a;
 
@@ -897,16 +910,35 @@ pub type InlineSvgInputLookup<'a, N> = dyn Fn(
 #[derive(Clone, Copy)]
 pub struct InlineSvgReuse<'a, N> {
     pub previous: &'a InlineSvgInput<N>,
-    pub changed_nodes: &'a [N],
+    pub changes: &'a [crate::LayoutSourceChange<N>],
+    /// Consumers whose references changed without changing their own local inputs.
+    pub reference_changes: &'a [N],
 }
 
-pub struct InlineSvgConsumers<'a, N> {
+pub struct InlineSvgSolveOptions<'a, N>
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    pub reuse: Option<InlineSvgReuse<'a, N>>,
+    pub embedded: Option<crate::SvgEmbeddedLayoutPass<'a, N>>,
+}
+
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
+    fn default() -> Self {
+        Self {
+            reuse: None,
+            embedded: None,
+        }
+    }
+}
+
+pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
     pub solve: Option<&'a InlineSvgInputLookup<'a, N>>,
     pub freeze: bool,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
 }
 
-impl<N> Default for InlineSvgConsumers<'_, N> {
+impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
     fn default() -> Self {
         Self {
             solve: None,

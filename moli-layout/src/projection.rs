@@ -123,6 +123,7 @@ where
                 frozen: frozen_inline_svg.as_deref(),
                 solve,
                 paint,
+                retain_world: retain_layout_world,
             });
         let paint_projection =
             PaintProjection::from_layout_pass(&projection, &css_images, inline_svg);
@@ -330,6 +331,29 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
         self.world.inline_svg_layouts.get_mut().clear();
     }
 
+    /// Resolve a deferred SVG query through the same measured box used by paint.
+    pub fn resolve_inline_svg_input(
+        &self,
+        root: N,
+        solve: impl FnOnce(
+            &crate::ResolvedLayoutStyle,
+            crate::LayoutSize,
+            crate::InlineSvgSolveOptions<'_, N>,
+        ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>>,
+    ) -> Option<std::sync::Arc<crate::InlineSvgInput<N>>> {
+        let id = self.world.source_box(root)?;
+        let layout_box = &self.world.boxes[id];
+        let size = crate::pass::svg_viewport_size(layout_box);
+        self.world
+            .inline_svg_layouts
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| crate::world::InlineSvgLayout::new(size))
+            .resolve(self.reusable_layout, |options| {
+                solve(&layout_box.style, size, options)
+            })
+    }
+
     pub fn bind_inline_svg_layout(
         &mut self,
         root: N,
@@ -348,12 +372,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
             .inline_svg_layouts
             .get_mut()
             .entry(id)
-            .or_insert_with(|| crate::world::InlineSvgLayout {
-                size,
-                input: None,
-                image: None,
-                invalidation: Default::default(),
-            });
+            .or_insert_with(|| crate::world::InlineSvgLayout::new(size));
         if layout.input.is_none() {
             layout.input = Some(input.clone());
             layout.image = None;
@@ -618,6 +637,7 @@ impl<N: Copy + Debug + Eq + Hash> RetainedLayoutWorld<N> {
                 frozen: tree.frozen_inline_svg.as_deref(),
                 solve: svg_input_lookup,
                 paint: svg_image_lookup,
+                retain_world: self.reusable_layout,
             },
         );
 

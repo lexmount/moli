@@ -149,16 +149,17 @@ impl LatestLayoutTreeCache {
         } else {
             Vec::new()
         };
-        member
-            .tree
-            .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention)?;
+        let result =
+            member
+                .tree
+                .append_inline_svg_geometry_with_metrics(root, scenes, &mut retention);
         if let Some(work) = &mut member.work {
             for root in solved {
                 work.bind_inline_svg_layout(root, member.tree.inline_svg_input(root));
             }
         }
         member.retention = member.tree.retention_metrics();
-        Ok(())
+        result
     }
 
     #[cfg(feature = "devtools")]

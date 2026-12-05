@@ -550,6 +550,7 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
         );
         let a = vm.retained_inline_svg_for_test("a").expect("first consumer refreshed");
         assert!(!std::sync::Arc::ptr_eq(&a, &updated));
+        assert_eq!(a.reused_node_count, 3, "the group, its shape, and the text");
         assert!(!std::sync::Arc::ptr_eq(&b, &vm.retained_inline_svg_for_test("b").unwrap()));
         assert!(std::sync::Arc::ptr_eq(&c, &vm.retained_inline_svg_for_test("c").unwrap()));
         assert_eq!(crate::layout_renderer::svg_solve_count(), solves + 3);
@@ -609,6 +610,43 @@ async fn inline_svg_coordinates_compose_through_foreign_object() {
     })
     .await
     .expect("SVG coordinates compose the enclosing CSS and SVG viewports");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn realtime_foreign_object_reuses_clean_css_layout_after_mutation() {
+    run_page_vm_async_test(async move {
+        use crate::layout_renderer::reused_foreign_object_css_sources;
+
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page_vm = test_page_vm_with_loader_and_document_url(
+            &loader, Vec::new(), Url::parse("https://example.com/retained-foreign-object.html")?,
+        );
+        let vm = page_vm.vm_mut();
+        vm.set_layout_policy(LayoutPolicy::Realtime);
+        vm.eval(r#"
+            document.body.style.margin = '0';
+            document.body.innerHTML = `<svg width="120" height="80" style="display:block">
+                <foreignObject id="foreign" x="10" y="5" width="100" height="70">
+                  <div><div id="dirty" style="width:30px;height:20px;background:red"></div></div>
+                  <section><div id="clean" style="width:45px;height:15px;background:blue"></div></section>
+                </foreignObject>
+              </svg>`;
+            const get = id => document.getElementById(id);
+            const measure = () => JSON.stringify(['dirty', 'clean'].map(id => get(id).getBoundingClientRect().width));
+        "#)?;
+        assert_eq!(vm.eval("measure()")?, "[30,45]");
+        let before = reused_foreign_object_css_sources();
+        assert_eq!(vm.eval("get('dirty').style.width = '60px'; measure()")?, "[60,45]");
+        assert!(reused_foreign_object_css_sources() > before, "clean CSS boxes should be reused");
+
+        let snapshot = vm.screenshot_layout_snapshot(moli_layout::PaintViewport::new(120, 80, 1.0))?.unwrap();
+        let paint = moli_paint::raster_snapshot(&snapshot)?;
+        for (x, y, color) in [(65usize, 12, [255, 0, 0, 255]), (40, 30, [0, 0, 255, 255])] {
+            let pixel = (y * paint.width as usize + x) * 4;
+            assert_eq!(paint.rgba[pixel..pixel+4], color);
+        }
+        Ok::<_, anyhow::Error>(())
+    }).await.expect("foreignObject keeps CSS layout under the owning SVG");
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -1,13 +1,11 @@
-use std::{
-    borrow::Cow,
-    cell::{Cell, RefCell},
-    collections::HashSet,
-    sync::Arc,
-};
+#[cfg(test)]
+use std::cell::Cell;
+use std::{borrow::Cow, cell::RefCell, collections::HashSet, sync::Arc};
 
 use moli_layout::{
-    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, InlineSvgReuse, LayoutImageContent,
-    LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics, ResolvedLayoutStyle, SvgIdLookup,
+    DocumentLayoutServices, InlineSvgGeometry, InlineSvgInput, InlineSvgSolveOptions,
+    LayoutImageContent, LayoutImageResource, LayoutQuad, LayoutSize, ReplacedMetrics,
+    ResolvedLayoutStyle, SvgEmbeddedLayoutPass, SvgIdLookup, SvgReferenceDependencies,
     svg::{
         SvgViewport,
         solver::{
@@ -35,9 +33,40 @@ use crate::{
 pub(crate) struct PageSvgLayoutSource<'a, 'host> {
     runtime: &'host PageScriptHost,
     reads: &'a RefCell<StyleObservation<'host>>,
-    reference_targets: RefCell<HashSet<DomHandle>>,
-    id_lookups: RefCell<HashSet<SvgIdLookup<DomHandle>>>,
-    has_unresolved_reference: Cell<bool>,
+    references: RefCell<ReferenceObservation>,
+    embedded: RefCell<Option<SvgEmbeddedLayoutPass<'a, DomHandle>>>,
+}
+
+#[derive(Default)]
+struct ReferenceObservation {
+    targets: HashSet<DomHandle>,
+    id_lookups: HashSet<SvgIdLookup<DomHandle>>,
+    unresolved: bool,
+}
+
+impl ReferenceObservation {
+    fn finish(self, dom: &DomHost) -> Option<SvgReferenceDependencies<DomHandle>> {
+        if self.targets.is_empty() && self.id_lookups.is_empty() && !self.unresolved {
+            return None;
+        }
+        // Child-list damage records the parent. Deletion or relocation can
+        // sever the ancestor path before the next layout observes the change.
+        let parent = |node| dom.parent_node(node).or_else(|| dom.shadow_root_host(node));
+        let mut ancestors = HashSet::new();
+        for &target in &self.targets {
+            for node in std::iter::successors(parent(target), |&node| parent(node)) {
+                if !ancestors.insert(node) {
+                    break;
+                }
+            }
+        }
+        Some(SvgReferenceDependencies {
+            targets: self.targets.into_iter().collect(),
+            ancestors: ancestors.into_iter().collect(),
+            id_lookups: self.id_lookups.into_iter().collect(),
+            unresolved: self.unresolved,
+        })
+    }
 }
 
 impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
@@ -48,9 +77,8 @@ impl<'a, 'host> PageSvgLayoutSource<'a, 'host> {
         Self {
             runtime,
             reads,
-            reference_targets: RefCell::default(),
-            id_lookups: RefCell::default(),
-            has_unresolved_reference: Cell::new(false),
+            references: RefCell::default(),
+            embedded: RefCell::default(),
         }
     }
 
@@ -173,7 +201,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
             },
             |scope, id, target| {
                 observed_lookup = true;
-                self.id_lookups.borrow_mut().insert(SvgIdLookup {
+                self.references.borrow_mut().id_lookups.insert(SvgIdLookup {
                     scope,
                     id: Arc::from(id),
                     target,
@@ -185,20 +213,29 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 .dom_host()
                 .svg_use_source_for_node(target)
                 .map_or(target, |(_, source)| source);
-            self.reference_targets.borrow_mut().insert(source);
+            self.references.borrow_mut().targets.insert(source);
         } else if !observed_lookup {
-            self.has_unresolved_reference.set(true);
+            self.references.borrow_mut().unresolved = true;
         }
         target
     }
 
+    fn observe_references<T>(
+        &self,
+        solve: impl FnOnce() -> T,
+    ) -> (T, Option<SvgReferenceDependencies<DomHandle>>) {
+        let parent = self.references.take();
+        let output = solve();
+        let references = self.references.replace(parent);
+        (output, references.finish(self.dom_host()))
+    }
+
     fn use_instance(&self, element: DomHandle) -> Option<SvgUseInstance<DomHandle>> {
+        let mut references = self.references.borrow_mut();
         if let Some((_, instance)) = self.dom_host().svg_use_instance(element) {
-            self.reference_targets
-                .borrow_mut()
-                .insert(instance.source_root());
+            references.targets.insert(instance.source_root());
         } else {
-            self.has_unresolved_reference.set(true);
+            references.unresolved = true;
         }
         native_svg_use_instance(self.dom_host(), element)
     }
@@ -246,6 +283,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
             size,
             clips_overflow,
             services,
+            self.embedded.borrow_mut().as_mut(),
         )
     }
 }
@@ -341,43 +379,63 @@ pub(crate) fn pending_svg_geometry(
         .collect()
 }
 
+#[cfg(feature = "ace-protocol")]
 pub(crate) fn prepare_svg_geometry(
     runtime: &PageScriptHost,
     document: DomHandle,
     viewport: moli_layout::LayoutViewport,
     pending: Vec<(DomHandle, LayoutSize)>,
 ) -> SvgGeometry {
+    runtime.with_inline_svg_text_services(document, |services| {
+        prepare_svg_geometry_for_layout(runtime, document, viewport, pending, None, services)
+    })
+}
+
+pub(crate) fn prepare_svg_geometry_for_layout(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    viewport: moli_layout::LayoutViewport,
+    pending: Vec<(DomHandle, LayoutSize)>,
+    work: Option<&moli_layout::RetainedLayoutWorld<DomHandle>>,
+    services: Option<&mut DocumentLayoutServices>,
+) -> SvgGeometry {
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
         runtime, document, viewport, None,
     ));
-    runtime.with_inline_svg_text_services(document, |services| {
-        let text_services = services.map(RefCell::new);
-        pending
-            .into_iter()
-            .map(|(node, size)| {
+    let text_services = services.map(RefCell::new);
+    pending
+        .into_iter()
+        .map(|(node, size)| {
+            let solve = |style: &ResolvedLayoutStyle,
+                         size,
+                         options: InlineSvgSolveOptions<'_, DomHandle>| {
+                collect_input(
+                    runtime,
+                    node,
+                    style,
+                    size,
+                    &reads,
+                    text_services.as_ref(),
+                    options,
+                )
+                .map(Arc::new)
+            };
+            let input = if let Some(work) = work {
+                work.resolve_inline_svg_input(node, solve)
+            } else {
                 let computed = reads.borrow_mut().read(node).computed_values();
-                let input = computed
-                    .and_then(|computed| {
-                        let style = ResolvedLayoutStyle::from_stylo(computed);
-                        collect_input(
-                            runtime,
-                            node,
-                            &style,
-                            size,
-                            &reads,
-                            text_services.as_ref(),
-                            None,
-                        )
-                    })
-                    .map(Arc::new);
-                InlineSvgGeometry {
-                    root: node,
-                    objects: input.as_deref().map_or_else(Vec::new, project_geometry),
-                    input,
-                }
-            })
-            .collect()
-    })
+                computed.and_then(|computed| {
+                    let style = ResolvedLayoutStyle::from_stylo(computed);
+                    solve(&style, size, InlineSvgSolveOptions::default())
+                })
+            };
+            InlineSvgGeometry {
+                root: node,
+                objects: input.as_deref().map_or_else(Vec::new, project_geometry),
+                input,
+            }
+        })
+        .collect()
 }
 
 pub(super) fn collect_input<'host>(
@@ -387,46 +445,20 @@ pub(super) fn collect_input<'host>(
     viewport: LayoutSize,
     reads: &RefCell<StyleObservation<'host>>,
     text_services: Option<&RefCell<&mut DocumentLayoutServices>>,
-    reuse: Option<InlineSvgReuse<'_, DomHandle>>,
+    options: InlineSvgSolveOptions<'_, DomHandle>,
 ) -> Option<InlineSvgInput<DomHandle>> {
     #[cfg(test)]
     SOLVE_COUNT.with(|count| count.set(count.get() + 1));
     let source = PageSvgLayoutSource::new(runtime, reads);
-    let mut input = collect_svg_input_reusing(
+    *source.embedded.borrow_mut() = options.embedded;
+    collect_svg_input_reusing(
         &source,
         root,
         root_style.stylo_computed_values()?,
         viewport,
         text_services,
-        reuse,
-    )?;
-    let mut targets = source.reference_targets.into_inner();
-    let mut lookups = source.id_lookups.into_inner();
-    let mut unresolved = source.has_unresolved_reference.get();
-    if input.reused_node_count > 0
-        && let Some(reuse) = reuse
-    {
-        targets.extend(reuse.previous.reference_targets.iter().copied());
-        lookups.extend(reuse.previous.id_lookups.iter().cloned());
-        unresolved |= reuse.previous.has_unresolved_reference;
-    }
-    // Child-list mutations are recorded on the parent. Remember the old DOM
-    // path so removing or moving a definition still invalidates its consumers.
-    let dom = runtime.dom_host();
-    let parent = |node| dom.parent_node(node).or_else(|| dom.shadow_root_host(node));
-    let mut ancestors = HashSet::new();
-    for &target in &targets {
-        for node in std::iter::successors(parent(target), |&node| parent(node)) {
-            if !ancestors.insert(node) {
-                break;
-            }
-        }
-    }
-    input.reference_targets = targets.into_iter().collect();
-    input.reference_ancestors = ancestors.into_iter().collect();
-    input.id_lookups = lookups.into_iter().collect();
-    input.has_unresolved_reference = unresolved;
-    Some(input)
+        options.reuse,
+    )
 }
 
 pub(crate) fn project_geometry(input: &InlineSvgInput<DomHandle>) -> Vec<(DomHandle, LayoutQuad)> {
@@ -461,7 +493,7 @@ pub(crate) fn solve_svg_layout(
     node: DomHandle,
     style: &ResolvedLayoutStyle,
     viewport: LayoutSize,
-    reuse: Option<InlineSvgReuse<'_, DomHandle>>,
+    options: InlineSvgSolveOptions<'_, DomHandle>,
     services: &mut DocumentLayoutServices,
 ) -> Option<Arc<InlineSvgInput<DomHandle>>> {
     let reads = RefCell::new(super::style_resolver::layout_style_read_scope(
@@ -477,7 +509,7 @@ pub(crate) fn solve_svg_layout(
         viewport,
         &reads,
         Some(&RefCell::new(services)),
-        reuse,
+        options,
     )
     .map(Arc::new)
 }

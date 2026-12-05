@@ -1127,10 +1127,30 @@ impl PageScriptHost {
             else {
                 return Ok(());
             };
-            // Live style sampling runs outside the layout-state borrow.
             if !pending.is_empty() {
-                resolved.extend(crate::layout_renderer::prepare_svg_geometry(
-                    self, document, viewport, pending,
+                let state = self.document_layout_state.borrow();
+                let slot = state
+                    .latest_layout
+                    .slot(document)
+                    .ok_or(LayoutError::NoLayoutSnapshot)?;
+                let work = slot
+                    .published
+                    .as_ref()
+                    .and_then(|member| member.work.as_deref());
+                let mut services = slot.services.borrow_mut();
+                resolved.extend(self.with_inline_svg_font_declarations(
+                    document,
+                    services.get_or_insert_with(Default::default),
+                    |services| {
+                        crate::layout_renderer::prepare_svg_geometry_for_layout(
+                            self,
+                            document,
+                            viewport,
+                            pending,
+                            work,
+                            Some(services),
+                        )
+                    },
                 ));
             }
             Some((root, resolved))
