@@ -1,4 +1,7 @@
-use super::super::{apply_runtime_mutation_effects_to_dom_host, finish_runtime_mutation_effects};
+use super::super::{
+    AttributeChangedReactionPolicy, apply_runtime_mutation_effects_to_dom_host,
+    finish_runtime_mutation_effects,
+};
 use super::{
     insertion_plan::{
         TreeInsertionPlan, TreeInsertionPlanOptions, TreeInsertionSelectednessPolicy,
@@ -186,6 +189,12 @@ impl DocumentRuntime {
         }
         self.sync_tree_insertion_context_followups(scope, host_ptr, insertion_plan);
         self.enqueue_parser_tree_insertion_reactions_after_change(scope, host_ptr, insertion_plan);
+        self.enforce_details_exclusivity_after_insertion(
+            scope,
+            host_ptr,
+            &insertion_plan.subtree_plan.details,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+        );
         if profile.nonce_policy.hides_inserted_content_attributes()
             && insertion_plan.subtree_plan.may_have_nonce
             && self.dom_host.is_connected(insertion_plan.parent)

@@ -212,7 +212,14 @@ pub(super) fn perform_summary_click_default_action(
         return true;
     };
     let was_open = runtime.dom_host().has_attribute_ns(details, None, "open");
-    set_reflected_boolean_attribute(scope, runtime_ptr, details, "open", !was_open);
+    unsafe { &mut *runtime_ptr }
+        .set_reflected_boolean_attribute_appending_to_current_reaction_queue(
+            scope,
+            runtime_ptr,
+            details,
+            "open",
+            !was_open,
+        );
     true
 }
 

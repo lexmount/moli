@@ -11,6 +11,88 @@ fn custom_element_reactions_preserve_dom_exceptions_through_nested_callbacks() {
 }
 
 #[test]
+fn details_insertion_enqueues_connected_before_the_open_reaction() {
+    let mut vm = new_storage_html_test_vm("https://details-insertion-reactions.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.createElement("details");
+  first.setAttribute("name", "group");
+  first.open = true;
+  document.body.append(first);
+
+  const reactions = [];
+  customElements.define("ordered-details", class extends HTMLDetailsElement {
+    static observedAttributes = ["open"];
+    connectedCallback() {
+      reactions.push("connected=" + this.open);
+    }
+    attributeChangedCallback(name, oldValue, newValue) {
+      reactions.push(name + "=" + newValue);
+    }
+  }, {extends: "details"});
+  const second = document.createElement("details", {is: "ordered-details"});
+  second.setAttribute("name", "group");
+  second.open = true;
+  reactions.length = 0;
+  document.body.append(second);
+  return reactions.join(",");
+})()
+"#,
+        )
+        .expect("details insertion reactions should evaluate");
+
+    assert_eq!(result, "connected=false,open=null");
+}
+
+#[test]
+fn summary_activation_queues_reactions_after_the_active_callback() {
+    let mut vm = new_storage_html_test_vm("https://summary-activation-reactions.test/");
+    let synchronous = vm
+        .eval(
+            r#"
+(() => {
+  const log = globalThis.detailsReactions = [];
+  const makeDetails = id => {
+    const node = document.createElement("details", {is: "nested-details"});
+    node.id = id;
+    node.append(document.createElement("summary"));
+    return node;
+  };
+  customElements.define("nested-details", class extends HTMLDetailsElement {
+    static observedAttributes = ["open", "data-x"];
+    connectedCallback() {
+      if (this.id !== "subject") return;
+      log.push("connected");
+      this.setAttribute("data-x", "1");
+      this.firstChild.click();
+      other.firstChild.click();
+      log.push("connected-end");
+    }
+    attributeChangedCallback(name, oldValue, newValue) {
+      log.push(this.id + "/" + name + "=" + newValue);
+    }
+  }, {extends: "details"});
+  const other = document.body.appendChild(makeDetails("other"));
+  document.body.append(makeDetails("subject"));
+  return log.join(",");
+})()
+"#,
+        )
+        .expect("summary activation reaction order should evaluate");
+
+    assert_eq!(
+        synchronous,
+        "connected,subject/data-x=1,connected-end,subject/open="
+    );
+    assert_eq!(
+        vm.eval("detailsReactions.join(',')").unwrap(),
+        "connected,subject/data-x=1,connected-end,subject/open=,other/open="
+    );
+}
+
+#[test]
 fn template_adoption_reactions_use_each_associated_tree_document() {
     let mut vm = new_parsed_test_vm(
         "https://template-adoption-reactions.test/",

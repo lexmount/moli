@@ -32,8 +32,8 @@ impl CustomElementReactionCoordinator {
         self.stack.push(ElementQueue::default());
     }
 
-    pub(super) fn pop_element_queue(&mut self) {
-        self.stack.pop();
+    pub(super) fn pop_element_queue(&mut self) -> Option<ElementQueue> {
+        self.stack.pop()
     }
 
     pub(super) fn enqueue_reaction(
@@ -63,10 +63,6 @@ impl CustomElementReactionCoordinator {
         self.element_reactions
             .get(&handle)
             .is_some_and(|queue| queue.pending_reactions_end_with(reaction))
-    }
-
-    pub(super) fn next_current_element(&mut self) -> Option<DomHandle> {
-        self.stack.last_mut()?.next()
     }
 
     pub(super) fn next_backup_element(&mut self) -> Option<DomHandle> {
@@ -155,7 +151,9 @@ mod tests {
 
         reactions.push_element_queue();
         assert!(!reactions.enqueue_reaction(handle(1), CustomElementReaction::Connected));
-        assert_eq!(reactions.next_current_element(), Some(handle(1)));
-        reactions.pop_element_queue();
+        let mut queue = reactions
+            .pop_element_queue()
+            .expect("current element queue");
+        assert_eq!(queue.next(), Some(handle(1)));
     }
 }
