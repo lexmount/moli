@@ -1,11 +1,23 @@
 use std::collections::{HashMap, VecDeque};
 
 use moli_core::{RendererOutputCursor, RendererOutputStreamIdentity};
-use moli_protocol::{
-    ProtocolSchedulerWork, ProtocolSchedulerWorkKind, ProtocolWorkPublishSequence,
-};
+use moli_protocol::{ProtocolSchedulerWork, ProtocolSchedulerWorkKind, RendererOutputDependencies};
 
 use super::ProtocolOutputSequence;
+
+pub(crate) struct FencedDelivery<T> {
+    pub(super) dependencies: RendererOutputDependencies,
+    pub(super) payload: T,
+}
+
+impl<T> std::fmt::Debug for FencedDelivery<T> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FencedDelivery")
+            .field("dependencies", &self.dependencies)
+            .finish_non_exhaustive()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProtocolSchedulerStep {
@@ -22,7 +34,24 @@ pub(super) enum WorkQueue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadyProtocolTurn {
     RendererOutput(RendererOutputCursor),
-    Work(WorkQueue, ProtocolWorkPublishSequence),
+    Work(WorkQueue, usize),
+}
+
+#[derive(Debug)]
+// Work already resides in a heap-backed queue. Keep common protocol work inline.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum QueuedWork<T> {
+    Protocol(ProtocolSchedulerWork),
+    Delivery(FencedDelivery<T>),
+}
+
+impl<T> QueuedWork<T> {
+    pub(super) fn protocol(&self) -> Option<&ProtocolSchedulerWork> {
+        match self {
+            Self::Protocol(work) => Some(work),
+            Self::Delivery(_) => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -42,17 +71,17 @@ pub(super) struct RendererOutputPublicationWork {
 }
 
 #[derive(Debug)]
-pub(super) struct SchedulerQueues {
+pub(super) struct SchedulerQueues<T> {
     renderer_outputs:
         HashMap<RendererOutputStreamIdentity, VecDeque<RendererOutputPublicationWork>>,
     active_streams: VecDeque<RendererOutputStreamIdentity>,
-    browser_output: VecDeque<ProtocolSchedulerWork>,
-    owner_actions: VecDeque<ProtocolSchedulerWork>,
+    browser_output: VecDeque<QueuedWork<T>>,
+    owner_actions: VecDeque<QueuedWork<T>>,
     next_protocol_work_publish_sequence: u64,
     pub(super) next_lane: usize,
 }
 
-impl Default for SchedulerQueues {
+impl<T> Default for SchedulerQueues<T> {
     fn default() -> Self {
         Self {
             renderer_outputs: HashMap::new(),
@@ -65,7 +94,7 @@ impl Default for SchedulerQueues {
     }
 }
 
-impl SchedulerQueues {
+impl<T> SchedulerQueues<T> {
     pub(super) fn protocol_residence_len(&self) -> usize {
         self.renderer_outputs
             .values()
@@ -75,26 +104,36 @@ impl SchedulerQueues {
             + self.owner_actions.len()
     }
 
-    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<ProtocolSchedulerWork> {
+    pub(super) fn work_queue(&self, queue: WorkQueue) -> &VecDeque<QueuedWork<T>> {
         match queue {
             WorkQueue::OwnerAction => &self.owner_actions,
             WorkQueue::BrowserOutput => &self.browser_output,
         }
     }
 
-    pub(super) fn take_work(
-        &mut self,
-        queue: WorkQueue,
-        sequence: ProtocolWorkPublishSequence,
-    ) -> ProtocolSchedulerWork {
+    pub(super) fn take_work(&mut self, queue: WorkQueue, index: usize) -> QueuedWork<T> {
         let queue = match queue {
             WorkQueue::OwnerAction => &mut self.owner_actions,
             WorkQueue::BrowserOutput => &mut self.browser_output,
         };
-        let index = queue
-            .binary_search_by_key(&sequence.get(), |work| work.publish_sequence().get())
-            .expect("selected work remains queued");
         queue.remove(index).expect("selected work exists")
+    }
+
+    pub(super) fn enqueue_delivery(&mut self, delivery: FencedDelivery<T>) {
+        self.browser_output
+            .push_back(QueuedWork::Delivery(delivery));
+    }
+
+    pub(super) fn delivery_is_ready(
+        &self,
+        state: &moli_protocol::ProtocolWorkflowState<'_>,
+        delivery: &FencedDelivery<T>,
+    ) -> bool {
+        delivery.dependencies.iter().all(|fence| {
+            let cursor = fence.cursor();
+            state.renderer_output_cursor_is_projected(cursor)
+                && self.renderer_output(cursor).is_none()
+        })
     }
 
     #[cfg(test)]
@@ -286,6 +325,7 @@ impl SchedulerQueues {
                 .is_some_and(|predecessor| {
                     self.browser_output
                         .iter()
+                        .filter_map(QueuedWork::protocol)
                         .any(|output| output.publish_sequence() == predecessor)
                 })
             || work
@@ -312,9 +352,9 @@ impl SchedulerQueues {
     pub(super) fn enqueue_protocol_work(&mut self, work: ProtocolSchedulerWork) {
         self.admit_protocol_work_publish_sequence(work.publish_sequence());
         if work.kind() == ProtocolSchedulerWorkKind::ProtocolObservation {
-            self.browser_output.push_back(work);
+            self.browser_output.push_back(QueuedWork::Protocol(work));
         } else {
-            self.owner_actions.push_back(work);
+            self.owner_actions.push_back(QueuedWork::Protocol(work));
         }
     }
 }

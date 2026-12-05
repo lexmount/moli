@@ -1,7 +1,12 @@
+use std::convert::Infallible;
+
 use moli_core::RendererOutputTransportMessage;
 use tokio::sync::mpsc;
 
-use super::{CdpScheduler, ProtocolOutputSequence, protocol_residence::ProtocolSchedulerStep};
+use super::{
+    CdpScheduler, ProtocolOutputSequence,
+    protocol_residence::{FencedDelivery, ProtocolSchedulerStep},
+};
 
 /// Coalesces ready output and owner actions into a later adapter turn.
 /// CDP, BiDi and Classic share the same per-connection queues.
@@ -16,9 +21,20 @@ pub(crate) enum ProtocolAdapterSchedulerInput {
 }
 
 /// Result of consuming one shared adapter-scheduler input.
-pub(crate) enum ProtocolAdapterSchedulerAdvance {
+pub(crate) enum ProtocolAdapterSchedulerAdvance<T = Infallible> {
     Idle,
     ProtocolResidenceCompleted(ProtocolOutputSequence),
+    Delivery(FencedDelivery<T>),
+}
+
+impl ProtocolAdapterSchedulerAdvance {
+    pub(crate) fn into_protocol_output(self) -> ProtocolOutputSequence {
+        match self {
+            Self::Idle => ProtocolOutputSequence::empty(),
+            Self::ProtocolResidenceCompleted(output) => output,
+            Self::Delivery(delivery) => match delivery.payload {},
+        }
+    }
 }
 
 impl Default for ProtocolAdapterScheduler {
@@ -37,9 +53,9 @@ impl ProtocolAdapterScheduler {
     ///
     /// Sending through a local channel returns control to the adapter loop;
     /// work never executes recursively inside its producer.
-    pub(crate) fn schedule_turn_if_needed(
+    pub(crate) fn schedule_turn_if_needed<T>(
         &mut self,
-        scheduler: &CdpScheduler,
+        scheduler: &CdpScheduler<T>,
         exclusive_owner_turn: bool,
     ) {
         if exclusive_owner_turn || self.turn_scheduled {
@@ -75,20 +91,20 @@ impl ProtocolAdapterScheduler {
         ProtocolAdapterSchedulerInput::Turn
     }
 
-    pub(crate) fn ingest_renderer_publication(
+    pub(crate) fn ingest_renderer_publication<T>(
         &mut self,
-        scheduler: &mut CdpScheduler,
+        scheduler: &mut CdpScheduler<T>,
         publication: RendererOutputTransportMessage,
     ) -> ProtocolOutputSequence {
         scheduler.ingest_renderer_publication(publication)
     }
 
     /// Advances at most one ready output or owner action.
-    pub(crate) fn advance_input(
+    pub(crate) fn advance_input<T>(
         &mut self,
-        scheduler: &mut CdpScheduler,
+        scheduler: &mut CdpScheduler<T>,
         input: ProtocolAdapterSchedulerInput,
-    ) -> ProtocolAdapterSchedulerAdvance {
+    ) -> ProtocolAdapterSchedulerAdvance<T> {
         match input {
             ProtocolAdapterSchedulerInput::Turn => {
                 self.turn_scheduled = false;
@@ -97,14 +113,16 @@ impl ProtocolAdapterScheduler {
         }
     }
 
-    fn advance_turn(&mut self, scheduler: &mut CdpScheduler) -> ProtocolAdapterSchedulerAdvance {
-        match scheduler.try_advance_ready_turn() {
-            Some(output) => ProtocolAdapterSchedulerAdvance::ProtocolResidenceCompleted(output),
-            None => ProtocolAdapterSchedulerAdvance::Idle,
-        }
+    fn advance_turn<T>(
+        &mut self,
+        scheduler: &mut CdpScheduler<T>,
+    ) -> ProtocolAdapterSchedulerAdvance<T> {
+        scheduler
+            .try_advance_ready_turn_with_delivery()
+            .unwrap_or(ProtocolAdapterSchedulerAdvance::Idle)
     }
 
-    fn next_scheduler_step(&self, scheduler: &CdpScheduler) -> ProtocolSchedulerStep {
+    fn next_scheduler_step<T>(&self, scheduler: &CdpScheduler<T>) -> ProtocolSchedulerStep {
         scheduler.next_protocol_scheduler_step()
     }
 }
