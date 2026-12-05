@@ -1,7 +1,7 @@
-//! Bounded raster buffers, image codecs, and immutable SVG image trees.
+//! Bounded raster buffers, image codecs, and SVG image metadata.
 //!
 //! This crate deliberately does not know about DOM, layout, paint snapshots,
-//! or protocol commands. It owns metadata-only probes and bounded decode/parse
+//! or protocol commands. It owns metadata-only probes and bounded decode
 //! contracts; renderer resource owners decide when and how long results live.
 
 mod bounded;
@@ -26,7 +26,6 @@ pub use raster::{
 };
 pub use rgba::{GAUSSIAN_BLUR_OUTSET, RgbaImage, RgbaImageError, validate_gaussian_blur};
 pub use svg::{
-    MAX_ENCODED_SVG_BYTES, MAX_SVG_ELEMENT_DEPTH, SvgDecodeError, SvgImage, SvgImageMetadata,
-    decode_svg_image, decode_svg_image_with_metadata, probe_svg_image,
-    svg_image_metadata_from_root_attributes,
+    MAX_ENCODED_SVG_BYTES, MAX_SVG_ELEMENT_DEPTH, SvgDecodeError, SvgImageMetadata,
+    probe_svg_image, svg_image_metadata_from_root_attributes,
 };

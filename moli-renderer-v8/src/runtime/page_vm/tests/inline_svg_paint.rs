@@ -2653,21 +2653,8 @@ document.body.innerHTML = `
     .expect("inline SVG overflow fixture should run");
 }
 
-// Inline SVG text is painted from a `usvg::Tree` reparsed out of the live
-// subtree, so text only survives when the root carries the font that applies
-// to it. Two otherwise identical badges draw the same string: one inherits its
-// `font-family`/`font-weight` from document CSS, the other authors the very
-// same values inside the SVG. Both must produce the same glyph pixels.
-//
-// This isolates the consumer-visible behavior instead of raw pixel presence:
-// once `moli-image` resolves an installed default family, a badge that *lost*
-// its inherited font still paints glyphs, so a "some bright pixels exist"
-// check would pass while the inherited font was silently replaced. Comparing
-// the two badges fails as soon as the serialized root stops carrying the
-// computed font, and it also fails if a quoted family breaks the serialized
-// `style` attribute (the escaped text is what the parse actually consumes).
-// A host that has no installed font at all leaves both badges blank, which
-// the glyph-presence assertion reports.
+// Native SVG text inherits the document's computed font family and weight.
+// Compare the glyph pixels with the same values authored directly on the SVG.
 #[tokio::test(flavor = "current_thread")]
 async fn screenshot_keeps_inherited_inline_svg_font_equal_to_an_authored_one() {
     run_page_vm_async_test(async move {

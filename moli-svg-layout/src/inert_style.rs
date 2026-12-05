@@ -119,18 +119,6 @@ impl ImageStylesheets {
         let (lock, ua) = &*IMAGE_UA;
         let adapter = StyloDomStyleAdapter::with_shared_lock(lock.clone());
         let document = host.document_handle();
-        for (&node, declarations) in &self.inline {
-            adapter.set_inline_style_attribute(
-                node,
-                InlineStyleSnapshot {
-                    document,
-                    source: None,
-                    url_data: self.base.clone(),
-                    quirks_mode: QuirksMode::NoQuirks,
-                    declarations: declarations.clone(),
-                },
-            );
-        }
         let device = Device::new(
             MediaType::screen(),
             QuirksMode::NoQuirks,
@@ -152,6 +140,18 @@ impl ImageStylesheets {
         stylist.flush(&StylesheetGuards::same(&guard));
         let _layout = LayoutThread::enter();
         adapter.with_bound_host(host, |binding| {
+            for (&node, declarations) in &self.inline {
+                adapter.set_inline_style_attribute(
+                    node,
+                    InlineStyleSnapshot {
+                        document,
+                        source: None,
+                        url_data: self.base.clone(),
+                        quirks_mode: QuirksMode::NoQuirks,
+                        declarations: declarations.clone(),
+                    },
+                );
+            }
             let shared = SharedStyleContext {
                 stylist: &stylist,
                 visited_styles_enabled: false,

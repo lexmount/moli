@@ -414,4 +414,52 @@ mod tests {
         assert_eq!(at(&rendered, 5, 5), [0, 0, 255, 255]);
         assert_eq!(at(&rendered, 15, 5), [0, 0, 0, 0]);
     }
+
+    #[test]
+    fn image_document_resolves_internal_xml_entities_and_bounds_expanded_depth() {
+        let source = |groups| {
+            format!(
+                r#"<!DOCTYPE svg [<!ENTITY shape "{}<rect width='10' height='10' fill='red'/>{}">]>
+                   <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">&shape;</svg>"#,
+                "<g>".repeat(groups),
+                "</g>".repeat(groups),
+            )
+        };
+        let parsed = image(source(256).as_bytes());
+        let scene = parsed.layout(LayoutSize::new(10.0, 10.0)).unwrap();
+        assert_eq!(at(&pixels(&scene), 5, 5), [255, 0, 0, 255]);
+
+        let url = Url::parse("https://example.test/tile.svg").unwrap();
+        let too_deep = source(MAX_SVG_ELEMENT_DEPTH - 1);
+        assert!(matches!(
+            SvgImageDocument::parse(too_deep.as_bytes(), url),
+            Err(SvgImageDocumentError::TreeBudget)
+        ));
+    }
+
+    #[test]
+    fn image_document_preserves_stylesheet_colors_inside_paint_servers() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+            <style><![CDATA[
+                stop { stop-color: color(display-p3 .5 0 0) }
+                .blue { stop-color: currentColor }
+            ]]></style>
+            <defs color="color(display-p3 0 0 1)">
+                <linearGradient id="g">
+                    <stop offset=".4" style="stop-opacity:.5"/>
+                    <stop offset=".6" class="blue"/>
+                </linearGradient>
+                <clipPath id="c"><rect width="20" height="8"/></clipPath>
+            </defs>
+            <rect width="20" height="10" clip-path="url(#c)" fill="url(#g)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(20.0, 10.0)).unwrap());
+        let left = at(&rendered, 2, 4);
+        assert!((137..=143).contains(&left[0]), "{left:?}");
+        assert_eq!(left[1..], [0, 0, 128]);
+        assert_eq!(at(&rendered, 17, 4), [0, 0, 255, 255]);
+        assert_eq!(at(&rendered, 17, 9), [0, 0, 0, 0]);
+    }
 }

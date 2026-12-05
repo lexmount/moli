@@ -115,6 +115,22 @@ impl XmlParser {
             sink.finish().finish_live_tree();
             return Some(());
         }
+        // The streaming XML tokenizer does not expand internal DTD entities.
+        // Inert documents can resolve them up front through the same tree sink.
+        if let Some((name, external_id)) = xmlparser::Tokenizer::from(xml)
+            .map_while(Result::ok)
+            .take_while(|token| !matches!(token, xmlparser::Token::ElementStart { .. }))
+            .find_map(|token| match token {
+                xmlparser::Token::DtdStart {
+                    name, external_id, ..
+                } => Some((name, external_id)),
+                _ => None,
+            })
+        {
+            sink.parse_internal_subset(xml, name.as_str(), external_id);
+            sink.finish().finish_live_tree();
+            return Some(());
+        }
         let mut parser = parse_xml_document(sink, XmlParseOpts::default());
         for chunk in html_chunks(xml) {
             parser.process(XmlStrTendril::from(chunk));
@@ -142,6 +158,98 @@ impl PartialEq for XmlParseHandle {
 impl Eq for XmlParseHandle {}
 
 impl<'a> XmlDocumentSink<'a> {
+    fn parse_internal_subset(
+        &self,
+        source: &str,
+        doctype: &str,
+        external_id: Option<xmlparser::ExternalId<'_>>,
+    ) {
+        let tree = match roxmltree::Document::parse_with_options(
+            source,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                nodes_limit: 262_144,
+                entity_resolver: None,
+            },
+        ) {
+            Ok(tree) => tree,
+            Err(error) => {
+                self.parse_error(Cow::Owned(error.to_string()));
+                return;
+            }
+        };
+        let (public_id, system_id) = match external_id {
+            Some(xmlparser::ExternalId::Public(public, system)) => {
+                (public.as_str(), system.as_str())
+            }
+            Some(xmlparser::ExternalId::System(system)) => ("", system.as_str()),
+            None => ("", ""),
+        };
+        let mut target = self.target.borrow_mut();
+        let target = &mut *target;
+        target.append_doctype(doctype.into(), public_id.into(), system_id.into());
+        let mut parents = vec![(target.document_handle, tree.root().children())];
+        while let Some((parent, children)) = parents.last_mut() {
+            let parent = *parent;
+            let Some(node) = children.next() else {
+                let _ = target
+                    .construction
+                    .finish_children(&mut target.dom_host, parent);
+                parents.pop();
+                continue;
+            };
+            let child = match node.node_type() {
+                roxmltree::NodeType::Element => {
+                    let name = node.tag_name();
+                    let namespace = name.namespace().unwrap_or_default();
+                    let name = XmlQualName::new(
+                        node.lookup_prefix(namespace).map(Into::into),
+                        namespace.into(),
+                        name.name().into(),
+                    );
+                    let attrs = node
+                        .attributes()
+                        .map(|attribute| {
+                            let prefix = source[attribute.range_qname()]
+                                .split_once(':')
+                                .map(|(prefix, _)| prefix.into());
+                            XmlAttribute {
+                                name: XmlQualName::new(
+                                    prefix,
+                                    attribute.namespace().unwrap_or_default().into(),
+                                    attribute.name().into(),
+                                ),
+                                value: attribute.value().into(),
+                            }
+                        })
+                        .collect();
+                    let child = target.create_element(name, attrs);
+                    parents.push((child.node_id, node.children()));
+                    child
+                }
+                roxmltree::NodeType::Text => {
+                    target.append(
+                        parent,
+                        XmlNodeOrText::AppendText(node.text().unwrap_or_default().into()),
+                    );
+                    continue;
+                }
+                roxmltree::NodeType::Comment => {
+                    target.create_comment(node.text().unwrap_or_default().into())
+                }
+                roxmltree::NodeType::PI => {
+                    let pi = node.pi().expect("processing instruction");
+                    target.create_processing_instruction(
+                        pi.target.into(),
+                        pi.value.unwrap_or_default().into(),
+                    )
+                }
+                roxmltree::NodeType::Root => unreachable!("children of the XML document"),
+            };
+            target.append(parent, XmlNodeOrText::AppendNode(child));
+        }
+    }
+
     /// Keep partial trees for errors inside the document element, but stop
     /// before tree construction when the prologue itself is malformed.
     fn note_lexical_errors(&self, source: &str) -> ControlFlow<()> {
