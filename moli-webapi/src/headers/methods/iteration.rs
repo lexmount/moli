@@ -69,9 +69,7 @@ pub fn headers_keys_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Keys) {
         rv.set(iter);
     } else {
@@ -84,9 +82,7 @@ pub fn headers_values_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Values) {
         rv.set(iter);
     } else {
@@ -99,9 +95,7 @@ pub fn headers_entries_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if let Some(iter) = live_headers_iterator(scope, this, HeadersIteratorKind::Entries) {
         rv.set(iter);
     } else {
@@ -114,9 +108,7 @@ pub fn headers_for_each_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     let Some(parsed) = webidl::parse_args::<HeadersForEachArgs>(scope, &args) else {
         return;
     };

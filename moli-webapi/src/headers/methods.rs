@@ -17,17 +17,6 @@ pub(super) use self::mutation::{
 };
 use moli_webapi_declare::WebApiFunctionTemplate;
 
-pub(super) fn require_headers_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    receiver: v8::Local<'s, v8::Object>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    if web_api_interfaces::Headers::is_instance(scope, receiver) {
-        return Some(receiver);
-    }
-    throw_type_error(scope, "Illegal invocation");
-    None
-}
-
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Headers, enumerable)]
 struct HeadersPrototypeMethodsDeclaration {

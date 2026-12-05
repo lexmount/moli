@@ -38,9 +38,7 @@ pub fn headers_set_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if reject_immutable_headers(scope, this) {
         return;
     }
@@ -77,9 +75,7 @@ pub fn headers_delete_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if reject_immutable_headers(scope, this) {
         return;
     }
@@ -100,9 +96,7 @@ pub fn headers_append_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(this) = require_headers_receiver(scope, args.this()) else {
-        return;
-    };
+    let this = args.this();
     if reject_immutable_headers(scope, this) {
         return;
     }
