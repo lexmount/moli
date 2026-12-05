@@ -6,7 +6,7 @@ use super::super::node::{
 };
 use super::super::{
     PageScriptHost, throw_dom_exception, validate_attribute_name, validate_element_name,
-    validate_qualified_element_name_and_namespace, validate_qualified_name_and_namespace,
+    validate_qualified_element_name_and_namespace,
 };
 use super::{
     DocumentCreateElementArgs, DocumentCreateElementNsArgs, XHTML_NS,
