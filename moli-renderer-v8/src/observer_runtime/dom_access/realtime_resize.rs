@@ -104,6 +104,10 @@ pub(crate) fn begin_realtime_resize_observer_sampling(
     registry(host).begin_realtime_resize_observer_sampling(sources)
 }
 
+pub(crate) fn resize_observer_sampling_sources(host: &PageScriptHost) -> Vec<DomHandle> {
+    registry(host).resize_observer_sampling_sources()
+}
+
 pub(crate) fn realtime_resize_observer_box_was_removed(
     host: &PageScriptHost,
     source: crate::document_runtime::DomHandle,

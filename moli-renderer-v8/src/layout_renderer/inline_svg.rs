@@ -345,6 +345,40 @@ pub(crate) fn solve_count() -> usize {
     SOLVE_COUNT.with(Cell::get)
 }
 
+pub(super) fn required_embedded_css_svg_roots(
+    runtime: &PageScriptHost,
+    document: DomHandle,
+    layout_root: DomHandle,
+) -> HashSet<DomHandle> {
+    let host = runtime.dom_host();
+    let sources = crate::observer_runtime::resize_observer_sampling_sources(runtime);
+    #[cfg(feature = "devtools")]
+    let sources = sources
+        .into_iter()
+        .chain(runtime.watched_wheel_scroll_sources(document));
+    let mut roots = HashSet::new();
+    for source in sources {
+        if host.owner_document_handle(source) != Some(document) {
+            continue;
+        }
+        let ancestors = std::iter::successors(Some(source), |&node| {
+            crate::dom_presentation::flat_parent(host, layout_root, node)
+        });
+        let mut inside_foreign_object = false;
+        for node in ancestors.skip(1) {
+            let Some(element) = host.element(node) else {
+                continue;
+            };
+            if element.is_svg_element("foreignObject") {
+                inside_foreign_object = true;
+            } else if inside_foreign_object && element.is_svg_element("svg") {
+                roots.insert(node);
+            }
+        }
+    }
+    roots
+}
+
 pub(crate) fn pending_svg_geometry(
     runtime: &PageScriptHost,
     tree: &moli_layout::FrozenLayoutTree<DomHandle>,

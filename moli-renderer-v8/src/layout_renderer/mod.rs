@@ -32,7 +32,10 @@ pub(crate) use working_sets::{
     DocumentLayout, DocumentLayoutRevisions, PublishedDocumentLayout, ScreenLayoutEnvironment,
 };
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+};
 
 use moli_layout::{
     DocumentLayoutServices, EmbeddedFrameRenderer, FrozenLayoutTree, LayoutError,
@@ -239,6 +242,9 @@ fn build_document_layout_pass<'host>(
     let source_ready = profile_started.map(|_| std::time::Instant::now());
     let mut styles_ready = None;
     let collect_screen_styles = feedback.screen.is_some();
+    // Wheel watches and active observer broadcasts validate against each new
+    // publication, including one that discarded the previous SVG input.
+    let required_svg_roots = OnceCell::new();
     let mut document_coverage = collect_screen_styles.then(ScreenStyleCoverage::default);
     let result = (|| {
         let mut prepare = || {
@@ -307,7 +313,17 @@ fn build_document_layout_pass<'host>(
                     feedback,
                     render_frame,
                 },
-                freeze_svg_inputs,
+                &|svg_root| {
+                    freeze_svg_inputs
+                        || (collect_screen_styles
+                            && required_svg_roots
+                                .get_or_init(|| {
+                                    inline_svg::required_embedded_css_svg_roots(
+                                        runtime, document, root,
+                                    )
+                                })
+                                .contains(&svg_root))
+                },
                 freeze_svg_inputs || collect_screen_styles,
             )
         };
@@ -374,7 +390,7 @@ fn finish_layout_with_svg_sources(
     source: &source_view::NativeLayoutSourceView<'_>,
     services: &mut DocumentLayoutServices,
     frames: &mut impl EmbeddedFrameRenderer<DomHandle>,
-    freeze_svg_inputs: bool,
+    freeze_svg_inputs: &dyn Fn(DomHandle) -> bool,
     publishes_geometry: bool,
 ) -> Result<LayoutPassResult<DomHandle>, LayoutError> {
     let svg_text_services = RefCell::new(services);

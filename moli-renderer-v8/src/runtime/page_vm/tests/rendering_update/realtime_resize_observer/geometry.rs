@@ -1,6 +1,93 @@
 use super::*;
 
 #[test]
+fn realtime_ro_foreign_object_reports_css_box_sizes_across_publications() {
+    run_page_vm_large_stack_async_test("realtime-ro-foreign-object", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        let mut surface = crate::protocol_types::ViewportSurface {
+            inner_width: 800,
+            inner_height: 600,
+            device_pixel_ratio: 2.0,
+            ..Default::default()
+        };
+        page.set_viewport_surface(Some(surface)).unwrap();
+        page.vm_mut().eval(r#"
+            document.body.innerHTML=`<svg width="320" height="160" viewBox="0 0 160 80">
+                <foreignObject x="10" y="10" width="145" height="65">
+                    <div id="target" style="width:80px;height:40px;padding:2px;border:1px solid"></div>
+                </foreignObject></svg>`;
+            window.rects=[]; window.content=[]; window.border=[]; window.pixels=[];
+            const size = box => [box.inlineSize, box.blockSize];
+            new ResizeObserver(([e]) => {
+                rects.push([e.contentRect.width,e.contentRect.height]);
+                content.push(size(e.contentBoxSize[0]));
+            }).observe(target);
+            new ResizeObserver(([e]) => border.push(size(e.borderBoxSize[0])))
+                .observe(target,{box:'border-box'});
+            new ResizeObserver(([e]) => pixels.push(size(e.devicePixelContentBoxSize[0])))
+                .observe(target,{box:'device-pixel-content-box'});
+        "#).unwrap();
+        let samples = "JSON.stringify([rects,content,border,pixels])";
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval(samples).unwrap(),
+            "[[[80,40]],[[80,40]],[[86,46]],[[160,80]]]"
+        );
+
+        page.vm_mut().eval("target.style.width='120px'").unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval(samples).unwrap(),
+            "[[[80,40],[120,40]],[[80,40],[120,40]],[[86,46],[126,46]],[[160,80],[240,80]]]"
+        );
+
+        surface.device_pixel_ratio = 3.0;
+        page.set_viewport_surface(Some(surface)).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval(samples).unwrap(),
+            "[[[80,40],[120,40]],[[80,40],[120,40]],[[86,46],[126,46]],[[160,80],[240,80],[360,120]]]"
+        );
+    });
+}
+
+#[test]
+fn realtime_ro_foreign_object_broadcast_uses_the_latest_published_css_boxes() {
+    run_page_vm_large_stack_async_test("realtime-ro-foreign-object-broadcast", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        for (flush, expected) in [(false, "[80,120]"), (true, "[120]")] {
+            let mut page = realtime_page(&loader);
+            page.vm_mut()
+                .eval(
+                    r#"
+                document.body.innerHTML=`<div id="trigger" style="width:5px;height:5px"></div>
+                    <svg id="root" width="160" height="80"><foreignObject width="140" height="60">
+                        <div id="target" style="width:80px;height:40px"></div>
+                    </foreignObject></svg>`;
+                window.samples=[];
+            "#,
+                )
+                .unwrap();
+            page.vm_mut().eval(&format!(r#"
+                new ResizeObserver(() => {{
+                    root.setAttribute('width','200');
+                    target.style.width='120px';
+                    if ({flush}) void document.body.offsetWidth;
+                }}).observe(trigger);
+                new ResizeObserver(([entry]) => samples.push(entry.contentRect.width)).observe(target);
+            "#)).unwrap();
+            run_opportunity(&mut page, &loader).await.unwrap();
+            assert_eq!(
+                page.vm_mut().eval("JSON.stringify(samples)").unwrap(),
+                expected,
+                "earlier observer forces layout: {flush}"
+            );
+        }
+    });
+}
+
+#[test]
 fn realtime_ro_reports_padding_and_snaps_device_pixels_at_the_layout_position() {
     run_page_vm_large_stack_async_test("realtime-ro-pixel-position", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

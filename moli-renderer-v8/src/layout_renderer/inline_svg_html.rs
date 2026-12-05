@@ -110,7 +110,7 @@ pub(super) fn layout_svg_foreign_object(
         &source,
         services,
         &mut NoEmbeddedFrames,
-        true,
+        &|_| true,
         true,
     )
     .ok()?;

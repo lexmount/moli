@@ -1059,7 +1059,7 @@ impl PageScriptHost {
         use_services(services)
     }
 
-    fn prepare_svg_query_geometry(
+    pub(crate) fn prepare_svg_query_geometry(
         &self,
         document: DomHandle,
         queries: &[LayoutQuery<DomHandle>],
@@ -1078,6 +1078,7 @@ impl PageScriptHost {
                 LayoutQuery::ClientRects { source }
                 | LayoutQuery::ContentQuads { source }
                 | LayoutQuery::ElementMetrics { source }
+                | LayoutQuery::ResizeObserverMetrics { source }
                 | LayoutQuery::ScrollIntoViewGeometry { source } => Some(source),
                 LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
                 _ => None,

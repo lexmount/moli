@@ -115,22 +115,28 @@ pub(crate) fn gather_realtime_resize_observers<'s>(
     for (_, observer) in observers {
         let active = v8::Array::new(scope, 0);
         if let Some(targets) = resize_observer_targets(scope, observer) {
-            for_each_active_resize_observation(scope, targets, |scope, measurement| {
-                if target_depth(scope, unsafe { &*host_ptr }, measurement.entry.target) > depth {
-                    if let Some(record) = measurement.record {
-                        let _ = active.set_index(scope, active.length(), record.into());
-                        if let Some(source) = crate::native_bridge::branded_node_handle(
-                            scope,
-                            measurement.entry.target,
-                            web_api_interfaces::Element::DESCRIPTOR,
-                        ) {
-                            result.sources.push(source);
+            for_each_resize_observation(
+                scope,
+                targets,
+                ResizeObservationPhase::Gather,
+                |scope, measurement| {
+                    if target_depth(scope, unsafe { &*host_ptr }, measurement.entry.target) > depth
+                    {
+                        if let Some(record) = measurement.record {
+                            let _ = active.set_index(scope, active.length(), record.into());
+                            if let Some(source) = crate::native_bridge::branded_node_handle(
+                                scope,
+                                measurement.entry.target,
+                                web_api_interfaces::Element::DESCRIPTOR,
+                            ) {
+                                result.sources.push(source);
+                            }
                         }
+                    } else {
+                        result.skipped = true;
                     }
-                } else {
-                    result.skipped = true;
-                }
-            })?;
+                },
+            )?;
         }
         // Use the existing traced record slot as the frame route's active
         // targets. unobserve/disconnect can edit it before another observer's
@@ -176,14 +182,19 @@ pub(crate) fn broadcast_realtime_resize_observer<'s>(
         // Gather selects observations, not immutable entry dimensions. An
         // earlier callback may force a new layout; broadcast reads that latest
         // published sample without itself inserting a layout between observers.
-        for_each_resize_observation(scope, active, false, |scope, measurement| {
-            shallowest = shallowest.min(target_depth(
-                scope,
-                unsafe { &*host_ptr },
-                measurement.entry.target,
-            ));
-            entries.push(measurement.into_reported_entry(scope));
-        })?;
+        for_each_resize_observation(
+            scope,
+            active,
+            ResizeObservationPhase::Broadcast,
+            |scope, measurement| {
+                shallowest = shallowest.min(target_depth(
+                    scope,
+                    unsafe { &*host_ptr },
+                    measurement.entry.target,
+                ));
+                entries.push(measurement.into_reported_entry(scope));
+            },
+        )?;
         serialize_v8_iter_array(scope, entries).unwrap_or_else(|| v8::Array::new(scope, 0))
     };
     let empty = v8::Array::new(scope, 0);

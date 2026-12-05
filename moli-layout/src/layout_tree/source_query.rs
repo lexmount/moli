@@ -135,11 +135,21 @@ where
         self.element_metrics_for_source_with_offset_parent_filter(source, |_| true)
     }
 
-    pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
+    /// Returns the principal CSS box and the tree that owns its local box IDs.
+    pub fn principal_box_for_source(&self, source: N) -> Option<(&Self, &FrozenLayoutBox<N>)> {
         if let Some((_, subtree)) = self.embedded_svg_css_layout(source) {
-            return subtree.tree.scroll_input_for_source(source);
+            return subtree.tree.principal_box_for_source(source);
         }
-        self.scroll_input_for_box(self.source_output(source)?.principal_box?)
+        let layout_box = self
+            .boxes
+            .iter()
+            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        Some((self, layout_box))
+    }
+
+    pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
+        let (tree, layout_box) = self.principal_box_for_source(source)?;
+        tree.scroll_input_for_box(layout_box.id)
     }
 
     pub(super) fn scroll_input_for_box(
@@ -170,10 +180,9 @@ where
         &self,
         source: N,
     ) -> Option<LayoutResizeObserverMetrics> {
-        let layout_box = self
-            .boxes
-            .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
+        let (_, layout_box) = self.principal_box_for_source(source)?;
+        // Embedded CSS paint snapshots have their own raster scale. Observers
+        // use the device scale of the containing Document publication.
         layout_box.resize_observer_metrics(f64::from(self.viewport.device_pixel_ratio))
     }
 
