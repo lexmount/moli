@@ -217,6 +217,13 @@ function retainedEventTargetLifetimeProbe(mediaQueryList) {
   target.addEventListener("change", () => calls.push("modern"));
   target.addEventListener("change", () => calls.push("once"), {once: true});
   const dispatchers = [EventTarget.prototype.dispatchEvent, realm.EventTarget.prototype.dispatchEvent];
+  const activeEvent = new Event("change", {cancelable: true});
+  check(!target.dispatchEvent(activeEvent) && activeEvent.defaultPrevented,
+    "active target cancellation");
+  check(calls.join() === "listener,modern,once", "active target listener order");
+  check(target.dispatchEvent(new Event("change")) &&
+    calls.join() === "listener,modern,once,listener,modern", "once listener was removed");
+  const activeRealmCalls = retiredCalls.length;
   frame.remove();
   let dispatches = 0;
   for (const dispatch of dispatchers) {
@@ -227,13 +234,12 @@ function retainedEventTargetLifetimeProbe(mediaQueryList) {
       const event = new Event("change", {cancelable});
       const before = calls.length;
       try {
-        check(dispatch.call(target, event) === !cancelable, "retained target cancellation result");
-        check(event.defaultPrevented === cancelable, "retained target canceled flag");
+        check(dispatch.call(target, event) === true, "retained target cancellation result");
+        check(!event.defaultPrevented, "retained target canceled flag");
         check(event.target === target && event.currentTarget === null && event.eventPhase === Event.NONE,
           "retained target dispatch cleanup");
         check(event.composedPath().length === 0 && !event.isTrusted, "retained target path cleanup");
-        check(calls.slice(before).join() === (dispatches ? "listener,modern" : "listener,modern,once"),
-          "retained target listener order and once");
+        check(calls.length === before, "retained target invoked listeners");
         ++dispatches;
       } catch (error) { failures.push("retained dispatch: " + error.name); }
     }
@@ -243,6 +249,6 @@ function retainedEventTargetLifetimeProbe(mediaQueryList) {
       catch (error) { if (error.name !== expected) failures.push("retired argument validation: " + error.name); }
     }
   }
-  check(retiredCalls.length === 0, "invoked a retired callback realm");
-  return {calls: calls.length, dispatches, retiredCalls: retiredCalls.length, failures};
+  check(retiredCalls.length === activeRealmCalls, "invoked a retired callback realm");
+  return {calls: calls.length, dispatches, failures};
 }

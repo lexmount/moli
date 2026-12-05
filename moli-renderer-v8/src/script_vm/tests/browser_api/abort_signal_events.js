@@ -179,6 +179,8 @@ function abortSignalLifetimeProbe() {
   const retiredCallback = realm.Function('calls', 'return function() { calls.push(true); };')(retiredCalls);
   signal.addEventListener('x', retiredCallback);
   signal.addEventListener('x', () => ++calls);
+  if (!signal.dispatchEvent(new Event('x')) || calls !== 1 || retiredCalls.length !== 1)
+    failures.push('active signal dispatch');
   frame.remove();
   for (const method of methods) {
     const event = new Event('x');
@@ -192,7 +194,6 @@ function abortSignalLifetimeProbe() {
       catch (error) { if (error.name !== expected) failures.push('wrong retired error: ' + error.name); }
     }
   }
-  if (calls !== 2) failures.push('live callback skipped');
-  if (retiredCalls.length) failures.push('retired callback invoked');
+  if (calls !== 1 || retiredCalls.length !== 1) failures.push('retained signal invoked listeners');
   return {calls, failures};
 }
