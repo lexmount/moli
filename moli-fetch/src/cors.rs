@@ -18,7 +18,10 @@ pub fn validate_cors_response_chain(
     for (index, redirect) in head.redirect_chain.iter().enumerate() {
         // This response sees the origin established by earlier hops.
         let urls = FetchUrlList::new(&redirect.from_url, &head.redirect_chain[..index]);
-        if redirect.source == RedirectSource::Network && urls.has_cross_origin_url(&request_origin)
+        if matches!(
+            redirect.source,
+            RedirectSource::Network | RedirectSource::SyntheticResponse
+        ) && urls.has_cross_origin_url(&request_origin)
         {
             validate_cors_response_for_origin(
                 &urls.serialized_origin(&request_origin),

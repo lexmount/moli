@@ -506,6 +506,7 @@ pub(crate) fn prepare_navigation_redirect(
     );
     pending.navigation.update_request_snapshot(hop);
     pending.navigation.redirect_chain = hop.redirect_chain().to_vec();
+    pending.url_overridden = false;
     pending.request_cookie_report = observe_navigation_request_cookies(&executor);
     pending.fetch_request_id = id;
     // The same selector and per-handler hop IDs serve root and child Documents.

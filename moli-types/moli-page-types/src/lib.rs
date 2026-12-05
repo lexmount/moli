@@ -275,6 +275,7 @@ pub struct NavigationResponse {
     pub from_cache: bool,
     pub cache_state: moli_fetch::ResponseCacheState,
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
+    redirect_source: moli_fetch::RedirectSource,
     network_request_extra_info: Option<NetworkRequestExtraInfo>,
     network_response_extra_info: Option<Box<NetworkResponseExtraInfo>>,
 }
@@ -297,6 +298,7 @@ impl Clone for NavigationResponse {
             from_cache: self.from_cache,
             cache_state: self.cache_state,
             negotiated_http_version: self.negotiated_http_version,
+            redirect_source: self.redirect_source,
             network_request_extra_info: self.network_request_extra_info.clone(),
             network_response_extra_info: self.network_response_extra_info.clone(),
         }
@@ -393,6 +395,15 @@ impl NavigationResponse {
         self.network_request_extra_info.as_ref()
     }
 
+    pub fn with_redirect_source(mut self, source: moli_fetch::RedirectSource) -> Self {
+        self.redirect_source = source;
+        self
+    }
+
+    pub fn redirect_source(&self) -> moli_fetch::RedirectSource {
+        self.redirect_source
+    }
+
     pub fn network_request_headers(&self) -> Option<&[(String, String)]> {
         self.network_request_extra_info
             .as_ref()
@@ -428,6 +439,7 @@ impl NavigationResponse {
             from_cache: head.from_cache,
             cache_state: head.cache_state,
             negotiated_http_version: head.negotiated_http_version,
+            redirect_source: moli_fetch::RedirectSource::Network,
             network_request_extra_info: None,
             network_response_extra_info: None,
         }
@@ -473,6 +485,7 @@ impl NavigationResponse {
         head.status = status;
         head.headers = headers;
         Self::from_head_and_materialized_body(head, source.materialized_body())
+            .with_redirect_source(source.redirect_source)
             .with_network_request_extra_info(source.network_request_extra_info.clone())
             .with_network_response_extra_info(source.network_response_extra_info().cloned())
     }

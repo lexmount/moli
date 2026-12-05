@@ -22,7 +22,7 @@ use moli_url_policy::BrowserUrlScheme;
 use url::Url;
 
 use super::helpers::{
-    decode_base64_bytes, is_http_redirect, response_headers_from_params,
+    decode_base64_bytes, follows_http_loader, response_headers_from_params,
     response_headers_with_presence_from_params,
 };
 use super::params::{
@@ -218,11 +218,11 @@ fn parsed_continue_request_url(
 
 fn continue_request_method_and_body(
     command: &DevToolsContinueInterceptedRequestCommand,
-    is_http_redirect: bool,
+    follows_redirect: bool,
 ) -> (Option<String>, Option<bytes::Bytes>) {
     // CDP's FollowRedirect only accepts header edits. Supplying a URL
     // restarts the request, even when it equals the paused URL.
-    if is_http_redirect
+    if follows_redirect
         && command.context.protocol == FrontendProtocol::Cdp
         && command.url.is_none()
     {
@@ -260,8 +260,11 @@ fn start_devtools_continue_intercepted_request_command(
         &request_id,
     ) {
         let mut pending = pending;
-        let (method, post_data) =
-            continue_request_method_and_body(command, pending.is_http_redirect);
+        let follows_redirect = pending.is_http_redirect
+            && !pending
+                .request_stage_pause_state()
+                .is_some_and(|chain| chain.url_overridden);
+        let (method, post_data) = continue_request_method_and_body(command, follows_redirect);
         let command_headers =
             command
                 .headers
@@ -391,11 +394,12 @@ fn start_devtools_continue_intercepted_request_command(
         }
         let (method, body) = continue_request_method_and_body(
             command,
-            pending
-                .navigation
-                .redirect_chain
-                .last()
-                .is_some_and(is_http_redirect),
+            !pending.url_overridden
+                && pending
+                    .navigation
+                    .redirect_chain
+                    .last()
+                    .is_some_and(follows_http_loader),
         );
         pending.apply_request_overrides(
             parsed_url,

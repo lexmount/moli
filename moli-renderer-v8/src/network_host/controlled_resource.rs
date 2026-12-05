@@ -761,6 +761,11 @@ impl ControlledResourceLoad {
             use super::response_hop::{
                 SubresourceResponseTransition, advance_subresource_response,
             };
+            let redirect_source = if is_synthetic {
+                moli_fetch::RedirectSource::SyntheticResponse
+            } else {
+                moli_fetch::RedirectSource::Network
+            };
             let transition = if is_synthetic
                 && self.request.redirect_mode() == moli_fetch::RequestRedirectMode::Error
                 && !response
@@ -782,6 +787,7 @@ impl ControlledResourceLoad {
                 super::response_hop::advance_validated_subresource_response(
                     &mut self.request,
                     response.head.clone(),
+                    redirect_source,
                     network_response_extra_info,
                     self.load.request_client().web_security_disabled(),
                 )?
@@ -789,6 +795,7 @@ impl ControlledResourceLoad {
                 advance_subresource_response(
                     &mut self.request,
                     response.head.clone(),
+                    redirect_source,
                     network_response_extra_info,
                     self.load.request_client().web_security_disabled(),
                 )?

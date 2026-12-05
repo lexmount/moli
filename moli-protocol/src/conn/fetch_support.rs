@@ -206,6 +206,7 @@ pub struct PendingFetchNavigation {
     pub(crate) interception: Option<moli_core::network::NavigationInterception>,
     pub(crate) remaining_request_stages: Vec<PendingSubresourceFetchRequestStage>,
     pub(crate) redirected_request_id: Option<String>,
+    pub(crate) url_overridden: bool,
     /// Authentication restart budget for this logical navigation, independent of pause IDs.
     pub(crate) auth_retry_budget: moli_fetch::AuthRetryBudget,
     pub fetch_request_id: String,
@@ -230,6 +231,7 @@ impl PendingFetchNavigation {
         if url.is_none() && method.is_none() && body.is_none() && headers.is_none() {
             return;
         }
+        self.url_overridden |= url.is_some();
         if let Some(executor) = self.interception.as_mut() {
             let request = executor.request_mut();
             let headers = headers.map(|headers| {
