@@ -112,9 +112,12 @@ impl Expression {
 
 impl PathExpression {
     fn evaluate<D: Dom>(&self, context: &EvaluationCtx<D>) -> Result<Value<D::Node>, Error> {
-        // Use root node for absolute paths, context_node otherwise
         let starting_node = if self.is_absolute {
-            context.context_node.get_root_node()
+            let root = context.context_node.get_root_node();
+            if root.as_attribute().is_some() {
+                return Ok(Value::NodeSet(NodeSet::default()));
+            }
+            root
         } else {
             context.context_node.clone()
         };
@@ -203,39 +206,43 @@ pub(crate) fn element_name_test(
     }
 }
 
-fn apply_node_test<D: Dom>(test: &NodeTest, node: &D::Node) -> Result<bool, Error> {
+fn apply_node_test<D: Dom>(test: &NodeTest, axis: &Axis, node: &D::Node) -> Result<bool, Error> {
     let result = match test {
-        NodeTest::Name(expected_name) => {
-            if let Some(element) = node.as_element() {
-                let comparison_mode = if element.is_html_element_in_html_document() {
-                    NameTestComparisonMode::HtmlElement
-                } else {
-                    NameTestComparisonMode::XHtml
-                };
-                let actual_name =
-                    QualName::new(element.prefix(), element.namespace(), element.local_name());
-                element_name_test(expected_name, actual_name, comparison_mode)
-            } else if let Some(attribute) = node.as_attribute() {
-                let actual_name = QualName::new(
-                    attribute.prefix(),
-                    attribute.namespace(),
-                    attribute.local_name(),
-                );
-                let is_html_attribute = attribute
-                    .as_node()
-                    .parent()
-                    .and_then(|node| node.as_element())
-                    .is_some_and(|element| element.is_html_element_in_html_document());
-                let comparison_mode = if is_html_attribute {
-                    NameTestComparisonMode::HtmlAttribute
-                } else {
-                    NameTestComparisonMode::XHtml
-                };
-                element_name_test(expected_name, actual_name, comparison_mode)
+        NodeTest::Name(expected_name) if *axis == Axis::Attribute => {
+            let Some(attribute) = node.as_attribute() else {
+                return Ok(false);
+            };
+            let actual_name = QualName::new(
+                attribute.prefix(),
+                attribute.namespace(),
+                attribute.local_name(),
+            );
+            let is_html_attribute = attribute
+                .as_node()
+                .parent()
+                .and_then(|node| node.as_element())
+                .is_some_and(|element| element.is_html_element_in_html_document());
+            let comparison_mode = if is_html_attribute {
+                NameTestComparisonMode::HtmlAttribute
             } else {
-                false
-            }
+                NameTestComparisonMode::XHtml
+            };
+            element_name_test(expected_name, actual_name, comparison_mode)
         }
+        NodeTest::Name(expected_name) => {
+            let Some(element) = node.as_element() else {
+                return Ok(false);
+            };
+            let comparison_mode = if element.is_html_element_in_html_document() {
+                NameTestComparisonMode::HtmlElement
+            } else {
+                NameTestComparisonMode::XHtml
+            };
+            let actual_name =
+                QualName::new(element.prefix(), element.namespace(), element.local_name());
+            element_name_test(expected_name, actual_name, comparison_mode)
+        }
+        NodeTest::Wildcard if *axis == Axis::Attribute => node.as_attribute().is_some(),
         NodeTest::Wildcard => node.as_element().is_some(),
         NodeTest::Kind(kind) => match kind {
             KindTest::PI(target) => {
@@ -271,8 +278,21 @@ impl LocationStepExpression {
                 .flatten()
                 .collect(),
             Axis::Ancestor => context.context_node.inclusive_ancestors().skip(1).collect(),
-            Axis::Following => context.context_node.following_nodes().skip(1).collect(),
-            Axis::Preceding => context.context_node.preceding_nodes().skip(1).collect(),
+            Axis::Following => context
+                .context_node
+                .following_nodes()
+                .skip_while(|node| node == &context.context_node)
+                .collect(),
+            Axis::Preceding => context
+                .context_node
+                .preceding_nodes()
+                .skip_while(|node| node == &context.context_node)
+                .collect(),
+            Axis::FollowingSibling | Axis::PrecedingSibling
+                if context.context_node.as_attribute().is_some() =>
+            {
+                NodeSet::default()
+            }
             Axis::FollowingSibling => context.context_node.following_siblings().collect(),
             Axis::PrecedingSibling => context.context_node.preceding_siblings().collect(),
             Axis::Attribute => {
@@ -296,11 +316,13 @@ impl LocationStepExpression {
         // FIXME: Invent something like try_retain and use it here
         let filtered_nodes: NodeSet<D::Node> = nodes
             .into_iter()
-            .filter_map(|node| match apply_node_test::<D>(&self.node_test, &node) {
-                Ok(false) => None,
-                Ok(true) => Some(Ok(node)),
-                Err(error) => Some(Err(error)),
-            })
+            .filter_map(
+                |node| match apply_node_test::<D>(&self.node_test, &self.axis, &node) {
+                    Ok(false) => None,
+                    Ok(true) => Some(Ok(node)),
+                    Err(error) => Some(Err(error)),
+                },
+            )
             .collect::<Result<NodeSet<_>, _>>()?;
 
         let mut filtered_nodes = if self.predicate_list.predicates.is_empty() {

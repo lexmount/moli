@@ -2,12 +2,16 @@ use std::borrow::Cow;
 
 use super::super::*;
 use super::XPathEvaluationError;
-use super::evaluation::{evaluate_xpath_over_live_dom, evaluate_xpath_over_object_tree};
+use super::evaluation::{
+    evaluate_xpath_over_attribute, evaluate_xpath_over_live_dom, evaluate_xpath_over_object_tree,
+};
 use super::expression::{expression_for_receiver, new_xpath_expression};
+use super::live_dom::LiveXPathNodeKind;
 use super::resolver::V8XPathNamespaceResolver;
 use super::result::is_supported_xpath_result_type;
 use crate::native_bridge::{
-    document::detached_tree_root_object, node_runtime_and_handle_from_object,
+    document::{AttrReference, detached_tree_root_object},
+    node_runtime_and_handle_from_object,
 };
 use crate::web_api_interfaces;
 use crate::webidl;
@@ -242,9 +246,11 @@ fn evaluate_parsed_xpath_for_context<'s>(
             scope,
             runtime_ptr,
             expression,
-            context_handle,
+            LiveXPathNodeKind::Node(context_handle),
             requested_result_type,
         )
+    } else if let Some(attr) = AttrReference::from_object(scope, context_node) {
+        evaluate_xpath_over_attribute(scope, attr, expression, requested_result_type)
     } else {
         let root = detached_tree_root_object(scope, context_node).unwrap_or(context_node);
         evaluate_xpath_over_object_tree(

@@ -2,33 +2,49 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use markup5ever::{LocalName, QualName, ns};
+
 use crate::ast::CoreFunction;
 use crate::context::EvaluationCtx;
 use crate::eval::try_extract_nodeset;
 use crate::value::{NodeSet, parse_number_from_string};
-use crate::{Document, Dom, Element, Error, Node, Value};
+use crate::{Attribute, Document, Dom, Element, Error, Node, ProcessingInstruction, Value};
+
+fn expanded_name<N: Node>(node: &N) -> Option<QualName> {
+    if let Some(element) = node.as_element() {
+        return Some(QualName::new(
+            element.prefix(),
+            element.namespace(),
+            element.local_name(),
+        ));
+    }
+    if let Some(attribute) = node.as_attribute() {
+        return Some(QualName::new(
+            attribute.prefix(),
+            attribute.namespace(),
+            attribute.local_name(),
+        ));
+    }
+    node.as_processing_instruction()
+        .map(|instruction| QualName::new(None, ns!(), LocalName::from(instruction.target())))
+}
 
 /// Returns e.g. "rect" for `<svg:rect>`
 fn local_name<N: Node>(node: &N) -> Option<String> {
-    node.as_element()
-        .map(|element| element.local_name().to_string())
+    expanded_name(node).map(|name| name.local.to_string())
 }
 
 /// Returns e.g. "svg:rect" for `<svg:rect>`
 fn name<N: Node>(node: &N) -> Option<String> {
-    node.as_element().map(|element| {
-        if let Some(prefix) = element.prefix().as_ref() {
-            format!("{}:{}", prefix, element.local_name())
-        } else {
-            element.local_name().to_string()
-        }
+    expanded_name(node).map(|name| match name.prefix {
+        Some(prefix) => format!("{prefix}:{}", name.local),
+        None => name.local.to_string(),
     })
 }
 
 /// Returns e.g. the SVG namespace URI for `<svg:rect>`
 fn namespace_uri<N: Node>(node: &N) -> Option<String> {
-    node.as_element()
-        .map(|element| element.namespace().to_string())
+    expanded_name(node).map(|name| name.ns.to_string())
 }
 
 /// If s2 is found inside s1, return everything *before* s2. Return all of s1 otherwise.

@@ -782,6 +782,65 @@ fn document_xpath_maps_attribute_node_results() {
 }
 
 #[test]
+fn document_xpath_uses_attribute_contexts() {
+    let mut vm = new_parsed_test_vm(
+        "https://document-xpath-attribute-context.test/",
+        r#"<aside id="before"></aside><section id="owner"><b id="child"></b></section>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const owner = document.getElementById("owner");
+  const attr = document.createAttributeNS("urn:test", "p:key");
+  attr.value = "value";
+  owner.setAttributeNodeNS(attr);
+
+  const first = XPathResult.FIRST_ORDERED_NODE_TYPE;
+  const node = expression => document.evaluate(expression, attr, null, first).singleNodeValue;
+  const self = document.createExpression(".");
+  const attached = [
+    node("/") === document,
+    node("..") === owner,
+    self.evaluate(attr, first).singleNodeValue === attr,
+    node("preceding-sibling::*") === null,
+    node("following-sibling::*") === null,
+    node("preceding::*[1]") === document.getElementById("before"),
+    node("following::*[1]") === document.getElementById("child"),
+  ];
+
+  owner.removeAttributeNode(attr);
+  const detached = [
+    node("/") === null,
+    node("..") === null,
+    self.evaluate(attr, first).singleNodeValue === attr,
+    document.createExpression("count(/)").evaluate(attr).numberValue === 0,
+    document.createExpression("concat(name(), '=', string(.))").evaluate(attr).stringValue === "p:key=value",
+  ];
+
+  const parsed = new DOMParser().parseFromString("<root p='v'/>", "application/xml");
+  const parsedOwner = parsed.documentElement;
+  const parsedAttr = parsedOwner.getAttributeNode("p");
+  const parsedNode = expression => parsed.evaluate(expression, parsedAttr, null, first).singleNodeValue;
+  const windowless = [
+    parsedNode("/") === parsed,
+    parsedNode("..") === parsedOwner,
+    parsedNode(".") === parsedAttr,
+  ];
+  return JSON.stringify({attached, detached, windowless});
+})()
+"#,
+        )
+        .expect("XPath should evaluate with an Attr context");
+
+    assert_eq!(
+        result,
+        r#"{"attached":[true,true,true,true,true,true,true],"detached":[true,true,true,true,true],"windowless":[true,true,true]}"#
+    );
+}
+
+#[test]
 fn document_xpath_lang_uses_namespaced_attribute_local_names() {
     let mut vm = new_parsed_test_vm(
         "https://document-xpath-lang.test/path/index.html",
