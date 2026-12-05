@@ -108,7 +108,7 @@ struct WindowEarlyTemplateMethodsDeclaration {
     #[webapi(receiver_access_check = false)]
     blur: (),
 
-    #[webapi(method, length = 0, callback = window_const_false_callback)]
+    #[webapi(method, length = 0, callback = window_find_callback)]
     find: (),
 }
 

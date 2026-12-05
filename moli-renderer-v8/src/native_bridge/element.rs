@@ -2160,3 +2160,13 @@ pub(in crate::native_bridge::element) fn resolved_reflected_element_attribute_ha
 
 #[cfg(feature = "devtools")]
 pub(crate) use geometry::read_client_rects;
+
+pub(crate) use activation::{is_hidden_until_found, reveal_target_ancestors};
+pub(crate) use rendered_state::ElementRenderedStyle;
+
+pub(crate) fn element_skips_find_text(element: &crate::dom::native::Element) -> bool {
+    content::rendered_element_ignores_dom_children(element)
+        || element.is_html_select()
+        || element.is_html_element("script")
+        || element.is_inline_style_element()
+}

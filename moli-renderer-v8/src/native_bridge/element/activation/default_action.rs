@@ -2002,6 +2002,55 @@ fn reveal_details_ancestors_for_fragment_target(
     }
 }
 
+pub(crate) fn is_hidden_until_found(runtime: &PageScriptHost, node: DomHandle) -> bool {
+    runtime
+        .dom_host()
+        .node(node)
+        .and_then(|node| node.as_element())
+        .and_then(|element| element.attribute_ns("", "hidden"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("until-found"))
+}
+
+pub(crate) fn reveal_target_ancestors(
+    scope: &mut v8::PinScope<'_, '_>,
+    host_ptr: *mut PageScriptHost,
+    target: DomHandle,
+) {
+    use super::super::{construct_simple_event_for_target, remove_reflected_attribute};
+
+    let runtime = unsafe { &*host_ptr };
+    let dom = runtime.dom_host();
+    let ancestors = std::iter::successors(dom.flat_tree_parent(target), |parent| {
+        dom.flat_tree_parent(*parent)
+    })
+    .filter(|&parent| is_hidden_until_found(runtime, parent))
+    .collect::<Vec<_>>();
+    for ancestor in ancestors {
+        let runtime = unsafe { &*host_ptr };
+        if !runtime.dom_host().is_connected(ancestor) || !is_hidden_until_found(runtime, ancestor) {
+            return;
+        }
+        let Some(event) = construct_simple_event_for_target(
+            scope,
+            host_ptr,
+            ancestor,
+            "beforematch",
+            true,
+            false,
+            false,
+        ) else {
+            return;
+        };
+        let _ = dispatch_public_event(scope, host_ptr, ancestor, event);
+        let runtime = unsafe { &*host_ptr };
+        if !runtime.dom_host().is_connected(ancestor) || !is_hidden_until_found(runtime, ancestor) {
+            return;
+        }
+        remove_reflected_attribute(scope, host_ptr, ancestor, "hidden");
+    }
+    reveal_details_ancestors_for_fragment_target(scope, host_ptr, target);
+}
+
 fn document_tree_fragment_target(runtime: &PageScriptHost, fragment: &str) -> Option<DomHandle> {
     let mut stack = Vec::new();
     let mut current = Some(runtime.dom_host().document_handle());
