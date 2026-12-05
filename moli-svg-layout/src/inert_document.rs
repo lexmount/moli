@@ -11,8 +11,8 @@ use moli_css_parse::CssNumericContext;
 use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapshot};
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
-    DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D,
-    svg::{SvgPaintScene, SvgSceneNode, SvgViewport},
+    DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D, PaintBlendMode,
+    svg::{SvgPaintScene, SvgSceneInput, SvgSceneNode, SvgViewport},
 };
 use moli_svg::SvgLengthUnit;
 use moli_web_mime::{
@@ -191,6 +191,16 @@ impl SvgImageDocument {
             viewport: size,
         };
         let style = source.svg_computed_values(self.root)?;
+        if style.clone_display().is_none() {
+            return SvgSceneInput {
+                transform: LayoutTransform2D::IDENTITY,
+                clips_overflow: true,
+                root_mask: None,
+                children: Vec::new(),
+            }
+            .project(Some(size), false)
+            .0;
+        }
         let geometry_size = LayoutSize::new(
             self.metadata
                 .intrinsic_width
@@ -205,6 +215,20 @@ impl SvgImageDocument {
         let services = std::cell::RefCell::new(&mut services);
         let mut input =
             collect_svg_input(&source, self.root, &style, geometry_size, Some(&services))?;
+        let opacity = style.clone_opacity();
+        if opacity < 1.0 {
+            // A standalone image has no surrounding CSS box to apply opacity
+            // to the root group's composed pixels.
+            input.scene.children = vec![SvgSceneNode::Container {
+                element_index: 0,
+                transform: LayoutTransform2D::IDENTITY,
+                clip: None,
+                opacity,
+                blend: PaintBlendMode::Normal,
+                effects: None,
+                children: std::mem::take(&mut input.scene.children),
+            }];
+        }
         input.scene.clips_overflow = true;
         input.scene.transform = LayoutTransform2D::scale(
             f64::from(size.width) / f64::from(geometry_size.width),
@@ -553,6 +577,27 @@ mod tests {
         assert_eq!(at(&rendered, 5, 5), [255, 0, 0, 255]);
         assert_eq!(at(&rendered, 15, 5), [0, 255, 0, 255]);
         assert_eq!(at(&rendered, 25, 5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn image_document_paints_root_opacity_as_one_group() {
+        let parsed = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" style="opacity:.5">
+            <rect width="8" height="8" fill="blue"/><rect x="4" width="8" height="8" fill="red"/>
+        </svg>"#,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(12.0, 8.0)).unwrap());
+        assert_eq!(at(&rendered, 2, 4), [0, 0, 255, 128]);
+        assert_eq!(at(&rendered, 6, 4), [255, 0, 0, 128]);
+        assert_eq!(at(&rendered, 10, 4), [255, 0, 0, 128]);
+
+        let hidden = image(
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" style="display:none">
+            <rect width="12" height="8" fill="red"/>
+        </svg>"#,
+        );
+        let rendered = pixels(&hidden.layout(LayoutSize::new(12.0, 8.0)).unwrap());
+        assert!(rendered.rgba.iter().all(|&channel| channel == 0));
     }
 
     #[test]
