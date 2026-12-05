@@ -13,7 +13,8 @@ use crate::{
     context_bootstrap::{EventHandlerType, apply_event_handler_return_value},
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
-    util::context_host_ptr_from_global_bridge,
+    native_bridge::WindowEnvironmentSettings,
+    util::{context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge},
     v8_execution_watchdog::V8ExecutionWatchdog,
 };
 
@@ -22,6 +23,16 @@ fn event_stop_immediate_propagation<'s>(
     event: v8::Local<'s, v8::Object>,
 ) -> bool {
     event_internal_bool_flag(scope, event, EVENT_STOP_IMMEDIATE_PROPAGATION_SLOT)
+}
+
+fn event_global_is_fully_active(context: v8::Local<'_, v8::Context>) -> bool {
+    let Some(settings) = context.get_slot::<WindowEnvironmentSettings>() else {
+        return true;
+    };
+    context_host_ptr_from_context_slot(context).is_some_and(|host_ptr| {
+        unsafe { &*host_ptr }
+            .document_is_fully_active_for_event_dispatch(settings.document_handle())
+    })
 }
 
 pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn simple_object_event_target_dispatch<
@@ -259,6 +270,9 @@ fn invoke_simple_event_listeners<'s>(
             )
         });
     }
+    let target_context = moli_webapi_declare::web_api_object_target(scope, target)
+        .unwrap_or(target)
+        .get_creation_context(scope);
     for listener in &listeners {
         if V8ExecutionWatchdog::callback_dispatch_has_timed_out(scope) {
             break;
@@ -269,6 +283,12 @@ fn invoke_simple_event_listeners<'s>(
         let Some(listener) = listener.prepare_in_registry(scope, registry, event_type) else {
             continue;
         };
+        // A listener can detach the target's Document during this dispatch.
+        if target_context.is_some_and(|context| !event_global_is_fully_active(context))
+            || !event_global_is_fully_active(listener.relevant_context())
+        {
+            continue;
+        }
         set_event_internal_flag(scope, event, EVENT_PASSIVE_SLOT, listener.passive);
         let callback_target = crate::context_bootstrap::shared_event_targets::target_in_realm(
             scope,
