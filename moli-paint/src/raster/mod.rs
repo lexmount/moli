@@ -50,6 +50,12 @@ pub struct RasterBufferLayout {
     pub byte_len: usize,
 }
 
+impl RasterBufferLayout {
+    fn bounds(self) -> Rect {
+        Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height))
+    }
+}
+
 /// The channel order of a caller's straight-alpha pixel buffer.
 #[derive(Clone, Copy)]
 pub enum RasterPixelFormat {
@@ -89,6 +95,25 @@ pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintErr
         height: dimensions.height,
         rgba,
     })
+}
+
+/// Append a snapshot to an existing AnyRender scene in device pixels.
+///
+/// The snapshot's capture surface clips the appended content. Software
+/// effects use bounded raster surfaces and contribute images to the scene.
+/// A paint error leaves the destination scene untouched.
+pub fn append_snapshot_to_scene(
+    scene: &mut impl PaintScene,
+    snapshot: &PaintSnapshot,
+) -> Result<(), PaintError> {
+    let (dimensions, _) = validated_snapshot_layout(snapshot)?;
+    let mut recording = anyrender::Scene::new();
+    recording.push_clip_layer(Affine::IDENTITY, &dimensions.bounds());
+    let mut resources = RasterPaintResources::new(dimensions.byte_len);
+    paint_snapshot_contents(&mut recording, snapshot, dimensions, &mut resources)?;
+    recording.pop_layer();
+    scene.append_scene(recording, Affine::IDENTITY);
+    Ok(())
 }
 
 /// Computes the required device-pixel buffer layout before storage is allocated.
@@ -243,7 +268,7 @@ pub fn raster_snapshot_rows_into(
         byte_len: target.len(),
     };
     let mut recording = anyrender::Scene::new();
-    let mut resources = RasterPaintResources::new(layout.byte_len);
+    let mut resources = RasterPaintResources::for_raster(layout.byte_len);
     paint_fragment_stream(
         &mut recording,
         snapshot,
@@ -292,31 +317,35 @@ fn render_snapshot(
     dimensions: RasterBufferLayout,
     pixels: &mut [u8],
 ) -> Result<(), PaintError> {
-    let scale = f64::from(snapshot.surface.device_scale);
     let mut result = Ok(());
     let mut renderer = VelloCpuImageRenderer::new(dimensions.width, dimensions.height);
     renderer.render(
         |scene| {
-            paint_canvas(scene, snapshot.canvas_color, dimensions);
-            let mut resources = RasterPaintResources::new(dimensions.byte_len);
-            result = paint_fragment_stream(
-                scene,
-                snapshot,
-                &snapshot.fragments,
-                scale,
-                dimensions,
-                Rect::new(
-                    0.0,
-                    0.0,
-                    f64::from(dimensions.width),
-                    f64::from(dimensions.height),
-                ),
-                &mut resources,
-            );
+            let mut resources = RasterPaintResources::for_raster(dimensions.byte_len);
+            result = paint_snapshot_contents(scene, snapshot, dimensions, &mut resources);
         },
         pixels,
     );
     result
+}
+
+fn paint_snapshot_contents(
+    scene: &mut impl PaintScene,
+    snapshot: &PaintSnapshot,
+    dimensions: RasterBufferLayout,
+    resources: &mut RasterPaintResources,
+) -> Result<(), PaintError> {
+    let output = dimensions.bounds();
+    paint_canvas(scene, snapshot.canvas_color, dimensions);
+    paint_fragment_stream(
+        scene,
+        snapshot,
+        &snapshot.fragments,
+        f64::from(snapshot.surface.device_scale),
+        dimensions,
+        output,
+        resources,
+    )
 }
 
 // Vello's Pixmap stores premultiplied channels; RasterImage and our software
@@ -409,24 +438,18 @@ fn paint_canvas(
     canvas_color: PaintColor,
     dimensions: RasterBufferLayout,
 ) {
-    let canvas = Rect::new(
-        0.0,
-        0.0,
-        f64::from(dimensions.width),
-        f64::from(dimensions.height),
-    );
     scene.fill(
         Fill::NonZero,
         Affine::IDENTITY,
         to_backend_color(canvas_color),
         None,
-        &canvas,
+        &dimensions.bounds(),
     );
 }
 
 struct RasterPaintResources {
     shadow_image_bytes: usize,
-    svg_images: SvgImageRasterCache,
+    svg_images: Option<SvgImageRasterCache>,
     remaining_bytes: usize,
 }
 
@@ -434,8 +457,15 @@ impl RasterPaintResources {
     fn new(surface_bytes: usize) -> Self {
         Self {
             shadow_image_bytes: shadows::MAX_RASTER_SHADOW_IMAGE_BYTES,
-            svg_images: SvgImageRasterCache::default(),
+            svg_images: None,
             remaining_bytes: MAX_TRANSIENT_RASTER_BYTES.saturating_sub(surface_bytes),
+        }
+    }
+
+    fn for_raster(surface_bytes: usize) -> Self {
+        Self {
+            svg_images: Some(SvgImageRasterCache::default()),
+            ..Self::new(surface_bytes)
         }
     }
 
@@ -481,11 +511,11 @@ fn paint_fragment_stream(
             continue;
         }
         if let PaintFragment::SvgImage(image) = fragment {
-            if !resources
+            let rasterized = resources
                 .svg_images
-                .paint(scene, snapshot, image, scale, input)
-                && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image)
-            {
+                .as_mut()
+                .is_some_and(|cache| cache.paint(scene, snapshot, image, scale, input));
+            if !rasterized && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
                 paint_fragment_stream(
                     scene,
                     &svg,
