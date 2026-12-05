@@ -77,7 +77,9 @@ pub(super) struct RangeRecordRegistry {
     active_live_records: HashSet<RangeRecordId>,
     live_record_wrappers: HashMap<RangeRecordId, v8::Weak<v8::Object>>,
     next_id: u64,
-    records: HashMap<RangeRecordId, RangeRecord>,
+    // An Attr-rooted Range keeps its identity here and its shared boundary
+    // container on the V8 wrapper. Only tree boundaries enter the DOM indexes.
+    records: HashMap<RangeRecordId, Option<RangeRecord>>,
     by_boundary_container: HashMap<DomHandle, HashSet<RangeRecordId>>,
     by_boundary_child_before: HashMap<DomHandle, HashSet<RangeRecordId>>,
 }
@@ -191,7 +193,7 @@ impl RangeRecordRegistry {
     ) -> Option<RangeRecordHandle> {
         let record = RangeRecord::new(dom_host, owner_document)?;
         let id = self.allocate_record_id()?;
-        self.records.insert(id, record);
+        self.records.insert(id, Some(record));
         self.index_record_boundaries(id);
         Some(self.handle_for_id(id))
     }
@@ -233,7 +235,7 @@ impl RangeRecordRegistry {
         let Some(slot) = self.records.get_mut(&id) else {
             return false;
         };
-        *slot = record;
+        *slot = Some(record);
         self.index_record_boundaries(id);
         true
     }
@@ -286,6 +288,7 @@ impl RangeRecordRegistry {
         let id = self.id_for_handle(handle)?;
         self.records
             .get(&id)
+            .and_then(Option::as_ref)
             .map(|record| record.boundary(side).container())
     }
 
@@ -295,7 +298,10 @@ impl RangeRecordRegistry {
         side: RangeBoundarySide,
     ) -> Option<RangeBoundaryPoint> {
         let id = self.id_for_handle(handle)?;
-        self.records.get(&id).map(|record| *record.boundary(side))
+        self.records
+            .get(&id)
+            .and_then(Option::as_ref)
+            .map(|record| *record.boundary(side))
     }
 
     fn boundary_offset(
@@ -307,6 +313,7 @@ impl RangeRecordRegistry {
         let id = self.id_for_handle(handle)?;
         self.records
             .get_mut(&id)?
+            .as_mut()?
             .boundary_mut(side)
             .offset(dom_host)
     }
@@ -317,7 +324,7 @@ impl RangeRecordRegistry {
         handle: RangeRecordHandle,
     ) -> Option<((DomHandle, u32), (DomHandle, u32))> {
         let id = self.id_for_handle(handle)?;
-        let record = self.records.get_mut(&id)?;
+        let record = self.records.get_mut(&id)?.as_mut()?;
         let start_container = record.start.container();
         let start_offset = record.start.offset(dom_host)?;
         let end_container = record.end.container();
@@ -332,22 +339,34 @@ impl RangeRecordRegistry {
         side: RangeBoundarySide,
         container: DomHandle,
         offset: u32,
-    ) -> bool {
+    ) -> Option<bool> {
+        let id = self.id_for_handle(handle)?;
+        let point = RangeBoundaryPoint::new(dom_host, container, offset)?;
+        let slot = self.records.get_mut(&id)?;
+        let before = slot.as_ref().map(RangeRecord::boundary_index_keys);
+        let record = slot.get_or_insert(RangeRecord {
+            start: point,
+            end: point,
+        });
+        *record.boundary_mut(side) = point;
+        let after = record.boundary_index_keys();
+        if let Some(before) = before {
+            self.reindex_record_boundaries_if_changed(id, before, after);
+        } else {
+            self.add_record_boundary_index(id, after);
+        }
+        Some(before.is_none())
+    }
+
+    fn set_attr_root(&mut self, handle: RangeRecordHandle) -> bool {
         let Some(id) = self.id_for_handle(handle) else {
             return false;
         };
-        let Some(point) = RangeBoundaryPoint::new(dom_host, container, offset) else {
+        let Some(slot) = self.records.get_mut(&id) else {
             return false;
         };
-        let before = self.records.get(&id).map(RangeRecord::boundary_index_keys);
-        let Some(after) = self.records.get_mut(&id).map(|record| {
-            *record.boundary_mut(side) = point;
-            record.boundary_index_keys()
-        }) else {
-            return false;
-        };
-        if let Some(before) = before {
-            self.reindex_record_boundaries_if_changed(id, before, after);
+        if let Some(record) = slot.take() {
+            self.remove_record_boundary_index_for_keys(id, record.boundary_index_keys());
         }
         true
     }
@@ -362,7 +381,7 @@ impl RangeRecordRegistry {
         inserted_count: u32,
     ) {
         for id in ids {
-            let Some(record) = self.records.get_mut(id) else {
+            let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
@@ -398,7 +417,7 @@ impl RangeRecordRegistry {
         previous_sibling: Option<DomHandle>,
     ) {
         for id in ids {
-            let Some(record) = self.records.get_mut(id) else {
+            let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
@@ -443,7 +462,7 @@ impl RangeRecordRegistry {
                     .map(|index| (parent, index.saturating_add(1)))
             });
         for id in ids {
-            let Some(record) = self.records.get_mut(id) else {
+            let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
@@ -478,7 +497,9 @@ impl RangeRecordRegistry {
         handle: RangeRecordHandle,
     ) -> Option<bool> {
         let id = self.id_for_handle(handle)?;
-        let record = self.records.get_mut(&id)?;
+        let Some(record) = self.records.get_mut(&id)?.as_mut() else {
+            return Some(true);
+        };
         let start_container = record.start.container();
         let end_container = record.end.container();
         let start_offset = record.start.offset(dom_host)?;
@@ -487,14 +508,24 @@ impl RangeRecordRegistry {
     }
 
     fn index_record_boundaries(&mut self, id: RangeRecordId) {
-        let Some(containers) = self.records.get(&id).map(RangeRecord::boundary_index_keys) else {
+        let Some(containers) = self
+            .records
+            .get(&id)
+            .and_then(Option::as_ref)
+            .map(RangeRecord::boundary_index_keys)
+        else {
             return;
         };
         self.add_record_boundary_index(id, containers);
     }
 
     fn remove_record_boundary_index(&mut self, id: RangeRecordId) {
-        let Some(containers) = self.records.get(&id).map(RangeRecord::boundary_index_keys) else {
+        let Some(containers) = self
+            .records
+            .get(&id)
+            .and_then(Option::as_ref)
+            .map(RangeRecord::boundary_index_keys)
+        else {
             return;
         };
         self.remove_record_boundary_index_for_keys(id, containers);
@@ -733,11 +764,15 @@ impl PageScriptHost {
         side: RangeBoundarySide,
         container: DomHandle,
         offset: u32,
-    ) -> bool {
+    ) -> Option<bool> {
         let runtime = self.document_runtime;
         let dom_host = unsafe { &*runtime }.dom_host();
         self.range_record_registry
             .set_boundary(dom_host, handle, side, container, offset)
+    }
+
+    pub(crate) fn set_range_record_attr_root(&mut self, handle: RangeRecordHandle) -> bool {
+        self.range_record_registry.set_attr_root(handle)
     }
 
     pub(crate) fn update_live_range_records_for_character_data_edit(

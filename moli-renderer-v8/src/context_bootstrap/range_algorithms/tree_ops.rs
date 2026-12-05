@@ -6,11 +6,18 @@ pub(in crate::context_bootstrap) fn create_contextual_fragment_internal<'s>(
     receiver: v8::Local<'s, v8::Object>,
     html: &str,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let start = native_range_boundary_point(scope, receiver, RangeBoundarySide::Start)?.container();
+    let start = native_range_boundary_point(scope, receiver, RangeBoundarySide::Start)
+        .map(|point| point.container());
+    let attribute_document = if start.is_none() {
+        Some(range_attribute_document_handle(scope, receiver)?)
+    } else {
+        None
+    };
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let runtime = unsafe { &mut *host_ptr };
-    let document_handle = runtime.dom_host().owner_document_handle(start)?;
-    let element = match runtime.dom_host().node(start)?.node_type() {
+    let document_handle = attribute_document
+        .or_else(|| start.and_then(|start| runtime.dom_host().owner_document_handle(start)))?;
+    let element = start.and_then(|start| match runtime.dom_host().node(start)?.node_type() {
         NodeType::Element => Some(start),
         NodeType::Text | NodeType::CDataSection | NodeType::Comment => {
             runtime.dom_host().parent_node(start).filter(|parent| {
@@ -21,7 +28,7 @@ pub(in crate::context_bootstrap) fn create_contextual_fragment_internal<'s>(
             })
         }
         _ => None,
-    };
+    });
     let element = element.filter(|element| {
         !(runtime
             .dom_host()
@@ -44,6 +51,14 @@ pub(in crate::context_bootstrap) fn create_contextual_fragment_internal<'s>(
     runtime
         .native_bridge_mut()
         .wrap_handle_for_receiver(scope, host_ptr, receiver, fragment)
+}
+
+pub(in crate::context_bootstrap::range_algorithms) fn range_attribute_document_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+) -> Option<DomHandle> {
+    let document = range_attribute_document(scope, range)?;
+    node_handle_for_tree_op(scope, document)
 }
 
 pub(in crate::context_bootstrap::range_algorithms) fn create_document_fragment_handle(

@@ -257,8 +257,10 @@ pub(super) fn range_clone_range_callback<'s>(
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
     let Some(document) =
-        range_boundary_container_object(scope, args.this(), RangeBoundarySide::Start)
-            .and_then(|node| node_owner_document_or_self(scope, node))
+        super::super::range::range_attribute_document(scope, args.this()).or_else(|| {
+            range_boundary_container_object(scope, args.this(), RangeBoundarySide::Start)
+                .and_then(|node| node_owner_document_or_self(scope, node))
+        })
     else {
         rv.set_undefined();
         return;
