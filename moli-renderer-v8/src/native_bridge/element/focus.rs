@@ -10,7 +10,7 @@ use super::geometry::{read_element_metrics, scroll_node_into_view_if_needed};
 use super::rendered_state::{ElementBoxState, ElementRenderedState, ElementRenderedStyle};
 use super::styles::{StyleMode, StyleObservation, style_property_value};
 use super::{
-    ClickEventSource, InputEventCoordinates, construct_focus_event, construct_interest_event,
+    ClickEventSource, InputEventCoordinates, construct_interest_event,
     dispatch_popover_show_events, dispatch_public_event,
     resolved_reflected_element_attribute_handle,
 };
@@ -605,6 +605,27 @@ fn transition_focus(
     dispatch_element_focus_events(scope, runtime_ptr, previous, next, selection)
 }
 
+fn construct_node_focus_event<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    event_type: &str,
+    related_target: Option<v8::Local<'s, v8::Value>>,
+    bubbles: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let runtime = unsafe { &*runtime_ptr };
+    let document = runtime.dom_host().owner_document_handle(target)?;
+    let endpoint = runtime.window_endpoint_for_document(document)?;
+    PageScriptHost::construct_window_focus_event(
+        scope,
+        runtime_ptr,
+        endpoint,
+        event_type,
+        related_target,
+        bubbles,
+    )
+}
+
 fn clear_element_focus_and_dispatch_blur(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
@@ -615,14 +636,23 @@ fn clear_element_focus_and_dispatch_blur(
     runtime.clear_element_focus(next);
     let next_value = wrap_handle_value(scope, runtime_ptr, next);
     dispatch_pending_text_control_change_if_needed(scope, runtime_ptr, previous);
-    if let Some(event) = construct_focus_event(scope, "blur", next_value, false) {
+    if let Some(event) =
+        construct_node_focus_event(scope, runtime_ptr, previous, "blur", next_value, false)
+    {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
         next = None;
     }
     let related_target = next_value.filter(|_| next.is_some());
-    if let Some(event) = construct_focus_event(scope, "focusout", related_target, true) {
+    if let Some(event) = construct_node_focus_event(
+        scope,
+        runtime_ptr,
+        previous,
+        "focusout",
+        related_target,
+        true,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, previous, event);
     }
     if unsafe { &*runtime_ptr }.active_element_handle().is_some() {
@@ -655,13 +685,27 @@ fn dispatch_element_focus_events(
         let scope = &mut v8::ContextScope::new(scope, context);
         crate::context_bootstrap::focus_editing_host_selection(scope, next_handle);
     }
-    if let Some(event) = construct_focus_event(scope, "focus", previous_value, false) {
+    if let Some(event) = construct_node_focus_event(
+        scope,
+        runtime_ptr,
+        next_handle,
+        "focus",
+        previous_value,
+        false,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {
         return false;
     }
-    if let Some(event) = construct_focus_event(scope, "focusin", previous_value, true) {
+    if let Some(event) = construct_node_focus_event(
+        scope,
+        runtime_ptr,
+        next_handle,
+        "focusin",
+        previous_value,
+        true,
+    ) {
         let _ = dispatch_public_event(scope, runtime_ptr, next_handle, event);
     }
     if !still_focused() {
