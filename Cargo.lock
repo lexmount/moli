@@ -5904,16 +5904,23 @@ name = "moli-svg-layout"
 version = "0.1.0"
 dependencies = [
  "cssparser",
+ "euclid",
  "kurbo",
  "moli-browser-profile",
  "moli-css-parse",
  "moli-dom",
  "moli-image",
  "moli-layout",
+ "moli-paint",
+ "moli-parser",
+ "moli-selector",
  "moli-svg",
+ "moli-web-mime",
+ "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "smallvec",
  "stylo",
+ "thiserror 2.0.18",
  "url",
 ]
 

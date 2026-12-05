@@ -891,6 +891,37 @@ impl SvgPaintScene {
         self.size
     }
 
+    /// Append the vector image as a self-contained paint fragment stream.
+    /// The image viewport and root mask are isolated from the host's pixels.
+    pub fn paint_image(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
+        let Some((mask, local)) = &self.root_mask else {
+            self.paint(snapshot, transform);
+            return;
+        };
+        let mask_transform = transform.concatenate(*local);
+        let clip = PaintShape::rect(mask.region);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0 - f32::EPSILON,
+            blend_mode: PaintBlendMode::Normal,
+            composite: crate::PaintCompositeMode::SrcOver,
+            clip: clip.clone(),
+            transform: mask_transform,
+            filter: None,
+        });
+        self.paint(snapshot, transform);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: PaintBlendMode::Normal,
+            composite: crate::PaintCompositeMode::DestIn,
+            clip,
+            transform: mask_transform,
+            filter: mask.filter(),
+        });
+        mask.paint(snapshot, mask_transform);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+    }
+
     pub(crate) fn paint_root_mask(
         &self,
         snapshot: &mut PaintSnapshot,
