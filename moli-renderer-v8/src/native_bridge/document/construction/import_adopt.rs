@@ -1,8 +1,8 @@
 use super::*;
 use crate::native_bridge::DomHandle;
 use crate::native_bridge::document::{
-    detached_native_handle_for_runtime, detached_set_owner_document, object_is_shadow_root,
-    parse_import_node_options, validate_registry_association_for_document,
+    AttrReference, detached_native_handle_for_runtime, detached_set_owner_document,
+    object_is_shadow_root, parse_import_node_options, validate_registry_association_for_document,
 };
 use crate::native_bridge::node::RequiredNodeArgs;
 use crate::native_bridge::set_wrapped_handle_or_null_for_receiver;
@@ -176,6 +176,11 @@ pub(in crate::native_bridge) fn node_adopt_node_callback<'a>(
             3,
             "ShadowRoot nodes cannot be adopted.",
         );
+        return;
+    }
+    if let Some(attr) = AttrReference::from_object(scope, source) {
+        attr.adopt_into_document(scope, receiver);
+        rv.set(parsed.node.into());
         return;
     }
     let Some(node) = node_arg_handle(scope, runtime_ptr, source.into()) else {

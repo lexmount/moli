@@ -851,6 +851,9 @@ pub(in crate::native_bridge::document) fn clone_js_node_like_into_document_objec
     deep: bool,
     fallback_registry: Option<v8::Local<'s, v8::Value>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(attr) = AttrReference::from_object(scope, node) {
+        return attr.clone_into_document(scope, document);
+    }
     match clone_node_type(scope, node)? {
         1 => {
             let CloneElementMetadata {
