@@ -1,4 +1,4 @@
-use super::super::script_preloads::{ServiceWorkerScriptPreloadContext, admit_pending_preloads};
+use super::super::script_preloads::admit_pending_preloads;
 use super::scaffold::finish_phase_one_creation_on_execution_context;
 use super::*;
 
@@ -70,32 +70,7 @@ impl ConcurrentParseTimeRuntime {
             final_url.clone(),
             main_document_parser_scripting_enabled(env),
         );
-        state
-            .buffered_document_preloads
-            .set_script_fetch_requires_owner_admission(script_preloads_require_owner_admission(
-                env,
-            ));
-        state
-            .buffered_document_preloads
-            .set_response_csp_requires_parser_admission(
-                !env.document_policy_container
-                    .response_content_security_policies
-                    .is_empty(),
-            );
-        state.buffered_document_preloads.bind_resource_runtime(
-            runtime_hooks.owner_wake(),
-            runtime_hooks.resource_task_runner(),
-        );
-        let service_worker_preload_context =
-            env.reserved_service_worker_client_id.map(|client_id| {
-                ServiceWorkerScriptPreloadContext::new(
-                    runtime_hooks.browser_context_runtime.clone(),
-                    client_id,
-                    final_url.clone(),
-                    runtime_hooks.owner_wake(),
-                )
-            });
-        state.service_worker_preload_context = service_worker_preload_context.clone();
+        let service_worker_preload_context = state.bind_preload_runtime(env, &runtime_hooks);
         state
             .buffered_document_preloads
             .append_to_main_document_scan_with_service_worker_context(
@@ -152,32 +127,7 @@ impl ConcurrentParseTimeRuntime {
         state
             .parser_session
             .set_xml_document_content_type(document_content_type);
-        state
-            .buffered_document_preloads
-            .set_script_fetch_requires_owner_admission(script_preloads_require_owner_admission(
-                env,
-            ));
-        state
-            .buffered_document_preloads
-            .set_response_csp_requires_parser_admission(
-                !env.document_policy_container
-                    .response_content_security_policies
-                    .is_empty(),
-            );
-        state.buffered_document_preloads.bind_resource_runtime(
-            runtime_hooks.owner_wake(),
-            runtime_hooks.resource_task_runner(),
-        );
-        let service_worker_preload_context =
-            env.reserved_service_worker_client_id.map(|client_id| {
-                ServiceWorkerScriptPreloadContext::new(
-                    runtime_hooks.browser_context_runtime.clone(),
-                    client_id,
-                    final_url.clone(),
-                    runtime_hooks.owner_wake(),
-                )
-            });
-        state.service_worker_preload_context = service_worker_preload_context.clone();
+        let service_worker_preload_context = state.bind_preload_runtime(env, &runtime_hooks);
         state
             .buffered_document_preloads
             .append_to_main_document_scan_with_service_worker_context(
