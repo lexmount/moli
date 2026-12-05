@@ -11,7 +11,7 @@ impl ServiceWorkerRuntimeService {
         };
         let registration_id = version.registration_id;
         let script_url = version.script_url.clone();
-        let source_state = version.lifecycle_state.as_str();
+        let source_state = version.lifecycle_state;
         let target = client.window_completion_target();
         let endpoint = client.endpoint.clone();
         state.observe_registration_for_window_client(registration_id, message.target_client_id);

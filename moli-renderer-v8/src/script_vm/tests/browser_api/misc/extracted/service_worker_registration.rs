@@ -85,20 +85,23 @@ async fn service_worker_get_registration_uses_inherited_blank_popup_and_srcdoc_s
             const child = blank.contentWindow;
             const childSw = child.navigator.serviceWorker;
             const borrowedLookup = sw.getRegistration.call(childSw, app.scope + 'page.html#fragment');
-            checks.push(borrowedLookup instanceof Promise && (await borrowedLookup).scope === app.scope);
+            checks.push(borrowedLookup instanceof Promise && (await borrowedLookup) === app);
             const childRegistration = await childSw.getRegistration();
             checks.push(childRegistration instanceof child.ServiceWorkerRegistration &&
                         childRegistration === await childSw.getRegistration());
             checks.push((await childSw.getRegistration('deep/page.html')).scope === app.scope);
             const childBase = setBase(child, other.scope);
             checks.push((await childSw.getRegistration()).scope === other.scope);
-            checks.push((await sw.getRegistration.call(childSw, 'page.html')).scope === other.scope);
+            checks.push((await sw.getRegistration.call(childSw, 'page.html')) === other);
             const reverseLookup = childSw.getRegistration.call(sw, 'page.html');
-            checks.push(reverseLookup instanceof child.Promise && (await reverseLookup).scope === app.scope);
+            checks.push(reverseLookup instanceof child.Promise && (await reverseLookup) === childRegistration);
             const borrowedLookups = childSw.getRegistrations.call(sw);
-            const borrowedScopes = (await borrowedLookups).map(registration => registration.scope);
+            const borrowedResults = await borrowedLookups;
             checks.push(borrowedLookups instanceof child.Promise &&
-                        borrowedScopes.includes(app.scope) && borrowedScopes.includes(other.scope));
+                        borrowedResults instanceof child.Array &&
+                        borrowedResults.includes(childRegistration) &&
+                        borrowedResults.every(r => r instanceof child.ServiceWorkerRegistration) &&
+                        borrowedResults.some(r => r.scope === other.scope));
             childBase.href = 'https://different-origin.test/';
             checks.push((await childSw.getRegistration(app.scope + 'page.html')).scope === app.scope);
             checks.push(await childSw.getRegistration('page.html').then(() => 'resolved', error => error.name));
@@ -503,6 +506,182 @@ async fn activate_service_worker_with_window_tasks_paused(
     })
     .await
     .expect("worker should activate while the Window task source is paused");
+}
+
+#[tokio::test]
+async fn service_worker_retained_window_controller_starts_at_its_navigation_state() {
+    let (base_url, server) = spawn_service_worker_response_server(vec![
+        (
+            "/app/worker.js",
+            "text/javascript",
+            r#"
+            let finishInstall;
+            const installed = new Promise(resolve => { finishInstall = resolve; });
+            self.addEventListener('install', event => event.waitUntil(installed));
+            self.addEventListener('message', () => finishInstall());
+            "#,
+        ),
+        (
+            "/app/frame.html",
+            "text/html",
+            r#"<!doctype html><script>
+            globalThis.firstController = navigator.serviceWorker.controller;
+            globalThis.controllerStates = [firstController?.state];
+            firstController?.addEventListener('statechange', () => {
+              controllerStates.push(firstController.state);
+            });
+            </script>"#,
+        ),
+    ])
+    .await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/observer.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        let installing;
+        navigator.serviceWorker.register('/app/worker.js').then(r => { installing = r.installing; });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "installing?.state === 'installing'",
+        "true",
+    )
+    .await;
+    vm.eval(
+        r#"
+        const frame = document.body.appendChild(document.createElement('iframe'));
+        const child = frame.contentWindow;
+        const originalDocument = frame.contentDocument;
+        const container = child.navigator.serviceWorker;
+        let oldLookupSettled = false;
+        container.getRegistration('/app/frame.html').then(() => { oldLookupSettled = true; });
+        installing.postMessage('finish');
+        "#,
+    )
+    .unwrap();
+    activate_service_worker_with_window_tasks_paused(&runtime).await;
+
+    vm.eval("frame.src = '/app/frame.html'").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            vm.run_one_page_resource_completion_selected_task_executor_turn(&loader)
+                .await
+                .unwrap();
+            vm.drain_ready_child_frame_task_executor_turns_for_setup(&loader, 16)
+                .await
+                .unwrap();
+            if vm.eval("Array.isArray(child.controllerStates)").unwrap() == "true" {
+                break;
+            }
+            assert!(vm.wait_for_task_executor_work_arrival().await);
+        }
+    })
+    .await
+    .expect("first script should execute while service worker tasks are paused");
+    assert_eq!(
+        vm.eval("[frame.contentWindow === child, frame.contentDocument !== originalDocument, child.firstController === container.controller, child.controllerStates.join(',')].join('|')").unwrap(),
+        "true|true|true|activated",
+    );
+    vm.eval(
+        r#"
+        let finalController;
+        container.getRegistration('/app/frame.html').then(r => { finalController = r.active; });
+        "#,
+    )
+    .unwrap();
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        vm.eval("[oldLookupSettled, finalController === child.firstController, child.controllerStates.join(',')].join('|')")
+            .unwrap(),
+        "false|true|activated",
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn service_worker_borrowed_lookup_observes_lifecycle_in_the_promise_window() {
+    let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        &format!("{base_url}/observer.html"),
+        &loader,
+    );
+    vm.eval(
+        r#"
+        let registration;
+        navigator.serviceWorker.register('/app/worker.js').then(r => { registration = r; });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "registration?.active?.state === 'activated'",
+        "true",
+    )
+    .await;
+    vm.eval(
+        r#"
+        let result = 'pending';
+        (async () => {
+          const sw = navigator.serviceWorker;
+          const frame = document.createElement('iframe');
+          frame.credentialless = true;
+          document.body.appendChild(frame);
+          const child = frame.contentWindow;
+          const childSw = child.navigator.serviceWorker;
+          // This Window has a separate storage key despite the shared origin.
+          const ownRegistrations = await childSw.getRegistrations();
+          const matching = childSw.getRegistration.call(sw, '/app/page.html');
+          const all = childSw.getRegistrations.call(sw);
+          const observed = await matching;
+          const registrations = await all;
+          const worker = observed.active;
+          const states = [];
+          worker.addEventListener('statechange', () => states.push(worker.state));
+          const checks = [
+            ownRegistrations.length === 0,
+            matching instanceof child.Promise,
+            all instanceof child.Promise,
+            registrations instanceof child.Array,
+            observed instanceof child.ServiceWorkerRegistration,
+            worker instanceof child.ServiceWorker,
+            observed !== registration,
+            observed === registrations[0],
+            worker.state === 'activated',
+          ];
+          checks.push(await observed.unregister());
+          result = [...checks, registration.active === null, observed.active === null,
+                    worker.state, ...states].join('|');
+        })().catch(error => { result = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(
+        &mut vm,
+        &runtime,
+        &loader,
+        "result === 'pending'",
+        "false",
+    )
+    .await;
+    assert_eq!(
+        vm.eval("result").unwrap(),
+        "true|true|true|true|true|true|true|true|true|true|true|true|redundant|redundant",
+    );
+    server.await.unwrap();
 }
 
 #[tokio::test]

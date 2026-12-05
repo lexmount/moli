@@ -1026,7 +1026,7 @@ pub(super) struct ServiceWorkerClientMessageCompletion {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientMessagePublication {
     pub(super) message: ServiceWorkerClientMessageCompletion,
-    pub(super) source_state: &'static str,
+    pub(super) source_state: crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
 }
 
 #[derive(Debug)]
@@ -1106,6 +1106,7 @@ pub(super) enum ServiceWorkerLifecycleClientEvent {
     UpdateFound,
     WorkerStateChanged {
         version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
+        state: crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
     },
 }
 
@@ -1130,7 +1131,7 @@ pub(super) struct ServiceWorkerRegistrationChange {
     pub(super) cleared: bool,
     pub(super) worker_states: Vec<(
         crate::service_worker_runtime::ServiceWorkerVersionId,
-        &'static str,
+        crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
     )>,
     pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
 }

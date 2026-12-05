@@ -2289,8 +2289,14 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     assert_eq!(
         lifecycle.worker_states,
         vec![
-            (waiting_version_id, "activated"),
-            (active_version_id, "redundant")
+            (
+                waiting_version_id,
+                ServiceWorkerVersionLifecycleState::Activated
+            ),
+            (
+                active_version_id,
+                ServiceWorkerVersionLifecycleState::Redundant
+            ),
         ]
     );
 
@@ -2315,10 +2321,12 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
         lifecycle.events,
         vec![
             ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                version_id: waiting_version_id
+                version_id: waiting_version_id,
+                state: ServiceWorkerVersionLifecycleState::Activated,
             },
             ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                version_id: active_version_id
+                version_id: active_version_id,
+                state: ServiceWorkerVersionLifecycleState::Redundant,
             },
         ]
     );

@@ -94,8 +94,9 @@ pub(super) enum ServiceWorkerPendingStartEvent {
     PeriodicSync(ServiceWorkerPeriodicSyncEvent),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ServiceWorkerVersionLifecycleState {
+/// A version advances through these phases until it becomes redundant.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum ServiceWorkerVersionLifecycleState {
     Installing,
     Installed,
     Activating,
@@ -206,7 +207,7 @@ impl ServiceWorkerVersionStartFailure {
 }
 
 impl ServiceWorkerVersionLifecycleState {
-    pub(super) fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Installing => "installing",
             Self::Installed => "installed",

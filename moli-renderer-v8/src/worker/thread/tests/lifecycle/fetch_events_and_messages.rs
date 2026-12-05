@@ -1941,7 +1941,7 @@ async fn service_worker_message_event_source_uses_service_worker_snapshot() {
                 crate::service_worker_runtime::ServiceWorkerVersionSnapshot::new(
                     ServiceWorkerVersionId::from_u64_for_test(2),
                     url::Url::parse("https://example.test/app/source-sw.js").unwrap(),
-                    "activated",
+                    crate::service_worker_runtime::ServiceWorkerVersionLifecycleState::Activated,
                 ),
             ),
             source_origin: "https://example.test".to_owned(),
