@@ -42,9 +42,6 @@ pub fn create_biquad_filter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_base_audio_context(scope, args.this()) {
-        return;
-    }
     // Match Blink's BiquadFilterNode parameter defaults and float bounds.
     let nyquist = audio_context_sample_rate(scope, args.this()) / 2.0;
     let frequency = audio_param(scope, 350.0, 0.0, nyquist);

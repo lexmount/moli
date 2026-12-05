@@ -8,7 +8,6 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
-use moli_webapi::web_audio::biquad;
 use moli_webapi::web_audio::buffer;
 use moli_webapi::web_audio::channel_nodes;
 use moli_webapi::web_audio::convolver;
@@ -254,32 +253,6 @@ struct BaseAudioContextPrototypeDeclaration {
     create_buffer_source: (),
     #[webapi(method, length = 0, callback = source::create_constant_source)]
     create_constant_source: (),
-    #[webapi(method = "createBiquadFilter", length = 0, callback = biquad::create_biquad_filter)]
-    create_biquad_filter: (),
-
-    #[webapi(method = "createGain", length = 0, callback = gain::create)]
-    create_gain: (),
-
-    #[webapi(
-        method = "createOscillator",
-        length = 0,
-        callback = oscillator::create
-    )]
-    create_oscillator: (),
-
-    #[webapi(
-        method = "createDynamicsCompressor",
-        length = 0,
-        callback = audio_context_create_dynamics_compressor_callback
-    )]
-    create_dynamics_compressor: (),
-
-    #[webapi(
-        method = "createAnalyser",
-        length = 0,
-        callback = audio_context_create_analyser_callback
-    )]
-    create_analyser: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -326,7 +299,8 @@ pub(in crate::context_bootstrap) fn install_web_audio_template_bindings<'s>(
     match interface_name {
         "Worklet" => WorkletPrototypeDeclaration::initialize_prototype_template(scope, prototype),
         "BaseAudioContext" => {
-            BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype)
+            BaseAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype);
+            moli_webapi::web_audio::install_base_audio_context_node_factories(scope, prototype);
         }
         "OfflineAudioContext" => {
             OfflineAudioContextPrototypeDeclaration::initialize_prototype_template(scope, prototype)

@@ -75,9 +75,6 @@ pub fn create<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'s, v8::Value>,
 ) {
-    if !require_base_audio_context(scope, args.this()) {
-        return;
-    }
     let Some(node) = moli_v8_util::new_intrinsic_interface_instance(scope, "GainNode") else {
         return;
     };

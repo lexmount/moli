@@ -16,29 +16,6 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
     let context = v8::FunctionTemplate::new(scope, illegal_constructor);
     context.inherit(target);
     let prototype = context.prototype_template(scope);
-    for (name, template) in [
-        (
-            "createGain",
-            v8::FunctionTemplate::new(scope, audio::gain::create),
-        ),
-        (
-            "createAnalyser",
-            v8::FunctionTemplate::new(scope, audio::audio_context_create_analyser_callback),
-        ),
-        (
-            "createDynamicsCompressor",
-            v8::FunctionTemplate::new(
-                scope,
-                audio::audio_context_create_dynamics_compressor_callback,
-            ),
-        ),
-        (
-            "createBiquadFilter",
-            v8::FunctionTemplate::new(scope, audio::biquad::create_biquad_filter),
-        ),
-    ] {
-        prototype.set(v8str(scope, name).into(), template.into());
-    }
     let listener = v8::FunctionTemplate::new(scope, audio::listener::get);
     prototype.set_accessor_property(
         v8str(scope, "listener").into(),
@@ -46,6 +23,7 @@ fn install<'s>(scope: &mut v8::PinScope<'s, '_>) {
         None,
         Default::default(),
     );
+    audio::install_base_audio_context_node_factories(scope, prototype);
     finish_template(scope, interfaces::BaseAudioContext::DESCRIPTOR, context);
     let realtime = v8::FunctionTemplate::new(scope, illegal_constructor);
     realtime.inherit(context);
