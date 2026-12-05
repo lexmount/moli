@@ -585,11 +585,13 @@ impl DocumentRuntime {
         deep: bool,
         fallback_registry: Option<custom_elements::CustomElementRegistryAssociation>,
     ) -> Option<DomHandle> {
-        let clone = self.dom_host.import_node(document_handle, handle, deep)?;
+        let (clone, sources) =
+            self.dom_host
+                .import_node_with_sources(document_handle, handle, deep)?;
         let registry_retargets = custom_elements::registry_association_retargets_for_import_clone(
             host_ptr,
-            handle,
             clone,
+            &sources,
             document_handle,
             fallback_registry,
         );

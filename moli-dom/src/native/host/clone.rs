@@ -66,12 +66,7 @@ impl DomHost {
         deep: bool,
     ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
         let document_handle = self.owner_document_handle(handle)?;
-        let mut sources = HashMap::new();
-        let clone =
-            self.clone_node_for_document(document_handle, handle, deep, |source, copy| {
-                sources.insert(copy, source);
-            })?;
-        Some((clone, sources))
+        self.clone_node_for_document_with_sources(document_handle, handle, deep)
     }
 
     pub fn import_node(
@@ -84,6 +79,18 @@ impl DomHost {
             .is_some_and(Node::is_document)
             .then_some(())?;
         self.clone_node_for_document(document_handle, handle, deep, |_, _| {})
+    }
+
+    /// Imports a node and records the source of each copy in the imported tree.
+    pub fn import_node_with_sources(
+        &mut self,
+        document_handle: DomHandle,
+        handle: DomHandle,
+        deep: bool,
+    ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
+        self.node(document_handle)
+            .filter(|node| node.is_document())?;
+        self.clone_node_for_document_with_sources(document_handle, handle, deep)
     }
 
     pub fn import_foreign_node(
@@ -210,6 +217,20 @@ impl DomHost {
             .collect();
         self.record_mutation(MutationScope::QueryState, previous_document);
         Some((handle, owner_changes))
+    }
+
+    fn clone_node_for_document_with_sources(
+        &mut self,
+        document_handle: DomHandle,
+        handle: DomHandle,
+        deep: bool,
+    ) -> Option<(DomHandle, HashMap<DomHandle, DomHandle>)> {
+        let mut sources = HashMap::new();
+        let clone =
+            self.clone_node_for_document(document_handle, handle, deep, |source, copy| {
+                sources.insert(copy, source);
+            })?;
+        Some((clone, sources))
     }
 
     fn clone_node_for_document(
