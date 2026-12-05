@@ -315,16 +315,20 @@ mod tests {
 
     fn record_shadows(snapshot: &PaintSnapshot, output: Rect, image_bytes: &mut usize) -> Scene {
         let mut scene = Scene::new();
+        let layout = super::super::validated_snapshot_layout(snapshot).unwrap().0;
+        let mut resources = super::super::RasterPaintResources::new(layout.byte_len);
+        resources.shadow_image_bytes = *image_bytes;
         super::super::paint_fragment_stream(
             &mut scene,
             snapshot,
             &snapshot.fragments,
             f64::from(snapshot.surface.device_scale),
-            super::super::validated_snapshot_layout(snapshot).unwrap().0,
+            layout,
             output,
-            image_bytes,
-            &mut super::super::SvgImageRasterCache::default(),
-        );
+            &mut resources,
+        )
+        .unwrap();
+        *image_bytes = resources.shadow_image_bytes;
         scene
     }
 

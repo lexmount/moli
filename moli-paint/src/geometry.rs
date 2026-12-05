@@ -10,8 +10,8 @@
 //! Shared CSS-pixel geometry conversion to Kurbo; no pixel buffers are allocated.
 
 use moli_layout::{
-    PaintCornerRadii, PaintCornerRadius, PaintLineCap, PaintPath, PaintPathElement, PaintRect,
-    PaintShape, PaintTransform2D,
+    PaintCornerRadii, PaintCornerRadius, PaintFragment, PaintLineCap, PaintPath, PaintPathElement,
+    PaintRect, PaintShape, PaintTransform2D,
 };
 use peniko::kurbo::{Affine, BezPath, Cap, Rect};
 
@@ -239,6 +239,25 @@ pub(crate) fn to_backend_transform(transform: PaintTransform2D) -> Affine {
     } else {
         Affine::IDENTITY
     }
+}
+
+pub(crate) fn translate_fragment(fragment: &mut PaintFragment, translation: Affine) {
+    let matrix = match fragment {
+        PaintFragment::PushLayer { transform, .. }
+        | PaintFragment::PushClip { transform, .. }
+        | PaintFragment::Fill { transform, .. }
+        | PaintFragment::Border { transform, .. } => transform,
+        PaintFragment::Stroke(stroke) => &mut stroke.transform,
+        PaintFragment::BoxShadow(shadow) => &mut shadow.transform,
+        PaintFragment::TextDecoration(decoration) => &mut decoration.transform,
+        PaintFragment::TextShadow(shadow) => &mut shadow.run.transform,
+        PaintFragment::GlyphRun(run) => &mut run.transform,
+        PaintFragment::Image(image) => &mut image.transform,
+        PaintFragment::SvgImage(image) => &mut image.transform,
+        PaintFragment::Tiles(tiles) => &mut tiles.transform,
+        PaintFragment::PopLayer => return,
+    };
+    *matrix = PaintTransform2D::new((translation * to_backend_transform(*matrix)).as_coeffs());
 }
 
 pub(crate) fn finite_or_zero(value: f32) -> f32 {

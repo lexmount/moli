@@ -8,7 +8,7 @@ use moli_layout::{
         resolve_svg_transform,
     },
 };
-use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue};
+use moli_svg::{SvgAttributeState, SvgLength, SvgPropertyId, SvgValue};
 use style::{
     computed_values::{visibility, white_space_collapse, writing_mode},
     properties::{ComputedValues, LonghandId},
@@ -120,10 +120,11 @@ pub(super) fn shape_inline_svg_text(
         },
         0,
     )?;
+    let mut content = input.normalize(viewport);
     let writing_mode = style.clone_writing_mode();
     let vertical = writing_mode != writing_mode::T::HorizontalTb;
     if vertical {
-        for position in &mut input.coordinates {
+        for position in &mut content.coordinates {
             (position.x, position.y) = (position.y, position.x.map(|x| -x));
             (position.dx, position.dy) = (position.dy, position.dx.map(|dx| -dx));
         }
@@ -131,18 +132,18 @@ pub(super) fn shape_inline_svg_text(
     let place_on_path = !input.paths.is_empty();
     let reposition = place_on_path
         || !input.lengths.is_empty()
-        || input.coordinates.iter().skip(1).any(|position| {
+        || content.coordinates.iter().skip(1).any(|position| {
             position.x.is_some()
                 || position.y.is_some()
                 || position.dx.is_some()
                 || position.dy.is_some()
         });
     let rotate = vertical
-        || input
+        || content
             .coordinates
             .iter()
             .any(|position| position.rotate.is_some());
-    let first = input.coordinates.first().copied().unwrap_or_default();
+    let first = content.coordinates.first().copied().unwrap_or_default();
     let origin = PaintPoint::new(
         first.x.unwrap_or_default() + first.dx.unwrap_or_default(),
         first.y.unwrap_or_default() + first.dy.unwrap_or_default(),
@@ -151,7 +152,7 @@ pub(super) fn shape_inline_svg_text(
         || rotate
         || !input.paint_servers.is_empty()
         || !input.ranges.is_empty()
-        || input.spans.iter().any(|span| {
+        || content.spans.iter().any(|span| {
             span.baseline_shift != 0.0
                 || span.decoration.is_some()
                 || span.style.clone_alignment_baseline() != AlignmentBaseline::Baseline
@@ -162,18 +163,18 @@ pub(super) fn shape_inline_svg_text(
         });
     let mut layout = SvgTextLayout::shape(
         services,
-        Arc::from(input.text),
+        Arc::from(content.text),
         style,
-        &input.spans,
+        &content.spans,
         if reposition { PaintPoint::ZERO } else { origin },
         collect_positions,
     )?;
     layout.adjust_lengths(&input.lengths);
     if reposition {
-        layout.position_glyphs(&input.coordinates, &input.spans, &input.paths, style);
+        layout.position_glyphs(&content.coordinates, &content.spans, &input.paths, style);
     }
     if rotate || place_on_path {
-        layout.place_glyphs(&input.coordinates, &input.paths, style);
+        layout.place_glyphs(&content.coordinates, &input.paths, style);
     }
     Some(NativeSvgText {
         layout: Arc::new(layout),
@@ -283,39 +284,62 @@ fn baseline_shift(style: &ComputedValues, parent_size: f32) -> f32 {
 }
 
 #[derive(Clone, Default)]
-struct TextContext<'a> {
+struct TextContext {
     preserve_xml_space: bool,
     baseline_shift: f32,
     parent_font_size: f32,
     decoration: Option<ServoArc<ComputedValues>>,
-    rotation: Option<(usize, &'a [f64])>,
+    rotation: Option<(usize, Arc<[f64]>)>,
     opacity: f32,
     brushes: [Option<NonZeroU32>; 2],
 }
 
+struct SvgTextSourceSpan<'dom> {
+    text: &'dom str,
+    xml_space: bool,
+    rotation: Option<(usize, Arc<[f64]>)>,
+    paint: SvgTextSpan,
+}
+
+struct SvgTextPositioning {
+    spans: Range<usize>,
+    lengths: [Option<Arc<[SvgLength]>>; 4],
+    numeric: moli_css_parse::CssNumericContext,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TextOffset {
+    bytes: usize,
+    characters: usize,
+}
+
 #[derive(Default)]
-struct SvgTextInput {
-    text: String,
-    chars: usize,
-    space_before_next_char: bool,
-    spans: Vec<SvgTextSpan>,
+struct SvgTextInput<'dom> {
+    source: Vec<SvgTextSourceSpan<'dom>>,
+    positioning: Vec<SvgTextPositioning>,
+    // Ranges are in source spans until whitespace processing assigns offsets.
     ranges: Vec<(NativeNodeId, Range<usize>)>,
-    coordinates: Vec<SvgTextPosition>,
     paths: Vec<SvgTextPathSpan>,
     lengths: Vec<SvgTextLengthSpan>,
     paint_servers: Vec<SvgTextPaintServer>,
 }
 
-impl SvgTextInput {
+struct SvgTextContent {
+    text: String,
+    spans: Vec<SvgTextSpan>,
+    coordinates: Vec<SvgTextPosition>,
+}
+
+impl<'dom> SvgTextInput<'dom> {
     #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
-        reads: &dyn SvgLayoutSource<'_>,
+        reads: &dyn SvgLayoutSource<'dom>,
         node: NativeNodeId,
         style: &ServoArc<ComputedValues>,
         intent: SvgTextPaintIntent,
         viewport: SvgViewport,
-        mut context: TextContext<'_>,
+        mut context: TextContext,
         depth: usize,
     ) -> Option<()> {
         if depth >= reads.max_tree_depth() || style.clone_display().is_none() {
@@ -324,8 +348,7 @@ impl SvgTextInput {
         let dom = reads.dom_host();
         let tag = dom.element(node)?;
         let element = dom.svg_element(node)?;
-        let start = self.text.len();
-        let first = self.chars;
+        let start = self.source.len();
         if let Some(preserve) = xml_space(tag.attribute_ns(XML_NS, "space")) {
             context.preserve_xml_space = preserve;
         }
@@ -339,12 +362,11 @@ impl SvgTextInput {
         {
             context.decoration = Some(style.clone());
         }
-        let rotations = element.base_value(SvgPropertyId::Rotate);
-        let mut context = context;
-        if let Some(SvgAttributeState::Valid(SvgValue::NumberList(degrees))) = &rotations
+        if let Some(SvgAttributeState::Valid(SvgValue::NumberList(degrees))) =
+            element.base_value(SvgPropertyId::Rotate)
             && !degrees.is_empty()
         {
-            context.rotation = Some((first, degrees));
+            context.rotation = Some((start, degrees));
         }
         let uses_paint = matches!(intent, SvgTextPaintIntent::Paint);
         let first_server = self.paint_servers.len();
@@ -386,9 +408,28 @@ impl SvgTextInput {
                 continue;
             };
             if content.is_text() || content.is_cdata_section() {
-                if let Some(value) = content.data_value() {
-                    self.push_text(value, style, &paint, &context, uses_paint);
-                }
+                let Some(value) = content.data_value().filter(|value| !value.is_empty()) else {
+                    continue;
+                };
+                self.source.push(SvgTextSourceSpan {
+                    text: value,
+                    xml_space: context.preserve_xml_space,
+                    rotation: context.rotation.clone(),
+                    paint: SvgTextSpan {
+                        range: 0..0,
+                        style: style.clone(),
+                        color: paint.fill,
+                        stroke: paint.stroke.clone().map(|mut stroke| {
+                            stroke.color.alpha *= context.opacity;
+                            stroke
+                        }),
+                        baseline_shift: context.baseline_shift,
+                        decoration: context.decoration.clone(),
+                        opacity: context.opacity,
+                        brushes: context.brushes,
+                        paint_effects: uses_paint,
+                    },
+                });
             } else if let Some(tag) = content.as_element()
                 && let Some(child_style) = reads.svg_computed_values(child)
             {
@@ -398,7 +439,7 @@ impl SvgTextInput {
                     else {
                         continue;
                     };
-                    let start = self.text.len();
+                    let start = self.source.len();
                     self.collect(
                         reads,
                         child,
@@ -408,9 +449,9 @@ impl SvgTextInput {
                         context.clone(),
                         depth + 1,
                     )?;
-                    if start != self.text.len() {
+                    if start != self.source.len() {
                         self.paths.push(SvgTextPathSpan {
-                            range: start..self.text.len(),
+                            range: start..self.source.len(),
                             path,
                             start_offset,
                         });
@@ -432,13 +473,13 @@ impl SvgTextInput {
             if server.owner != node {
                 break;
             }
-            server.range.end = self.text.len();
+            server.range.end = self.source.len();
         }
-        if start == self.text.len() {
+        if start == self.source.len() {
             return Some(());
         }
         if depth != 0 {
-            self.ranges.push((node, start..self.text.len()));
+            self.ranges.push((node, start..self.source.len()));
         }
         if let Some(SvgAttributeState::Valid(SvgValue::Length(length))) =
             element.base_value(SvgPropertyId::TextLength)
@@ -452,119 +493,164 @@ impl SvgTextInput {
             && length >= 0.0
         {
             self.lengths.push(SvgTextLengthSpan {
-                range: start..self.text.len(),
+                range: start..self.source.len(),
                 length: length as f32,
                 stretch_glyphs: tag.attribute_ns("", "lengthAdjust") == Some("spacingAndGlyphs"),
             });
         }
-        for (property, axis) in [
-            (SvgPropertyId::X, "x"),
-            (SvgPropertyId::Y, "y"),
-            (SvgPropertyId::Dx, "x"),
-            (SvgPropertyId::Dy, "y"),
-        ] {
-            let Some(SvgAttributeState::Valid(SvgValue::LengthList(lengths))) =
-                element.base_value(property)
-            else {
-                continue;
-            };
-            let basis = viewport.percentage_basis(axis);
-            let numeric = numeric_context(style);
-            for (index, length) in (first..self.chars).zip(lengths.iter()) {
-                let Some(length) = resolve_svg_length(length.value, length.unit, basis, numeric)
-                else {
-                    continue;
-                };
-                let length = length as f32;
-                if !length.is_finite() {
-                    continue;
-                }
-                let position = self.coordinate(index);
-                let coordinate = match property {
-                    SvgPropertyId::X => &mut position.x,
-                    SvgPropertyId::Y => &mut position.y,
-                    SvgPropertyId::Dx => &mut position.dx,
-                    SvgPropertyId::Dy => &mut position.dy,
-                    _ => unreachable!(),
-                };
-                // A descendant's explicit list entries override its ancestor's.
-                coordinate.get_or_insert(length);
-            }
+        let lengths = [
+            SvgPropertyId::X,
+            SvgPropertyId::Y,
+            SvgPropertyId::Dx,
+            SvgPropertyId::Dy,
+        ]
+        .map(|property| match element.base_value(property) {
+            Some(SvgAttributeState::Valid(SvgValue::LengthList(lengths))) => Some(lengths),
+            _ => None,
+        });
+        if lengths.iter().any(Option::is_some) {
+            self.positioning.push(SvgTextPositioning {
+                spans: start..self.source.len(),
+                lengths,
+                numeric: numeric_context(style),
+            });
         }
         Some(())
     }
 
-    fn coordinate(&mut self, index: usize) -> &mut SvgTextPosition {
-        if self.coordinates.len() <= index {
-            self.coordinates
-                .resize(index + 1, SvgTextPosition::default());
-        }
-        &mut self.coordinates[index]
-    }
-
-    fn push_character(&mut self, character: char, context: &TextContext<'_>) {
-        if let Some((first, degrees)) = context.rotation {
-            let index = (self.chars - first).min(degrees.len() - 1);
-            let character = self.chars;
-            self.coordinate(character).rotate = Some(degrees[index]);
-        }
-        self.chars += 1;
-        self.text.push(character);
-    }
-
-    fn push_text(
-        &mut self,
-        value: &str,
-        style: &ServoArc<ComputedValues>,
-        paint: &TextPaint,
-        context: &TextContext<'_>,
-        paint_effects: bool,
-    ) {
+    fn normalize(&mut self, viewport: SvgViewport) -> SvgTextContent {
         use white_space_collapse::T::{BreakSpaces, Collapse, Preserve, PreserveBreaks};
-        let start = self.text.len();
-        let space = style.clone_white_space_collapse();
-        for character in value.chars() {
-            if matches!(space, Preserve | BreakSpaces)
-                || (space == Collapse && context.preserve_xml_space)
-            {
-                if std::mem::take(&mut self.space_before_next_char) {
-                    self.push_character(' ', context);
+
+        let mut text = String::new();
+        let mut counts = vec![TextOffset::default(); self.source.len()];
+        let mut pending = None;
+        let mut push = |index: usize, character: char, text: &mut String| {
+            counts[index].bytes += character.len_utf8();
+            counts[index].characters += 1;
+            text.push(character);
+        };
+        for (index, span) in self.source.iter().enumerate() {
+            let whitespace = span.paint.style.clone_white_space_collapse();
+            let xml_space = whitespace == Collapse && span.xml_space;
+            for character in span.text.chars() {
+                if matches!(whitespace, Preserve | BreakSpaces) || xml_space {
+                    if let Some(origin) = pending.take() {
+                        push(origin, ' ', &mut text);
+                    }
+                    let character = match character {
+                        '\t' | '\r' => ' ',
+                        '\n' if xml_space => ' ',
+                        _ => character,
+                    };
+                    push(index, character, &mut text);
+                } else if character == '\n' && whitespace == PreserveBreaks {
+                    pending = None;
+                    push(index, '\n', &mut text);
+                } else if character.is_ascii_whitespace() {
+                    if pending.is_none() && !text.is_empty() && !text.ends_with('\n') {
+                        pending = Some(index);
+                    }
+                } else {
+                    if let Some(origin) = pending.take() {
+                        push(origin, ' ', &mut text);
+                    }
+                    push(index, character, &mut text);
                 }
-                let character = match character {
-                    '\t' | '\r' => ' ',
-                    '\n' if space == Collapse => ' ',
-                    _ => character,
-                };
-                self.push_character(character, context);
-            } else if character == '\n' && space == PreserveBreaks {
-                self.space_before_next_char = false;
-                self.push_character('\n', context);
-            } else if character.is_ascii_whitespace() {
-                self.space_before_next_char = !self.text.is_empty() && !self.text.ends_with('\n');
-            } else {
-                if std::mem::take(&mut self.space_before_next_char) {
-                    self.push_character(' ', context);
-                }
-                self.push_character(character, context);
             }
         }
-        if start != self.text.len() {
-            self.spans.push(SvgTextSpan {
-                range: start..self.text.len(),
-                style: style.clone(),
-                color: paint.fill,
-                stroke: paint.stroke.clone().map(|mut stroke| {
-                    stroke.color.alpha *= context.opacity;
-                    stroke
-                }),
-                baseline_shift: context.baseline_shift,
-                decoration: context.decoration.clone(),
-                opacity: context.opacity,
-                brushes: context.brushes,
-                paint_effects,
-            });
+
+        // A collapsed space is emitted at the end of its source span, even
+        // when a later span determines that the space is visible.
+        let mut offsets = Vec::with_capacity(counts.len() + 1);
+        offsets.push(TextOffset::default());
+        let mut end = TextOffset::default();
+        for count in counts {
+            end.bytes += count.bytes;
+            end.characters += count.characters;
+            offsets.push(end);
+        }
+        let bytes = |range: Range<usize>| offsets[range.start].bytes..offsets[range.end].bytes;
+        let mut coordinates = Vec::new();
+        let spans = std::mem::take(&mut self.source)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, source)| {
+                let mut paint = source.paint;
+                paint.range = bytes(index..index + 1);
+                if paint.range.is_empty() {
+                    return None;
+                }
+                if let Some((start, degrees)) = source.rotation {
+                    let first = offsets[start].characters;
+                    for char_index in offsets[index].characters..offsets[index + 1].characters {
+                        coordinate(&mut coordinates, char_index).rotate =
+                            Some(degrees[(char_index - first).min(degrees.len() - 1)]);
+                    }
+                }
+                Some(paint)
+            })
+            .collect();
+        for positioning in std::mem::take(&mut self.positioning) {
+            let first = offsets[positioning.spans.start].characters;
+            let end = offsets[positioning.spans.end].characters;
+            for (slot, (axis, values)) in ["x", "y", "x", "y"]
+                .into_iter()
+                .zip(positioning.lengths)
+                .enumerate()
+            {
+                let Some(values) = values else { continue };
+                for (index, length) in (first..end).zip(values.iter()) {
+                    let Some(length) = resolve_svg_length(
+                        length.value,
+                        length.unit,
+                        viewport.percentage_basis(axis),
+                        positioning.numeric,
+                    ) else {
+                        continue;
+                    };
+                    let length = length as f32;
+                    if length.is_finite() {
+                        let position = coordinate(&mut coordinates, index);
+                        // Ranges are collected after their descendants.
+                        [
+                            &mut position.x,
+                            &mut position.y,
+                            &mut position.dx,
+                            &mut position.dy,
+                        ][slot]
+                            .get_or_insert(length);
+                    }
+                }
+            }
+        }
+        self.ranges.retain_mut(|(_, range)| {
+            *range = bytes(range.clone());
+            range.start < range.end
+        });
+        self.paths.retain_mut(|path| {
+            path.range = bytes(path.range.clone());
+            !path.range.is_empty()
+        });
+        self.lengths.retain_mut(|length| {
+            length.range = bytes(length.range.clone());
+            !length.range.is_empty()
+        });
+        for server in &mut self.paint_servers {
+            server.range = bytes(server.range.clone());
+        }
+        SvgTextContent {
+            text,
+            spans,
+            coordinates,
         }
     }
+}
+
+fn coordinate(coordinates: &mut Vec<SvgTextPosition>, index: usize) -> &mut SvgTextPosition {
+    if coordinates.len() <= index {
+        coordinates.resize(index + 1, SvgTextPosition::default());
+    }
+    &mut coordinates[index]
 }
 
 struct TextPaint {

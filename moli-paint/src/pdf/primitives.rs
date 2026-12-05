@@ -549,7 +549,7 @@ impl<'a, 's> PdfPainter<'a, 's> {
         };
         let translation = Affine::translate((-bounds.x0, -bounds.y0));
         for fragment in &mut snapshot.fragments {
-            translate_fragment(fragment, translation);
+            crate::geometry::translate_fragment(fragment, translation);
         }
         let image = crate::raster_snapshot(&snapshot)?;
         if image
@@ -673,26 +673,6 @@ fn fragment_bounds(
         crate::geometry::to_backend_transform(matrix).transform_rect_bbox(bounds),
     ))
 }
-fn translate_fragment(fragment: &mut PaintFragment, translation: Affine) {
-    let matrix = match fragment {
-        PaintFragment::PushLayer { transform, .. }
-        | PaintFragment::PushClip { transform, .. }
-        | PaintFragment::Fill { transform, .. }
-        | PaintFragment::Border { transform, .. } => transform,
-        PaintFragment::Stroke(stroke) => &mut stroke.transform,
-        PaintFragment::BoxShadow(shadow) => &mut shadow.transform,
-        PaintFragment::TextDecoration(decoration) => &mut decoration.transform,
-        PaintFragment::TextShadow(shadow) => &mut shadow.run.transform,
-        PaintFragment::GlyphRun(run) => &mut run.transform,
-        PaintFragment::Image(image) => &mut image.transform,
-        PaintFragment::SvgImage(image) => &mut image.transform,
-        PaintFragment::Tiles(tiles) => &mut tiles.transform,
-        PaintFragment::PopLayer => return,
-    };
-    *matrix = PaintTransform2D::new(
-        (translation * crate::geometry::to_backend_transform(*matrix)).as_coeffs(),
-    );
-}
 
 /// For curved/rotated clips a bounding-box intersection is not sufficient to
 /// decide whether text exists in the visible result. Probe only the candidate
@@ -742,7 +722,7 @@ pub(super) fn visible_cluster_bounds(
         .extend(clips.iter().map(|_| PaintFragment::PopLayer));
     let translation = Affine::translate((-bounds.x0, -bounds.y0));
     for fragment in &mut probe.fragments {
-        translate_fragment(fragment, translation);
+        crate::geometry::translate_fragment(fragment, translation);
     }
     let pixels = crate::raster_snapshot(&probe)?;
     let mut covered: Option<Rect> = None;
@@ -901,7 +881,7 @@ fn filter_padding(fragments: &[PaintFragment]) -> f64 {
                     blur_radius,
                     ..
                 } => blur_radius * 3.0 + offset.x.abs().max(offset.y.abs()),
-                moli_layout::PaintFilter::SvgGraph(graph) => graph.maximum_outset(),
+                // SVG graphs rasterize their requested input regions themselves.
                 _ => 0.0,
             };
             let [a, b, c, d, _, _] = transform.coefficients;
@@ -916,6 +896,21 @@ fn effect_bounds(
 ) -> Result<Option<Rect>, PdfError> {
     let mut bounds: Option<Rect> = None;
     for fragment in fragments {
+        if let PaintFragment::PushLayer {
+            filter: Some(moli_layout::PaintFilter::SvgGraph(graph)),
+            transform,
+            ..
+        } = fragment
+        {
+            let region = super::rect(graph.region());
+            let output = super::rect(graph.nodes().last().unwrap().region).intersect(region);
+            if output.width() > 0.0 && output.height() > 0.0 {
+                let output =
+                    crate::geometry::to_backend_transform(*transform).transform_rect_bbox(output);
+                bounds = Some(bounds.map_or(output, |bounds| bounds.union(output)));
+            }
+            continue;
+        }
         if matches!(
             fragment,
             PaintFragment::PushLayer { .. }

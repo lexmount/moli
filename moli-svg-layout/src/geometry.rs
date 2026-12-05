@@ -77,27 +77,58 @@ pub fn svg_use_viewport(
     target: SvgElementRef<'_>,
     parent: SvgViewport,
 ) -> Option<(SvgViewport, LayoutTransform2D, Option<LayoutRect>)> {
+    let placement = svg_use_placement(style, target, parent)?;
+    Some((
+        placement.viewport,
+        placement.translation.concatenate(placement.view_box),
+        placement
+            .clip
+            .map(|rect| placement.translation.map_rect(rect).bounding_rect()),
+    ))
+}
+
+pub(crate) struct SvgUsePlacement {
+    pub viewport: SvgViewport,
+    pub translation: LayoutTransform2D,
+    pub view_box: LayoutTransform2D,
+    pub clip: Option<LayoutRect>,
+}
+
+pub(crate) fn svg_use_placement(
+    style: &ComputedValues,
+    target: SvgElementRef<'_>,
+    parent: SvgViewport,
+) -> Option<SvgUsePlacement> {
     let length = |property, fallback| match resolve_svg_geometry_length(style, parent, property) {
         Some(SvgUsedLength::Length(value)) => value,
         _ => fallback,
     };
     let x = length(SvgPropertyId::X, 0.0);
     let y = length(SvgPropertyId::Y, 0.0);
-    let offset = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
+    let translation = LayoutTransform2D::new([1.0, 0.0, 0.0, 1.0, x, y]);
     if !matches!(
         target.descriptor().kind,
         SvgElementKind::Svg | SvgElementKind::Symbol
     ) {
-        return offset.is_finite().then_some((parent, offset, None));
+        return translation.is_finite().then_some(SvgUsePlacement {
+            viewport: parent,
+            translation,
+            view_box: LayoutTransform2D::IDENTITY,
+            clip: None,
+        });
     }
     let width = length(SvgPropertyId::Width, parent.width);
     let height = length(SvgPropertyId::Height, parent.height);
     if width <= 0.0 || height <= 0.0 || ![x, y, width, height].into_iter().all(f64::is_finite) {
         return None;
     }
-    let (viewport, mapping) = svg_viewport_mapping(target, SvgViewport::new(width, height))?;
-    let clip = LayoutRect::new(x as f32, y as f32, width as f32, height as f32);
-    Some((viewport, offset.concatenate(mapping), Some(clip)))
+    let (viewport, view_box) = svg_viewport_mapping(target, SvgViewport::new(width, height))?;
+    Some(SvgUsePlacement {
+        viewport,
+        translation,
+        view_box,
+        clip: Some(LayoutRect::new(0.0, 0.0, width as f32, height as f32)),
+    })
 }
 
 pub fn svg_use_instance_for_native_layout(

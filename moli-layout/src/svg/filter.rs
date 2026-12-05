@@ -94,18 +94,23 @@ pub struct SvgFilterNode {
 /// result can be consumed by several later nodes. The last node is the output.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgFilterGraph {
+    region: LayoutRect,
     nodes: Vec<SvgFilterNode>,
 }
 
 impl SvgFilterGraph {
-    pub fn new(nodes: Vec<SvgFilterNode>) -> Option<Self> {
+    pub fn new(region: LayoutRect, nodes: Vec<SvgFilterNode>) -> Option<Self> {
         (!nodes.is_empty()
             && nodes.iter().enumerate().all(|(index, node)| {
                 node.operation.inputs().iter().all(
                     |input| !matches!(*input, SvgFilterInput::Result(source) if source >= index),
                 )
             }))
-        .then_some(Self { nodes })
+        .then_some(Self { region, nodes })
+    }
+
+    pub fn region(&self) -> LayoutRect {
+        self.region
     }
 
     pub fn nodes(&self) -> &[SvgFilterNode] {
