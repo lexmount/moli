@@ -517,7 +517,8 @@ unsafe extern "C" fn worker_promise_reject_callback(message: v8::PromiseRejectMe
             if let Some(index) = pending.iter().position(|rejection| {
                 pending_worker_promise_rejection_matches(scope, rejection, promise)
             }) {
-                pending.swap_remove(index);
+                // The notification task iterates this list in rejection order.
+                pending.remove(index);
                 return;
             }
             drop(pending);
