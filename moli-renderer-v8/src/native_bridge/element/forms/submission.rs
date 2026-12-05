@@ -1276,9 +1276,13 @@ fn resolve_form_submission_action(
 ) -> String {
     submitter
         .and_then(|handle| {
-            element_attribute(runtime, handle, "formaction")
-                .filter(|value| !value.is_empty())
-                .map(|_| resolve_url_like_attribute(runtime, handle, "formaction"))
+            element_attribute(runtime, handle, "formaction").map(|value| {
+                if value.is_empty() {
+                    form_owner_document_url(runtime, form_handle)
+                } else {
+                    resolve_url_like_attribute(runtime, handle, "formaction")
+                }
+            })
         })
         .or_else(|| {
             element_attribute(runtime, form_handle, "action")

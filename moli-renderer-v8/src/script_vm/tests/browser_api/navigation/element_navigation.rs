@@ -988,7 +988,9 @@ async fn named_element_navigation_prefers_its_source_frame_over_duplicate_names(
 
 #[test]
 fn form_action_scheme_selects_query_mutation_or_post_resource() {
+    let document_url = "https://form-action.test/source";
     for action in [
+        "",
         "http://form-action.test/target?original=1#fragment",
         "https://form-action.test/target?original=1#fragment",
         "ftp://form-action.test/target?original=1#fragment",
@@ -997,8 +999,7 @@ fn form_action_scheme_selects_query_mutation_or_post_resource() {
     ] {
         for method in ["get", "post"] {
             for use_submitter in [false, true] {
-                let mut vm =
-                    new_storage_page_task_executor_test_vm("https://form-action.test/source");
+                let mut vm = new_storage_page_task_executor_test_vm(document_url);
                 vm.eval(&format!(
                     r#"
                     globalThis.formDataEvents = 0;
@@ -1025,7 +1026,12 @@ fn form_action_scheme_selects_query_mutation_or_post_resource() {
                 .unwrap();
                 assert_eq!(vm.eval("formDataEvents").unwrap(), "1");
                 let request = vm.take_pending_location_navigation_with_seed().unwrap();
-                let mut expected_url = Url::parse(action).unwrap();
+                let mut expected_url = Url::parse(if action.is_empty() {
+                    document_url
+                } else {
+                    action
+                })
+                .unwrap();
                 let mutates_query =
                     method == "get" && matches!(expected_url.scheme(), "http" | "https" | "data");
                 let posts_body =
