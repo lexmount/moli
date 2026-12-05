@@ -29,6 +29,8 @@ use crate::{
     PaintLineJoin, PaintPath, PaintPathElement, PaintShape, PaintSnapshot, PaintStroke,
 };
 
+const MAX_EXPANDED_FRAGMENT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Filled SVG paths in viewport-local coordinates. DOM provenance stays with
 /// the layout pass, while the paint resource can be shared across snapshots.
 #[derive(Debug)]
@@ -39,6 +41,7 @@ pub struct SvgPaintScene {
     group_depth: usize,
     group_bounds: Option<LayoutRect>,
     root_mask: Option<(SvgMask, LayoutTransform2D)>,
+    requires_raster_tiles: bool,
     commands: Vec<SvgPaintCommand>,
 }
 
@@ -84,6 +87,42 @@ enum SvgPaintCommand {
         mask: SvgMask,
         transform: LayoutTransform2D,
     },
+}
+
+impl SvgPaintCommand {
+    fn requires_raster_tiles(&self) -> bool {
+        match self {
+            Self::Shape(shape) => {
+                shape.fill.requires_raster_tiles()
+                    || shape
+                        .stroke
+                        .as_ref()
+                        .is_some_and(|stroke| stroke.brush.requires_raster_tiles())
+                    || shape.markers.as_ref().is_some_and(|markers| {
+                        markers
+                            .definitions
+                            .iter()
+                            .any(|marker| marker.scene.requires_raster_tiles())
+                    })
+            }
+            Self::Text { brushes, .. } => brushes.iter().any(SvgBrush::requires_raster_tiles),
+            Self::Embedded { snapshot, .. } => {
+                !snapshot.svg_images.is_empty()
+                    || snapshot.fragments.iter().any(|fragment| {
+                        matches!(
+                            fragment,
+                            PaintFragment::PushLayer {
+                                filter: Some(_),
+                                ..
+                            }
+                        )
+                    })
+            }
+            Self::PushFilter { filter, .. } => !filter.effects.is_empty(),
+            Self::ApplyMask { mask, .. } => mask.requires_raster_tiles(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -139,9 +178,7 @@ impl SvgMarker {
         let fragment_count = placements
             .len()
             .saturating_mul(scene.expanded_fragment_count());
-        if fragment_count.saturating_mul(size_of::<PaintFragment>())
-            > moli_image::MAX_ENCODED_SVG_BYTES
-        {
+        if fragment_count.saturating_mul(size_of::<PaintFragment>()) > MAX_EXPANDED_FRAGMENT_BYTES {
             return None;
         }
         Some(Self {
@@ -276,6 +313,17 @@ impl SvgMaskScene {
 }
 
 impl SvgMask {
+    fn requires_raster_tiles(&self) -> bool {
+        match &self.source {
+            SvgMaskSource::Geometry(shapes) => {
+                shapes.iter().any(SvgMaskShape::requires_raster_tiles)
+            }
+            SvgMaskSource::Scene(scene) => {
+                scene.filter.is_some() || scene.scene.requires_raster_tiles()
+            }
+        }
+    }
+
     fn fragment_count(&self) -> usize {
         match &self.source {
             SvgMaskSource::Geometry(shapes) => {
@@ -324,7 +372,7 @@ impl SvgMask {
     ) {
         let clip = PaintShape::rect(self.region);
         snapshot.push_fragment(PaintFragment::PushLayer {
-            opacity: 1.0 - f32::EPSILON,
+            opacity: 1.0,
             blend_mode: PaintBlendMode::Normal,
             composite: crate::PaintCompositeMode::SrcOver,
             clip: clip.clone(),
@@ -366,6 +414,14 @@ pub enum SvgMaskShape {
 }
 
 impl SvgMaskShape {
+    fn requires_raster_tiles(&self) -> bool {
+        let Self::Clipped { children, clip, .. } = self else {
+            return false;
+        };
+        matches!(clip.as_ref(), SvgClip::Mask(mask) if mask.requires_raster_tiles())
+            || children.iter().any(Self::requires_raster_tiles)
+    }
+
     fn retained_bytes(&self) -> usize {
         match self {
             Self::Path {
@@ -509,6 +565,10 @@ pub enum SvgBrush {
 }
 
 impl SvgBrush {
+    fn requires_raster_tiles(&self) -> bool {
+        matches!(self, Self::Pattern(pattern) if pattern.tile.requires_raster_tiles())
+    }
+
     pub fn from_gradient(brush: PaintBrush) -> Self {
         match brush {
             PaintBrush::Solid(color) => Self::Solid(color),
@@ -582,9 +642,7 @@ impl SvgPattern {
         // Include paint emitted by any resource nested in this tile before
         // admitting a repeated vector scene.
         let fragment_count = placements.saturating_mul(tile.expanded_fragment_count());
-        if fragment_count.saturating_mul(size_of::<PaintFragment>())
-            > moli_image::MAX_ENCODED_SVG_BYTES
-        {
+        if fragment_count.saturating_mul(size_of::<PaintFragment>()) > MAX_EXPANDED_FRAGMENT_BYTES {
             return None;
         }
         Some(Self {
@@ -610,11 +668,7 @@ impl SvgPattern {
         let inking_bounds = PaintShape::rect(path.bounds);
         if even_odd || self.opacity < 1.0 {
             snapshot.push_fragment(PaintFragment::PushLayer {
-                opacity: if even_odd {
-                    self.opacity.min(1.0 - f32::EPSILON)
-                } else {
-                    self.opacity
-                },
+                opacity: self.opacity,
                 blend_mode: crate::PaintBlendMode::Normal,
                 composite: crate::PaintCompositeMode::SrcOver,
                 clip: if even_odd {
@@ -741,11 +795,22 @@ impl SvgSceneInput {
                 group_depth: 0,
                 group_bounds: None,
                 root_mask: self.root_mask.clone().map(|mask| (mask, self.transform)),
+                requires_raster_tiles: false,
                 commands: Vec::new(),
             }),
             objects: collect_geometry.then(Vec::new),
         };
         projection.project_children(&self.children, self.transform);
+        if let Some(paint) = &mut projection.paint {
+            paint.requires_raster_tiles = self
+                .root_mask
+                .as_ref()
+                .is_some_and(SvgMask::requires_raster_tiles)
+                || paint
+                    .commands
+                    .iter()
+                    .any(SvgPaintCommand::requires_raster_tiles);
+        }
         (projection.paint, projection.objects.unwrap_or_default())
     }
 }
@@ -1007,6 +1072,11 @@ impl PartialEq for dyn SvgImageSource {
 }
 
 impl SvgPaintScene {
+    /// Effects or nested SVG images that need the raster snapshot's tile path.
+    pub fn requires_raster_tiles(&self) -> bool {
+        self.requires_raster_tiles
+    }
+
     pub fn size(&self) -> LayoutSize {
         self.size
     }
@@ -1395,7 +1465,7 @@ impl SvgPaintScene {
                     transform: local,
                 } => {
                     snapshot.push_fragment(PaintFragment::PushLayer {
-                        opacity: 1.0 - f32::EPSILON,
+                        opacity: 1.0,
                         blend_mode: crate::PaintBlendMode::Normal,
                         composite: crate::PaintCompositeMode::SrcOver,
                         clip: PaintShape::rect(*region),
@@ -1449,7 +1519,7 @@ fn paint_text_with_brush(
     transform: LayoutTransform2D,
 ) {
     snapshot.push_fragment(PaintFragment::PushLayer {
-        opacity: 1.0 - f32::EPSILON,
+        opacity: 1.0,
         blend_mode: crate::PaintBlendMode::Normal,
         composite: crate::PaintCompositeMode::SrcOver,
         clip: PaintShape::rect(bounds),

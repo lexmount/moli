@@ -72,29 +72,14 @@ pub fn svg_nested_viewport(
     Some((viewport, offset.concatenate(view_box), clip))
 }
 
-pub fn svg_use_viewport(
-    style: &ComputedValues,
-    target: SvgElementRef<'_>,
-    parent: SvgViewport,
-) -> Option<(SvgViewport, LayoutTransform2D, Option<LayoutRect>)> {
-    let placement = svg_use_placement(style, target, parent)?;
-    Some((
-        placement.viewport,
-        placement.translation.concatenate(placement.view_box),
-        placement
-            .clip
-            .map(|rect| placement.translation.map_rect(rect).bounding_rect()),
-    ))
-}
-
-pub(crate) struct SvgUsePlacement {
+pub struct SvgUsePlacement {
     pub viewport: SvgViewport,
     pub translation: LayoutTransform2D,
     pub view_box: LayoutTransform2D,
     pub clip: Option<LayoutRect>,
 }
 
-pub(crate) fn svg_use_placement(
+pub fn svg_use_placement(
     style: &ComputedValues,
     target: SvgElementRef<'_>,
     parent: SvgViewport,

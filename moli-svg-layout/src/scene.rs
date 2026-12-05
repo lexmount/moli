@@ -3,7 +3,10 @@
 // Freeze typed used values for one NativeDom SVG viewport. Geometry and paint
 // project the same immutable input without consulting the live DOM again.
 
-use std::{cell::RefCell, sync::Arc};
+use std::{
+    cell::{OnceCell, RefCell},
+    sync::Arc,
+};
 
 use moli_layout::{
     DocumentLayoutServices, InlineSvgInput, LayoutRect, LayoutSize, LayoutTransform2D,
@@ -41,8 +44,10 @@ use crate::{
     marker::svg_marker_layout,
     mask::{MaskLayout, simple_svg_mask, svg_mask_layout},
     pattern::{svg_pattern_layout, svg_pattern_range},
-    text::{SvgTextPaintIntent, shape_inline_svg_text},
+    text::{SvgTextIntent, shape_inline_svg_text},
 };
+
+const MAX_SVG_SCENE_BYTES: usize = 16 * 1024 * 1024;
 
 pub fn collect_svg_input(
     reads: &dyn SvgLayoutSource<'_>,
@@ -125,11 +130,8 @@ fn collect_svg_root(
         context_paint: None,
     };
     let mut children = collector.children(root, viewport, 1)?;
-    let clip = match computed.clone_clip_path() {
-        ComputedClipPath::Url(reference) => Some(reference),
-        _ => None,
-    };
-    let filter = svg_filter_attribute(reads, root, computed);
+    let bounds = OnceCell::new();
+    let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
     let root_mask = if let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice()
         && {
             let target =
@@ -138,7 +140,7 @@ fn collect_svg_root(
                 .and_then(|target| dom.element(target))
                 .is_some_and(|tag| tag.is_svg_element("mask"))
         } {
-        let bounds = svg_children_bounds(&children).unwrap_or(moli_svg::SvgGeometryBox {
+        let bounds = bounds().unwrap_or(moli_svg::SvgGeometryBox {
             x: 0.0,
             y: 0.0,
             width: viewport.width,
@@ -152,25 +154,12 @@ fn collect_svg_root(
     };
     // The inline SVG box applies CSS filters, opacity and transforms.
     // An image viewport owns those effects along with its SVG references.
-    let css_filter = image && !computed.clone_filter().0.is_empty();
-    let effects = if clip.is_some() || filter.is_some() || css_filter {
-        let bounds = svg_children_bounds(&children)?;
-        let clip = match clip {
-            Some(reference) => svg_clip(reads, root, &reference, viewport, bounds, text_services),
-            None => None,
-        };
-        let filter = match filter {
-            Some(reference) => svg_filter(reads, root, reference, viewport, bounds),
-            None if css_filter => svg_css_filter(computed, viewport, bounds),
-            None => None,
-        };
-        (clip.is_some() || filter.is_some()).then(|| {
-            Box::new(SvgEffects {
-                clip,
-                filter,
-                mask: None,
-            })
-        })
+    let effects = if matches!(computed.clone_clip_path(), ComputedClipPath::Url(_))
+        || svg_filter_attribute(reads, root, computed).is_some()
+        || (image && !computed.clone_filter().0.is_empty())
+    {
+        let effects = collector.clip_and_filter(root, computed, viewport, bounds()?, image);
+        (effects.clip.is_some() || effects.filter.is_some()).then(|| Box::new(effects))
     } else {
         None
     };
@@ -236,13 +225,7 @@ impl NativeSvgCollector<'_, '_, '_> {
         let switch = dom
             .element(parent)
             .filter(|tag| tag.is_svg_element("switch"))
-            .map(|_| {
-                let languages = self.reads.languages(parent);
-                dom.child_handles(parent).find(|&node| {
-                    dom.element(node)
-                        .is_some_and(|tag| svg_switch_accepts(tag, &languages))
-                })
-            });
+            .map(|_| svg_switch_child(self.reads, parent));
         for child in dom.child_handles(parent) {
             if switch.is_some_and(|selected| selected != Some(child)) {
                 continue;
@@ -279,7 +262,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 self.retained_bytes = before;
                 continue;
             };
-            if self.retained_bytes > moli_image::MAX_ENCODED_SVG_BYTES {
+            if self.retained_bytes > MAX_SVG_SCENE_BYTES {
                 return None;
             }
             children.push(node);
@@ -329,7 +312,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 computed,
                 viewport,
                 &mut self.text_services?.borrow_mut(),
-                SvgTextPaintIntent::Paint,
+                SvgTextIntent::Paint,
             )?;
             let transform = resolve_svg_transform(computed, viewport, || {
                 let bounds = text.layout.bounds();
@@ -425,11 +408,10 @@ impl NativeSvgCollector<'_, '_, '_> {
                 (viewport, LayoutTransform2D::IDENTITY, None)
             };
             let children = self.children(child, child_viewport, depth + 1)?;
-            let local =
-                resolve_svg_transform(computed, viewport, || svg_children_bounds(&children))?;
-            let effects = self.effects(child, computed, child_viewport, depth, || {
-                svg_children_bounds(&children)
-            })?;
+            let bounds = OnceCell::new();
+            let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
+            let local = resolve_svg_transform(computed, viewport, bounds)?;
+            let effects = self.effects(child, computed, child_viewport, depth, bounds)?;
             self.retained_bytes = self
                 .retained_bytes
                 .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
@@ -457,11 +439,10 @@ impl NativeSvgCollector<'_, '_, '_> {
         element_index: usize,
     ) -> Option<SvgSceneNode> {
         let dom = self.reads.dom_host();
-        let local = resolve_svg_transform(style, viewport, || None)?;
         if dom.svg_use_instance(element).is_none() {
             return Some(SvgSceneNode::Container {
                 element_index,
-                transform: local,
+                transform: resolve_svg_transform(style, viewport, || None)?,
                 clip: None,
                 opacity: style.clone_opacity(),
                 blend: svg_blend_mode(style),
@@ -472,14 +453,13 @@ impl NativeSvgCollector<'_, '_, '_> {
         let (root, target) = svg_use_instance_for_native_layout(dom, element)?;
         let target_element = dom.svg_element(target)?;
         let placement = svg_use_placement(style, target_element, viewport)?;
-        let transform = local.concatenate(placement.translation);
         let (children, clip) = if let Some(rect) = placement.clip {
             let style = self.reads.svg_computed_values(target)?;
             if style.clone_display().is_none() {
                 (Vec::new(), None)
             } else {
                 let children = self.children(target, placement.viewport, depth)?;
-                let clip = clips_svg_overflow(&style).then_some((rect, transform));
+                let clip = clips_svg_overflow(&style).then_some(rect);
                 let effects = self.effects(target, &style, placement.viewport, depth, || {
                     svg_children_bounds(&children)
                 })?;
@@ -505,18 +485,20 @@ impl NativeSvgCollector<'_, '_, '_> {
         } else {
             (self.children(root, placement.viewport, depth)?, None)
         };
+        let bounds = OnceCell::new();
+        let bounds = || *bounds.get_or_init(|| svg_children_bounds(&children));
+        let local = resolve_svg_transform(style, viewport, bounds)?;
+        let transform = local.concatenate(placement.translation);
         // The use element's x/y establish its effects' user space. A
         // referenced viewport's viewBox maps only the instance content.
-        let effects = self.effects(element, style, viewport, depth, || {
-            svg_children_bounds(&children)
-        })?;
+        let effects = self.effects(element, style, viewport, depth, bounds)?;
         self.retained_bytes = self
             .retained_bytes
             .saturating_add(effects.as_deref().map_or(0, SvgEffects::retained_bytes));
         Some(SvgSceneNode::Container {
             element_index,
             transform,
-            clip,
+            clip: clip.map(|rect| (rect, transform)),
             opacity: style.clone_opacity(),
             blend: svg_blend_mode(style),
             effects,
@@ -741,8 +723,30 @@ impl NativeSvgCollector<'_, '_, '_> {
         let Some(bounds) = bounds() else {
             return Some(None);
         };
+        let mut effects = self.clip_and_filter(element, computed, viewport, bounds, true);
+        if has_mask(computed) {
+            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
+                return None;
+            };
+            let mode = computed.get_svg().mask_mode.0.first()?;
+            let layout = svg_mask_layout(self.reads, element, reference, *mode, viewport, bounds)?;
+            effects.mask = Some(self.shape_mask(&layout, depth)?);
+        }
+        Some(
+            (effects.clip.is_some() || effects.filter.is_some() || effects.mask.is_some())
+                .then(|| Box::new(effects)),
+        )
+    }
+
+    fn clip_and_filter(
+        &self,
+        element: NativeNodeId,
+        computed: &ComputedValues,
+        viewport: SvgViewport,
+        bounds: moli_svg::SvgGeometryBox,
+        apply_css_filter: bool,
+    ) -> SvgEffects {
         let clip = match computed.clone_clip_path() {
-            ComputedClipPath::None => None,
             ComputedClipPath::Url(reference) => svg_clip(
                 self.reads,
                 element,
@@ -753,27 +757,18 @@ impl NativeSvgCollector<'_, '_, '_> {
             ),
             _ => None,
         };
-        // Stylo's Servo filter type currently excludes URLs. Presentation
-        // attributes can still supply an SVG reference when CSS does not
-        // provide the property.
+        // Presentation attributes can reference an SVG filter even though
+        // Stylo currently only accepts filter functions in the CSS property.
         let filter = match svg_filter_attribute(self.reads, element, computed) {
             Some(reference) => svg_filter(self.reads, element, reference, viewport, bounds),
-            None => svg_css_filter(computed, viewport, bounds),
+            None if apply_css_filter => svg_css_filter(computed, viewport, bounds),
+            None => None,
         };
-        let mask = if has_mask(computed) {
-            let [Image::Url(reference)] = computed.get_svg().mask_image.0.as_slice() else {
-                return None;
-            };
-            let mode = computed.get_svg().mask_mode.0.first()?;
-            let layout = svg_mask_layout(self.reads, element, reference, *mode, viewport, bounds)?;
-            Some(self.shape_mask(&layout, depth)?)
-        } else {
-            None
-        };
-        Some(
-            (clip.is_some() || filter.is_some() || mask.is_some())
-                .then(|| Box::new(SvgEffects { clip, filter, mask })),
-        )
+        SvgEffects {
+            clip,
+            filter,
+            mask: None,
+        }
     }
 
     fn shape_brush(
@@ -846,10 +841,10 @@ impl NativeSvgCollector<'_, '_, '_> {
     }
 
     fn shape_mask(&self, layout: &MaskLayout, depth: usize) -> Option<SvgMask> {
-        if let Some(mask) = simple_svg_mask(self.reads, layout) {
+        let children = self.resource_children(layout.source, layout.viewport, depth)?;
+        if let Some(mask) = simple_svg_mask(layout, &children) {
             return Some(mask);
         }
-        let children = self.resource_children(layout.source, layout.viewport, depth)?;
         let scene = SvgSceneInput {
             transform: layout.transform,
             clips_overflow: false,
@@ -968,6 +963,18 @@ fn has_markers(style: &ComputedValues) -> bool {
     !style.clone_marker_start().is_none()
         || !style.clone_marker_mid().is_none()
         || !style.clone_marker_end().is_none()
+}
+
+pub fn svg_switch_child(
+    reads: &dyn SvgLayoutSource<'_>,
+    parent: NativeNodeId,
+) -> Option<NativeNodeId> {
+    let dom = reads.dom_host();
+    let languages = reads.languages(parent);
+    dom.child_handles(parent).find(|&node| {
+        dom.element(node)
+            .is_some_and(|tag| svg_switch_accepts(tag, &languages))
+    })
 }
 
 fn svg_switch_accepts(element: &Element, languages: &[String]) -> bool {

@@ -3,13 +3,13 @@ use std::{collections::HashMap, sync::Arc};
 use moli_layout::{
     DocumentLayoutServices, LayoutDisplay, LayoutElementCategory, LayoutElementMetadata,
     LayoutElementSemantics, LayoutError, LayoutFormControlData, LayoutFormControlKind,
-    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListMarkerPosition,
-    LayoutListMarkerType, LayoutListRole, LayoutNamespace, LayoutPosition, LayoutPseudo,
-    LayoutReplacedKind, LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData,
-    LayoutTableRole, LayoutTextSelection, PaintBrush, PaintColor, PaintFragment, PaintRect,
-    PaintShape, PaintSnapshot, PaintTransform2D, PaintViewport, ReplacedMetrics,
-    ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, ResolvedLayoutStyle,
-    ScreenshotLayoutRequest, build_screenshot_snapshot,
+    LayoutImageContent, LayoutImageResource, LayoutInputControlKind, LayoutListData,
+    LayoutListMarkerPosition, LayoutListMarkerType, LayoutListRole, LayoutNamespace,
+    LayoutPosition, LayoutPseudo, LayoutReplacedKind, LayoutSource, LayoutSourceKind,
+    LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection, PaintBrush,
+    PaintColor, PaintFragment, PaintRect, PaintShape, PaintSnapshot, PaintTransform2D,
+    PaintViewport, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    ResolvedLayoutStyle, ScreenshotLayoutRequest, build_screenshot_snapshot,
 };
 use style::Atom;
 use taffy::{
@@ -1419,9 +1419,7 @@ fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
     let image = LayoutImageResource {
         intrinsic_width: 96.0,
         intrinsic_height: 12.0,
-        pixels: None,
-        svg: Some(svg),
-        svg_scene: None,
+        content: LayoutImageContent::SvgSource(svg),
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",

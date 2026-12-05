@@ -1,25 +1,20 @@
 use moli_layout::{
-    LayoutRect, LayoutTransform2D, PaintFillRule, PaintFilter, PaintShape,
+    LayoutRect, LayoutTransform2D, PaintBlendMode, PaintFilter, PaintShape,
     svg::{
-        SvgMask, SvgMaskShape, SvgMaskSource, SvgViewport, paint_path_for_svg_geometry,
-        resolve_svg_transform,
+        SvgBrush, SvgMask, SvgMaskShape, SvgMaskSource, SvgSceneNode, SvgViewport,
+        paint_path_for_svg_geometry,
     },
 };
 use style::{
-    color::ColorSpace,
-    computed_values::{color_interpolation, mask_mode, mask_type, visibility},
+    computed_values::{color_interpolation, mask_mode, mask_type},
     properties::LonghandId,
-    values::computed::{
-        FillRule, SVGOpacity, SVGPaintKind, basic_shape::ClipPath, url::ComputedUrl,
-    },
+    values::computed::{basic_shape::ClipPath, url::ComputedUrl},
 };
 
 use super::{
-    filter::svg_effect_region,
-    gradient::computed_svg_url_target,
-    scene::{has_mask, svg_filter_attribute},
+    filter::svg_effect_region, gradient::computed_svg_url_target, scene::svg_filter_attribute,
 };
-use crate::{SvgLayoutSource, svg_geometry_for_viewport};
+use crate::SvgLayoutSource;
 use moli_dom::native::NativeNodeId;
 
 pub(super) struct MaskLayout {
@@ -94,69 +89,33 @@ pub(super) fn svg_mask_layout(
     })
 }
 
-pub(super) fn simple_svg_mask(
-    reads: &dyn SvgLayoutSource<'_>,
-    layout: &MaskLayout,
-) -> Option<SvgMask> {
-    let dom = reads.dom_host();
-    let mut children = dom.child_handles(layout.source).filter(|&node| {
-        dom.element(node)
-            .is_some_and(|tag| !tag.is_svg_element("title") && !tag.is_svg_element("desc"))
-    });
-    let child = children.next()?;
-    if children.next().is_some() {
+pub(super) fn simple_svg_mask(layout: &MaskLayout, children: &[SvgSceneNode]) -> Option<SvgMask> {
+    let [SvgSceneNode::Shape(shape)] = children else {
         return None;
-    }
-    let style = reads.svg_computed_values(child)?;
-    if !matches!(style.clone_stroke().kind, SVGPaintKind::None)
-        || !matches!(style.clone_clip_path(), ClipPath::None)
-        || !style.clone_filter().0.is_empty()
-        || svg_filter_attribute(reads, child, &style).is_some()
-        || has_mask(&style)
+    };
+    if shape.stroke.is_some()
+        || shape.effects.is_some()
+        || shape.markers.is_some()
+        || shape.crisp_edges
+        || shape.blend != PaintBlendMode::Normal
     {
         return None;
     }
-    let alpha =
-        if style.clone_display().is_none() || style.clone_visibility() != visibility::T::Visible {
-            0.0
-        } else {
-            match (style.clone_fill().kind, style.clone_fill_opacity()) {
-                (SVGPaintKind::None, _) => 0.0,
-                (SVGPaintKind::Color(fill), SVGOpacity::Opacity(opacity)) => {
-                    let space = if matches!(
-                        layout.filter,
-                        Some(PaintFilter::LuminanceToAlpha { linear_rgb: true })
-                    ) {
-                        ColorSpace::SrgbLinear
-                    } else {
-                        ColorSpace::Srgb
-                    };
-                    let color = fill
-                        .resolve_to_absolute(&style.clone_color())
-                        .to_color_space(space);
-                    let [r, g, b, alpha] = *color.raw_components();
-                    let alpha = alpha * opacity * style.clone_opacity();
-                    if layout.filter.is_some() {
-                        alpha * (0.2126 * r + 0.7152 * g + 0.0722 * b)
-                    } else {
-                        alpha
-                    }
-                }
-                _ => return None,
-            }
-        };
-    let geometry = svg_geometry_for_viewport(
-        dom.svg_element(child)?,
-        Some(&style),
-        layout.viewport,
-        |unit| reads.length_context(child, unit),
-    )?;
-    let transform = resolve_svg_transform(&style, layout.viewport, || {
-        moli_svg::bounding_box_for_element(&geometry)
-    })?;
-    let bounds = moli_svg::bounding_box_for_element(&geometry)?;
-    let path = moli_svg::geometry_path(&geometry)?;
-    let shape = PaintShape::Path(paint_path_for_svg_geometry(
+    let SvgBrush::Solid(color) = shape.fill else {
+        return None;
+    };
+    let rgb = [color.red, color.green, color.blue];
+    // Black and white have the same luminance in both SVG color spaces.
+    let alpha = if layout.filter.is_none() || rgb == [1.0; 3] {
+        color.alpha * shape.opacity
+    } else if rgb == [0.0; 3] {
+        0.0
+    } else {
+        return None;
+    };
+    let bounds = moli_svg::bounding_box_for_element(&shape.geometry)?;
+    let path = moli_svg::geometry_path(&shape.geometry)?;
+    let path = PaintShape::Path(paint_path_for_svg_geometry(
         &path,
         LayoutRect::new(
             bounds.x as f32,
@@ -169,14 +128,10 @@ pub(super) fn simple_svg_mask(
         region: layout.region,
         source: SvgMaskSource::Geometry(
             [SvgMaskShape::Path {
-                shape,
-                transform: layout.transform.concatenate(transform),
+                shape: path,
+                transform: layout.transform.concatenate(shape.transform),
                 alpha,
-                fill_rule: if style.clone_fill_rule() == FillRule::Evenodd {
-                    PaintFillRule::EvenOdd
-                } else {
-                    PaintFillRule::NonZero
-                },
+                fill_rule: shape.fill_rule,
             }]
             .into(),
         ),

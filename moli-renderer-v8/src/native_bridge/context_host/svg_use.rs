@@ -16,7 +16,7 @@ use crate::{
 };
 
 const MAX_USE_DOCUMENTS: usize = 2_048;
-const MAX_RETAINED_SVG_BYTES: usize = moli_image::MAX_ENCODED_SVG_BYTES;
+const MAX_RETAINED_SVG_BYTES: usize = 16 * 1024 * 1024;
 
 struct SvgUseSource {
     document: DomHandle,

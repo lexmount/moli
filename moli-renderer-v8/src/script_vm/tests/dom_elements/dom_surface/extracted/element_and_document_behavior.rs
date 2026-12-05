@@ -43,18 +43,19 @@ fn svg_text_counts_addressable_utf16_units_after_whitespace_processing() {
         concat!(
             "<svg><text id=main>  ab <tspan id=span> 😀 c </tspan>   d  <title>ignore</title></text>",
             "<text id=hidden style='display:none'>hidden</text>",
-            "<text id=preserved style='white-space:pre'> a\n b </text></svg>"
+            "<text id=preserved style='white-space:pre'> a\n b </text>",
+            "<g xml:space='preserve'><text id=inherited>  A  </text></g></svg>"
         ),
     );
     let counts = vm
         .eval(
             r#"
-            JSON.stringify(['main', 'span', 'hidden', 'preserved']
+            JSON.stringify(['main', 'span', 'hidden', 'preserved', 'inherited']
                 .map(id => document.getElementById(id).getNumberOfChars()))
             "#,
         )
         .unwrap();
-    assert_eq!(counts, "[9,5,0,6]");
+    assert_eq!(counts, "[9,5,0,6,5]");
 }
 
 #[test]

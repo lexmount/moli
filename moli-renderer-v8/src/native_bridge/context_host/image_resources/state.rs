@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use moli_layout::{LayoutImageContent, LayoutImageResource};
 use parking_lot::Mutex;
 
 use super::{
@@ -15,14 +16,6 @@ use super::{
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::context_host::visual_resource_generation::VisualResourceGeneration;
 use crate::types::ImageRequestKey;
-
-#[derive(Clone)]
-pub(crate) struct ReadyImageForLayout {
-    pub(crate) intrinsic_width: f32,
-    pub(crate) intrinsic_height: f32,
-    pub(crate) pixels: Option<Arc<moli_image::RgbaImage>>,
-    pub(crate) svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
-}
 
 pub(in crate::native_bridge::context_host) struct ImageResourceStore {
     slots: HashMap<DomHandle, ImageResourceSlot>,
@@ -51,6 +44,22 @@ pub(super) struct ReadyImageResource {
     pub(super) pixels: Option<Arc<moli_image::RgbaImage>>,
     pub(super) svg: Option<Arc<moli_svg_layout::SvgImageDocument>>,
     pub(super) _decoded_bytes_permit: Option<ImageDecodedBytesPermit>,
+}
+
+impl ReadyImageResource {
+    pub(super) fn for_layout(&self, density: f64) -> Option<LayoutImageResource> {
+        let content = match (&self.pixels, &self.svg) {
+            (Some(pixels), _) => LayoutImageContent::Raster(pixels.clone()),
+            (None, Some(svg)) => LayoutImageContent::SvgSource(svg.clone()),
+            (None, None) => return None,
+        };
+        let (intrinsic_width, intrinsic_height) = intrinsic_dimensions(self, density);
+        Some(LayoutImageResource {
+            intrinsic_width,
+            intrinsic_height,
+            content,
+        })
+    }
 }
 
 /// Weak exact-request index shared by HTML image slots and CSS image slots.
@@ -291,19 +300,12 @@ impl ImageResourceStore {
         true
     }
 
-    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<ReadyImageForLayout> {
+    pub(super) fn ready_for_layout(&self, element: DomHandle) -> Option<LayoutImageResource> {
         let slot = self.slots.get(&element)?;
         let ImageResourceState::Ready(resource) = &slot.state else {
             return None;
         };
-        let (intrinsic_width, intrinsic_height) =
-            intrinsic_dimensions(resource, slot.identity.request_key.density());
-        Some(ReadyImageForLayout {
-            intrinsic_width,
-            intrinsic_height,
-            pixels: resource.pixels.clone(),
-            svg: resource.svg.clone(),
-        })
+        resource.for_layout(slot.identity.request_key.density())
     }
 
     pub(super) fn canvas_image_for_draw(

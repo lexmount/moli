@@ -7,14 +7,13 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use moli_css_parse::CssNumericContext;
 use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapshot};
 use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
-    DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D,
+    DocumentLayoutServices, LayoutImageContent, LayoutImageResource, LayoutSize, LayoutTransform2D,
     svg::{SvgPaintScene, SvgSceneNode, SvgViewport},
 };
-use moli_svg::{SvgAttributeState, SvgLengthUnit, SvgPropertyId, SvgValue};
+use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue};
 use moli_web_mime::{
     MimeSniffingContext, data_url_body_and_computed_mime_type, is_image_mime_essence,
     is_svg_image_mime_essence,
@@ -143,7 +142,6 @@ impl SvgImageDocument {
         encoded_len
             .saturating_mul(2)
             .saturating_add(nodes)
-            .max(encoded_len.saturating_mul(8))
             .saturating_add(size_of_val(self.shadow_bindings.as_slice()))
             .saturating_add(self.embedded_bytes)
     }
@@ -339,27 +337,6 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
         )
     }
 
-    fn length_context(&self, element: NativeNodeId, _unit: SvgLengthUnit) -> CssNumericContext {
-        let font_size = |node| {
-            self.computed.get(&node).map(|style| {
-                f64::from(
-                    style
-                        .effective_zoom
-                        .unzoom(style.clone_font_size().computed_size().px()),
-                )
-            })
-        };
-        let font_size_px = font_size(element);
-        CssNumericContext {
-            font_size_px,
-            root_font_size_px: font_size(self.document.root),
-            line_height_px: font_size_px.map(|size| size * 1.2),
-            viewport_width_px: Some(self.viewport.width.into()),
-            viewport_height_px: Some(self.viewport.height.into()),
-            ..Default::default()
-        }
-    }
-
     fn computed_style_overrides_presentation_attribute(
         &self,
         style: &ComputedValues,
@@ -395,16 +372,12 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
             EmbeddedImage::Raster(pixels) => LayoutImageResource {
                 intrinsic_width: pixels.width as f32,
                 intrinsic_height: pixels.height as f32,
-                pixels: Some(pixels.clone()),
-                svg: None,
-                svg_scene: None,
+                content: LayoutImageContent::Raster(pixels.clone()),
             },
             EmbeddedImage::Svg(svg) => LayoutImageResource {
                 intrinsic_width: svg.metadata().concrete_width,
                 intrinsic_height: svg.metadata().concrete_height,
-                pixels: None,
-                svg: Some(svg.clone()),
-                svg_scene: None,
+                content: LayoutImageContent::SvgSource(svg.clone()),
             },
         })
     }
@@ -496,6 +469,42 @@ mod tests {
         );
         let rendered = pixels(&parsed.layout(LayoutSize::new(12.0, 12.0)).unwrap());
         assert_eq!(at(&rendered, 6, 6), [0; 4]);
+    }
+
+    #[test]
+    fn image_document_blur_respects_the_filter_color_space() {
+        let parsed = image(br##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="40">
+            <defs>
+                <filter id="linear" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="40">
+                    <feGaussianBlur stdDeviation="4"/>
+                </filter>
+                <filter id="graph" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="40">
+                    <feGaussianBlur stdDeviation="4" result="blurred"/>
+                    <feMerge><feMergeNode in="blurred"/></feMerge>
+                </filter>
+                <filter id="srgb" color-interpolation-filters="sRGB"
+                        filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="40">
+                    <feGaussianBlur stdDeviation="4"/>
+                </filter>
+                <g id="split">
+                    <rect x="10" y="5" width="40" height="30" fill="red"/>
+                    <rect x="50" y="5" width="40" height="30" fill="lime"/>
+                </g>
+            </defs>
+            <use href="#split" filter="url(#linear)"/>
+            <use href="#split" x="100" filter="url(#graph)"/>
+            <use href="#split" x="200" filter="url(#srgb)"/>
+        </svg>"##);
+        let scene = parsed.layout(LayoutSize::new(300.0, 40.0)).unwrap();
+        assert!(scene.requires_raster_tiles());
+        let rendered = pixels(&scene);
+        let [red, green, _, 255] = at(&rendered, 50, 20) else {
+            panic!("the two colors cover the blur sample")
+        };
+        let [graph_red, graph_green, _, _] = at(&rendered, 150, 20);
+        let [srgb_red, srgb_green, _, _] = at(&rendered, 250, 20);
+        assert!(red.abs_diff(graph_red) <= 1 && green.abs_diff(graph_green) <= 1);
+        assert!(red > srgb_red + 30 && green > srgb_green + 30);
     }
 
     #[test]
@@ -879,5 +888,26 @@ mod tests {
         assert_eq!(at(&rendered, 11, 5), [255, 0, 0, 255]);
         assert_eq!(at(&rendered, 18, 5), [0, 0, 0, 0]);
         assert_eq!(at(&rendered, 25, 5), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn image_document_includes_markers_in_single_shape_masks() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="70" height="40">
+            <marker id="marker" markerUnits="userSpaceOnUse" markerWidth="45" markerHeight="25">
+                <rect x="20" width="10" height="10" fill="white"/>
+            </marker>
+            <mask id="mask" mask-type="alpha" maskUnits="userSpaceOnUse"
+                  x="0" y="0" width="70" height="40">
+                <path d="M10 10 L20 10 L10 20 Z" fill="white" marker-start="url(#marker)"/>
+            </mask>
+            <rect width="70" height="40" fill="blue"/>
+            <rect width="70" height="40" fill="red" mask="url(#mask)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(70.0, 40.0)).unwrap());
+        assert_eq!(at(&rendered, 12, 12), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 32, 12), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 25, 12), [0, 0, 255, 255]);
     }
 }

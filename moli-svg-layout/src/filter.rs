@@ -70,100 +70,31 @@ pub(super) fn svg_filter(
     let primitive_units = tag
         .attribute_ns("", "primitiveUnits")
         .unwrap_or("userSpaceOnUse");
-    let effects = if primitive_units == "userSpaceOnUse" {
-        linear_effects(reads, &primitives)
-    } else {
-        None
+    let graph = filter_graph(
+        reads,
+        &primitives,
+        primitive_units,
+        viewport,
+        bounds,
+        region,
+    )?;
+    let effect = match graph.nodes() {
+        [
+            SvgFilterNode {
+                operation:
+                    SvgFilterOperation::Blur {
+                        input: SvgFilterInput::SourceGraphic,
+                        sigma,
+                    },
+                region: subregion,
+                linear_rgb: false,
+            },
+        ] if *subregion == region => PaintFilter::Blur(*sigma),
+        _ => PaintFilter::SvgGraph(Arc::new(graph)),
     };
-    let effects = match effects {
-        Some(effects) => effects.into(),
-        None => [PaintFilter::SvgGraph(Arc::new(filter_graph(
-            reads,
-            &primitives,
-            primitive_units,
-            viewport,
-            bounds,
-            region,
-        )?))]
-        .into(),
-    };
-    Some(SvgFilter { region, effects })
-}
-
-fn linear_effects(
-    reads: &dyn SvgLayoutSource<'_>,
-    primitives: &[NativeNodeId],
-) -> Option<Vec<PaintFilter>> {
-    let mut effects = Vec::new();
-    let mut previous = Some("SourceGraphic");
-    for &primitive_handle in primitives {
-        let primitive = reads.dom_host().element(primitive_handle)?;
-        if primitive
-            .attribute_ns("", "in")
-            .is_some_and(|input| Some(input.trim()) != previous)
-            || primitive
-                .attribute_ns("", "edgeMode")
-                .is_some_and(|mode| mode != "none")
-            || ["x", "y", "width", "height"]
-                .into_iter()
-                .any(|property| primitive.attribute_ns("", property).is_some())
-        {
-            return None;
-        }
-        effects.push(svg_filter_primitive(reads, primitive_handle, primitive)?);
-        previous = primitive.attribute_ns("", "result").map(str::trim);
-    }
-    Some(effects)
-}
-
-fn svg_filter_primitive(
-    reads: &dyn SvgLayoutSource<'_>,
-    primitive_handle: NativeNodeId,
-    primitive: &Element,
-) -> Option<PaintFilter> {
-    Some(match primitive.local_name() {
-        "feGaussianBlur" => PaintFilter::Blur(isotropic_deviation(primitive, 0.0)?),
-        "feOffset" => PaintFilter::Offset(LayoutPoint::new(
-            filter_number(primitive, "dx", 0.0)?,
-            filter_number(primitive, "dy", 0.0)?,
-        )),
-        "feDropShadow" => {
-            let computed = reads.svg_computed_values(primitive_handle)?;
-            let color = computed_svg_color(
-                &computed,
-                computed.clone_flood_color(),
-                computed.clone_flood_opacity(),
-            );
-            PaintFilter::DropShadow {
-                offset: LayoutPoint::new(
-                    filter_number(primitive, "dx", 2.0)?,
-                    filter_number(primitive, "dy", 2.0)?,
-                ),
-                blur_radius: isotropic_deviation(primitive, 2.0)?,
-                color,
-            }
-        }
-        "feColorMatrix" => {
-            use style::computed_values::color_interpolation_filters::T;
-            let computed = reads.svg_computed_values(primitive_handle)?;
-            if computed.clone_color_interpolation_filters() != T::Srgb {
-                return None;
-            }
-            match primitive.attribute_ns("", "type")? {
-                "saturate" => {
-                    let amount = filter_number(primitive, "values", 1.0)?;
-                    if amount < 0.0 {
-                        return None;
-                    }
-                    PaintFilter::Saturate(amount)
-                }
-                "hueRotate" => {
-                    PaintFilter::HueRotate(filter_number(primitive, "values", 0.0)?.to_radians())
-                }
-                _ => return None,
-            }
-        }
-        _ => return None,
+    Some(SvgFilter {
+        region,
+        effects: [effect].into(),
     })
 }
 

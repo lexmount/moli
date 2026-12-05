@@ -18,7 +18,6 @@ pub(crate) use css::{
 };
 pub(crate) use preload::{ScannedImagePreloadAdmission, SharedScannedImagePreloadLoad};
 pub(super) use state::ImageResourceStore;
-pub(crate) use state::ReadyImageForLayout;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct ImageResourceRequestIdentity {
@@ -48,7 +47,8 @@ impl ImageDecodeMetadata {
     pub(super) fn retained_byte_len(self, encoded_len: usize) -> Option<usize> {
         match self {
             Self::Raster(metadata) => Some(metadata.decoded_byte_len()),
-            Self::Svg(metadata) => metadata.retained_byte_estimate(encoded_len),
+            // Reserve a conservative amount before the decoded tree can be measured.
+            Self::Svg(_) => encoded_len.checked_mul(8),
         }
     }
 }
@@ -241,7 +241,10 @@ impl super::PageScriptHost {
         self.image_resources.claim_scanned_preload(element)
     }
 
-    pub(crate) fn ready_image_for_layout(&self, element: DomHandle) -> Option<ReadyImageForLayout> {
+    pub(crate) fn ready_image_for_layout(
+        &self,
+        element: DomHandle,
+    ) -> Option<moli_layout::LayoutImageResource> {
         self.image_resources.ready_for_layout(element)
     }
 
