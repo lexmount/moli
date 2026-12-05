@@ -1300,12 +1300,24 @@ fn set_event_composed_path_for_current_target<'s>(
     host_ptr: *mut PageScriptHost,
     state: EventState<'s>,
     propagation_path: &[EventTargetHandle],
+    path_window: &mut Option<v8::Local<'s, v8::Value>>,
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
     let visible_path = visible_event_path(host_ptr, propagation_path, current_target);
     let mut values = SmallVec::<[_; 16]>::with_capacity(visible_path.len());
     for handle in visible_path {
-        values.push(event_path_value(scope, host_ptr, propagation_path, handle)?);
+        // Shadow boundaries can require rebuilding the path after a
+        // listener has navigated or removed the original iframe.
+        let value = if handle.is_window() {
+            if let Some(window) = *path_window {
+                window
+            } else {
+                *path_window.insert(event_path_value(scope, host_ptr, propagation_path, handle)?)
+            }
+        } else {
+            event_target_value(scope, host_ptr, handle)?
+        };
+        values.push(value);
     }
     state.set_path(scope, v8::Array::new_with_elements(scope, &values));
     Ok(())

@@ -14,9 +14,20 @@ use crate::{
     },
     exception_reporting::CallbackExceptionLogLevel,
     host::report_event_callback_exception,
-    util::context_host_ptr_from_global_bridge,
+    native_bridge::WindowEnvironmentSettings,
+    util::{context_host_ptr_from_context_slot, context_host_ptr_from_global_bridge},
 };
 use moli_webapi::events::state::EventState;
+
+fn event_global_is_fully_active(context: v8::Local<'_, v8::Context>) -> bool {
+    let Some(settings) = context.get_slot::<WindowEnvironmentSettings>() else {
+        return true;
+    };
+    context_host_ptr_from_context_slot(context).is_some_and(|host_ptr| {
+        unsafe { &*host_ptr }
+            .document_is_fully_active_for_event_dispatch(settings.document_handle())
+    })
+}
 
 pub(in crate::context_bootstrap::media_queries::events::simple_event_target) fn simple_object_event_target_dispatch<
     's,
@@ -267,6 +278,18 @@ fn invoke_simple_event_listeners<'s>(
             invoke_simple_event_listeners(scope, resolved, legacy, state, capture, callback_errors)
         });
     }
+    // A native playback event is created in the Document servicing the timeline.
+    // The animation wrapper can outlive its creator frame. Script dispatch still
+    // uses the target's own Document, even for an AnimationPlaybackEvent.
+    let dispatch_owner =
+        if crate::web_api_interfaces::AnimationPlaybackEvent::is_instance(scope, event)
+            && moli_webapi::events::state::event_trusted(scope, event)
+        {
+            event
+        } else {
+            moli_webapi_declare::web_api_object_target(scope, target).unwrap_or(target)
+        };
+    let target_context = dispatch_owner.get_creation_context(scope);
     for listener in &listeners {
         if moli_v8_util::js::is_stopping(scope) {
             break;
@@ -281,6 +304,12 @@ fn invoke_simple_event_listeners<'s>(
         let Some(listener) = listener.prepare_in_registry(scope, registry, event_type) else {
             continue;
         };
+        // A listener can detach the target's Document during this dispatch.
+        if target_context.is_some_and(|context| !event_global_is_fully_active(context))
+            || !event_global_is_fully_active(listener.relevant_context())
+        {
+            continue;
+        }
         let callback_target = crate::context_bootstrap::shared_event_targets::target_in_realm(
             scope,
             target,

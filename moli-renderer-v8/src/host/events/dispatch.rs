@@ -130,6 +130,7 @@ enum Projection<'s> {
         source: Option<EventTargetHandle>,
         shadow_targets: Vec<EventTargetHandle>,
         path_installed: bool,
+        path_window: Option<v8::Local<'s, v8::Value>>,
         final_target: Option<EventTargetHandle>,
         final_related: Option<Option<EventTargetHandle>>,
         final_source: Option<EventTargetHandle>,
@@ -169,6 +170,7 @@ impl<'s> Projection<'s> {
             source,
             shadow_targets,
             path_installed: false,
+            path_window: None,
             final_target,
             final_related,
             final_source: source.and_then(final_value),
@@ -179,7 +181,8 @@ impl<'s> Projection<'s> {
 struct Propagation<'a, 's> {
     listeners: ListenerDispatch,
     state: EventState<'s>,
-    event_type: &'a str,
+    event_type: &'a EventType,
+    legacy: Option<&'static str>,
     targets: &'a [EventTargetHandle],
     dispatch_target: EventTargetHandle,
     original_target: EventTargetHandle,
@@ -353,6 +356,7 @@ impl<'s> Propagation<'_, 's> {
                 source,
                 shadow_targets,
                 path_installed,
+                path_window,
                 ..
             } => {
                 let object = if current == self.dispatch_target {
@@ -376,6 +380,7 @@ impl<'s> Propagation<'_, 's> {
                         host,
                         state,
                         self.targets,
+                        path_window,
                         current,
                     )?;
                     *path_installed = true;

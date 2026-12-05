@@ -313,27 +313,39 @@ fn channel_created_while_its_frame_detaches_is_a_complete_event_target() {
         .unwrap();
     let result = vm
         .eval(
-            r#"(() => {
-        const frame = document.querySelector('iframe');
-        const Channel = frame.contentWindow.BroadcastChannel;
-        const channel = new Channel({toString() {
-            frame.remove();
-            return 'detached';
-        }});
-        const name = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'name').get;
-        let calls = 0;
-        const listener = () => ++calls;
-        const {addEventListener, removeEventListener, dispatchEvent} = EventTarget.prototype;
-        addEventListener.call(channel, 'test', listener);
-        dispatchEvent.call(channel, new Event('test'));
-        removeEventListener.call(channel, 'test', listener);
-        dispatchEvent.call(channel, new Event('test'));
-        BroadcastChannel.prototype.close.call(channel);
-        return name.call(channel) === 'detached' && calls === 1;
-    })()"#,
+            r#"
+            (() => {
+                const frame = document.querySelector('iframe');
+                const Channel = frame.contentWindow.BroadcastChannel;
+                const active = new BroadcastChannel('active');
+                const detached = new Channel({toString() {
+                    frame.remove();
+                    return 'detached';
+                }});
+                const name = Object.getOwnPropertyDescriptor(BroadcastChannel.prototype, 'name').get;
+                const {addEventListener, removeEventListener, dispatchEvent} = EventTarget.prototype;
+                function probe(channel) {
+                    let calls = 0;
+                    const listener = () => ++calls;
+                    addEventListener.call(channel, 'test', listener);
+                    const first = dispatchEvent.call(channel, new Event('test'));
+                    const beforeRemoval = calls;
+                    removeEventListener.call(channel, 'test', listener);
+                    const second = dispatchEvent.call(channel, new Event('test'));
+                    BroadcastChannel.prototype.close.call(channel);
+                    return [name.call(channel), first, beforeRemoval, second, calls];
+                }
+                return JSON.stringify([probe(active), probe(detached)]);
+            })()
+            "#,
         )
         .unwrap();
-    assert_eq!(result, "true");
+    // Both objects support the borrowed EventTarget methods. Only an active
+    // target's listeners run, even when the listener belongs to the parent.
+    assert_eq!(
+        result,
+        r#"[["active",true,1,true,1],["detached",true,0,true,0]]"#
+    );
 }
 
 #[test]

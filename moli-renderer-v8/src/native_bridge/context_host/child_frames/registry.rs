@@ -242,6 +242,15 @@ impl PageScriptHost {
         Some(document_handle)
     }
 
+    pub(in crate::native_bridge::context_host) fn child_browsing_context_is_retiring(
+        &self,
+        handle: DomHandle,
+    ) -> bool {
+        self.child_browsing_contexts
+            .get(&handle)
+            .is_some_and(|entry| entry.retirement.is_some())
+    }
+
     pub(crate) fn refresh_child_browsing_context(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
