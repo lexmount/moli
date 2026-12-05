@@ -988,7 +988,6 @@ async fn navigate_after_target_discovery_emits_target_info_changed() {
 async fn navigate_failure_commits_error_document_with_visible_unreachable_url() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    drop(listener);
 
     let mut ctx = TestContext::new();
     load_bc_with_session(&mut ctx, "BID-1", "TID-1", "SID-1", "about:blank");
@@ -1008,20 +1007,33 @@ async fn navigate_failure_commits_error_document_with_visible_unreachable_url() 
     });
 
     let unreachable_url = format!("http://{addr}/missing");
-    ctx.process_async(json!({
-        "id": 231,
-        "method": "Page.navigate",
-        "sessionId": "SID-1",
-        "params": { "url": unreachable_url }
-    }))
-    .await;
-    wait_until_message(
-        &mut ctx,
-        Some("SID-1"),
-        "network error Document stopped loading",
-        |message| message["method"] == json!("Page.frameStoppedLoading"),
-    )
-    .await;
+    let navigate = async {
+        ctx.process_async(json!({
+            "id": 231,
+            "method": "Page.navigate",
+            "sessionId": "SID-1",
+            "params": { "url": unreachable_url }
+        }))
+        .await;
+        wait_until_message(
+            &mut ctx,
+            Some("SID-1"),
+            "network error Document stopped loading",
+            |message| message["method"] == json!("Page.frameStoppedLoading"),
+        )
+        .await;
+    };
+    // Keep the address reserved for the recovery request.
+    let reject_connections = async {
+        loop {
+            let (connection, _) = listener.accept().await.unwrap();
+            drop(connection);
+        }
+    };
+    tokio::select! {
+        () = navigate => {},
+        () = reject_connections => unreachable!("connections are rejected until navigation fails"),
+    }
 
     let response = ctx
         .sent
@@ -1099,7 +1111,6 @@ async fn navigate_failure_commits_error_document_with_visible_unreachable_url() 
         unreachable_url
     );
 
-    let listener = TcpListener::bind(addr).await.unwrap();
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
