@@ -241,7 +241,7 @@ Moli ist ein eigenständiger Browser-Kernel, kein Chromium-Wrapper. Er ist in Ru
 - `rusty_v8` / V8 — JavaScript-Ausführung
 - Servo/Stylo — Selektoren, Kaskade und berechnete Stile
 - Taffy + Parley — Box- und Textlayout
-- AnyRender/Vello CPU, `usvg` und das Rust-Bildökosystem — Software-Rendering
+- AnyRender/Vello CPU und das Rust-Bildökosystem — Software-Rendering
 
 Dokument und Stil haben genau eine verbindliche Datenquelle: die Integration aus nativem DOM und Stylo. Jede echte Aktualisierung baut daraus einen temporären Arbeitsbaum auf, erzeugt und verbraucht bei Bedarf einen frischen Paint-Snapshot und friert die endgültige Box- und Fragmentgeometrie in einen kompakten `FrozenLayoutTree` ein. Anschließend verwirft sie Arbeitsbaum, Stilreferenzen, Layout-Caches, Diagnosedaten und Paint-Zustand wieder. Quellzuordnung und Hit-Test-Kandidaten werden bei Abfragen jeweils aus dem eingefrorenen Baum abgeleitet. Das System kennt weder einen inkrementell gepflegten Layoutbaum noch einen Damage-Graph, keine beibehaltene Displayliste, keinen GPU-Compositor und kein persistentes Fenster.
 

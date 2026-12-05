@@ -300,7 +300,7 @@ Rust, has its own ownership and lifecycle rules, and relies on:
 - `rusty_v8` / V8 — JavaScript execution
 - Servo/Stylo — selectors, cascade, computed style
 - Taffy + Parley — box and text layout
-- AnyRender/Vello CPU, `usvg`, and the Rust image ecosystem — software rendering
+- AnyRender/Vello CPU and the Rust image ecosystem — software rendering
 
 Document and style have a single source of truth: the native DOM and its Stylo
 integration. Every real refresh builds a temporary working tree from that

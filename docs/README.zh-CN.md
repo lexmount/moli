@@ -240,7 +240,7 @@ Moli 是一个独立的浏览器内核，而不是对 Chromium 的封装。它�
 - `rusty_v8` / V8——JavaScript 执行
 - Servo/Stylo——选择器、层叠与样式计算
 - Taffy + Parley——盒模型与文本布局
-- AnyRender/Vello CPU、`usvg` 以及 Rust 图像生态——软件渲染
+- AnyRender/Vello CPU 以及 Rust 图像生态——软件渲染
 
 文档和样式只有一个事实来源：原生 DOM 与 Stylo 的集成。每次真正的刷新，都会据此构建临时工作树，按需生成并消费一份新的绘制快照，把最终的盒与文字分片几何冻结成紧凑的 `FrozenLayoutTree`，随后丢弃工作树、样式借用、布局缓存、诊断和绘制状态。屏幕串流 token 只包含 generation 元数据，不包含布局或绘制数据。来源查询表和命中测试候选仍在查询时从冻结树派生。整个系统没有增量维护的布局树、损伤区域图、保留式显示列表、GPU 合成器或持久化窗口。
 
