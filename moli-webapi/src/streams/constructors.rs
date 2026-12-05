@@ -318,14 +318,32 @@ pub(in crate::streams) fn text_decoder_stream_constructor_callback<'s>(
         );
         return;
     };
-    let encoding_name = crate::text_decoder::canonical_text_decoder_encoding_name(encoding);
+    initialize_text_decoder_stream(scope, args.this(), encoding, parsed.options);
+    rv.set(args.this().into());
+}
 
-    let fatal = parsed.options.fatal;
-    let ignore_bom = parsed.options.ignore_bom;
+pub(super) fn new_utf8_decoder_stream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let stream = moli_v8_util::new_intrinsic_interface_instance(scope, "TextDecoderStream")?;
+    initialize_text_decoder_stream(
+        scope,
+        stream,
+        encoding_rs::UTF_8,
+        TextDecoderStreamOptions::default(),
+    );
+    Some(stream)
+}
 
+fn initialize_text_decoder_stream<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    stream: v8::Local<'s, v8::Object>,
+    encoding: &'static encoding_rs::Encoding,
+    options: TextDecoderStreamOptions,
+) {
     initialize_transform_stream_object(
         scope,
-        args.this(),
+        stream,
         None,
         Some("text-decoder"),
         1.0,
@@ -333,17 +351,16 @@ pub(in crate::streams) fn text_decoder_stream_constructor_callback<'s>(
         0.0,
         None,
     );
-    let writable = stream_slot_object(scope, args.this(), TRANSFORM_STREAM_WRITABLE_SLOT)
+    let writable = stream_slot_object(scope, stream, TRANSFORM_STREAM_WRITABLE_SLOT)
         .expect("a new text decoder stream owns its writable endpoint");
-    init_text_decoder_state(scope, writable, encoding, fatal, ignore_bom);
+    init_text_decoder_state(scope, writable, encoding, options.fatal, options.ignore_bom);
+    let encoding_name = crate::text_decoder::canonical_text_decoder_encoding_name(encoding);
     TextDecoderStreamObjectDeclaration::new(encoding_name)
-        .initialize(scope, args.this())
+        .initialize(scope, stream)
         .expect("TextDecoderStream declaration should initialize object");
-    parsed
-        .options
-        .initialize_snapshot(scope, args.this())
+    options
+        .initialize_snapshot(scope, stream)
         .expect("TextDecoderStream options");
-    rv.set(args.this().into());
 }
 
 pub(in crate::streams) use crate::queuing_strategy::{
