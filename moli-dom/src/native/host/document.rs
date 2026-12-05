@@ -1087,22 +1087,25 @@ impl DomHost {
             return self.element_handles_by_id_or_name_matching(key, accepts_name);
         }
 
+        let Some(root) = self.node(root) else {
+            return Vec::new();
+        };
         let mut matches = Vec::new();
-        let mut stack = vec![root];
-        while let Some(handle) = stack.pop() {
-            if self
-                .node(handle)
-                .and_then(Node::as_element)
-                .is_some_and(|element| {
-                    element.id() == Some(key)
-                        || (element.name_attribute() == Some(key) && accepts_name(handle))
-                })
+        let _ = self.visit_element_candidates_by_id_or_name(key, |handle| {
+            if root.contains(&self.dom, handle)
+                && self
+                    .node(handle)
+                    .and_then(Node::as_element)
+                    .is_some_and(|element| {
+                        element.id() == Some(key)
+                            || (element.name_attribute() == Some(key) && accepts_name(handle))
+                    })
             {
                 matches.push(handle);
             }
-            let children = self.child_handles(handle).collect::<Vec<_>>();
-            stack.extend(children.into_iter().rev());
-        }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        matches.sort_by(|left, right| self.compare_handles_in_document_order(*left, *right));
         matches
     }
 

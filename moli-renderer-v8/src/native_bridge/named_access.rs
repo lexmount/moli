@@ -5,7 +5,8 @@ use moli_dom::native::{DomHost, Element};
 use super::{
     PageScriptHost, collections,
     identity::{CollectionKind, LiveCollectionQueryKind},
-    node::node_runtime_and_handle_from_object,
+    node::node_runtime_and_handle_from_object_or_detached,
+    wrapped_handle_value,
 };
 
 const WINDOW_NAME_ELEMENTS: &[&str] = &["img", "form", "embed", "object"];
@@ -53,11 +54,15 @@ pub(crate) fn document_all_named_item_handles(dom: &DomHost, name: &str) -> Vec<
     })
 }
 
-pub(crate) fn document_named_item_handles(dom: &DomHost, name: &str) -> Vec<DomHandle> {
+pub(crate) fn document_named_item_handles(
+    dom: &DomHost,
+    document: DomHandle,
+    name: &str,
+) -> Vec<DomHandle> {
     // Document named access deliberately has narrower legacy matching than
     // Window or HTMLCollection.
     // https://html.spec.whatwg.org/multipage/dom.html#dom-document-nameditem
-    dom.element_handles_by_id_or_name_matching(name, |_| true)
+    dom.element_handles_by_id_or_name_matching_in_subtree(document, name, |_| true)
         .into_iter()
         .filter(|handle| {
             let Some(element) = dom
@@ -169,11 +174,12 @@ fn is_document_legacy_unforgeable_property(name: &str) -> bool {
     name == "location"
 }
 
-fn document_runtime_and_handle(
-    scope: &mut v8::PinScope<'_, '_>,
-    holder: v8::Local<'_, v8::Object>,
+fn document_runtime_and_handle<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
 ) -> Option<(*mut PageScriptHost, DomHandle)> {
-    let (runtime_ptr, document_handle) = node_runtime_and_handle_from_object(scope, holder).ok()?;
+    let (runtime_ptr, document_handle) =
+        node_runtime_and_handle_from_object_or_detached(scope, holder).ok()?;
     unsafe { &*runtime_ptr }
         .dom_host()
         .node(document_handle)
@@ -181,24 +187,24 @@ fn document_runtime_and_handle(
         .then_some((runtime_ptr, document_handle))
 }
 
-fn document_named_access_context_for_name(
-    scope: &mut v8::PinScope<'_, '_>,
+fn document_named_access_context_for_name<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     name: String,
-    holder: v8::Local<'_, v8::Object>,
+    holder: v8::Local<'s, v8::Object>,
 ) -> Option<DocumentNamedAccessContext> {
     if name.is_empty() || is_document_legacy_unforgeable_property(&name) {
         return None;
     }
     let (runtime_ptr, document_handle) = document_runtime_and_handle(scope, holder)?;
     let runtime = unsafe { &*runtime_ptr };
-    let handles = document_named_item_handles(runtime.dom_host(), &name);
+    let handles = document_named_item_handles(runtime.dom_host(), document_handle, &name);
     (!handles.is_empty()).then_some((runtime_ptr, document_handle, name, handles))
 }
 
-fn document_named_access_context(
-    scope: &mut v8::PinScope<'_, '_>,
-    key: v8::Local<'_, v8::Name>,
-    holder: v8::Local<'_, v8::Object>,
+fn document_named_access_context<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    key: v8::Local<'s, v8::Name>,
+    holder: v8::Local<'s, v8::Object>,
 ) -> Option<DocumentNamedAccessContext> {
     let key = v8::Local::<v8::String>::try_from(key).ok()?;
     document_named_access_context_for_name(scope, key.to_rust_string_lossy(scope), holder)
@@ -210,10 +216,7 @@ fn document_named_access_value<'s>(
 ) -> Option<v8::Local<'s, v8::Value>> {
     let (runtime_ptr, document_handle, name, handles) = context;
     match handles.as_slice() {
-        [handle] => unsafe { &mut *runtime_ptr }
-            .native_bridge_mut()
-            .wrap_handle(scope, runtime_ptr, *handle)
-            .map(Into::into),
+        [handle] => wrapped_handle_value(scope, runtime_ptr, *handle),
         _ => build_document_named_items_collection(scope, runtime_ptr, document_handle, &name)
             .map(Into::into),
     }
@@ -279,9 +282,9 @@ fn document_indexed_property_query<'s>(
     v8::Intercepted::kYes
 }
 
-fn document_named_property_enumerator(
-    scope: &mut v8::PinScope<'_, '_>,
-    args: v8::PropertyCallbackArguments<'_>,
+fn document_named_property_enumerator<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::PropertyCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Array>,
 ) {
     let Some((runtime_ptr, document_handle)) = document_runtime_and_handle(scope, args.holder())

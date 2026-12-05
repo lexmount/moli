@@ -44,9 +44,18 @@ fn new_detached_document_object<'s>(
         .or_else(|| {
         bridge_prototype_object(scope, detached_document_bridge_prototype_name(kind))
     })?;
-    let document = DetachedDocumentObjectDeclaration::new(prototype, to_string_tag)
-        .bind(scope)
-        .ok()?;
+    let declaration = DetachedDocumentObjectDeclaration::new(prototype, to_string_tag);
+    let document = if kind == "html" {
+        let runtime_ptr = context_host_ptr_from_global_bridge(scope)?;
+        let document = unsafe { &mut *runtime_ptr }
+            .native_bridge_mut()
+            .node_wrapper_template("HTMLDocument")?
+            .new_instance(scope)?;
+        declaration.bind_into(scope, document).ok()?;
+        document
+    } else {
+        declaration.bind(scope).ok()?
+    };
     web_api_interfaces::initialize(scope, document, detached_document_constructor_name(kind))
         .ok()?;
     crate::context_bootstrap::install_constructed_document_location_runtime_state(scope, document)
