@@ -49,7 +49,7 @@ pub(super) fn paint_image(
     );
 }
 
-pub(super) fn raster_brush(
+pub(crate) fn raster_brush(
     image: &std::sync::Arc<moli_image::RgbaImage>,
     sampling: PaintImageSampling,
     x_extend: Extend,
@@ -79,6 +79,14 @@ pub(crate) fn svg_image_snapshot(
     snapshot: &PaintSnapshot,
     image: &PaintSvgImage,
 ) -> Option<PaintSnapshot> {
+    let (source, transform) = positioned_svg_image(snapshot, image)?;
+    Some(svg_scene_snapshot(snapshot, source, transform))
+}
+
+pub(crate) fn positioned_svg_image<'a>(
+    snapshot: &'a PaintSnapshot,
+    image: &PaintSvgImage,
+) -> Option<(&'a std::sync::Arc<SvgPaintScene>, LayoutTransform2D)> {
     let source = &snapshot.svg_image(image.image)?.image;
     let destination = snapshot.pixel_grid().snap_rect(image.destination)?;
     let size = source.size();
@@ -92,7 +100,7 @@ pub(crate) fn svg_image_snapshot(
             f64::from(destination.width) / f64::from(size.width),
             f64::from(destination.height) / f64::from(size.height),
         ));
-    Some(svg_scene_snapshot(snapshot, source, transform))
+    Some((source, transform))
 }
 
 pub(crate) fn svg_scene_snapshot(
