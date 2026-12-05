@@ -243,6 +243,7 @@ fn paint_vector_tile(
     }
 }
 
+#[cfg(feature = "pdf")]
 pub(crate) fn grid_coverage(grid: PaintTileGrid, pixel_grid: PaintPixelGrid) -> Option<Rect> {
     ResolvedTileGrid::new(grid, pixel_grid).map(|grid| grid.coverage)
 }

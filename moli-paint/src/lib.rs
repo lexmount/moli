@@ -1,4 +1,4 @@
-//! PDF output and CPU rasterization for owned Moli paint snapshots.
+//! AnyRender scene output, CPU rasterization, and PDF output for Moli paint snapshots.
 //!
 //! The implementation is intentionally a narrow adaptation of the AnyRender
 //! screenshot path used by Blitz at commit
@@ -8,6 +8,7 @@
 
 mod error;
 mod geometry;
+#[cfg(feature = "pdf")]
 pub mod pdf;
 mod raster;
 mod scene;
@@ -17,8 +18,8 @@ pub use error::PaintError;
 pub use moli_image::RgbaImage as RasterImage;
 pub use raster::raster_svg_scene;
 pub use raster::{
-    MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterPixelFormat, raster_buffer_layout,
-    raster_snapshot, raster_snapshot_into,
+    MAX_TRANSIENT_RASTER_BYTES, RasterBufferLayout, RasterPixelFormat, append_snapshot_to_scene,
+    raster_buffer_layout, raster_snapshot, raster_snapshot_into,
 };
 #[cfg(feature = "molio")]
 pub use raster::{raster_damage_rows, raster_snapshot_rows_into};

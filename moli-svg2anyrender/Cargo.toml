@@ -1,0 +1,21 @@
+[package]
+name = "moli-svg2anyrender"
+version = "0.1.0"
+edition = "2024"
+description = "Append native Moli SVG scenes to an AnyRender paint scene"
+license.workspace = true
+
+[dependencies]
+anyrender.workspace = true
+moli-layout = { path = "../moli-layout" }
+moli-paint = { path = "../moli-paint", default-features = false }
+thiserror = "2.0.17"
+
+[dev-dependencies]
+anyrender_vello_cpu.workspace = true
+moli-svg-layout = { path = "../moli-svg-layout" }
+peniko = "0.6.0"
+url = "2.5.7"
+
+[lints]
+workspace = true

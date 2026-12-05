@@ -67,6 +67,7 @@ members = [
     "moli-stylesheet-blocking",
     "moli-svg",
     "moli-svg-layout",
+    "moli-svg2anyrender",
     "moli-system-fonts",
     "moli-system-locale",
     "moli-test-support",
@@ -113,6 +114,10 @@ members = [
 
 [workspace.package]
 license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyrender = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005" }
+anyrender_vello_cpu = { git = "https://github.com/ldm0/anyrender", rev = "3ff99c18f3806c0064201f10a9cbc15336cfd005", default-features = false, features = ["bitmap-glyphs", "filters"] }
 
 [patch.crates-io]
 # Share glyph preparation between CPU rendering and PDF ink measurement.
