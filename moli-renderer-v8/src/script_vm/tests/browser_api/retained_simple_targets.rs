@@ -3,7 +3,7 @@ use super::*;
 const LIFECYCLE_PROBE: &str = include_str!("message_port_lifecycle.js");
 
 #[test]
-fn simple_event_targets_dispatch_retained_objects_using_listener_realms() {
+fn simple_event_targets_invoke_listeners_only_while_active() {
     let mut vm = new_parsed_test_vm(
         "https://retired-event-target.test/",
         "<!doctype html><body>",

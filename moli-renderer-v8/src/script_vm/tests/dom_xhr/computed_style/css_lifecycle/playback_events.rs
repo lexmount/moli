@@ -613,6 +613,11 @@ async fn retiring_a_creator_stops_its_promises_but_keeps_live_parent_event_handl
         "true",
     )
     .await;
+    assert_eq!(
+        vm.eval("a.dispatchEvent(new AnimationPlaybackEvent('finish')); String(count)")
+            .unwrap(),
+        "0"
+    );
     vm.eval("a.finish()").unwrap();
     wait_for_css_events(
         &mut vm,

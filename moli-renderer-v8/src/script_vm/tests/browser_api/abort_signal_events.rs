@@ -83,8 +83,8 @@ fn abort_signal_generated_receiver_checks_use_callee_realm_before_conversion() {
 }
 
 #[test]
-fn abort_signal_retained_target_dispatch_uses_callback_realm_lifetime() {
+fn abort_signal_retained_target_dispatch_skips_listeners() {
     let result = run_probe("abortSignalLifetimeProbe()");
     assert_eq!(result["failures"], serde_json::json!([]), "{result}");
-    assert_eq!(result["calls"], 2);
+    assert_eq!(result["calls"], 1);
 }
