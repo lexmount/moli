@@ -21,6 +21,7 @@ impl DocumentRuntime {
             parent: document,
             insertion_roots: roots,
             inserting_fragment_children: false,
+            disabled_fieldset_legends: Vec::new(),
             lifecycle_connected_roots_before_insert: Vec::new(),
             adoption: Default::default(),
             focus_reset_handle_before_insert: None,

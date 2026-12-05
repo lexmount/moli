@@ -5,6 +5,12 @@ use crate::{
     native_bridge::PageScriptHost,
 };
 
+#[derive(Clone, Copy)]
+pub(super) struct DisabledFieldsetLegend {
+    fieldset: DomHandle,
+    first_legend: Option<DomHandle>,
+}
+
 impl DocumentRuntime {
     pub(super) fn is_custom_element_lifecycle_connected(&self, handle: DomHandle) -> bool {
         self.dom_host.is_connected(handle)
@@ -244,6 +250,94 @@ impl DocumentRuntime {
                 custom_elements::is_form_associated_custom_element_handle(host, handle)
             })
         })
+    }
+
+    fn disabled_fieldset_legend(&self, fieldset: DomHandle) -> Option<DisabledFieldsetLegend> {
+        let element = self.dom_host.node(fieldset)?.as_element()?;
+        if !element.is_html_fieldset() || !element.has_attribute_ns("", "disabled") {
+            return None;
+        }
+        let first_legend = self
+            .dom_host
+            .child_handles(fieldset)
+            .find(|&child| self.dom_host.is_html_element_named(child, "legend"));
+        Some(DisabledFieldsetLegend {
+            fieldset,
+            first_legend,
+        })
+    }
+
+    pub(super) fn disabled_fieldset_legends_before_insert(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        roots: &[DomHandle],
+    ) -> Vec<DisabledFieldsetLegend> {
+        let mut legends = roots
+            .iter()
+            .copied()
+            .filter(|&root| self.dom_host.is_html_element_named(root, "legend"))
+            .peekable();
+        if legends.peek().is_none()
+            || unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent()
+        {
+            return Vec::new();
+        }
+        let mut snapshots = Vec::new();
+        for legend in legends {
+            if let Some(old_parent) = self.dom_host.parent_node(legend)
+                && old_parent != parent
+                && let Some(snapshot) = self.disabled_fieldset_legend(old_parent)
+                && snapshot.first_legend == Some(legend)
+            {
+                snapshots.push(snapshot);
+            }
+        }
+        snapshots.extend(self.disabled_fieldset_legend(parent));
+        snapshots
+    }
+
+    pub(super) fn disabled_fieldset_legend_before_remove(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        parent: DomHandle,
+        root: DomHandle,
+    ) -> Option<DisabledFieldsetLegend> {
+        if !self.dom_host.is_html_element_named(root, "legend")
+            || unsafe { &*host_ptr }.custom_elements_subtree_lifecycle_quiescent()
+        {
+            return None;
+        }
+        self.disabled_fieldset_legend(parent)
+            .filter(|snapshot| snapshot.first_legend == Some(root))
+    }
+
+    pub(super) fn enqueue_disabled_fieldset_legend_changes(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        snapshots: impl IntoIterator<Item = DisabledFieldsetLegend>,
+    ) {
+        for before in snapshots {
+            let Some(after) = self.disabled_fieldset_legend(before.fieldset) else {
+                continue;
+            };
+            if before.first_legend == after.first_legend {
+                continue;
+            }
+            // A moved legend also gets the normal subtree reactions in its new
+            // location. Recheck the two legend subtrees still in this fieldset.
+            for legend in [after.first_legend, before.first_legend]
+                .into_iter()
+                .flatten()
+            {
+                if self.dom_host.parent_node(legend) == Some(before.fieldset) {
+                    self.enqueue_custom_element_form_disabled_callbacks_in_subtree(
+                        scope, host_ptr, legend,
+                    );
+                }
+            }
+        }
     }
 
     pub(super) fn enqueue_custom_element_form_disabled_callbacks_in_subtrees(
