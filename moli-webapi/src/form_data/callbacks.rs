@@ -1,6 +1,6 @@
 use super::iterators::{FormDataIteratorKind, live_form_data_iterator};
 use super::storage::{
-    form_data_entries, form_data_is_object, initialize_form_data_entries, mutate_form_data_entries,
+    form_data_entries, initialize_form_data_entries, mutate_form_data_entries,
     normalize_form_data_value, push_form_data_entry,
 };
 use super::*;
@@ -46,22 +46,6 @@ struct FormDataForEachArgs<'s> {
     )]
     callback: webidl::WebIdlCallbackFunction,
     this_arg: Option<v8::Local<'s, v8::Value>>,
-}
-
-fn require_form_data_receiver<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    args: &v8::FunctionCallbackArguments<'s>,
-    method: &'static str,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let object = args.this();
-    if !form_data_is_object(scope, object) {
-        throw_type_error(
-            scope,
-            &format!("Failed to execute '{method}' on 'FormData': Illegal invocation."),
-        );
-        return None;
-    }
-    Some(object)
 }
 
 fn form_data_value_arg<'s>(
@@ -122,9 +106,7 @@ pub(super) fn form_data_append_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "append") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataMutationArgs>(scope, &args) else {
         return;
     };
@@ -144,9 +126,7 @@ pub(super) fn form_data_set_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "set") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataMutationArgs>(scope, &args) else {
         return;
     };
@@ -183,9 +163,7 @@ pub(super) fn form_data_get_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "get") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -203,9 +181,7 @@ pub(super) fn form_data_get_all_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "getAll") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -223,9 +199,7 @@ pub(super) fn form_data_has_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "has") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -239,9 +213,7 @@ pub(super) fn form_data_delete_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "delete") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataNameArgs>(scope, &args) else {
         return;
     };
@@ -256,9 +228,7 @@ pub(super) fn form_data_keys_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "keys") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Keys) {
         rv.set(iter);
     } else {
@@ -271,9 +241,7 @@ pub(super) fn form_data_values_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "values") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Values) {
         rv.set(iter);
     } else {
@@ -286,9 +254,7 @@ pub(super) fn form_data_entries_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "entries") else {
-        return;
-    };
+    let object = args.this();
     if let Some(iter) = live_form_data_iterator(scope, object, FormDataIteratorKind::Entries) {
         rv.set(iter);
     } else {
@@ -301,9 +267,7 @@ pub(super) fn form_data_for_each_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(object) = require_form_data_receiver(scope, &args, "forEach") else {
-        return;
-    };
+    let object = args.this();
     let Some(parsed) = webidl::parse_args::<FormDataForEachArgs>(scope, &args) else {
         return;
     };
