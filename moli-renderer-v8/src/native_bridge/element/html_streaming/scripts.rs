@@ -271,22 +271,18 @@ impl FragmentStream {
             Ok(loader) => {
                 let origin = loader.fetch_context().request_origin();
                 let client = loader.request_client().clone();
-                let runner = loader.task_runner();
-                let browsing_context = host.browser_context_runtime();
-                let client_id =
-                    host.service_worker_client_id_for_subresource_owner(target.dispatch_scope());
-                let document_url = host.document_url_for_handle(self.owner.document);
+                let service_worker = loader.service_worker_context(
+                    host.browser_context_runtime(),
+                    host.service_worker_client_id_for_subresource_owner(target.dispatch_scope()),
+                );
                 loader.spawn_resource_task(async move {
                     let outcome = load_service_worker_aware_external_script_source_outcome(
                         &script,
                         &origin,
                         &client,
-                        runner,
                         character_set.as_deref(),
                         None,
-                        browsing_context,
-                        client_id,
-                        document_url,
+                        service_worker,
                         None,
                     )
                     .await;

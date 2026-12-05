@@ -479,18 +479,16 @@ async fn popup_javascript_url_document_uses_the_same_readiness_lifecycle() {
         );
         open_popup(&mut page_vm, &url, "javascript-readiness", "__readyPopup");
         let selection = crate::page_task_queue::RendererPageTimerSelection::AnyReady;
-        let crate::page_task_queue::RendererPageReadyDescriptor::Timer { deadline, .. } = page_vm
-            .due_page_timer_ready_descriptor(selection)
+        page_vm.promote_due_page_timers();
+        let crate::page_task_queue::RendererPageReadyDescriptor::Timer { head } = page_vm
+            .ready_page_timer_descriptor(selection)
             .expect("javascript URL task should be queued")
         else {
             panic!("expected javascript URL timer");
         };
         page_vm
             .apply_selected_page_scheduler_task_on_owner_lane_for_test(
-                crate::page_task_queue::RendererPageSchedulerTask::Timer {
-                    deadline,
-                    selection,
-                },
+                crate::page_task_queue::RendererPageSchedulerTask::Timer { head },
                 loader.clone(),
             )
             .await?;

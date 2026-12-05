@@ -21,8 +21,12 @@ impl ScriptVm {
             return;
         };
         if self.current_main_world().is_none()
-            && publication
-                .publish_preload_results_before_main_world(&mut self._context_host.borrow_mut())
+            && self
+                .document_runtime
+                .publish_stylesheet_preload_results_before_main_world(
+                    &mut self._context_host.borrow_mut(),
+                    &mut publication,
+                )
         {
             return;
         }

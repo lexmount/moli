@@ -2,7 +2,6 @@ mod entries;
 mod init;
 mod projection;
 
-pub(super) use self::entries::validated_header_entry_or_throw;
 pub use self::entries::{
     HeadersGuard, combined_headers_entries, filter_headers_for_guard, headers_entries,
     validated_header_entry_or_throw,

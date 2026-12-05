@@ -17,7 +17,9 @@ pub(in crate::runtime) enum PageTimerTurnAction {
         root_document: crate::runtime::RendererDocumentToken,
         popup_parser_completions: Vec<crate::native_bridge::PopupDocumentParserCompletion>,
     },
-    NoLongerRunnable { expected: moli_time::ReadyTimerHead },
+    NoLongerRunnable {
+        expected: moli_time::ReadyTimerHead,
+    },
 }
 
 impl PageVm {
@@ -86,7 +88,9 @@ impl PageVm {
             PageTimerTurnAction::Consumed {
                 deadline: expected.deadline,
                 root_document,
-                popup_parser_completions: self.vm_mut().take_completed_popup_javascript_url_parsers(),
+                popup_parser_completions: self
+                    .vm_mut()
+                    .take_completed_popup_javascript_url_parsers(),
             }
         } else {
             PageTimerTurnAction::NoLongerRunnable { expected }

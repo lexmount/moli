@@ -831,7 +831,6 @@ fn child_pending_external_load_completion_carries_owner_and_record() {
             fetch_timing: None,
             network_result: None,
             muted_errors: false,
-
         },
         resource_timing: None,
     };

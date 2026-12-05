@@ -493,7 +493,8 @@ mod tests {
             metadata.request_metadata.referrer_policy.as_deref(),
             Some("no-referrer")
         );
-        assert_eq!(fetch.initiator_url(), &base);
+        let request = fetch.request(&(&base).into()).unwrap();
+        assert_eq!(request.initiator_url(), Some(&base));
         assert_eq!(parsed.modules[1].destination, ModulepreloadAsState::Style);
         assert_eq!(
             parsed.modules[1]

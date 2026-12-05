@@ -80,13 +80,13 @@ fn worker_registration_watch_preserves_queued_states_and_exact_run_owner() {
         registration_notifications_locked(
             &state,
             registration_id,
-            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(Arc::new(
-                crate::types::ServiceWorkerObjectStateChange {
+            vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(
+                Arc::new(crate::types::ServiceWorkerObjectStateChange {
                     version_id,
                     state: ServiceWorkerVersionLifecycleState::Installed,
                     observers: Vec::new(),
-                },
-            ))],
+                }),
+            )],
         )
     };
     // Advance the owner before draining either task: the first task must retain
@@ -179,7 +179,11 @@ fn failed_replacement_updates_only_its_registration_object() {
         request_id_for_test(11),
         register_queue.sender(),
     );
-    let observer = service.register_client(document.clone(), 1, lifecycle_queue.sender());
+    let observer = service.register_client(
+        scope.join("observer.html").unwrap(),
+        1,
+        lifecycle_queue.sender(),
+    );
     service.watch_registration_lifecycle(old_id, observer);
     service.watch_registration_lifecycle(failed_id, observer);
 
@@ -193,7 +197,8 @@ fn failed_replacement_updates_only_its_registration_object() {
     assert!(pop_register_completion(&mut register_queue).result.is_err());
     let mut saw_empty_attributes = false;
     while let Some(task) = lifecycle_queue.pop_internal() {
-        let crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(notification) = task
+        let crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(notification) =
+            task
         else {
             panic!("expected a lifecycle notification");
         };
@@ -671,7 +676,7 @@ fn registration_lifecycle_subscription_keeps_fifo_across_retained_window_client_
     assert!(
         service.update_client_document_with_storage_key_and_completion_sender(
             replacement,
-            document_url,
+            document_url.into(),
             storage_key,
             ServiceWorkerClientFrameType::Nested,
             Some(owner(2)),

@@ -25,8 +25,8 @@ transport.getStats().catch(e=>order.push(e.name));
 'queued'
 "#,
         )?;
-        let deadline = due_timer_deadline(&page_vm);
-        let body = page_vm.apply_selected_page_timer_turn(deadline, ANY_READY_TIMER)?;
+        let deadline = due_timer_head(&mut page_vm);
+        let body = page_vm.apply_selected_page_timer_turn(deadline)?;
         assert!(matches!(body.action, PageTimerTurnAction::Consumed { .. }));
         assert_eq!(
             page_vm
@@ -43,7 +43,7 @@ transport.getStats().catch(e=>order.push(e.name));
             "closed|ready",
             "connection cleanup owns its checkpoint"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm
@@ -74,7 +74,7 @@ oldTransport.ready.catch(()=>order.push('old'));
 'queued'
 "#,
         )?;
-        let old_deadline = due_timer_deadline(&page_vm);
+        let old_deadline = due_timer_head(&mut page_vm);
         page_vm.vm_mut().eval(
             r#"
 document.open();document.write('<!doctype html><body>replacement');document.close();
@@ -89,7 +89,7 @@ replacement.ready.catch(()=>order.push('replacement'));
             "old",
             "document.open preserves the relevant Window and its queued task"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(page_vm.vm_mut().eval("order.join('|')")?, "old|replacement");
         Ok::<_, anyhow::Error>(())
@@ -116,7 +116,7 @@ oldTransport.ready.catch(()=>order.push('retired child'));
 'queued'
 "#,
         )?;
-        let old_deadline = due_timer_deadline(&page_vm);
+        let old_deadline = due_timer_head(&mut page_vm);
         page_vm.vm_mut().eval(
             r#"
 frame.remove();
@@ -131,7 +131,7 @@ replacement.ready.catch(()=>order.push('replacement'));
             "",
             "removed child Window must lose task authority"
         );
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(page_vm.vm_mut().eval("order.join('|')")?, "replacement");
         Ok::<_, anyhow::Error>(())
@@ -272,7 +272,7 @@ document.body.append(candidate);
 "inserted"
 "#,
         )?;
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert_eq!(
             page_vm.vm_mut().eval("frameOrder.join('|')")?,
@@ -308,7 +308,7 @@ document.body.append(candidate);
             "callbacks registered during the batch await another frame"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         assert!(
             page_vm
@@ -343,7 +343,7 @@ async fn animation_frame_republishes_after_document_open_without_retargeting_a_c
             "globalThis.frameRan = false; requestAnimationFrame(() => { frameRan = true; })",
         )?;
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let deadline = due_timer_deadline(&page_vm);
+        let deadline = due_timer_head(&mut page_vm);
         run_timer_through_selected_dispatcher(&mut page_vm, deadline, &loader).await?;
         let claimed = page_vm
             .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)

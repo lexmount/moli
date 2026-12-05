@@ -844,7 +844,7 @@ body { background-image: url('/css-image.png'); }
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn stale_child_import_graph_retains_network_facts_without_document_effect() {
+async fn stale_child_import_graph_terminal_has_no_document_or_network_effect() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
         let root_document = page_vm.document_lifecycle.identity().document;
@@ -899,8 +899,6 @@ async fn stale_child_import_graph_retains_network_facts_without_document_effect(
                     options: crate::stylesheet_blocking::StylesheetFetchOptions::default(),
                 },
                 load_delay_token: crate::frame_owner_model::DocumentLoadDelayTokenId(1),
-                frame_id: Some("retired-child".to_owned()),
-                document_url: document_url.clone(),
                 graph: std::sync::Arc::new(graph),
                 csp_violations: Vec::new(),
             },
@@ -923,20 +921,7 @@ async fn stale_child_import_graph_retains_network_facts_without_document_effect(
                 .unwrap(),
             stylesheet_count
         );
-        let (records, sockets, lifecycle) =
-            split_network_output_items(page_vm.vm_mut().take_network_output());
-        assert!(sockets.is_empty() && lifecycle.is_empty());
-        assert_eq!(records.len(), 2);
-        assert_eq!(
-            records
-                .iter()
-                .map(|r| (r.url().path(), r.request_initiator_type()))
-                .collect::<Vec<_>>(),
-            vec![
-                ("/root.css", SubresourceRequestInitiatorType::Parser),
-                ("/leaf.css", SubresourceRequestInitiatorType::Css)
-            ]
-        );
+        assert!(page_vm.vm_mut().take_network_output().is_empty());
     })
     .await;
 }

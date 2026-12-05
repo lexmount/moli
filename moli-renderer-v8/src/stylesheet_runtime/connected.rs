@@ -1563,7 +1563,9 @@ impl DocumentRuntime {
                     Err(error) => Err(error.to_string()),
                 };
                 let completed = std::time::Instant::now();
-                let native = result.as_ref().ok()
+                let native = result
+                    .as_ref()
+                    .ok()
                     .and_then(|response| response.native_timing)
                     .unwrap_or_default();
                 timing.observe_native_timing(native);
@@ -2862,9 +2864,17 @@ async fn fetch_connected_link_readiness(
 ) -> Result<crate::protocol_types::NavigationResponse, String> {
     let request_origin = moli_url::WebOrigin::from_url(&document_url);
     let request = connected_link_readiness_request(&document_url, &request_origin, &url, &options);
-    fetch_connected_link_readiness_resource(loader, request, &options, None, None, &document_url, None)
-        .await
-        .map(|response| response.response)
+    fetch_connected_link_readiness_resource(
+        loader,
+        request,
+        &options,
+        None,
+        None,
+        &document_url,
+        None,
+    )
+    .await
+    .map(|response| response.response)
 }
 
 async fn fetch_connected_link_readiness_resource(
@@ -2943,15 +2953,13 @@ async fn fetch_connected_link_readiness_resource(
             ),
             None,
         ),
-        crate::network::ResourceResponseSource::ServiceWorker { filter, response_url } => {
-            (filter, response_url)
-        }
+        crate::network::ResourceResponseSource::ServiceWorker {
+            filter,
+            response_url,
+        } => (filter, response_url),
     };
-    let successful = connected_link_load_event_successful(
-        options,
-        &response,
-        response_filter.clone(),
-    );
+    let successful =
+        connected_link_load_event_successful(options, &response, response_filter.clone());
     let mut readiness = ConnectedLinkReadinessFetchResponse::from_response(
         response,
         response_filter,

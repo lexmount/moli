@@ -315,9 +315,6 @@ impl super::ControlledResourceLoad {
         timing: crate::worker::WorkerResourceTiming,
         event_source_parser: Option<crate::network_host::EventSourceParser>,
     ) {
-        // Network/CDP correlation follows redirects; Resource Timing names
-        // the original request, including when interception rewrites its URL.
-        let request_url = Arc::new(self.info.url.clone());
         let policy = self.policy_context;
         let request_origin = self
             .request
@@ -387,15 +384,19 @@ impl super::ControlledResourceLoad {
             && let Ok(delivered) = &result
         {
             let head = delivered.response.head();
-            let filter = self.response_filter.clone().or_else(|| {
-                super::super::network_response_filter(
-                    &request_origin,
-                    &head,
-                    self.request.request_mode,
-                    self.request.redirect_mode(),
-                    web_security_disabled,
-                )
-            }).unwrap_or_else(|| crate::types::FetchResponseType::Basic.into());
+            let filter = self
+                .response_filter
+                .clone()
+                .or_else(|| {
+                    super::super::network_response_filter(
+                        &request_origin,
+                        &head,
+                        self.request.request_mode,
+                        self.request.redirect_mode(),
+                        web_security_disabled,
+                    )
+                })
+                .unwrap_or_else(|| crate::types::FetchResponseType::Basic.into());
             if let Err(error) = super::super::validate_fetch_response_integrity(
                 &integrity,
                 &self.request.method,

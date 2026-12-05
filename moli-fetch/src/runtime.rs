@@ -1752,7 +1752,8 @@ impl RuntimeOwner {
                     Some(cookie_context),
                     None,
                     Some(&self.clear_site_data_handler),
-                ).map(|effects| effects.cookie_set_reports)
+                )
+                .map(|effects| effects.cookie_set_reports)
             } else {
                 Ok(Vec::new())
             }

@@ -195,19 +195,19 @@ impl DocumentRuntime {
                     .unwrap_or(style::context::QuirksMode::NoQuirks),
             )
             .with_request_initiator_type(request_initiator_type)
-            .with_document_referrer_policy(
-                host.dom_host()
-                    .owner_document_handle(owner)
-                    .and_then(|document| {
-                        crate::context_bootstrap::document_referrer_policy_for_native_document(
-                            host, document,
-                        )
-                    }),
-            )
+            .with_document_referrer_policy(host.dom_host().owner_document_handle(owner).and_then(
+                |document| {
+                    crate::context_bootstrap::document_referrer_policy_for_native_document(
+                        host, document,
+                    )
+                },
+            ))
             .with_document_character_set(
                 host.dom_host()
                     .owner_document_handle(owner)
-                    .and_then(|document| host.dom_host().document_character_set_for_handle(document))
+                    .and_then(|document| {
+                        host.dom_host().document_character_set_for_handle(document)
+                    })
                     .map(str::to_owned),
             )
     }

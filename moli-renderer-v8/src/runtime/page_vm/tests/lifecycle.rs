@@ -4511,7 +4511,7 @@ fn defer_queued_timer_runs_before_domcontentloaded_without_draining_nested_timer
 
         assert!(matches!(
             completion,
-            PostParseLifecycleCompletionAction::ReturnAtStage("DOMContentLoaded")
+            PostParseLifecycleCompletionAction::ReturnAtDomContentLoaded
         ));
         assert_eq!(before_later_timers, r#"["defer","timer-before-dcl","dcl"]"#);
         assert_eq!(

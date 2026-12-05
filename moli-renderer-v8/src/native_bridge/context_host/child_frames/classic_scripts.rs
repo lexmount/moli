@@ -118,7 +118,7 @@ fn child_classic_script_resource_timing(
     script: &PreparedScript,
     loader: &crate::network::context::DocumentResourceLoader,
     result: Option<&crate::types::SharedNavigationResponseResult>,
-) -> Option<crate::context_bootstrap::ResourcePerformanceEntry> {
+) -> Option<Box<crate::context_bootstrap::ResourcePerformanceEntry>> {
     let origin = loader.fetch_context().request_origin();
     let mode = crate::planning::external_script_request_mode(script.kind, &script.fetch_metadata);
     match result?.as_ref() {
@@ -140,22 +140,30 @@ fn child_classic_script_resource_timing(
                 filter.as_ref(),
                 web_security_disabled,
             );
-            Some(timing.completed(
+            Some(Box::new(timing.completed(
                 &script.url,
                 &head,
                 response.body_bytes().len(),
                 &metadata,
                 filter.as_ref(),
-            ))
+            )))
         }
-        Err(_) => Some(timing.failed(&script.url)),
+        Err(_) => Some(Box::new(timing.failed(&script.url))),
     }
 }
 
 impl PageScriptHost {
-    fn queue_child_classic_script_resource_timing(&mut self, completion: &ChildClassicScriptLoadCompletion) {
-        if let Some(mut entry) = completion.resource_timing.clone() {
-            if completion.outcome.fetch_timing.as_deref().is_some_and(|timing| timing.render_blocking) {
+    fn queue_child_classic_script_resource_timing(
+        &mut self,
+        completion: &ChildClassicScriptLoadCompletion,
+    ) {
+        if let Some(mut entry) = completion.resource_timing.as_deref().cloned() {
+            if completion
+                .outcome
+                .fetch_timing
+                .as_deref()
+                .is_some_and(|timing| timing.render_blocking)
+            {
                 entry.mark_render_blocking();
             }
             self.queue_document_resource_timing(

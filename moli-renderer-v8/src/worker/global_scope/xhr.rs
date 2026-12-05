@@ -519,7 +519,7 @@ pub(crate) fn try_worker_xhr_send_callback<'s>(
             xhr_id,
             local_request: None,
             csp_violations: completed.csp_violations,
-            response_filter: completed.response_source.filter().cloned(),
+            response_filter: completed.response_filter,
             result: completed.result,
         })));
         let _ = completion_tx.send(WorkerXhrEvent::ResourceTiming {

@@ -930,7 +930,12 @@ fn select_initial_window_controller_locked(
         None
     } else {
         select_window_client_controller_locked(
-            state, client_id, document_url, storage_key, controller_source, destination,
+            state,
+            client_id,
+            document_url,
+            storage_key,
+            controller_source,
+            destination,
         )
     };
     let Some(version_id) = version_id else {

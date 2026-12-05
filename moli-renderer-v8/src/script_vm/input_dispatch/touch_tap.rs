@@ -94,7 +94,11 @@ pub(super) fn dispatch_touch_tap_activation(
     };
     let mut hover = mouse_hover
         .as_ref()
-        .filter(|target| unsafe { &*runtime_ptr }.dom_host().is_connected(target.handle))
+        .filter(|target| {
+            unsafe { &*runtime_ptr }
+                .dom_host()
+                .is_connected(target.handle)
+        })
         .map(|target| crate::native_bridge::element::InputHit {
             handle: target.handle,
             root_to_frame: target.root_to_frame,

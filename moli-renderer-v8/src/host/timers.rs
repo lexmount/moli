@@ -379,6 +379,7 @@ impl HostTimeoutScheduler {
                 callback: ScheduledTimerCallback::SchedulerTask(Box::new(task)),
                 owner: ScheduledTimerOwner::Window(target),
                 is_interval: false,
+                nesting_level: None,
                 extra_args: Vec::new(),
             },
             delay_ms,
@@ -913,9 +914,9 @@ impl HostTimeoutScheduler {
     pub(crate) fn take_next_timeout_delay_for_test(&mut self) -> Option<u64> {
         // Inspect the stored delay without running a callback or waiting on
         // wall-clock time.
-        let timer = self
-            .scheduler
-            .take_next_ready(Instant::now() + Duration::from_secs(1))?;
+        self.scheduler
+            .promote_due(Instant::now() + Duration::from_secs(1));
+        let timer = self.scheduler.take_next_ready()?;
         self.scheduler.finish_running(timer.id);
         Some(timer.delay_ms)
     }
@@ -955,10 +956,10 @@ impl HostTimeoutScheduler {
         selection: RendererPageTimerSelection,
     ) -> Option<moli_time::ReadyTimerHead> {
         let now_ms = crate::window_host::current_time_ms();
-        self.scheduler
-            .ready_head_ranked(kind, |task| {
-                task.matches_selection(selection, now_ms).then(|| task.callback.scheduling_rank())
-            })
+        self.scheduler.ready_head_ranked(kind, |task| {
+            task.matches_selection(selection, now_ms)
+                .then(|| task.callback.scheduling_rank())
+        })
     }
 
     pub(crate) fn next_html_timer_deadline(&self) -> Option<Instant> {

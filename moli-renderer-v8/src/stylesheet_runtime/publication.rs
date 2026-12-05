@@ -28,34 +28,6 @@ impl ReadyStylesheetPublication {
             && self.client_terminals.is_empty()
             && self.blocking_import_graphs.is_empty()
     }
-
-    pub(crate) fn publish_preload_results_before_main_world(
-        &mut self,
-        host: &mut PageScriptHost,
-    ) -> bool {
-        // Preload clients have already queued their native load/error tasks.
-        self.client_terminals
-            .retain(|client| client.load().installs_stylesheet());
-        if let Some(owner) = host.current_main_document_task_owner()
-            && let Some(target) =
-                host.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
-        {
-            // Physical stylesheet results with a fetch have separate clients
-            // for CSSOM installation. These observations can be published
-            // before the Window needs its first realm.
-            for mut result in self.network_results.extract_if(.., |result| {
-                result.document_owner == Some(owner)
-                    && result.parsed_stylesheet.is_none()
-                    && (result.resource_type != SubresourceResourceType::Stylesheet
-                        || result.stylesheet_fetch.is_some())
-            }) {
-                if let Some(entry) = result.take_resource_performance_entry() {
-                    host.queue_document_resource_timing(target, entry);
-                }
-            }
-        }
-        self.is_empty()
-    }
 }
 
 impl ConnectedLoadNetworkResult {
@@ -93,7 +65,7 @@ impl ConnectedLoadNetworkResult {
             {
                 let source = fetch
                     .resource_timing_initiator_url()
-                    .unwrap_or(self.document_url.as_str());
+                    .unwrap_or(fetch.document_url().as_str());
                 ResourceTimingInitiator::from_captured_url(source.to_owned()).apply(
                     &mut entry,
                     &response.head(),
@@ -106,6 +78,40 @@ impl ConnectedLoadNetworkResult {
 }
 
 impl DocumentRuntime {
+    pub(crate) fn publish_stylesheet_preload_results_before_main_world(
+        &mut self,
+        host: &mut PageScriptHost,
+        publication: &mut ReadyStylesheetPublication,
+    ) -> bool {
+        // Preload clients have already queued their native load/error tasks.
+        publication
+            .client_terminals
+            .retain(|client| client.load().installs_stylesheet());
+        if let Some(owner) = host.current_main_document_task_owner()
+            && let Some(target) =
+                host.current_window_document_task_target_for_dispatch_scope(OwnerDispatchScope::Top)
+        {
+            // Physical stylesheet results with a fetch have separate clients
+            // for CSSOM installation. These observations can be published
+            // before the Window needs its first realm.
+            for mut result in publication.network_results.extract_if(.., |result| {
+                result.document_owner == Some(owner)
+                    && result.parsed_stylesheet.is_none()
+                    && (result.resource_type != SubresourceResourceType::Stylesheet
+                        || result.stylesheet_fetch.is_some())
+            }) {
+                if let Some(entry) = result.take_resource_performance_entry() {
+                    #[cfg(test)]
+                    let name = entry.name().to_owned();
+                    host.queue_document_resource_timing(target, entry);
+                    #[cfg(test)]
+                    self.notify_stylesheet_timing_for_test(&name);
+                }
+            }
+        }
+        publication.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn observe_stylesheet_timing_for_test(
         &mut self,
@@ -115,6 +121,17 @@ impl DocumentRuntime {
         self.stylesheet_lifecycle
             .timing_observers
             .push((url, completed));
+    }
+
+    #[cfg(test)]
+    fn notify_stylesheet_timing_for_test(&mut self, name: &str) {
+        for (_, completed) in self
+            .stylesheet_lifecycle
+            .timing_observers
+            .extract_if(.., |(url, _)| url == name)
+        {
+            let _ = completed.send(());
+        }
     }
 
     /// Advance the stylesheet completion source and collect results already
@@ -411,17 +428,7 @@ impl DocumentRuntime {
                 let name = entry.name().to_owned();
                 record_resource_performance_entry(scope, entry);
                 #[cfg(test)]
-                for (url, completed) in
-                    std::mem::take(&mut self.stylesheet_lifecycle.timing_observers)
-                {
-                    if url == name {
-                        let _ = completed.send(());
-                    } else {
-                        self.stylesheet_lifecycle
-                            .timing_observers
-                            .push((url, completed));
-                    }
-                }
+                self.notify_stylesheet_timing_for_test(&name);
             }
         }
     }

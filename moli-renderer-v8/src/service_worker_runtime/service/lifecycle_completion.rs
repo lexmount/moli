@@ -53,16 +53,22 @@ impl ServiceWorkerRuntimeService {
                                 &mut version.lifecycle_state,
                                 ServiceWorkerVersionLifecycleState::Installed,
                             );
-                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                            if let Some(registration) =
+                                state.registrations.get_mut(&registration_id)
+                            {
                                 registration.installing_version_id = None;
                                 registration.waiting_version_id = Some(version_id);
                             }
                             let stored = self.store_registration_resources_locked(
-                                &state, registration_id, version_id,
+                                &state,
+                                registration_id,
+                                version_id,
                             );
                             state.versions.get_mut(&version_id).unwrap().lifecycle_state =
                                 previous_state;
-                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                            if let Some(registration) =
+                                state.registrations.get_mut(&registration_id)
+                            {
                                 registration.installing_version_id = installing;
                                 registration.waiting_version_id = waiting;
                             }
@@ -76,7 +82,8 @@ impl ServiceWorkerRuntimeService {
                                 ServiceWorkerVersionLifecycleState::Redundant,
                             );
                             version.last_start_error = Some(error.message.clone());
-                            if let Some(registration) = state.registrations.get_mut(&registration_id)
+                            if let Some(registration) =
+                                state.registrations.get_mut(&registration_id)
                                 && registration.installing_version_id == Some(version_id)
                             {
                                 registration.installing_version_id = None;
@@ -97,14 +104,17 @@ impl ServiceWorkerRuntimeService {
                     } else {
                         let mut progress = Vec::new();
                         if let Some(previous) = waiting.filter(|previous| *previous != version_id) {
-                            state.commit_registration_lifecycle(registration_id, |state, change| {
-                                if let Some(version) = state.versions.get_mut(&previous) {
-                                    change.set_worker_state(
-                                        version,
-                                        ServiceWorkerVersionLifecycleState::Redundant,
-                                    );
-                                }
-                            });
+                            state.commit_registration_lifecycle(
+                                registration_id,
+                                |state, change| {
+                                    if let Some(version) = state.versions.get_mut(&previous) {
+                                        change.set_worker_state(
+                                            version,
+                                            ServiceWorkerVersionLifecycleState::Redundant,
+                                        );
+                                    }
+                                },
+                            );
                             progress.extend(remove_version_and_shutdown_host_locked(
                                 &mut state, previous,
                             ));
@@ -116,7 +126,9 @@ impl ServiceWorkerRuntimeService {
                                 ServiceWorkerVersionLifecycleState::Installed,
                             );
                             state.record_target_version_updated(version_id);
-                            if let Some(registration) = state.registrations.get_mut(&registration_id) {
+                            if let Some(registration) =
+                                state.registrations.get_mut(&registration_id)
+                            {
                                 registration.installing_version_id = None;
                                 registration.waiting_version_id = Some(version_id);
                             }

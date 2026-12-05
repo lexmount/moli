@@ -244,7 +244,6 @@ fn prepend_worker_main_redirects(
     let skip = if has_prefix { redirects.len() } else { 0 };
     response.redirect_chain = redirects
         .into_iter()
-        .map(Into::into)
         .chain(existing.into_iter().skip(skip))
         .collect();
     response.redirected |= !response.redirect_chain.is_empty();

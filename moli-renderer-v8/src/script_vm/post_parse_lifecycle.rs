@@ -878,17 +878,6 @@ impl ScriptVm {
         Some(ParserFinishDomContentLoadedWork::new(owner, *work))
     }
 
-    pub(crate) fn main_document_window_load_task_is_ready(
-        &mut self,
-        owner: FrameDocumentTaskOwner,
-    ) -> Option<bool> {
-        let has_runtime_delay = self.has_post_domcontentloaded_load_delaying_runtime_work();
-        self._context_host
-            .borrow()
-            .current_main_document_complete_transition_is_ready(owner)
-            .map(|ready| ready && !has_runtime_delay)
-    }
-
     pub(crate) fn queue_main_document_lifecycle_dom_task(
         &self,
         body: super::MainDocumentLifecycleBody,
@@ -2453,15 +2442,17 @@ impl ScriptVm {
         &mut self,
         document_url: Url,
         request_url: Url,
-        _request_initiator_type: SubresourceRequestInitiatorType,
+        request_initiator_type: SubresourceRequestInitiatorType,
         script: Option<&PreparedScript>,
         result: &std::result::Result<crate::protocol_types::NavigationResponse, String>,
     ) {
         let loader = self.current_main_document_resource_loader();
-        let origin = loader.as_ref().map(|loader| loader.fetch_context().request_origin());
-        let web_security_disabled = loader.as_ref().is_some_and(|loader| {
-            loader.request_client().web_security_disabled()
-        });
+        let origin = loader
+            .as_ref()
+            .map(|loader| loader.fetch_context().request_origin());
+        let web_security_disabled = loader
+            .as_ref()
+            .is_some_and(|loader| loader.request_client().web_security_disabled());
         let head = result.as_ref().ok().map(|response| response.head());
         let readable = match (origin.as_ref(), head.as_ref()) {
             (Some(origin), Some(head)) => {

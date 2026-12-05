@@ -68,7 +68,9 @@ use crate::page_task_queue::{
     PageModuleReactionApplication, PageModuleReactionFollowup, RendererPageModuleReactionEvent,
 };
 use crate::planning::PreparedScript;
-use crate::types::{ChildDynamicImportFetchCompletion, ScriptErrorConstructorKind, ScriptErrorValue};
+use crate::types::{
+    ChildDynamicImportFetchCompletion, ScriptErrorConstructorKind, ScriptErrorValue,
+};
 #[cfg(test)]
 use crate::types::{
     ModuleGraphFetchCompletion, ModuleGraphFetchOrdering, ModuleGraphFetchRequester,
