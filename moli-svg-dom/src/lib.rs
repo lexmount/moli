@@ -10,6 +10,7 @@ use std::{borrow::Cow, sync::LazyLock};
 
 pub use native_source::{
     native_svg_hit_target, native_svg_reference_target, native_svg_text, native_svg_use_instance,
+    svg_id_target,
 };
 
 pub fn default_svg_languages() -> Cow<'static, [String]> {

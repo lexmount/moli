@@ -23,6 +23,10 @@ pub trait SvgLayoutSource {
     fn descriptor(&self, node: Self::NodeId) -> Option<&'static SvgElementDescriptor>;
     fn children(&self, node: Self::NodeId) -> impl Iterator<Item = Self::NodeId> + '_;
     fn parent(&self, node: Self::NodeId) -> Option<Self::NodeId>;
+    /// Traverse layout dependencies across host-managed embedded subtrees.
+    fn invalidation_parent(&self, node: Self::NodeId) -> Option<Self::NodeId> {
+        self.parent(node)
+    }
     fn text(&self, node: Self::NodeId) -> Option<&str>;
     fn attribute(&self, node: Self::NodeId, namespace: &str, name: &str) -> Option<&str>;
 

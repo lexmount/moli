@@ -90,7 +90,7 @@ impl DomHost {
         self.child_browsing_context_host_candidates
             .borrow_mut()
             .retain(|handle| !range.contains(&handle.index()));
-        self.retire_svg_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
+        self.retire_private_nodes(&range.map(DomHandle::new).collect::<Vec<_>>());
     }
 
     pub fn svg_use_source_for_node(&self, node: DomHandle) -> Option<(DomHandle, DomHandle)> {
@@ -165,8 +165,7 @@ impl DomHost {
             &mut source_by_instance,
             node_limit.checked_sub(1)?,
         ) else {
-            self.dom
-                .retire_private_nodes(&source_by_instance.into_keys().collect::<Vec<_>>());
+            self.retire_private_nodes(&source_by_instance.into_keys().collect::<Vec<_>>());
             return None;
         };
         let mut nested_uses = source_by_instance
@@ -314,7 +313,7 @@ impl DomHost {
             pending.extend(instance.nested_uses().iter().map(|&(host, _)| host));
         }
         if !retired.is_empty() {
-            self.retire_svg_private_nodes(&retired);
+            self.retire_private_nodes(&retired);
             self.record_shadow_root_binding_mutation();
             if let Some(document) = document {
                 self.record_document_tree_scope_mutation(document);
@@ -322,25 +321,6 @@ impl DomHost {
             self.record_mutation(MutationScope::QueryState, document);
         }
         retired
-    }
-
-    fn retire_svg_private_nodes(&mut self, retired: &[DomHandle]) {
-        {
-            let mut index = self.element_query_index.borrow_mut();
-            if index.has_materialized_index() {
-                for &handle in retired {
-                    if let Some(element) = self.element(handle) {
-                        index.forget_materialized(handle, element);
-                    }
-                }
-            }
-        }
-        if let Some(candidates) = self.svg_use_candidates.borrow_mut().as_mut() {
-            for handle in retired {
-                candidates.swap_remove(handle);
-            }
-        }
-        self.dom.retire_private_nodes(retired);
     }
 }
 
@@ -458,6 +438,7 @@ mod tests {
                 let first = create_svg(host, "rect");
                 let second = create_svg(host, "circle");
                 host.set_attribute(first, "id", "tile");
+                host.set_attribute(first, "name", "private-tile");
                 host.set_attribute(second, "id", "tile");
                 assert!(host.append_child(document, svg));
                 assert!(host.append_child(svg, first));
@@ -467,11 +448,47 @@ mod tests {
             .unwrap();
         let first = host.svg_use_resource_target(source, "tile").unwrap();
         assert_eq!(host.element(first).unwrap().local_name(), "rect");
+        assert_eq!(host.element_handle_by_id("tile"), None);
+        assert_eq!(host.element_handle_by_name("private-tile"), None);
+        assert!(
+            host.id_index
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .value_by_handle
+                .contains_key(&first)
+        );
+        assert!(
+            host.name_index
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .value_by_handle
+                .contains_key(&first)
+        );
         let retired = host.dom().nodes().len();
         let frozen = DomHost::from_dom(host.snapshot_document());
         host.retire_svg_use_resource_document(source);
         assert!(host.node(source).is_none());
         assert!(host.node(first).is_none());
+        assert!(
+            !host
+                .id_index
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .handles_by_value
+                .contains_key("tile")
+        );
+        assert!(
+            !host
+                .name_index
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .handles_by_value
+                .contains_key("private-tile")
+        );
         assert_eq!(host.dom().nodes().len(), retired - 4);
         assert_eq!(frozen.svg_use_resource_target(source, "tile"), Some(first));
 

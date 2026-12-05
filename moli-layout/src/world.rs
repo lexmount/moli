@@ -639,13 +639,14 @@ pub(crate) enum InlineSvgInvalidation<N> {
     #[default]
     Clean,
     Rebuild,
-    ChangedLeaves(Arc<[N]>),
+    ChangedNodes(Arc<[N]>),
 }
 
 fn svg_references_changed<N: Copy + Debug + Eq + Hash>(
     input: &crate::InlineSvgInput<N>,
     changed: &HashSet<N>,
     target_changed: &impl Fn(N) -> bool,
+    lookup_changed: &impl Fn(&crate::SvgIdLookup<N>) -> bool,
 ) -> bool {
     input.has_unresolved_reference
         || input
@@ -653,14 +654,14 @@ fn svg_references_changed<N: Copy + Debug + Eq + Hash>(
             .iter()
             .any(|ancestor| changed.contains(ancestor))
         || input.reference_targets.iter().copied().any(target_changed)
+        || input.id_lookups.iter().any(lookup_changed)
         || input.embedded.iter().any(|embedded| {
             // Embedded HTML owns any SVG results it measured. Their paint
             // is retained by the outer SVG and becomes stale with them.
             embedded.tree.svg_viewports.keys().any(|&root| {
-                embedded
-                    .tree
-                    .inline_svg_input(root)
-                    .is_none_or(|input| svg_references_changed(input, changed, target_changed))
+                embedded.tree.inline_svg_input(root).is_none_or(|input| {
+                    svg_references_changed(input, changed, target_changed, lookup_changed)
+                })
             })
         })
 }
@@ -711,6 +712,14 @@ where
         let contains_change = |node| changed_branches.contains(&node);
         let changed_above = |node| ancestors(node).any(|ancestor| changed.contains(&ancestor));
         let target_changed = |node| contains_change(node) || changed_above(node);
+        let resolved = RefCell::new(HashMap::new());
+        let lookup_changed = |lookup: &crate::SvgIdLookup<N>| {
+            *resolved
+                .borrow_mut()
+                .entry((lookup.scope, Arc::clone(&lookup.id)))
+                .or_insert_with(|| source.svg_id_target(lookup.scope, &lookup.id))
+                != lookup.target
+        };
         let mut shared_changes = None;
         self.inline_svg_layouts.get_mut().retain(|&id, layout| {
             let Some(root) = self
@@ -723,13 +732,15 @@ where
             let Some(input) = &layout.input else {
                 return false;
             };
-            if changed_above(root) || svg_references_changed(input, &changed, &target_changed) {
+            if changed_above(root)
+                || svg_references_changed(input, &changed, &target_changed, &lookup_changed)
+            {
                 layout.invalidation = InlineSvgInvalidation::Rebuild;
                 layout.image = None;
             } else if contains_change(root)
                 || input.elements.iter().any(|node| changed.contains(node))
             {
-                layout.invalidation = InlineSvgInvalidation::ChangedLeaves(Arc::clone(
+                layout.invalidation = InlineSvgInvalidation::ChangedNodes(Arc::clone(
                     shared_changes.get_or_insert_with(|| changed.iter().copied().collect()),
                 ));
                 layout.image = None;

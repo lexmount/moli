@@ -143,13 +143,7 @@ pub fn local_reference_target(dom: &DomHost, element: NativeNodeId) -> Option<Na
         Some(_) => return None,
         None => document,
     };
-    let source = if resource {
-        dom.svg_use_resource_target(document, &fragment)
-    } else if document == dom.document_handle() && scope == document {
-        dom.element_handle_by_id(&fragment)
-    } else {
-        dom.element_handle_by_id_in_subtree(scope, &fragment)
-    }?;
+    let source = super::native_source::svg_id_target(dom, scope, &fragment)?;
     // Targets that contain the same <use> would recursively instantiate it.
     let mut current = Some(element);
     while let Some(handle) = current {

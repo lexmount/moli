@@ -517,15 +517,19 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
                 </svg>`;
             const byId = id => document.getElementById(id);
             const publish = () => ['shape', 'second', 'unrelated'].map(id => byId(id).getBoundingClientRect().width);
-            const metrics = () => JSON.stringify([byId('shape').getBBox().width,
-                byId('shape').getCTM().e, byId('label').getComputedTextLength() > 0]);
+            const metrics = () => {
+                const hasLength = byId('label').getComputedTextLength() > 0;
+                return JSON.stringify([byId('shape').getBBox().width, byId('shape').getCTM().e, hasLength]);
+            };
         "##)?;
+        let queried = crate::layout_renderer::svg_dom_query_solve_count();
+        assert_eq!(vm.eval("metrics()")?, "[12,-6,true]");
+        assert_eq!(crate::layout_renderer::svg_dom_query_solve_count(), queried);
         assert_eq!(vm.eval("JSON.stringify(publish())")?, "[24,90,30]");
         let a = vm.retained_inline_svg_for_test("a").expect("first SVG result");
         let b = vm.retained_inline_svg_for_test("b").expect("second SVG result");
         let c = vm.retained_inline_svg_for_test("c").expect("third SVG result");
         let solves = crate::layout_renderer::svg_solve_count();
-        let queried = crate::layout_renderer::svg_dom_query_solve_count();
         assert_eq!(vm.eval("metrics()")?, "[12,-6,true]");
         assert_eq!(crate::layout_renderer::svg_dom_query_solve_count(), queried);
 
@@ -558,6 +562,53 @@ async fn realtime_svg_dom_metrics_and_paint_reuse_clean_nodes_and_definition_con
         }
         Ok::<_, anyhow::Error>(())
     }).await.expect("SVG queries and paint consume the refreshed retained result");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn inline_svg_coordinates_compose_through_foreign_object() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        for policy in [LayoutPolicy::Realtime, LayoutPolicy::Lazy] {
+            let mut page_vm = test_page_vm_with_loader_and_document_url(
+                &loader,
+                Vec::new(),
+                Url::parse("https://example.com/nested-svg-coordinates.html")?,
+            );
+            let vm = page_vm.vm_mut();
+            vm.set_layout_policy(policy);
+            vm.eval(
+                r#"
+                document.body.style.margin = '0';
+                document.body.innerHTML = `<svg style="display:block" width="200" height="100" viewBox="0 0 100 50">
+                  <foreignObject x="10" y="5" width="30" height="20">
+                    <div style="padding-left:3px;padding-top:2px">
+                      <svg style="display:block" width="20" height="10" viewBox="0 0 10 5">
+                        <rect id="nested" x="1" y="1" width="2" height="3"/>
+                      </svg>
+                    </div>
+                  </foreignObject>
+                </svg>`;
+            "#,
+            )?;
+            let result = vm.eval(
+                r#"
+                const nested = document.querySelector('#nested');
+                const matrix = m => m && [m.a,m.b,m.c,m.d,m.e,m.f];
+                const screen = matrix(nested.getScreenCTM());
+                const local = matrix(nested.getCTM());
+                const {x,y,width,height} = nested.getBoundingClientRect();
+                JSON.stringify([screen, local, [x,y,width,height]])
+            "#,
+            )?;
+            assert_eq!(
+                result, "[[4,0,0,4,26,14],[2,0,0,2,0,0],[30,18,8,12]]",
+                "{policy:?}"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("SVG coordinates compose the enclosing CSS and SVG viewports");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -608,6 +659,7 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         vm.eval(r##"
             document.body.style.cssText = "margin:0";
             document.body.innerHTML = `
+                <svg width="0" height="0"><defs id="earlier"></defs></svg>
                 <svg id="resources" width="0" height="0"><defs id="defs">
                     <linearGradient id="gradient"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
                 </defs></svg>
@@ -626,10 +678,13 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
                 <svg id="unrelated" width="32" height="24" style="position:absolute;left:72px;top:0">
                     <rect width="32" height="24" fill="lime"/>
                 </svg>
+                <p id="note">before</p>
                 <div id="shadow-host"></div>`;
             const byId = id => document.getElementById(id);
             const gradient = byId('gradient');
             const definitions = byId('defs');
+            const duplicate = () => byId('earlier').innerHTML =
+                '<linearGradient id="gradient"><stop stop-color="blue"/><stop offset="1" stop-color="blue"/></linearGradient>';
             const shadow = byId('shadow-host').attachShadow({mode: 'open'});
             shadow.innerHTML = '<svg width="0" height="0"><defs></defs></svg>';
         "##)?;
@@ -653,6 +708,8 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
         let unrelated = vm.retained_inline_svg_for_test("unrelated").expect("unrelated SVG");
         for (mutation, expected) in [
+            ("duplicate()", BLUE),
+            ("byId('earlier').textContent = ''", RED),
             ("gradient.remove()", BLUE),
             ("definitions.append(gradient)", RED),
             ("definitions.remove()", BLUE),
@@ -665,6 +722,10 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         }
         vm.eval("shadow.querySelector('defs').append(gradient)")?;
         assert_eq!(capture(vm)?, [BLUE; 2]);
+        let missing = vm.retained_inline_svg_for_test("consumer").expect("SVG with a missing ID");
+        vm.eval("byId('note').textContent = 'unrelated HTML change'")?;
+        assert_eq!(capture(vm)?, [BLUE; 2]);
+        assert!(std::sync::Arc::ptr_eq(&missing, &vm.retained_inline_svg_for_test("consumer").unwrap()));
         Ok::<_, anyhow::Error>(())
     }).await.expect("retained SVG paint follows definitions leaving the reference scope");
 }

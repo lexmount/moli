@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use moli_svg::{SVG_NAMESPACE, SvgElementDescriptor, SvgGeometryElement};
 use style::{
     properties::{ComputedValues, style_structs::Font},
@@ -9,14 +11,15 @@ use style::{
 };
 
 use crate::{
-    LayoutImageContent, LayoutImageResource, LayoutPoint, LayoutRect, LayoutSize,
+    InlineSvgReuse, LayoutImageContent, LayoutImageResource, LayoutPoint, LayoutRect, LayoutSize,
     LayoutTransform2D, PaintBrush, PaintColor, PaintFragment, PaintSnapshot, PaintViewport,
     svg::SvgViewport,
 };
 
 use super::{
     SvgBoundsKind, SvgLayoutSource, SvgReference, SvgUseInstance, collect_svg_image_scene,
-    collect_svg_input, gradient::gradient_brush, svg_element_bounds, svg_text_character_count,
+    collect_svg_input, collect_svg_input_reusing, gradient::gradient_brush, svg_element_bounds,
+    svg_text_character_count,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -35,7 +38,7 @@ struct TestNode {
 }
 
 #[derive(Default)]
-struct TestSource(Vec<TestNode>);
+struct TestSource(Vec<TestNode>, Cell<Option<TestId>>);
 
 impl TestSource {
     fn element(
@@ -80,6 +83,7 @@ impl SvgLayoutSource for TestSource {
     }
 
     fn children(&self, node: TestId) -> impl Iterator<Item = TestId> + '_ {
+        assert_ne!(self.1.get(), Some(node), "clean subtree traversed");
         self.0[node.0].children.iter().copied()
     }
 
@@ -102,6 +106,7 @@ impl SvgLayoutSource for TestSource {
     }
 
     fn svg_computed_values(&self, node: TestId) -> Option<Arc<ComputedValues>> {
+        assert_ne!(self.1.get(), Some(node), "clean subtree style read");
         self.descriptor(node)?;
         Some(self.0[node.0].style.clone())
     }
@@ -127,6 +132,67 @@ impl SvgLayoutSource for TestSource {
 
     fn image(&self, node: TestId) -> Option<LayoutImageResource> {
         self.0[node.0].image.clone()
+    }
+}
+
+#[test]
+fn svg_solver_reuses_a_clean_subtree_when_earlier_siblings_change_its_indices() {
+    let mut source = TestSource::default();
+    let root = source.element(None, "svg", &[]);
+    let dirty = source.element(Some(root), "g", &[]);
+    source.element(Some(dirty), "polygon", &[("points", "0,0 6,0 6,6 0,6")]);
+    let clean = source.element(Some(root), "g", &[]);
+    let group = source.element(Some(clean), "g", &[]);
+    let stable = source.element(Some(group), "polygon", &[("points", "20,2 28,2 28,8 20,8")]);
+    let viewport = LayoutSize::new(40.0, 20.0);
+    let mut input = collect_svg_input(&source, root, &source.0[root.0].style, viewport, None)
+        .expect("initial scene");
+    for insert in [true, false, true] {
+        if insert {
+            source.element(Some(dirty), "polygon", &[("points", "8,0 14,0 14,6 8,6")]);
+        } else {
+            source.0[dirty.0].children.pop();
+        }
+        source.1.set(Some(clean));
+        input = collect_svg_input_reusing(
+            &source,
+            root,
+            &source.0[root.0].style,
+            viewport,
+            None,
+            Some(InlineSvgReuse {
+                previous: &input,
+                changed_nodes: &[dirty],
+            }),
+        )
+        .expect("incremental scene");
+        assert_eq!(input.reused_node_count, 3, "the entire clean branch");
+        let (_, quads) = input.project(None, true);
+        let bounds = quads
+            .iter()
+            .find(|(node, _)| *node == stable)
+            .unwrap()
+            .1
+            .bounding_rect();
+        assert_eq!(bounds, LayoutRect::new(20.0, 2.0, 8.0, 6.0));
+        assert_eq!(
+            input.hits_at(viewport, LayoutPoint::new(24.0, 4.0), false)[0].source,
+            stable,
+        );
+        let slot = input
+            .elements
+            .iter()
+            .position(|node| *node == stable)
+            .unwrap();
+        assert_eq!(
+            input
+                .dom_metrics(slot)
+                .unwrap()
+                .object_bounds
+                .unwrap()
+                .width,
+            8.0
+        );
     }
 }
 

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 mod filter;
 mod hit;
@@ -755,8 +755,105 @@ pub enum SvgSceneNode {
         opacity: f32,
         blend: PaintBlendMode,
         effects: Option<Box<SvgEffects>>,
-        children: Vec<SvgSceneNode>,
+        children: SvgSceneChildren,
     },
+}
+
+/// A group's immutable children can be placed at a different index when an
+/// earlier sibling changes the number of source records in the scene.
+#[derive(Clone, Default)]
+pub struct SvgSceneChildren {
+    contents: Option<Arc<SvgSceneChildList>>,
+    pub(crate) index_offset: isize,
+}
+
+struct SvgSceneChildList {
+    nodes: Vec<SvgSceneNode>,
+    retained_bytes: usize,
+    bounds: OnceLock<Option<moli_svg::SvgGeometryBox>>,
+}
+
+impl From<Vec<SvgSceneNode>> for SvgSceneChildren {
+    fn from(nodes: Vec<SvgSceneNode>) -> Self {
+        Self {
+            contents: (!nodes.is_empty()).then(|| {
+                Arc::new(SvgSceneChildList {
+                    retained_bytes: size_of::<SvgSceneChildList>() + scene_children_bytes(&nodes),
+                    nodes,
+                    bounds: OnceLock::new(),
+                })
+            }),
+            index_offset: 0,
+        }
+    }
+}
+
+impl SvgSceneChildren {
+    pub(crate) fn nodes(&self) -> &[SvgSceneNode] {
+        self.contents.as_ref().map_or(&[], |list| &list.nodes)
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.contents.as_ref().map_or(0, |list| list.retained_bytes)
+    }
+
+    pub(crate) fn bounds(&self) -> Option<moli_svg::SvgGeometryBox> {
+        let list = self.contents.as_ref()?;
+        *list.bounds.get_or_init(|| svg_children_bounds(&list.nodes))
+    }
+
+    fn transformed_bounds(&self, parent: LayoutTransform2D) -> Option<moli_svg::SvgGeometryBox> {
+        let [a, b, c, d, e, f] = parent.coefficients;
+        if [b, c] == [0.0, 0.0] {
+            let bounds = self.bounds()?;
+            let left = a * bounds.x + e;
+            let right = a * (bounds.x + bounds.width) + e;
+            let top = d * bounds.y + f;
+            let bottom = d * (bounds.y + bounds.height) + f;
+            return Some(moli_svg::SvgGeometryBox {
+                x: left.min(right),
+                y: top.min(bottom),
+                width: (right - left).abs(),
+                height: (bottom - top).abs(),
+            });
+        }
+        svg_transformed_children_bounds(self.nodes(), parent)
+    }
+}
+
+impl SvgSceneNode {
+    pub(crate) fn element_index(&self) -> usize {
+        match self {
+            Self::Shape(shape) => shape.element_index,
+            Self::Text { element_index, .. }
+            | Self::Embedded { element_index, .. }
+            | Self::Container { element_index, .. } => *element_index,
+        }
+    }
+
+    pub(crate) fn retained_payload_bytes(&self) -> usize {
+        match self {
+            Self::Shape(shape) => shape.retained_bytes(),
+            Self::Text {
+                text,
+                brushes,
+                spans,
+                effects,
+                ..
+            } => {
+                text.retained_bytes()
+                    + size_of_val(spans.as_ref())
+                    + brushes.iter().map(SvgBrush::retained_bytes).sum::<usize>()
+                    + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
+            }
+            Self::Embedded { content, .. } => content.retained_bytes(),
+            Self::Container {
+                children, effects, ..
+            } => {
+                children.retained_bytes() + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -768,6 +865,7 @@ pub struct SvgTextSpanGeometry {
 }
 
 /// Paint and placement of content within an SVG viewport.
+#[derive(Clone)]
 pub struct SvgEmbeddedContent {
     pub bounds: LayoutRect,
     pub clips_overflow: bool,
@@ -790,7 +888,6 @@ impl SvgEmbeddedContent {
 #[derive(Default)]
 pub struct SvgSceneGeometry {
     pub(crate) objects: Vec<(usize, LayoutQuad)>,
-    pub(crate) embedded: Vec<(usize, LayoutTransform2D)>,
 }
 
 impl SvgSceneInput {
@@ -798,6 +895,47 @@ impl SvgSceneInput {
         size_of::<Self>()
             + scene_children_bytes(&self.children)
             + self.root_mask.as_ref().map_or(0, SvgMask::retained_bytes)
+    }
+
+    pub(crate) fn for_each_embedded_transform(
+        &self,
+        mut visit: impl FnMut(usize, LayoutTransform2D),
+    ) {
+        fn walk(
+            nodes: &[SvgSceneNode],
+            index_offset: isize,
+            transform: LayoutTransform2D,
+            visit: &mut impl FnMut(usize, LayoutTransform2D),
+        ) {
+            for node in nodes {
+                match node {
+                    SvgSceneNode::Container {
+                        transform: local,
+                        children,
+                        ..
+                    } => {
+                        walk(
+                            children.nodes(),
+                            index_offset + children.index_offset,
+                            transform.concatenate(*local),
+                            visit,
+                        );
+                    }
+                    SvgSceneNode::Embedded {
+                        element_index,
+                        transform: local,
+                        ..
+                    } => {
+                        visit(
+                            element_index.saturating_add_signed(index_offset),
+                            transform.concatenate(*local),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        walk(&self.children, 0, self.transform, &mut visit);
     }
 
     pub fn project(
@@ -818,7 +956,7 @@ impl SvgSceneInput {
             }),
             geometry: collect_geometry.then(SvgSceneGeometry::default),
         };
-        projection.project_children(&self.children, self.transform);
+        projection.project_children(&self.children, 0, self.transform);
         if let Some(paint) = &mut projection.paint {
             paint.requires_raster_tiles = self
                 .root_mask
@@ -837,28 +975,7 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
     children.capacity() * size_of::<SvgSceneNode>()
         + children
             .iter()
-            .map(|child| match child {
-                SvgSceneNode::Shape(shape) => shape.retained_bytes(),
-                SvgSceneNode::Text {
-                    text,
-                    brushes,
-                    spans,
-                    effects,
-                    ..
-                } => {
-                    text.retained_bytes()
-                        + size_of_val(spans.as_ref())
-                        + brushes.iter().map(SvgBrush::retained_bytes).sum::<usize>()
-                        + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
-                }
-                SvgSceneNode::Embedded { content, .. } => content.retained_bytes(),
-                SvgSceneNode::Container {
-                    children, effects, ..
-                } => {
-                    scene_children_bytes(children)
-                        + effects.as_deref().map_or(0, SvgEffects::retained_bytes)
-                }
-            })
+            .map(SvgSceneNode::retained_payload_bytes)
             .sum::<usize>()
 }
 
@@ -897,7 +1014,7 @@ fn svg_transformed_children_bounds(
                 children,
                 transform,
                 ..
-            } => svg_transformed_children_bounds(children, parent.concatenate(*transform)),
+            } => children.transformed_bounds(parent.concatenate(*transform)),
         })
         .reduce(moli_svg::SvgGeometryBox::union)
 }
@@ -924,17 +1041,19 @@ impl SvgProjection {
     fn project_children(
         &mut self,
         children: &[SvgSceneNode],
+        index_offset: isize,
         parent: LayoutTransform2D,
     ) -> Option<LayoutRect> {
         children
             .iter()
-            .filter_map(|child| self.project_child(child, parent))
+            .filter_map(|child| self.project_child(child, index_offset, parent))
             .reduce(LayoutRect::union)
     }
 
     fn project_child(
         &mut self,
         child: &SvgSceneNode,
+        index_offset: isize,
         parent: LayoutTransform2D,
     ) -> Option<LayoutRect> {
         let (index, local, bounds) = match child {
@@ -968,7 +1087,9 @@ impl SvgProjection {
                 if let Some(geometry) = &mut self.geometry {
                     for span in spans {
                         let quad = local_to_viewport.map_rect(span.bounds);
-                        geometry.objects.push((span.element_index, quad));
+                        geometry
+                            .objects
+                            .push((span.element_index.saturating_add_signed(index_offset), quad));
                     }
                 }
                 if let Some(paint) = &mut self.paint {
@@ -1017,9 +1138,6 @@ impl SvgProjection {
                         blend: content.blend,
                     });
                 }
-                if let Some(geometry) = &mut self.geometry {
-                    geometry.embedded.push((*element_index, local_to_viewport));
-                }
                 (*element_index, *transform, content.bounds)
             }
             SvgSceneNode::Container {
@@ -1049,7 +1167,11 @@ impl SvgProjection {
                         transform: parent.concatenate(*local),
                     });
                 }
-                let bounds = self.project_children(children, local_to_viewport);
+                let bounds = self.project_children(
+                    children.nodes(),
+                    index_offset + children.index_offset,
+                    local_to_viewport,
+                );
                 if let Some(paint) = &mut self.paint
                     && clip.is_some()
                 {
@@ -1065,9 +1187,10 @@ impl SvgProjection {
             }
         };
         if let Some(geometry) = &mut self.geometry {
-            geometry
-                .objects
-                .push((index, parent.concatenate(local).map_rect(bounds)));
+            geometry.objects.push((
+                index.saturating_add_signed(index_offset),
+                parent.concatenate(local).map_rect(bounds),
+            ));
         }
         Some(local.map_rect(bounds).bounding_rect())
     }
