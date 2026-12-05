@@ -205,10 +205,18 @@ impl StyloDomStyleAdapter {
     }
 
     pub fn new_with_author_styles_enabled(author_styles_enabled: bool) -> Self {
+        Self::with_lock_and_author_styles(SharedRwLock::new(), author_styles_enabled)
+    }
+
+    pub fn with_shared_lock(shared_lock: SharedRwLock) -> Self {
+        Self::with_lock_and_author_styles(shared_lock, true)
+    }
+
+    fn with_lock_and_author_styles(shared_lock: SharedRwLock, author_styles_enabled: bool) -> Self {
         Self {
             state: Box::new(StyleDomState {
                 host: Cell::new(std::ptr::null()),
-                shared_lock: SharedRwLock::new(),
+                shared_lock,
                 element_data: StyloElementDataStore {
                     author_styles_disabled: !author_styles_enabled,
                     ..StyloElementDataStore::default()

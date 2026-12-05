@@ -6,17 +6,26 @@ license.workspace = true
 
 [dependencies]
 cssparser = "0.38"
+euclid = "=0.22.14"
 kurbo = "=0.13.1"
 moli-browser-profile = { path = "../moli-browser-profile" }
 moli-css-parse = { path = "../moli-css-parse" }
 moli-dom = { path = "../moli-dom" }
 moli-image = { path = "../moli-image" }
 moli-layout = { path = "../moli-layout" }
+moli-parser = { path = "../moli-parser" }
+moli-selector = { path = "../moli-selector" }
 moli-svg = { path = "../moli-svg" }
+moli-web-mime = { path = "../moli-web-mime" }
+parking_lot = "0.12"
 percent-encoding = "2.3"
 smallvec = "1.15.1"
 stylo = "0.22"
+thiserror = "2.0.17"
 url = "2.5.7"
+
+[dev-dependencies]
+moli-paint = { path = "../moli-paint" }
 
 [lints]
 workspace = true
