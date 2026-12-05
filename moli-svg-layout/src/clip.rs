@@ -13,28 +13,25 @@ use style::{
 };
 
 use crate::{
-    context_bootstrap::svg_runtime::{
-        svg_geometry_for_viewport, svg_use_instance_for_native_layout, svg_use_viewport,
-    },
-    document_runtime::DomHandle,
-    native_bridge::element::StyleObservation,
+    SvgLayoutSource, svg_geometry_for_viewport, svg_use_instance_for_native_layout,
+    svg_use_viewport,
 };
+use moli_dom::native::NativeNodeId;
 
 use super::{
-    inline_svg_gradient::{computed_svg_url_target, svg_href_target},
-    inline_svg_text::{SvgTextPaintIntent, shape_inline_svg_text},
+    gradient::{computed_svg_url_target, svg_href_target},
+    text::{SvgTextPaintIntent, shape_inline_svg_text},
 };
 
 pub(super) fn svg_clip(
-    reads: &mut StyleObservation<'_>,
-    element: DomHandle,
+    reads: &dyn SvgLayoutSource<'_>,
+    element: NativeNodeId,
     reference: &ComputedUrl,
     viewport: SvgViewport,
     bounds: moli_svg::SvgGeometryBox,
     services: Option<&RefCell<&mut DocumentLayoutServices>>,
 ) -> Option<SvgClip> {
-    let runtime = reads.runtime();
-    let dom = runtime.dom_host();
+    let dom = reads.dom_host();
     let computed = reads.svg_computed_values(element)?;
     let clip = computed_svg_url_target(
         reads,
@@ -78,7 +75,7 @@ pub(super) fn svg_clip(
         let mut transform = mapping;
         let mut style = style;
         if tag.is_svg_element("use") {
-            let referenced = svg_use_instance_for_native_layout(runtime, child)
+            let referenced = svg_use_instance_for_native_layout(dom, child)
                 .map(|(_, target)| target)
                 .or_else(|| {
                     tag.svg_href()
@@ -129,8 +126,12 @@ pub(super) fn svg_clip(
             });
             continue;
         }
-        let geometry =
-            svg_geometry_for_viewport(runtime, target, Some(&style), clip_geometry_space)?;
+        let geometry = svg_geometry_for_viewport(
+            dom.svg_element(target)?,
+            Some(&style),
+            clip_geometry_space,
+            |unit| reads.length_context(target, unit),
+        )?;
         let local = resolve_svg_transform(&style, clip_geometry_space, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
