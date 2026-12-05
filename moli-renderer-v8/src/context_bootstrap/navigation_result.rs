@@ -190,7 +190,14 @@ pub(super) fn navigation_current_entry_result_with_deferred_finished<'s>(
     let resolved_value = navigation_current_entry(scope, owner)
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    navigation_result_with_deferred_finished(scope, navigation, signal, resolved_value, href)
+    navigation_result_with_scheduled_finished(
+        scope,
+        navigation,
+        signal,
+        resolved_value,
+        href,
+        NavigationFinishedQueue::Microtask,
+    )
 }
 
 pub(super) fn navigation_current_entry_result_with_task_finished<'s>(
@@ -203,7 +210,14 @@ pub(super) fn navigation_current_entry_result_with_task_finished<'s>(
     let resolved_value = navigation_current_entry(scope, owner)
         .map(v8::Local::<v8::Value>::from)
         .unwrap_or_else(|| v8::undefined(scope).into());
-    navigation_result_with_task_finished(scope, navigation, signal, resolved_value, href)
+    navigation_result_with_scheduled_finished(
+        scope,
+        navigation,
+        signal,
+        resolved_value,
+        href,
+        NavigationFinishedQueue::Task,
+    )
 }
 
 pub(super) fn queue_same_document_navigation_success<'s>(
@@ -537,53 +551,18 @@ fn capture_promise_resolver_functions_callback<'s>(
         .expect("captured promise resolver functions declaration should initialize");
 }
 
-fn navigation_result_with_deferred_finished<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    navigation: v8::Local<'s, v8::Object>,
-    signal: Option<v8::Local<'s, v8::Object>>,
-    resolved_value: v8::Local<'s, v8::Value>,
-    href: &str,
-) -> v8::Local<'s, v8::Object> {
-    let Some((committed, committed_resolve, _)) = captured_promise(scope) else {
-        return navigation_result_fallback_object(scope);
-    };
-    let Some((finished, finished_resolve, finished_reject)) = captured_promise(scope) else {
-        return navigation_result_fallback_object(scope);
-    };
-    suppress_unhandled_rejection(scope, finished);
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        settle_navigation_committed(scope, navigation, committed_resolve, resolved_value);
-        settle_navigation_finished_resolved_immediately(scope, finished_resolve, resolved_value);
-        return navigation_result_object(scope, committed, finished);
-    };
-    let host = unsafe { &mut *host_ptr };
-    let attempt_id = host.begin_navigation_lifecycle_attempt("deferred-finished");
-    if host.queue_microtask_navigation_finished_result(
-        scope,
-        attempt_id,
-        navigation,
-        signal,
-        None,
-        Some(finished_resolve),
-        Some(finished_reject),
-        Some(resolved_value),
-        None,
-        href,
-    ) && let Some(callback) =
-        v8::Function::builder(microtask_navigation_finished_flush_callback).build(scope)
-    {
-        enqueue_navigation_lifecycle_microtask(scope, callback);
-    }
-    settle_navigation_committed(scope, navigation, committed_resolve, resolved_value);
-    navigation_result_object(scope, committed, finished)
+enum NavigationFinishedQueue {
+    Microtask,
+    Task,
 }
 
-fn navigation_result_with_task_finished<'s>(
+fn navigation_result_with_scheduled_finished<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     navigation: v8::Local<'s, v8::Object>,
     signal: Option<v8::Local<'s, v8::Object>>,
     resolved_value: v8::Local<'s, v8::Value>,
     href: &str,
+    queue: NavigationFinishedQueue,
 ) -> v8::Local<'s, v8::Object> {
     let Some((committed, committed_resolve, _)) = captured_promise(scope) else {
         return navigation_result_fallback_object(scope);
@@ -598,33 +577,57 @@ fn navigation_result_with_task_finished<'s>(
         return navigation_result_object(scope, committed, finished);
     };
     let host = unsafe { &mut *host_ptr };
-    let attempt_id = host.begin_navigation_lifecycle_attempt("task-finished");
-    let producer = host.queue_navigation_api_finished_task(
-        scope,
-        attempt_id,
-        navigation,
-        signal,
-        finished_resolve,
-        finished_reject,
-        resolved_value,
-        href,
-    );
-    if let Some(producer) = producer {
-        let task_id = producer.task_id();
-        if producer.send().is_err() {
-            let task = host
-                .take_pending_navigation_api_task(task_id)
-                .expect("a rejected Navigation API route must retain its Host-local payload");
-            reject_pending_navigation_api_task(scope, task.action);
+    match queue {
+        NavigationFinishedQueue::Microtask => {
+            let attempt_id = host.begin_navigation_lifecycle_attempt("deferred-finished");
+            if host.queue_microtask_navigation_finished_result(
+                scope,
+                attempt_id,
+                navigation,
+                signal,
+                None,
+                Some(finished_resolve),
+                Some(finished_reject),
+                Some(resolved_value),
+                None,
+                href,
+            ) && let Some(callback) =
+                v8::Function::builder(microtask_navigation_finished_flush_callback).build(scope)
+            {
+                enqueue_navigation_lifecycle_microtask(scope, callback);
+            }
         }
-    } else {
-        host.cancel_navigation_lifecycle_attempt(attempt_id);
-        let error = navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
-        if let Some(signal) = signal {
-            crate::native_bridge::abort::abort_signal(scope, signal, error);
+        NavigationFinishedQueue::Task => {
+            let attempt_id = host.begin_navigation_lifecycle_attempt("task-finished");
+            let producer = host.queue_navigation_api_finished_task(
+                scope,
+                attempt_id,
+                navigation,
+                signal,
+                finished_resolve,
+                finished_reject,
+                resolved_value,
+                href,
+            );
+            if let Some(producer) = producer {
+                let task_id = producer.task_id();
+                if producer.send().is_err() {
+                    let task = host.take_pending_navigation_api_task(task_id).expect(
+                        "a rejected Navigation API route must retain its Host-local payload",
+                    );
+                    reject_pending_navigation_api_task(scope, task.action);
+                }
+            } else {
+                host.cancel_navigation_lifecycle_attempt(attempt_id);
+                let error =
+                    navigation_dom_exception(scope, "Navigation was canceled", "AbortError");
+                if let Some(signal) = signal {
+                    crate::native_bridge::abort::abort_signal(scope, signal, error);
+                }
+                finish_navigation_error_events(scope, navigation, error, href);
+                settle_navigation_finished_rejected(scope, finished_reject, error);
+            }
         }
-        finish_navigation_error_events(scope, navigation, error, href);
-        settle_navigation_finished_rejected(scope, finished_reject, error);
     }
     settle_navigation_committed(scope, navigation, committed_resolve, resolved_value);
     navigation_result_object(scope, committed, finished)
