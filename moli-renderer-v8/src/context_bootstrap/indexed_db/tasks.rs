@@ -10,10 +10,9 @@ use super::{
     indexed_db_typed_task_owner_scope, inject_key_path_into_value,
     materialize_cursor_result_in_request_realm, pop_first_indexed_db_task,
     push_indexed_db_transaction_operation, push_object_to_indexed_db_runtime_array,
-    refresh_cursor_surface, refresh_database_surface, request_error_object,
-    signal_worker_indexed_db_task_wake, take_indexed_db_task_by_id,
-    take_indexed_db_transaction_operations, transaction_handle_from_value,
-    unregister_regular_transaction,
+    queue_worker_indexed_db_task, refresh_cursor_surface, refresh_database_surface,
+    request_error_object, take_indexed_db_task_by_id, take_indexed_db_transaction_operations,
+    transaction_handle_from_value, unregister_regular_transaction,
 };
 use super::{indexed_db_typed_execution_owner, serialize_js_value};
 use crate::util::enqueue_host_microtask;
