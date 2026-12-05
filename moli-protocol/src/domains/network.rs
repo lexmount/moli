@@ -1,3 +1,5 @@
+use std::ops::ControlFlow;
+
 use anyhow::Result;
 
 use crate::automation::{
@@ -775,24 +777,9 @@ fn complete_unit_page_network_command(
     completed: CompletedNetworkCommandDispatch,
     finish: NetworkPageCommandFinish,
 ) -> CommandOutputPlan {
-    let owner_scope = completed.owner_scope.clone();
-    let completion = match completed.completed {
-        CompletedNetworkCommandWork::Page {
-            completed: Ok(completion),
-            ..
-        } => *completion,
-        CompletedNetworkCommandWork::Page {
-            attachment_id,
-            completed: Err(error),
-        } => {
-            if network_page_configuration_will_be_replayed(conn, &owner_scope, attachment_id) {
-                return CommandOutputPlan::success();
-            }
-            return CommandOutputPlan::error(-32000, error);
-        }
-        CompletedNetworkCommandWork::Resource(_) | CompletedNetworkCommandWork::Body(_) => {
-            return CommandOutputPlan::error(-32000, "InvalidNetworkCommandCompletion");
-        }
+    let (owner_scope, completion) = match completed_page_network_command(conn, completed) {
+        ControlFlow::Continue(page) => page,
+        ControlFlow::Break(reply) => return reply,
     };
     match finish_network_page_operation_on_current_attachment(
         conn.loaded_page_mut_for_owner(&owner_scope),
@@ -843,28 +830,41 @@ fn complete_rebuild_loader_network_command(
     conn: &mut CdpConnection,
     completed: CompletedNetworkCommandDispatch,
 ) -> CommandOutputPlan {
-    let owner_scope = completed.owner_scope.clone();
-    let completion = match completed.completed {
+    let (owner_scope, completion) = match completed_page_network_command(conn, completed) {
+        ControlFlow::Continue(page) => page,
+        ControlFlow::Break(reply) => return reply,
+    };
+    match conn.finish_rebuild_resource_runtime_for_owner(&owner_scope, completion) {
+        Ok(()) => CommandOutputPlan::success(),
+        Err(error) => CommandOutputPlan::error(-32000, format!("{error:#}")),
+    }
+}
+
+fn completed_page_network_command(
+    conn: &mut CdpConnection,
+    completed: CompletedNetworkCommandDispatch,
+) -> ControlFlow<CommandOutputPlan, (CommandOwnerScope, moli_core::page::CompletedPageCommand)> {
+    let owner_scope = completed.owner_scope;
+    match completed.completed {
         CompletedNetworkCommandWork::Page {
             completed: Ok(completion),
             ..
-        } => *completion,
+        } => ControlFlow::Continue((owner_scope, *completion)),
         CompletedNetworkCommandWork::Page {
             attachment_id,
             completed: Err(error),
         } => {
             if network_page_configuration_will_be_replayed(conn, &owner_scope, attachment_id) {
-                return CommandOutputPlan::success();
+                return ControlFlow::Break(CommandOutputPlan::success());
             }
-            return CommandOutputPlan::error(-32000, error);
+            ControlFlow::Break(CommandOutputPlan::error(-32000, error))
         }
         CompletedNetworkCommandWork::Resource(_) | CompletedNetworkCommandWork::Body(_) => {
-            return CommandOutputPlan::error(-32000, "InvalidNetworkCommandCompletion");
+            ControlFlow::Break(CommandOutputPlan::error(
+                -32000,
+                "InvalidNetworkCommandCompletion",
+            ))
         }
-    };
-    match conn.finish_rebuild_resource_runtime_for_owner(&owner_scope, completion) {
-        Ok(()) => CommandOutputPlan::success(),
-        Err(error) => CommandOutputPlan::error(-32000, format!("{error:#}")),
     }
 }
 
