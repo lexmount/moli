@@ -138,7 +138,7 @@ struct PerformanceResourceTimingJsonSnapshotDeclaration {
     content_type: String,
 }
 
-impl PerformanceResourceTimingJsonSnapshotDeclaration {
+impl PerformanceEntryJsonSnapshotDeclaration {
     fn from_entry<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         entry: v8::Local<'s, v8::Object>,
@@ -150,6 +150,22 @@ impl PerformanceResourceTimingJsonSnapshotDeclaration {
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_START_TIME_SLOT)?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_DURATION_SLOT)?,
             performance_entry_slot_number(scope, entry, PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT)?,
+        ))
+    }
+}
+
+impl PerformanceResourceTimingJsonSnapshotDeclaration {
+    fn from_entry<'s>(
+        scope: &mut v8::PinScope<'s, '_>,
+        entry: v8::Local<'s, v8::Object>,
+    ) -> Option<Self> {
+        let base = PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, entry)?;
+        Some(Self::new(
+            base.name,
+            base.entry_type,
+            base.start_time,
+            base.duration,
+            base.navigation_id,
             performance_entry_slot_string(scope, entry, PERFORMANCE_RESOURCE_INITIATOR_TYPE_SLOT)?,
             performance_entry_slot_string(
                 scope,
@@ -478,48 +494,14 @@ fn performance_entry_to_json_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let receiver = args.this();
-    if performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_ID_SLOT).is_none() {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
-    let Some(name) = PerformanceEntryName::from_entry(scope, receiver) else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    let Some(entry_type) =
-        performance_entry_slot_string(scope, receiver, PERFORMANCE_ENTRY_TYPE_SLOT)
+    let Some(snapshot) = PerformanceEntryJsonSnapshotDeclaration::from_entry(scope, args.this())
     else {
         throw_type_error(scope, "Illegal invocation");
         return;
     };
-    let Some(start_time) =
-        performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_START_TIME_SLOT)
-    else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    let Some(duration) =
-        performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_DURATION_SLOT)
-    else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    let Some(navigation_id) =
-        performance_entry_slot_number(scope, receiver, PERFORMANCE_ENTRY_NAVIGATION_ID_SLOT)
-    else {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    };
-    let snapshot = PerformanceEntryJsonSnapshotDeclaration::new(
-        name,
-        entry_type,
-        start_time,
-        duration,
-        navigation_id,
-    )
-    .bind(scope)
-    .expect("PerformanceEntry toJSON snapshot declaration should bind");
+    let snapshot = snapshot
+        .bind(scope)
+        .expect("PerformanceEntry toJSON snapshot declaration should bind");
     rv.set(snapshot.into());
 }
 
