@@ -1936,7 +1936,7 @@ impl Element {
     }
 }
 
-fn parse_html_non_negative_integer(value: &str) -> Option<u32> {
+pub(super) fn parse_html_non_negative_integer(value: &str) -> Option<u32> {
     let mut chars = value
         .chars()
         .skip_while(|ch| matches!(ch, '\t' | '\n' | '\u{000c}' | '\r' | ' '));

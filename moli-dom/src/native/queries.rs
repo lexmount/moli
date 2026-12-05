@@ -1,9 +1,9 @@
-use super::element::Element;
+use super::element::{Element, parse_html_non_negative_integer};
 use super::node::{NativeNodeId, Node};
 use super::{DomStringValue, NativeDom};
 use crate::forms::{
     OptionDisabledAncestorStep, OptionNearestSelectStep, OptionNearestSelectTraversal,
-    option_disabled_ancestor_step, parse_non_negative_integer_prefix,
+    option_disabled_ancestor_step,
 };
 use selectors::attr::CaseSensitivity;
 
@@ -240,6 +240,22 @@ impl NativeDom {
             .collect()
     }
 
+    pub fn select_placeholder_label_option(&self, select_id: NativeNodeId) -> Option<NativeNodeId> {
+        let select = self.node(select_id)?.as_element()?;
+        if !select.has_attribute_ns("", "required") || select_display_size(select) != 1 {
+            return None;
+        }
+        let first = *self.select_option_elements(select_id).first()?;
+        if !self.option_value_dom_string(first)?.is_empty() {
+            return None;
+        }
+        let has_optgroup =
+            std::iter::successors(self.parent_node(first), |parent| self.parent_node(*parent))
+                .take_while(|&ancestor| ancestor != select_id)
+                .any(|ancestor| self.is_html_element_named(ancestor, "optgroup"));
+        (!has_optgroup).then_some(first)
+    }
+
     pub fn elements_by_tag_name_in_html_document(
         &self,
         root: NativeNodeId,
@@ -362,10 +378,15 @@ impl NativeDom {
     }
 }
 
-pub(crate) fn select_display_size(select: &Element) -> i32 {
+pub(crate) fn select_display_size(select: &Element) -> u32 {
     select
         .attribute_ns("", "size")
-        .map(parse_non_negative_integer_prefix)
-        .unwrap_or(0)
-        .max(1)
+        .and_then(parse_html_non_negative_integer)
+        .unwrap_or_else(|| {
+            if select.has_attribute_ns("", "multiple") {
+                4
+            } else {
+                1
+            }
+        })
 }
