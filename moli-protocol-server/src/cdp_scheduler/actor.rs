@@ -187,6 +187,7 @@ struct SchedulerInputReceivers {
     background_event_rx: CdpBackgroundEventReceiver,
     background_navigation_completion_rx: CdpBackgroundNavigationCompletionReceiver,
     renderer_publication_rx: CdpRendererPublicationReceiver,
+    prefer_renderer_publication: bool,
     buffered_renderer_publications: VecDeque<RendererOutputTransportMessage>,
     ready_background_inputs_before_runtime_response: VecDeque<SchedulerInput>,
 }
@@ -200,6 +201,7 @@ impl SchedulerInputReceivers {
             background_event_rx: receivers.background_event_rx,
             background_navigation_completion_rx: receivers.background_navigation_completion_rx,
             renderer_publication_rx: receivers.renderer_publication_rx,
+            prefer_renderer_publication: false,
             buffered_renderer_publications: VecDeque::new(),
             ready_background_inputs_before_runtime_response: VecDeque::new(),
         }
@@ -275,6 +277,37 @@ impl SchedulerInputReceivers {
             })
     }
 
+    async fn recv_background_or_renderer(
+        background_rx: &mut CdpBackgroundEventReceiver,
+        renderer_rx: &mut CdpRendererPublicationReceiver,
+        prefer_renderer: &mut bool,
+    ) -> Option<SchedulerInput> {
+        // Alternate between the two live sources when both are ready. The
+        // finite background prefix of a pending Runtime reply is still
+        // consumed first by recv.
+        let background = background_rx
+            .recv()
+            .map(|event| event.map(SchedulerInput::BackgroundEvent));
+        let renderer = renderer_rx
+            .recv()
+            .map(|publication| publication.map(SchedulerInput::RendererPublication));
+        let input = if *prefer_renderer {
+            tokio::select! {
+                biased;
+                input = renderer => input,
+                input = background => input,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                input = background => input,
+                input = renderer => input,
+            }
+        };
+        *prefer_renderer = matches!(input, Some(SchedulerInput::BackgroundEvent(_)));
+        input
+    }
+
     async fn recv(
         &mut self,
         deferred_runtime_response_rx: &mut mpsc::UnboundedReceiver<RuntimeInspectorResponseReady>,
@@ -305,12 +338,11 @@ impl SchedulerInputReceivers {
                 maybe_completion = self.background_navigation_completion_rx.recv() => {
                     maybe_completion.map(SchedulerInput::BackgroundNavigationCompletion)
                 }
-                maybe_event = self.background_event_rx.recv() => {
-                    maybe_event.map(SchedulerInput::BackgroundEvent)
-                }
-                maybe_publication = self.renderer_publication_rx.recv() => {
-                    maybe_publication.map(SchedulerInput::RendererPublication)
-                }
+                input = Self::recv_background_or_renderer(
+                    &mut self.background_event_rx,
+                    &mut self.renderer_publication_rx,
+                    &mut self.prefer_renderer_publication,
+                ) => input,
                 input = adapter_scheduler.recv_input(), if receive_adapter_turn => {
                     Some(SchedulerInput::AdapterScheduler(input))
                 }
@@ -330,12 +362,11 @@ impl SchedulerInputReceivers {
                 maybe_completion = self.background_navigation_completion_rx.recv() => {
                     maybe_completion.map(SchedulerInput::BackgroundNavigationCompletion)
                 }
-                maybe_event = self.background_event_rx.recv() => {
-                    maybe_event.map(SchedulerInput::BackgroundEvent)
-                }
-                maybe_publication = self.renderer_publication_rx.recv() => {
-                    maybe_publication.map(SchedulerInput::RendererPublication)
-                }
+                input = Self::recv_background_or_renderer(
+                    &mut self.background_event_rx,
+                    &mut self.renderer_publication_rx,
+                    &mut self.prefer_renderer_publication,
+                ) => input,
                 maybe_response = deferred_runtime_response_rx.recv() => {
                     maybe_response.map(|response| SchedulerInput::DeferredRuntimeInspectorResponse(Box::new(response)))
                 }
@@ -2645,6 +2676,8 @@ mod tests {
                     (true, true, false, false),
                     (true, true, false, true),
                     (false, false, true, false),
+                    (false, true, true, false),
+                    (true, true, true, false),
                 ] {
                     let stream = RendererOutputStreamIdentity::new_page_for_protocol_test(
                         PageId::new_for_testing(181),
@@ -2716,7 +2749,7 @@ mod tests {
                     let router = CdpFrontendRouter::new();
                     let (sink, mut writer) =
                         crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(
-                            BACKLOG as usize + 3,
+                            2 * BACKLOG as usize + 3,
                         );
                     router
                         .register_browser_frontend(1, "browser-session".into(), sink)
@@ -3569,6 +3602,227 @@ mod tests {
             .await
             .expect("later background event should remain queued");
         assert!(matches!(third, SchedulerInput::BackgroundEvent(_)));
+    }
+
+    #[tokio::test]
+    async fn deferred_runtime_reply_admits_renderer_during_background_backlog() {
+        use moli_core::runtime::NavigationRuntimeConfig;
+        use moli_protocol::CdpInitialStoragePartition;
+
+        async fn dispatch(
+            scheduler: &mut CdpScheduler,
+            command: &ParsedCdpCommand,
+        ) -> (
+            CommandTaskStep,
+            CommandResponseFlushPermit,
+            CommandDispatchContext,
+        ) {
+            let (permit, response_flush) = scheduler
+                .state
+                .with_state(|state| state.begin_command_response_flush_permit())
+                .unwrap();
+            let mut context =
+                moli_protocol::test_support::adapter_reply_dispatch_context(response_flush);
+            let step = scheduler
+                .state
+                .with_state(|state| {
+                    state.start_parsed_command_dispatch_with_context(command, &mut context)
+                })
+                .unwrap();
+            let mut step = scheduler.materialize_command_dispatch_step(step);
+            while let CommandTaskStep::Pending(pending) = step {
+                if pending.waits_for_scheduler_deferred_inspector_reply() {
+                    return (CommandTaskStep::Pending(pending), permit, context);
+                }
+                step = scheduler.complete_pending_command_dispatch_with_context(
+                    pending.wait().await,
+                    &mut context,
+                );
+            }
+            (step, permit, context)
+        }
+
+        async fn command_result(
+            scheduler: &mut CdpScheduler,
+            receivers: &mut CdpSchedulerEventReceivers,
+            request: Value,
+        ) -> Value {
+            let id = request["id"].clone();
+            let output = scheduler
+                .execute_internal_protocol_message(receivers, request)
+                .await
+                .unwrap_or_else(|failure| {
+                    panic!("fixture command {id} failed: {:?}", failure.into_parts().1)
+                })
+                .into_messages();
+            output
+                .iter()
+                .find(|message| message["id"] == id)
+                .and_then(|message| message.get("result"))
+                .cloned()
+                .unwrap_or_else(|| panic!("fixture command {id} did not succeed: {output:?}"))
+        }
+
+        const BACKLOG: usize = 32;
+        const REPLY_ID: u64 = 42;
+        let local = tokio::task::LocalSet::new();
+        let exercise = local.run_until(async {
+            let (mut scheduler, mut receivers) =
+                CdpScheduler::new_with_deferred_default_target_runtime_and_screencast_interval(
+                    CdpInitialStoragePartition::memory(),
+                    NavigationRuntimeConfig::default(),
+                    None,
+                    1000,
+                );
+            let target = command_result(
+                &mut scheduler,
+                &mut receivers,
+                json!({"id": 1, "method": "Target.createTarget", "params": {"url": "about:blank"}}),
+            )
+            .await;
+            let target_id = target["targetId"].as_str().unwrap();
+            let attached = command_result(
+                &mut scheduler,
+                &mut receivers,
+                json!({"id": 2, "method": "Target.attachToTarget",
+                       "params": {"targetId": target_id, "flatten": true}}),
+            )
+            .await;
+            let session_id = attached["sessionId"].as_str().unwrap();
+            command_result(
+                &mut scheduler,
+                &mut receivers,
+                json!({"id": 3, "method": "Runtime.enable", "sessionId": session_id}),
+            )
+            .await;
+
+            let router = CdpFrontendRouter::new();
+            let (sink, mut writer) =
+                crate::cdp_writer::CdpSocketSink::with_stalled_writer_for_test(BACKLOG + 16);
+            router
+                .register_target_frontend(1, target_id.into(), session_id.into(), sink)
+                .unwrap();
+            let request = json!({"id": REPLY_ID, "method": "Runtime.evaluate", "params": {
+                "expression": "new Promise(resolve => globalThis.finishDeferredTest = resolve)",
+                "awaitPromise": true, "returnByValue": true,
+            }});
+            let Some(CdpPreparedFrontendCommand::Command(command)) =
+                router.prepare_command(1, CdpFrontendRequest::parse_str(&request.to_string()))
+            else {
+                panic!("fixture Runtime command has a registered frontend");
+            };
+            let (response_tx, mut response_rx) = mpsc::unbounded_channel();
+            scheduler
+                .state
+                .with_state(|state| {
+                    state.set_runtime_inspector_response_ready_sender(response_tx.clone());
+                })
+                .unwrap();
+            let (step, permit, context) = dispatch(&mut scheduler, &command).await;
+            let pending = match step {
+                CommandTaskStep::Pending(pending) => pending,
+                CommandTaskStep::Complete(output) => panic!(
+                    "the unresolved Promise must leave a deferred reply: {:?}",
+                    output.into_parts().0.into_messages()
+                ),
+            };
+            let mut deferred_replies = VecDeque::new();
+            enqueue_pending_runtime_deferred_reply_state(
+                &mut deferred_replies,
+                PendingRuntimeDeferredReplyState::new(
+                    *pending,
+                    command_metadata(&command),
+                    permit,
+                    context,
+                    response_tx.clone(),
+                ),
+            );
+
+            // Settle the Native reply while its Renderer publication is still unread.
+            let resolve = json!({"id": 43, "method": "Runtime.evaluate", "sessionId": session_id,
+                "params": {"expression": "console.log('before reply'); finishDeferredTest(42)"}});
+            let resolve = ParsedCdpCommand::parse_str(resolve.to_string()).unwrap();
+            let (CommandTaskStep::Complete(output), _resolver_permit, _) =
+                dispatch(&mut scheduler, &resolve).await
+            else {
+                panic!("the resolver completes without an Inspector wait");
+            };
+            drop(output);
+            let response = response_rx
+                .recv()
+                .await
+                .expect("the Renderer settled the deferred reply");
+            let fence = response
+                .renderer_output_predecessor()
+                .expect("the reply owns a Renderer fence");
+            response_tx.send(response).unwrap();
+
+            let (events_tx, events_rx) = mpsc::unbounded_channel();
+            receivers.background_event_rx = events_rx;
+            let mut inputs = SchedulerInputReceivers::new(receivers);
+            let event = |marker| {
+                BackgroundProtocolEvent::inspector_message(
+                    json!({"method": "Runtime.bindingCalled", "sessionId": session_id,
+                           "params": {"marker": marker}}),
+                    None,
+                )
+            };
+            events_tx.send(event("snapshot")).unwrap();
+            let (completion_tx, _completion_rx) = mpsc::unbounded_channel();
+            let mut adapter = ProtocolAdapterScheduler::default();
+            let mut in_flight = InFlightCommands::new();
+            let mut blocked_commands = VecDeque::new();
+            let mut next_in_flight_command_token = 0;
+            let mut preceding_background = 0;
+            let mut saw_snapshot = false;
+            let mut saw_console = false;
+            loop {
+                let input = inputs
+                    .recv(&mut response_rx, !deferred_replies.is_empty(), &mut adapter, false)
+                    .await
+                    .expect("fixture inputs remain open");
+                let response_received = matches!(input, SchedulerInput::DeferredRuntimeInspectorResponse(_));
+                assert!(handle_scheduler_input(
+                    &router, &mut scheduler, &mut inputs, &mut deferred_replies,
+                    &response_tx, &mut adapter, &completion_tx, &mut in_flight,
+                    &mut blocked_commands, &mut next_in_flight_command_token, input,
+                ).await);
+                if response_received {
+                    assert!(!scheduler
+                        .state
+                        .with_state(|state| state.renderer_output_cursor_is_projected(fence.cursor()))
+                        .unwrap());
+                    // The fresh backlog is outside the already-snapshotted prefix.
+                    for _ in 0..BACKLOG {
+                        events_tx.send(event("later")).unwrap();
+                    }
+                }
+                assert!(handle_adapter_scheduler_input(
+                    &router, &mut scheduler, &mut inputs, &mut adapter,
+                    &mut deferred_replies, ProtocolAdapterSchedulerInput::Turn,
+                ).await);
+                while !writer.is_empty() {
+                    let message = writer.take_message();
+                    if message["id"] == REPLY_ID {
+                        assert_eq!(message["result"]["result"]["value"], REPLY_ID);
+                        assert!(saw_snapshot, "the already-ready background prefix precedes the reply");
+                        assert!(saw_console, "the Renderer output precedes the reply");
+                        return;
+                    }
+                    saw_snapshot |= message["params"]["marker"] == "snapshot";
+                    saw_console |= message["method"] == "Runtime.consoleAPICalled"
+                        && message["params"]["args"][0]["value"] == "before reply";
+                    if message["params"]["marker"] == "later" {
+                        preceding_background += 1;
+                        assert!(preceding_background < BACKLOG,
+                            "the deferred reply waited behind all {preceding_background} later events");
+                    }
+                }
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), exercise)
+            .await
+            .expect("the deferred reply is written while later background events are still queued");
     }
 
     #[tokio::test]
