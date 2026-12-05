@@ -1135,7 +1135,11 @@ fn session_subscribe_replays_existing_realm_created_by_user_context() {
     );
     assert_eq!(subscribe.response["type"], json!("success"));
     assert_eq!(
-        state.replay_contexts_for_bidi_event("script.realmCreated"),
+        state.realm_replay_contexts_for_bidi_subscription(
+            subscribe.response["result"]["subscription"]
+                .as_str()
+                .unwrap(),
+        ),
         Some(vec!["FRAME-user".to_owned()])
     );
 
@@ -1227,7 +1231,11 @@ fn session_subscribe_user_context_scope_is_not_treated_as_global() {
         Some(vec!["FRAME-user".to_owned()])
     );
     assert_eq!(
-        state.replay_contexts_for_bidi_event("script.realmCreated"),
+        state.realm_replay_contexts_for_bidi_subscription(
+            subscribe.response["result"]["subscription"]
+                .as_str()
+                .unwrap(),
+        ),
         Some(vec!["FRAME-user".to_owned()])
     );
 }
