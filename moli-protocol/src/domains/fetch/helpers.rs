@@ -23,6 +23,13 @@ use url::Url;
 
 use super::params::HeaderEntry;
 
+pub(super) fn is_http_redirect(redirect: &moli_fetch::RedirectInfo) -> bool {
+    // Fulfilled responses participate in network CORS checks, but they
+    // have no negotiated HTTP version or HTTP cache entry to follow.
+    redirect.source == moli_fetch::RedirectSource::Network
+        && (redirect.from_cache || redirect.negotiated_http_version.is_some())
+}
+
 // CDP Unicode input uses UTF-8; binary input remains raw HTTP bytes.
 pub(super) fn response_headers_from_params(
     response_headers: Option<Vec<HeaderEntry>>,

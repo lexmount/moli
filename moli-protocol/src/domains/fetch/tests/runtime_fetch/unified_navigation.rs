@@ -387,6 +387,8 @@ async fn continued_navigation_redirect_cookie_and_header_contract() {
         "id": 7, "method": "Fetch.continueRequest", "sessionId": "SID-1",
         "params": {
             "requestId": next["params"]["requestId"],
+            "method": "POST",
+            "postData": STANDARD.encode("payload"),
             "headers": [
                 {"name": "Content-Type", "value": "text/plain"},
                 {"name": "Content-Length", "value": "7"},
