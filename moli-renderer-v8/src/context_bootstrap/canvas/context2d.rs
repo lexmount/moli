@@ -2,7 +2,7 @@ use cssparser::color::clamp_unit_f32;
 use moli_webapi::canvas_context_values::ImageSmoothingQuality;
 
 use super::backing_store::{
-    canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
+    canvas_like_dimensions, canvas_like_origin_clean, canvas_like_pixels, canvas_like_pixels_copy,
     canvas_owner_from_context, with_canvas_like_pixels_mut,
 };
 use super::color::{CanvasColorStyle, canvas_srgb_components, serialize_canvas_color};
@@ -17,7 +17,7 @@ use crate::context_bootstrap::image_data::{
     build_image_data_object, build_image_data_object_with_bytes, image_data_bytes_from_object,
     image_data_dimensions_from_object,
 };
-use crate::native_bridge::element::image_selected_source;
+use crate::native_bridge::{CanvasImageSize, element::image_selected_source};
 use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use crate::webidl;
@@ -1747,7 +1747,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     } else {
         None
     };
-    let image = image_element_for_draw(scope, args.this(), source);
+    let image = image_element_for_draw(scope, args.this(), source, canvas);
     let owned_pixels;
     let canvas_pixels;
     let (source_pixels, source_width, source_height, presentation_size, origin_clean) =
@@ -1814,7 +1814,7 @@ pub(crate) fn canvas_context_draw_image_callback<'s>(
     let Some(mut blit) = normalized_draw_image_args(scope, &args, width, height) else {
         return;
     };
-    // Script coordinates are in density-corrected image pixels.
+    // Convert from the source's presentation coordinates to its bitmap.
     let scale_x = f64::from(source_width) / width;
     let scale_y = f64::from(source_height) / height;
     blit.source_x *= scale_x;
@@ -1856,37 +1856,21 @@ fn image_element_for_draw<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     context: v8::Local<'s, v8::Object>,
     source: v8::Local<'s, v8::Object>,
+    canvas: v8::Local<'s, v8::Object>,
 ) -> Option<(std::sync::Arc<moli_image::RgbaImage>, (f64, f64), bool)> {
     if !web_api_interfaces::HTMLImageElement::is_instance(scope, source)
         && !web_api_interfaces::SVGImageElement::is_instance(scope, source)
     {
         return None;
     }
-    let (host, handle) =
-        crate::native_bridge::node_runtime_and_handle_from_object_or_detached(scope, source)
-            .ok()?;
     let realm = canvas_context_relevant_context(scope, context)?;
-    let origin = canvas_window_origin(realm)?;
-    let caller = scope
-        .get_incumbent_context()
-        .unwrap_or_else(|| scope.get_current_context());
-    if caller != realm
-        && !canvas_window_origin(caller).is_some_and(|caller| caller.same_origin(&origin))
-    {
-        return None;
-    }
-    unsafe { &*host }.canvas_image_for_draw(handle, &origin)
-}
-
-fn canvas_window_origin(context: v8::Local<'_, v8::Context>) -> Option<moli_url::WebOrigin> {
-    let host = crate::util::context_host_ptr_from_context_slot(context)?;
-    let host = unsafe { &*host };
-    let identity = host.window_execution_context_identity_for_access_check(context)?;
-    if !host.window_execution_context_identity_is_current(identity) {
-        return None;
-    }
-    let origin = host.window_document_origin(identity.dispatch_scope())?;
-    Some(moli_url::WebOrigin::from_serialized(&origin))
+    let default_size = canvas_like_dimensions(scope, canvas)?;
+    super::image_source::image_element_pixels(
+        scope,
+        source,
+        realm,
+        CanvasImageSize::Draw { default_size },
+    )
 }
 
 fn html_data_image_for_draw<'s>(
