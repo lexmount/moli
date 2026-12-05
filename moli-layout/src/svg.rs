@@ -192,15 +192,8 @@ pub struct SvgEffects {
 
 impl SvgEffects {
     pub fn retained_bytes(&self) -> usize {
-        let path_bytes = |shape: &PaintShape| match shape {
-            PaintShape::Path(path) => size_of_val(path.elements.as_slice()),
-            _ => 0,
-        };
         size_of::<Self>()
-            + self.clip.as_ref().map_or(0, |clip| match clip {
-                SvgClip::Path { shape, .. } => path_bytes(shape),
-                SvgClip::Mask(mask) => mask.retained_bytes(),
-            })
+            + self.clip.as_ref().map_or(0, SvgClip::retained_bytes)
             + self.mask.as_ref().map_or(0, SvgMask::retained_bytes)
             + self.filter.as_ref().map_or(0, |filter| {
                 size_of_val(filter.effects.as_ref())
@@ -216,12 +209,33 @@ impl SvgEffects {
     }
 }
 
+#[derive(Clone, Debug)]
 pub enum SvgClip {
     Path {
         shape: PaintShape,
         transform: LayoutTransform2D,
     },
     Mask(SvgMask),
+}
+
+impl SvgClip {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Path {
+                shape: PaintShape::Path(path),
+                ..
+            } => size_of_val(path.elements.as_slice()),
+            Self::Path { .. } => 0,
+            Self::Mask(mask) => mask.retained_bytes(),
+        }
+    }
+
+    fn fragment_count(&self) -> usize {
+        match self {
+            Self::Path { .. } => 2,
+            Self::Mask(mask) => mask.fragment_count().saturating_add(4),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +274,15 @@ impl SvgMaskScene {
 }
 
 impl SvgMask {
+    fn fragment_count(&self) -> usize {
+        match &self.source {
+            SvgMaskSource::Geometry(shapes) => {
+                shapes.iter().map(SvgMaskShape::fragment_count).sum()
+            }
+            SvgMaskSource::Scene(scene) => scene.scene.expanded_fragment_count(),
+        }
+    }
+
     fn retained_bytes(&self) -> usize {
         match &self.source {
             SvgMaskSource::Geometry(shapes) => {
@@ -290,6 +313,35 @@ impl SvgMask {
             SvgMaskSource::Scene(scene) => scene.scene.paint(snapshot, transform),
         }
     }
+
+    fn paint_over(
+        &self,
+        snapshot: &mut PaintSnapshot,
+        transform: LayoutTransform2D,
+        content: impl FnOnce(&mut PaintSnapshot),
+    ) {
+        let clip = PaintShape::rect(self.region);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0 - f32::EPSILON,
+            blend_mode: PaintBlendMode::Normal,
+            composite: crate::PaintCompositeMode::SrcOver,
+            clip: clip.clone(),
+            transform,
+            filter: None,
+        });
+        content(snapshot);
+        snapshot.push_fragment(PaintFragment::PushLayer {
+            opacity: 1.0,
+            blend_mode: PaintBlendMode::Normal,
+            composite: crate::PaintCompositeMode::DestIn,
+            clip,
+            transform,
+            filter: self.filter(),
+        });
+        self.paint(snapshot, transform);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+        snapshot.push_fragment(PaintFragment::PopLayer);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -304,6 +356,11 @@ pub enum SvgMaskShape {
         text: Arc<SvgTextLayout>,
         transform: LayoutTransform2D,
     },
+    Clipped {
+        children: Arc<[SvgMaskShape]>,
+        clip: Box<SvgClip>,
+        transform: LayoutTransform2D,
+    },
 }
 
 impl SvgMaskShape {
@@ -315,6 +372,11 @@ impl SvgMaskShape {
             } => size_of_val(path.elements.as_slice()),
             Self::Path { .. } => 0,
             Self::Text { text, .. } => text.retained_bytes(),
+            Self::Clipped { children, clip, .. } => {
+                size_of_val(children.as_ref())
+                    + clip.retained_bytes()
+                    + children.iter().map(Self::retained_bytes).sum::<usize>()
+            }
         }
     }
 
@@ -322,6 +384,9 @@ impl SvgMaskShape {
         match self {
             Self::Path { .. } => 1,
             Self::Text { text, .. } => text.paint_fragment_count(),
+            Self::Clipped { children, clip, .. } => {
+                clip.fragment_count() + children.iter().map(Self::fragment_count).sum::<usize>()
+            }
         }
     }
 
@@ -344,6 +409,34 @@ impl SvgMaskShape {
                 text,
                 transform: local,
             } => text.paint(snapshot, transform.concatenate(*local)),
+            Self::Clipped {
+                children,
+                clip,
+                transform: local,
+            } => {
+                let clip_to_surface = transform.concatenate(*local);
+                let paint_children = |snapshot: &mut PaintSnapshot| {
+                    for child in children.as_ref() {
+                        child.paint(snapshot, transform);
+                    }
+                };
+                match clip.as_ref() {
+                    SvgClip::Path {
+                        shape,
+                        transform: nested,
+                    } => {
+                        snapshot.push_fragment(PaintFragment::PushClip {
+                            shape: shape.clone(),
+                            transform: clip_to_surface.concatenate(*nested),
+                        });
+                        paint_children(snapshot);
+                        snapshot.push_fragment(PaintFragment::PopLayer);
+                    }
+                    SvgClip::Mask(mask) => {
+                        mask.paint_over(snapshot, clip_to_surface, paint_children)
+                    }
+                }
+            }
         }
     }
 }
@@ -916,6 +1009,10 @@ impl SvgPaintScene {
         self.size
     }
 
+    pub fn clips_viewport(&self) -> bool {
+        self.clips_overflow
+    }
+
     /// Append the vector image as a self-contained paint fragment stream.
     /// The image viewport and root mask are isolated from the host's pixels.
     pub fn paint_image(&self, snapshot: &mut PaintSnapshot, transform: LayoutTransform2D) {
@@ -923,28 +1020,9 @@ impl SvgPaintScene {
             self.paint(snapshot, transform);
             return;
         };
-        let mask_transform = transform.concatenate(*local);
-        let clip = PaintShape::rect(mask.region);
-        snapshot.push_fragment(PaintFragment::PushLayer {
-            opacity: 1.0 - f32::EPSILON,
-            blend_mode: PaintBlendMode::Normal,
-            composite: crate::PaintCompositeMode::SrcOver,
-            clip: clip.clone(),
-            transform: mask_transform,
-            filter: None,
+        mask.paint_over(snapshot, transform.concatenate(*local), |snapshot| {
+            self.paint(snapshot, transform)
         });
-        self.paint(snapshot, transform);
-        snapshot.push_fragment(PaintFragment::PushLayer {
-            opacity: 1.0,
-            blend_mode: PaintBlendMode::Normal,
-            composite: crate::PaintCompositeMode::DestIn,
-            clip,
-            transform: mask_transform,
-            filter: mask.filter(),
-        });
-        mask.paint(snapshot, mask_transform);
-        snapshot.push_fragment(PaintFragment::PopLayer);
-        snapshot.push_fragment(PaintFragment::PopLayer);
     }
 
     pub(crate) fn paint_root_mask(
@@ -996,15 +1074,7 @@ impl SvgPaintScene {
                 SvgPaintCommand::Embedded { snapshot, .. } => {
                     snapshot.fragments.len().saturating_add(4)
                 }
-                SvgPaintCommand::ApplyMask { mask, .. } => {
-                    let fragments = match &mask.source {
-                        SvgMaskSource::Geometry(shapes) => {
-                            shapes.iter().map(SvgMaskShape::fragment_count).sum()
-                        }
-                        SvgMaskSource::Scene(scene) => scene.scene.expanded_fragment_count(),
-                    };
-                    fragments.saturating_add(3)
-                }
+                SvgPaintCommand::ApplyMask { mask, .. } => mask.fragment_count().saturating_add(3),
                 SvgPaintCommand::PushFilter { filter, .. } => {
                     filter.effects.len().saturating_add(1)
                 }

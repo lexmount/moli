@@ -66,7 +66,6 @@ pub(super) fn svg_mask_layout(
     if mask_style.clone_opacity() != 1.0
         || !mask_style.clone_filter().0.is_empty()
         || svg_filter_attribute(reads, mask, &mask_style).is_some()
-        || has_mask(&mask_style)
         || !matches!(mask_style.clone_clip_path(), ClipPath::None)
     {
         return None;

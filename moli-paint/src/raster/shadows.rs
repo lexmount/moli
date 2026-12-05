@@ -323,6 +323,7 @@ mod tests {
             super::super::validated_snapshot_layout(snapshot).unwrap().0,
             output,
             image_bytes,
+            &mut super::super::SvgImageRasterCache::default(),
         );
         scene
     }
