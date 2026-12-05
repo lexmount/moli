@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
 
 use crate::{
@@ -7,7 +9,9 @@ use crate::{
 
 #[derive(Default)]
 pub(crate) struct DocumentLayout {
-    pub(crate) services: Option<DocumentLayoutServices>,
+    // Lazy SVG paint can need shaping or embedded CSS layout while reading
+    // this same Document's published tree.
+    pub(crate) services: RefCell<Option<DocumentLayoutServices>>,
     pub(crate) published: Option<PublishedDocumentLayout>,
     pub(crate) resource_revision: u64,
 }

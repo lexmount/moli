@@ -531,6 +531,7 @@ fn build_page_document_layout<'host>(
                 .entry(document)
                 .or_default()
                 .services
+                .get_mut()
                 .take()
                 .unwrap_or_default();
             let result = build_page_document_layout(
@@ -547,10 +548,11 @@ fn build_page_document_layout<'host>(
                 freeze_svg_inputs,
                 retained,
             );
-            embedded_document_services
+            *embedded_document_services
                 .entry(document)
                 .or_default()
-                .services = Some(services);
+                .services
+                .get_mut() = Some(services);
             let (tree, snapshot, work) = result?.into_embedded_snapshot();
             feedback.embedded.insert(
                 document,
