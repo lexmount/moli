@@ -8,9 +8,8 @@ pub(super) struct ElementQueue {
     /// Current delivery position.
     ///
     /// The queue is not drained by removing from the front. Delivery advances
-    /// by index so callbacks can append more handles to the same current queue
-    /// and the flush loop can still observe them through the growing vector
-    /// length, matching Chromium's `for (i < queue.size())` behavior.
+    /// by index so a backup queue flush can also observe handles appended
+    /// by callbacks during delivery.
     index: usize,
 }
 

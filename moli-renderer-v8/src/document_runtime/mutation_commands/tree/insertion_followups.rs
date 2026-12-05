@@ -19,18 +19,6 @@ impl DocumentRuntime {
         insertion_plan: &TreeInsertionPlan<'_>,
         profile: TreeMutationSourceProfile,
     ) {
-        let attribute_reaction_policy = match profile.reaction_policy {
-            TreeReactionDispatchPolicy::DispatchNow => AttributeChangedReactionPolicy::DispatchNow,
-            TreeReactionDispatchPolicy::AppendToCurrentQueue => {
-                AttributeChangedReactionPolicy::EnqueueInCurrentQueue
-            }
-        };
-        self.enforce_details_exclusivity_after_insertion(
-            scope,
-            host_ptr,
-            &insertion_plan.subtree_plan.details,
-            attribute_reaction_policy,
-        );
         match profile.source {
             TreeMutationSideEffectSource::JsDomApi => {
                 self.dispatch_tree_insertion_immediate_side_effects_after_change(
@@ -163,6 +151,12 @@ impl DocumentRuntime {
                 profile.upgrade_connected_subtrees,
             );
         }
+        self.enforce_details_exclusivity_after_insertion(
+            scope,
+            host_ptr,
+            &insertion_plan.subtree_plan.details,
+            AttributeChangedReactionPolicy::EnqueueInCurrentQueue,
+        );
         let is_lifecycle_connected = insertion_plan
             .insertion_roots
             .iter()
