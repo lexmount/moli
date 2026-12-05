@@ -116,21 +116,7 @@ pub(in crate::native_bridge) fn node_after_callback<'s>(
     else {
         return;
     };
-    let argument_handles = (0..args.length())
-        .filter_map(|index| node_arg_handle(scope, runtime_ptr, args.get(index)))
-        .collect::<Vec<_>>();
-    let mut reference_child = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::next_sibling);
-    while reference_child.is_some_and(|sibling| argument_handles.contains(&sibling)) {
-        reference_child = reference_child.and_then(|sibling| {
-            unsafe { &*runtime_ptr }
-                .dom_host()
-                .node(sibling)
-                .and_then(Node::next_sibling)
-        });
-    }
+    let reference_child = viable_following_sibling(scope, runtime_ptr, handle, &args);
     let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
     let Some(inserted_handles) = child_node_insertion_handles(
         scope,
@@ -186,21 +172,7 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
     else {
         return;
     };
-    let argument_handles = (0..args.length())
-        .filter_map(|index| node_arg_handle(scope, runtime_ptr, args.get(index)))
-        .collect::<Vec<_>>();
-    let mut reference_child = unsafe { &*runtime_ptr }
-        .dom_host()
-        .node(handle)
-        .and_then(Node::next_sibling);
-    while reference_child.is_some_and(|sibling| argument_handles.contains(&sibling)) {
-        reference_child = reference_child.and_then(|sibling| {
-            unsafe { &*runtime_ptr }
-                .dom_host()
-                .node(sibling)
-                .and_then(Node::next_sibling)
-        });
-    }
+    let reference_child = viable_following_sibling(scope, runtime_ptr, handle, &args);
     let document_handle = insertion_document_handle(unsafe { &*runtime_ptr }, parent);
     let Some(inserted_handles) = child_node_insertion_handles(
         scope,
@@ -285,6 +257,30 @@ pub(in crate::native_bridge) fn node_replace_with_callback<'s>(
     if !replaced {
         throw_dom_exception(scope, "HierarchyRequestError", 3, "Hierarchy Error");
     }
+}
+
+fn viable_following_sibling<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    handle: DomHandle,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<DomHandle> {
+    let argument_handles = (0..args.length())
+        .filter_map(|index| node_arg_handle(scope, runtime_ptr, args.get(index)))
+        .collect::<Vec<_>>();
+    let mut reference_child = unsafe { &*runtime_ptr }
+        .dom_host()
+        .node(handle)
+        .and_then(Node::next_sibling);
+    while reference_child.is_some_and(|sibling| argument_handles.contains(&sibling)) {
+        reference_child = reference_child.and_then(|sibling| {
+            unsafe { &*runtime_ptr }
+                .dom_host()
+                .node(sibling)
+                .and_then(Node::next_sibling)
+        });
+    }
+    reference_child
 }
 
 fn child_node_insertion_handles<'s>(
