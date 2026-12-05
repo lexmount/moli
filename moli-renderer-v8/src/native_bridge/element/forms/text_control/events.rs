@@ -18,23 +18,13 @@ pub(crate) fn queue_text_control_selection_change_event(
     runtime_ptr: *mut PageScriptHost,
     handle: DomHandle,
 ) {
-    let _ = unsafe { &mut *runtime_ptr }.queue_user_interaction_event_task(
-        scope,
-        RendererPageUserInteractionEventKind::TextControlSelectionChange,
-        handle,
-    );
-}
-
-pub(crate) fn queue_text_control_document_selection_change_event(
-    scope: &mut v8::PinScope<'_, '_>,
-    runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
-) {
-    let _ = unsafe { &mut *runtime_ptr }.queue_user_interaction_event_task(
-        scope,
-        RendererPageUserInteractionEventKind::DocumentSelectionChange,
-        handle,
-    );
+    let runtime = unsafe { &mut *runtime_ptr };
+    let kind = if runtime.dom_host().containing_shadow_root(handle).is_some() {
+        RendererPageUserInteractionEventKind::DocumentSelectionChange
+    } else {
+        RendererPageUserInteractionEventKind::TextControlSelectionChange
+    };
+    let _ = runtime.queue_user_interaction_event_task(scope, kind, handle);
 }
 
 pub(crate) fn queue_text_control_select_event(

@@ -4,9 +4,7 @@ mod events;
 mod selection;
 mod value;
 
-pub(crate) use events::{
-    dispatch_text_control_event, queue_text_control_document_selection_change_event,
-};
+pub(crate) use events::{dispatch_text_control_event, queue_text_control_selection_change_event};
 #[cfg(feature = "devtools")]
 pub(crate) use selection::replace_text_control_selection_after_beforeinput;
 #[cfg(feature = "devtools")]

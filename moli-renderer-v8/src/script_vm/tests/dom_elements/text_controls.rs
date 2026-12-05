@@ -1087,7 +1087,7 @@ async fn text_control_clone_resets_selection_but_still_queues_select_event() {
     );
 }
 #[tokio::test]
-async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targets_document() {
+async fn text_control_selectionchange_targets_document_for_shadow_controls() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
     let mut vm = new_storage_page_task_executor_test_vm_with_loader(
         "https://forms-selectionchange-shadow-text-control.test/",
@@ -1102,8 +1102,8 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
   (document.body || document.documentElement || document).append(host);
   const shadow = host.attachShadow({ mode: 'open' });
   const input = document.createElement('input');
-  input.value = 'hello';
   shadow.append(input);
+  input.value = 'hello';
   globalThis.__shadowTextControl = input;
   globalThis.__shadowTextControlInputEvents = [];
   globalThis.__shadowTextControlRootEvents = [];
@@ -1135,8 +1135,8 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
     assert_eq!(result, "0|1|0|0");
     for _ in 0..8 {
         if vm
-            .eval("globalThis.__shadowTextControlRootEvents.length")
-            .expect("shadow root selectionchange event count should evaluate")
+            .eval("globalThis.__shadowTextControlDocumentEvents.length")
+            .expect("document selectionchange event count should evaluate")
             == "1"
         {
             break;
@@ -1154,7 +1154,7 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
             "[__shadowTextControlInputEvents, __shadowTextControlRootEvents, __shadowTextControlDocumentEvents].join('|')",
         )
         .expect("shadow selectionchange event log should evaluate"),
-        "true,true,false,false|true|"
+        "||document"
     );
 
     let result = vm
@@ -1174,8 +1174,8 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
     assert_eq!(result, "5|5");
     for _ in 0..8 {
         if vm
-            .eval("globalThis.__shadowTextControlRootEvents.length")
-            .expect("shadow root selectionchange pre-delete count should evaluate")
+            .eval("globalThis.__shadowTextControlDocumentEvents.length")
+            .expect("document selectionchange pre-delete count should evaluate")
             == "1"
         {
             break;
@@ -1188,6 +1188,13 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
             break;
         }
     }
+    assert_eq!(
+        vm.eval(
+            "[__shadowTextControlInputEvents, __shadowTextControlRootEvents, __shadowTextControlDocumentEvents].join('|')",
+        )
+        .expect("attached input caret selectionchange event log should evaluate"),
+        "||document"
+    );
 
     let result = vm
         .eval(
@@ -1233,6 +1240,64 @@ async fn text_control_selectionchange_bubbles_within_shadow_and_exec_delete_targ
         )
         .expect("document selectionchange delete log should evaluate"),
         "0|document"
+    );
+}
+
+#[tokio::test]
+async fn exec_delete_queues_a_bubbling_selectionchange_on_a_light_tree_control() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).expect("loader");
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+        "https://forms-selectionchange-light-text-control.test/",
+        &loader,
+    );
+    vm.eval(
+        r#"
+globalThis.control = document.createElement('input');
+control.value = 'hello';
+(document.body || document.documentElement || document).append(control);
+control.focus();
+control.setSelectionRange(5, 5);
+"#,
+    )
+    .expect("focus and set the input caret");
+    for _ in 0..8 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("drain selectionchange from caret setup")
+        {
+            break;
+        }
+    }
+
+    let result = vm
+        .eval(
+            r#"
+globalThis.deleteSelectionEvents = [];
+for (const [name, node] of [['input', control], ['document', document]]) {
+  node.addEventListener('selectionchange', event => {
+    deleteSelectionEvents.push([name, event.target === control, event.bubbles].join(':'));
+  });
+}
+const deleted = document.execCommand('delete');
+[deleted, control.value, control.selectionStart, deleteSelectionEvents.length].join('|');
+"#,
+        )
+        .expect("delete text and queue selectionchange");
+    assert_eq!(result, "true|hell|4|0");
+    for _ in 0..8 {
+        if !vm
+            .run_one_oldest_ready_page_task_executor_turn(&loader)
+            .await
+            .expect("dispatch selectionchange after deletion")
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        vm.eval("deleteSelectionEvents.join('|')")
+            .expect("read selectionchange event targets"),
+        "input:true:true|document:true:true"
     );
 }
 
