@@ -627,11 +627,121 @@ where
 
 /// A SVG formatting context belongs to the CSS box that measured its viewport.
 #[derive(Debug)]
-pub(crate) struct InlineSvgLayout<N> {
+pub(crate) struct InlineSvgLayout<N: Copy + Debug + Eq + Hash> {
     pub(crate) size: crate::LayoutSize,
     pub(crate) input: Option<Arc<crate::InlineSvgInput<N>>>,
     pub(crate) image: Option<Option<crate::LayoutImageResource>>,
     pub(crate) invalidation: InlineSvgInvalidation<N>,
+    embedded: Option<Box<SvgEmbeddedLayoutWorlds<N>>>,
+}
+
+pub(crate) struct SvgEmbeddedLayoutWorlds<N: Copy + Debug + Eq + Hash>(
+    HashMap<N, (crate::LayoutSize, Box<crate::RetainedLayoutWorld<N>>)>,
+);
+
+impl<N: Copy + Debug + Eq + Hash> Debug for SvgEmbeddedLayoutWorlds<N> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.0.iter().map(|(node, (size, _))| (node, size)))
+            .finish()
+    }
+}
+
+/// Working CSS layouts for the foreignObject nodes of one SVG formatting context.
+/// The immutable SVG publication only holds their geometry and paint output.
+pub struct SvgEmbeddedLayoutPass<'a, N: Copy + Debug + Eq + Hash> {
+    worlds: &'a mut Option<Box<SvgEmbeddedLayoutWorlds<N>>>,
+    changes: Option<&'a [crate::LayoutSourceChange<N>]>,
+}
+
+impl<'a, N: Copy + Debug + Eq + Hash> SvgEmbeddedLayoutPass<'a, N> {
+    pub fn changes(&self) -> Option<&'a [crate::LayoutSourceChange<N>]> {
+        self.changes
+    }
+
+    pub fn take(
+        &mut self,
+        node: N,
+        size: crate::LayoutSize,
+    ) -> Option<Box<crate::RetainedLayoutWorld<N>>> {
+        let (previous_size, world) = self.worlds.as_mut()?.0.remove(&node)?;
+        (previous_size == size).then_some(world)
+    }
+
+    pub fn retain(
+        &mut self,
+        node: N,
+        size: crate::LayoutSize,
+        world: Box<crate::RetainedLayoutWorld<N>>,
+    ) {
+        self.worlds
+            .get_or_insert_with(|| Box::new(SvgEmbeddedLayoutWorlds(HashMap::new())))
+            .0
+            .insert(node, (size, world));
+    }
+}
+
+impl<N: Copy + Debug + Eq + Hash> InlineSvgLayout<N> {
+    pub(crate) fn new(size: crate::LayoutSize) -> Self {
+        Self {
+            size,
+            input: None,
+            image: None,
+            invalidation: Default::default(),
+            embedded: None,
+        }
+    }
+
+    pub(crate) fn resolve(
+        &mut self,
+        retain_world: bool,
+        solve: impl FnOnce(crate::InlineSvgSolveOptions<'_, N>) -> Option<Arc<crate::InlineSvgInput<N>>>,
+    ) -> Option<Arc<crate::InlineSvgInput<N>>> {
+        let invalidation = std::mem::take(&mut self.invalidation);
+        let (reuse, changes) = match &invalidation {
+            InlineSvgInvalidation::Clean if self.input.is_some() => return self.input.clone(),
+            InlineSvgInvalidation::Clean => (None, None),
+            InlineSvgInvalidation::Rebuild => {
+                self.embedded = None;
+                (None, None)
+            }
+            InlineSvgInvalidation::ChangedNodes {
+                changes,
+                references,
+            } => {
+                let reuse = self.input.as_deref().map(|previous| crate::InlineSvgReuse {
+                    previous,
+                    changes,
+                    reference_changes: references,
+                });
+                (reuse, Some(changes.as_ref()))
+            }
+        };
+        let embedded = retain_world.then_some(SvgEmbeddedLayoutPass {
+            worlds: &mut self.embedded,
+            changes,
+        });
+        self.input = solve(crate::InlineSvgSolveOptions { reuse, embedded });
+        if let Some(worlds) = &mut self.embedded {
+            let active: HashSet<_> = self
+                .input
+                .iter()
+                .flat_map(|input| {
+                    input
+                        .embedded
+                        .iter()
+                        .map(|layout| input.elements[layout.element_index])
+                })
+                .collect();
+            worlds.0.retain(|node, _| active.contains(node));
+            if worlds.0.is_empty() {
+                self.embedded = None;
+            }
+        }
+        self.image = None;
+        self.input.clone()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -639,31 +749,33 @@ pub(crate) enum InlineSvgInvalidation<N> {
     #[default]
     Clean,
     Rebuild,
-    ChangedNodes(Arc<[N]>),
+    ChangedNodes {
+        changes: Arc<[crate::LayoutSourceChange<N>]>,
+        references: Vec<N>,
+    },
 }
 
-fn svg_references_changed<N: Copy + Debug + Eq + Hash>(
-    input: &crate::InlineSvgInput<N>,
-    changed: &HashSet<N>,
-    target_changed: &impl Fn(N) -> bool,
-    lookup_changed: &impl Fn(&crate::SvgIdLookup<N>) -> bool,
-) -> bool {
-    input.has_unresolved_reference
-        || input
-            .reference_ancestors
-            .iter()
-            .any(|ancestor| changed.contains(ancestor))
-        || input.reference_targets.iter().copied().any(target_changed)
-        || input.id_lookups.iter().any(lookup_changed)
-        || input.embedded.iter().any(|embedded| {
-            // Embedded HTML owns any SVG results it measured. Their paint
-            // is retained by the outer SVG and becomes stale with them.
-            embedded.tree.svg_viewports.keys().any(|&root| {
-                embedded.tree.inline_svg_input(root).is_none_or(|input| {
-                    svg_references_changed(input, changed, target_changed, lookup_changed)
-                })
-            })
-        })
+fn svg_reference_consumers<'a, N: Copy + Debug + Eq + Hash + 'a>(
+    input: &'a crate::InlineSvgInput<N>,
+    is_dirty: &'a impl Fn(&crate::SvgReferenceDependencies<N>) -> bool,
+) -> impl Iterator<Item = N> + 'a {
+    let direct = input
+        .reference_dependencies
+        .iter()
+        .filter(|(_, deps)| is_dirty(deps))
+        .map(|(slot, _)| input.elements[*slot]);
+    let embedded = input.embedded.iter().filter_map(|embedded| {
+        // Embedded HTML owns any SVG results it measured. Their paint
+        // is retained by the outer SVG and becomes stale with them.
+        let dirty = embedded.tree.svg_viewports.keys().any(|&root| {
+            embedded
+                .tree
+                .inline_svg_input(root)
+                .is_none_or(|input| svg_reference_consumers(input, is_dirty).next().is_some())
+        });
+        dirty.then(|| input.elements[embedded.element_index])
+    });
+    direct.chain(embedded)
 }
 
 #[derive(Debug)]
@@ -681,8 +793,6 @@ where
         source: &impl crate::LayoutSource<NodeId = N>,
         changes: Option<&[crate::LayoutSourceChange<N>]>,
     ) {
-        use crate::LayoutSourceChange;
-
         if self.inline_svg_layouts.get_mut().is_empty() {
             return;
         }
@@ -690,15 +800,7 @@ where
             self.inline_svg_layouts.get_mut().clear();
             return;
         };
-        let changed: HashSet<_> = changes
-            .iter()
-            .map(|change| match *change {
-                LayoutSourceChange::Node(node)
-                | LayoutSourceChange::ElementStyle(node)
-                | LayoutSourceChange::Subtree(node)
-                | LayoutSourceChange::Scroll(node) => node,
-            })
-            .collect();
+        let changed: HashSet<_> = changes.iter().map(|change| change.node()).collect();
         if changed.is_empty() {
             return;
         }
@@ -720,6 +822,12 @@ where
                 .or_insert_with(|| source.svg_id_target(lookup.scope, &lookup.id))
                 != lookup.target
         };
+        let is_dirty = |deps: &crate::SvgReferenceDependencies<N>| {
+            deps.unresolved
+                || deps.ancestors.iter().any(|node| changed.contains(node))
+                || deps.targets.iter().copied().any(target_changed)
+                || deps.id_lookups.iter().any(&lookup_changed)
+        };
         let mut shared_changes = None;
         self.inline_svg_layouts.get_mut().retain(|&id, layout| {
             let Some(root) = self
@@ -732,18 +840,23 @@ where
             let Some(input) = &layout.input else {
                 return false;
             };
-            if changed_above(root)
-                || svg_references_changed(input, &changed, &target_changed, &lookup_changed)
-            {
+            if changed_above(root) {
                 layout.invalidation = InlineSvgInvalidation::Rebuild;
                 layout.image = None;
-            } else if contains_change(root)
-                || input.elements.iter().any(|node| changed.contains(node))
-            {
-                layout.invalidation = InlineSvgInvalidation::ChangedNodes(Arc::clone(
-                    shared_changes.get_or_insert_with(|| changed.iter().copied().collect()),
-                ));
-                layout.image = None;
+            } else {
+                let references = svg_reference_consumers(input, &is_dirty).collect::<Vec<_>>();
+                if !references.is_empty()
+                    || contains_change(root)
+                    || input.elements.iter().any(|node| changed.contains(node))
+                {
+                    layout.invalidation = InlineSvgInvalidation::ChangedNodes {
+                        changes: Arc::clone(
+                            shared_changes.get_or_insert_with(|| Arc::from(changes)),
+                        ),
+                        references,
+                    };
+                    layout.image = None;
+                }
             }
             true
         });

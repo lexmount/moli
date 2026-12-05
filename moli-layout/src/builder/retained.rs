@@ -25,8 +25,12 @@ fn can_refresh_box<N>(layout_box: &crate::LayoutBox<N>) -> bool {
     if layout_box
         .element_semantics
         .as_ref()
-        .and_then(|element| element.replaced)
-        == Some(crate::LayoutReplacedKind::Svg)
+        .is_some_and(|element| {
+            element.replaced == Some(crate::LayoutReplacedKind::Svg)
+                || (element.namespace == LayoutNamespace::Svg
+                    && element.local_name.as_ref() == "foreignObject"
+                    && layout_box.structural_parent().is_none())
+        })
     {
         return can_refresh_style(&layout_box.style);
     }

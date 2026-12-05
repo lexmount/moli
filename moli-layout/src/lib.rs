@@ -105,13 +105,13 @@ pub use snapshot::{
 pub use source::{
     ChildBoxPolicy, InlineSvgConsumers, InlineSvgEmbeddedLayout, InlineSvgGeometry,
     InlineSvgImageLookup, InlineSvgInput, InlineSvgInputLookup, InlineSvgReuse,
-    LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata, LayoutElementSemantics,
-    LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink, LayoutImageContent,
-    LayoutImageResource, LayoutInputControlKind, LayoutListData, LayoutListRole,
-    LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind, LayoutSource,
-    LayoutSourceKind, LayoutStyleResolver, LayoutTableData, LayoutTableRole, LayoutTextSelection,
-    ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle, SvgDomMetrics,
-    SvgIdLookup, html_display_contents_is_none,
+    InlineSvgSolveOptions, LayoutCssImageState, LayoutElementCategory, LayoutElementMetadata,
+    LayoutElementSemantics, LayoutFormControlData, LayoutFormControlKind, LayoutHyperlink,
+    LayoutImageContent, LayoutImageResource, LayoutInputControlKind, LayoutListData,
+    LayoutListRole, LayoutListboxScope, LayoutNamespace, LayoutPseudo, LayoutReplacedKind,
+    LayoutSource, LayoutSourceKind, LayoutStyleResolver, LayoutTableData, LayoutTableRole,
+    LayoutTextSelection, ReplacedMetrics, ResolvedLayoutElementStyles, ResolvedLayoutPseudoStyle,
+    SvgDomMetrics, SvgIdLookup, SvgReferenceDependencies, html_display_contents_is_none,
 };
 pub use style::{
     LayoutDisplay, LayoutInlineAlignment, LayoutListMarkerPosition, LayoutListMarkerType,
@@ -124,7 +124,7 @@ pub use text::{
 };
 pub use world::{
     LayoutAnonymousReason, LayoutBox, LayoutBoxId, LayoutBoxKind, LayoutCapabilityDiagnostic,
-    LayoutWorld,
+    LayoutWorld, SvgEmbeddedLayoutPass,
 };
 
 pub use text_normalization::{

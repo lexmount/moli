@@ -346,12 +346,23 @@ enum NumericLayoutPlan<N> {
 /// A complete retained box update includes every changed native and style
 /// input since the world was last published. A subtree change requires
 /// rechecking its descendants even when the root's primary style is equal.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum LayoutSourceChange<N> {
     Node(N),
     ElementStyle(N),
     Subtree(N),
     Scroll(N),
+}
+
+impl<N: Copy> LayoutSourceChange<N> {
+    pub(crate) fn node(self) -> N {
+        match self {
+            Self::Node(node)
+            | Self::ElementStyle(node)
+            | Self::Subtree(node)
+            | Self::Scroll(node) => node,
+        }
+    }
 }
 
 /// Document-owned working tree with optional paint inputs for its publication.
@@ -547,6 +558,29 @@ where
         retained
             .world
             .invalidate_inline_svg_layouts(source, changes);
+        // An embedded CSS subtree can contain SVG references into the rest
+        // of the Document. The CSS builder only needs damage in its own tree.
+        let local_changes = changes
+            .filter(|_| !source.root_is_document_element())
+            .map(|changes| {
+                let root = source.root();
+                changes
+                    .iter()
+                    .copied()
+                    .filter(|change| {
+                        let node = change.node();
+                        retained.world.source_box(node).is_some()
+                            || retained.world.display_contents_mapping.contains_key(&node)
+                            || std::iter::successors(Some(node), |&node| source.flat_parent(node))
+                                .enumerate()
+                                .take_while(|(depth, _)| {
+                                    crate::error::check_layout_depth(*depth).is_ok()
+                                })
+                                .any(|(_, ancestor)| ancestor == root)
+                    })
+                    .collect::<Vec<_>>()
+            });
+        let changes = local_changes.as_deref().or(changes);
         let scope = changes
             .filter(|_| !request.requests_paint())
             .and_then(|changes| {
@@ -921,57 +955,29 @@ where
                     clips_overflow: !layout_box.style.overflow_is_visible_along_both_axes(),
                     prepared: false,
                 });
-                let input = world
-                    .inline_svg_layouts
-                    .borrow_mut()
-                    .get_mut(&id)
-                    .and_then(|layout| {
-                        use crate::world::InlineSvgInvalidation;
-
-                        let invalidation = std::mem::take(&mut layout.invalidation);
-                        if !matches!(invalidation, InlineSvgInvalidation::Clean) {
-                            let reuse = match &invalidation {
-                                InlineSvgInvalidation::ChangedNodes(changed_nodes) => layout
-                                    .input
-                                    .as_deref()
-                                    .map(|previous| crate::InlineSvgReuse {
-                                        previous,
-                                        changed_nodes,
-                                    }),
-                                _ => None,
-                            };
-                            layout.input = svg.solve.and_then(|solve| {
-                                solve(
-                                    layout_root,
-                                    request.viewport,
-                                    source,
-                                    &layout_box.style,
-                                    size,
-                                    reuse,
-                                )
-                            });
-                        }
-                        layout.input.clone()
-                    });
-                if svg.freeze {
-                    let input = input.or_else(|| {
-                        svg.solve.and_then(|solve| {
-                            solve(
-                                layout_root,
-                                request.viewport,
-                                source,
-                                &layout_box.style,
-                                size,
-                                None,
-                            )
-                        })
-                    });
-                    if let Some(input) = input {
-                        frozen_inline_svg
-                            .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()))
-                            .insert(source, input);
+                let mut layouts = world.inline_svg_layouts.borrow_mut();
+                let layout = match layouts.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry)
+                        if svg.freeze && svg.solve.is_some() =>
+                    {
+                        entry.insert(crate::world::InlineSvgLayout::new(size))
                     }
-                } else if let Some(input) = input {
+                    _ => continue,
+                };
+                let input = layout.resolve(request.retains_layout_world(), |options| {
+                    svg.solve.and_then(|solve| {
+                        solve(
+                            layout_root,
+                            request.viewport,
+                            source,
+                            &layout_box.style,
+                            size,
+                            options,
+                        )
+                    })
+                });
+                if let Some(input) = input {
                     frozen_inline_svg
                         .get_or_insert_with(|| Box::new(FrozenInlineSvgInputs::new()))
                         .insert(source, input);

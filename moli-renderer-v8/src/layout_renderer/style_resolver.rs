@@ -152,8 +152,8 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         // accumulate damage even when the published box already matches.
         self.pass.element_styles(node).is_some_and(|styles| {
             let (primary, before, after) = styles.into_element_computed_values();
-            before.is_none()
-                && after.is_none()
+            let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
+            (embedded_root || (before.is_none() && after.is_none()))
                 && previous
                     .stylo_computed_values()
                     .is_some_and(|previous| same_layout_style(previous, &primary))

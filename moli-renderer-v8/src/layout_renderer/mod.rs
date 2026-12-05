@@ -3,8 +3,10 @@ mod inline_svg;
 mod inline_svg_html;
 pub(crate) use inline_svg::PageSvgLayoutSource;
 mod screen_styles;
+#[cfg(feature = "ace-protocol")]
+pub(crate) use inline_svg::prepare_svg_geometry;
 pub(crate) use inline_svg::{
-    SvgGeometry, pending_svg_geometry, prepare_svg_geometry,
+    SvgGeometry, pending_svg_geometry, prepare_svg_geometry_for_layout,
     project_geometry as project_frozen_svg_geometry,
 };
 #[cfg(test)]
@@ -14,6 +16,8 @@ pub(crate) use inline_svg::{
 };
 #[cfg(feature = "devtools")]
 pub(crate) use inline_svg::{project_paint as project_svg_paint, solve_svg_layout};
+#[cfg(test)]
+pub(crate) use inline_svg_html::reused_css_sources as reused_foreign_object_css_sources;
 pub(crate) use screen_styles::screen_targets_allow_layout_reuse;
 mod source_view;
 #[cfg(feature = "devtools")]
@@ -379,9 +383,9 @@ fn finish_layout_with_svg_sources(
                  node,
                  style: &moli_layout::ResolvedLayoutStyle,
                  size,
-                 reuse: Option<moli_layout::InlineSvgReuse<'_, DomHandle>>| {
+                 options: moli_layout::InlineSvgSolveOptions<'_, DomHandle>| {
         source
-            .svg_input(node, style, size, &svg_text_services, reuse)
+            .svg_input(node, style, size, &svg_text_services, options)
             .map(std::sync::Arc::new)
     };
     let paint_geometry = RefCell::new(Vec::new());

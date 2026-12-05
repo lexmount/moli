@@ -43,11 +43,12 @@ enum PaintGeometry<'a, N> {
     },
 }
 
-pub(super) struct InlineSvgPaint<'a, N> {
+pub(super) struct InlineSvgPaint<'a, N: Copy + Debug + Eq + Hash> {
     pub(super) root: N,
     pub(super) frozen: Option<&'a FrozenInlineSvgInputs<N>>,
     pub(super) solve: &'a InlineSvgInputLookup<'a, N>,
     pub(super) paint: &'a InlineSvgImageLookup<'a, N>,
+    pub(super) retain_world: bool,
 }
 
 pub(crate) struct PaintProjection<'a, N>
@@ -133,29 +134,28 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
                 let svg = self.inline_svg.as_ref()?;
                 let size = crate::pass::svg_viewport_size(layout_box);
                 let mut layouts = self.world.inline_svg_layouts.borrow_mut();
-                let layout = layouts.entry(id).or_insert_with(|| InlineSvgLayout {
-                    size,
-                    input: svg
-                        .frozen
-                        .and_then(|frozen| frozen.input(source))
-                        .cloned()
-                        .or_else(|| {
-                            (svg.solve)(
-                                svg.root,
-                                self.viewport,
-                                source,
-                                &layout_box.style,
-                                size,
-                                None,
-                            )
-                        }),
-                    image: None,
-                    invalidation: Default::default(),
+                let layout = layouts.entry(id).or_insert_with(|| {
+                    let mut layout = InlineSvgLayout::new(size);
+                    layout.input = svg.frozen.and_then(|frozen| frozen.input(source)).cloned();
+                    layout
                 });
                 debug_assert_eq!(layout.size, size);
+                if let Some(image) = &layout.image {
+                    return image.clone().map(Cow::Owned);
+                }
+                let input = layout.resolve(svg.retain_world, |options| {
+                    (svg.solve)(
+                        svg.root,
+                        self.viewport,
+                        source,
+                        &layout_box.style,
+                        size,
+                        options,
+                    )
+                });
                 return layout
                     .image
-                    .get_or_insert_with(|| (svg.paint)(source, layout.input.as_ref()?, size))
+                    .get_or_insert_with(|| (svg.paint)(source, input.as_ref()?, size))
                     .clone()
                     .map(Cow::Owned);
             }
