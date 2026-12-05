@@ -3,10 +3,10 @@
 //! Paint a resolved SVG into any AnyRender [`PaintScene`].
 //!
 //! A host can provide its own [`SvgLayoutSource`] to the Moli layout solver.
-//! For SVG files or strings, `moli-svg-layout` provides an inert image document.
+//! For SVG files or strings, `moli-svg-dom` provides an inert image document.
 //!
 //! ```
-//! use moli_svg_layout::SvgImageDocument;
+//! use moli_svg_dom::SvgImageDocument;
 //! use moli_svg2anyrender::{LayoutSize, LayoutTransform2D, PaintViewport, Scene, render_svg};
 //! use url::Url;
 //!

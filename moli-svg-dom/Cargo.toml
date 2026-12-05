@@ -1,5 +1,5 @@
 [package]
-name = "moli-svg-layout"
+name = "moli-svg-dom"
 version = "0.1.0"
 edition = "2024"
 license.workspace = true

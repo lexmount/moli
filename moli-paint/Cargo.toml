@@ -19,7 +19,7 @@ moli-layout = { path = "../moli-layout" }
 peniko = "0.6.0"
 
 [dev-dependencies]
-moli-svg-layout = { path = "../moli-svg-layout" }
+moli-svg-dom = { path = "../moli-svg-dom" }
 url = "2.5.7"
 glifo = { version = "0.3.0", default-features = false }
 lopdf = { version = "0.45.0", default-features = false }

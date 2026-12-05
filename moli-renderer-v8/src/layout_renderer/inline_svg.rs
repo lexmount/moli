@@ -18,7 +18,7 @@ use moli_layout::{
     },
 };
 use moli_svg::{SvgAttributeState, SvgElementDescriptor, SvgPropertyId};
-use moli_svg_layout::{
+use moli_svg_dom::{
     native_svg_hit_target, native_svg_reference_target, native_svg_text, native_svg_use_instance,
 };
 use style::{
@@ -192,7 +192,7 @@ impl SvgLayoutSource for PageSvgLayoutSource<'_, '_> {
                 self.runtime
                     .document_resource_loader_for_dispatch_scope(scope)
             })
-            .map_or_else(moli_svg_layout::default_svg_languages, |loader| {
+            .map_or_else(moli_svg_dom::default_svg_languages, |loader| {
                 Cow::Owned(
                     loader
                         .request_client()
