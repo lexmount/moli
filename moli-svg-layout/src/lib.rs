@@ -5,12 +5,16 @@ mod filter;
 mod geometry;
 mod gradient;
 mod image;
+mod inert_document;
+mod inert_style;
 mod marker;
 mod mask;
 mod path;
 mod pattern;
 mod scene;
+mod style_values;
 mod text;
+mod use_tree;
 
 use std::{borrow::Cow, sync::LazyLock};
 
@@ -80,3 +84,7 @@ pub fn default_svg_languages() -> Cow<'static, [String]> {
     });
     Cow::Borrowed(LANGUAGES.as_slice())
 }
+
+pub use inert_document::{SvgImageDocument, SvgImageDocumentError};
+pub use style_values::{overrides_presentation_attribute, specified_svg_url_is_local};
+pub use use_tree::{local_reference_target, reconcile_svg_use_reference};

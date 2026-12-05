@@ -148,6 +148,9 @@ pub use stylo_stylesheet::{
     parse_container_conditions_with_stylo, parse_container_rule_condition_snapshot_with_stylo,
 };
 
+/// The common browser user-agent style sheet for HTML and SVG Documents.
+pub const BROWSER_UA_STYLESHEET: &str = include_str!("browser_ua.css");
+
 #[cfg(test)]
 mod property_surface_tests {
     use super::{
