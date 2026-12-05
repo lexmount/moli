@@ -196,15 +196,7 @@ pub fn tokenize_window_features(features: &str) -> WindowFeatures {
             input.next();
         }
 
-        let mut name = String::new();
-        while let Some(&c) = input.peek() {
-            if is_feature_separator(c) {
-                break;
-            }
-            name.push(c.to_ascii_lowercase());
-            input.next();
-        }
-        let name = normalize_feature_name(name);
+        let name = normalize_feature_name(take_feature_token(&mut input));
 
         while let Some(&c) = input.peek() {
             if c == '=' || c == ',' || !is_feature_separator(c) {
@@ -213,22 +205,17 @@ pub fn tokenize_window_features(features: &str) -> WindowFeatures {
             input.next();
         }
 
-        let mut value = String::new();
-        if input.peek().is_some_and(|&c| is_feature_separator(c)) {
+        let value = if input.peek().is_some_and(|&c| is_feature_separator(c)) {
             while let Some(&c) = input.peek() {
                 if c == ',' || !is_feature_separator(c) {
                     break;
                 }
                 input.next();
             }
-            while let Some(&c) = input.peek() {
-                if is_feature_separator(c) {
-                    break;
-                }
-                value.push(c.to_ascii_lowercase());
-                input.next();
-            }
-        }
+            take_feature_token(&mut input)
+        } else {
+            String::new()
+        };
 
         if !name.is_empty() {
             values.insert(name, value);
@@ -236,6 +223,12 @@ pub fn tokenize_window_features(features: &str) -> WindowFeatures {
     }
 
     WindowFeatures { values }
+}
+
+fn take_feature_token(input: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    std::iter::from_fn(|| input.next_if(|&ch| !is_feature_separator(ch)))
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
 }
 
 /// Parses the value of a boolean window feature according to the HTML Standard.
