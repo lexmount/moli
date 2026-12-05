@@ -16,7 +16,7 @@ globalThis.runFatalDecoderRecoveryContract = async function () {
     for (const ignoreBOM of [false, true]) {
       check(`${encoding} first fatal call, ignoreBOM=${ignoreBOM}`, () => {
         const decoder = new TextDecoder(encoding, { fatal: true, ignoreBOM });
-        if (!fails(decoder, [...bom, ...invalid], true)) return false;
+        if (!fails(decoder, [...bom, ...invalid, ...unit(90)], true)) return false;
         const next = decoder.decode(Uint8Array.from([...bom, ...unit(65)]));
         return next === (ignoreBOM ? "\ufeffA" : "A");
       });
@@ -28,7 +28,7 @@ globalThis.runFatalDecoderRecoveryContract = async function () {
           if (decoder.decode(Uint8Array.from(bytes), { stream: true }) !== expected) return false;
           if (!fails(decoder, invalid, true)) return false;
           const next = decoder.decode(Uint8Array.from([...bom, ...unit(66)]));
-          const expectedNext = ignoreBOM || prefix !== "empty" ? "\ufeffB" : "B";
+          const expectedNext = ignoreBOM ? "\ufeffB" : "B";
           const fresh = decoder.decode(Uint8Array.from([...bom, ...unit(67)]));
           return next === expectedNext && fresh === (ignoreBOM ? "\ufeffC" : "C");
         });
@@ -44,7 +44,7 @@ globalThis.runFatalDecoderRecoveryContract = async function () {
       const decoder = new TextDecoder("iso-2022-jp", { fatal: true });
       return decoder.decode(Uint8Array.of(byte)) === String.fromCharCode(byte) &&
         fails(decoder, [...switchBytes, 0xff], true) &&
-        decoder.decode(Uint8Array.of(byte)) === expected;
+        decoder.decode(Uint8Array.of(byte)) === String.fromCharCode(byte);
     });
     check(`${name} reset after successful non-stream decode`, () => {
       const decoder = new TextDecoder("iso-2022-jp", { fatal: true });

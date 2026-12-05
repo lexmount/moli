@@ -715,7 +715,7 @@ fn text_decoder_snapshots_input_after_options_conversion() {
 }
 
 #[test]
-fn text_decoder_preserves_fatal_stream_state_and_serialized_bom_state() {
+fn text_decoder_resets_fatal_stream_state_and_bom_handling() {
     let mut vm = new_storage_test_vm("https://text-decoder-fatal-recovery.test/");
     vm.eval(include_str!(
         "../../../../tests/fixtures/text-decoder-fatal-recovery.js"

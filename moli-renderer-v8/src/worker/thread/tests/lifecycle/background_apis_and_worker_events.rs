@@ -35,7 +35,7 @@ runTextDecoderInputSnapshotContract().then(
 }
 
 #[tokio::test]
-async fn worker_text_decoder_preserves_fatal_stream_state_and_serialized_bom_state() {
+async fn worker_text_decoder_resets_fatal_stream_state_and_bom_handling() {
     ensure_v8();
     let source = [
         include_str!("../../../../../tests/fixtures/text-decoder-fatal-recovery.js"),
