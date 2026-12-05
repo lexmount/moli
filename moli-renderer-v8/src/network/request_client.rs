@@ -690,27 +690,27 @@ impl ResourceRequestClient {
             }
             let cancel_handle = FetchCancelHandle::new();
             resource_load.attach_cancel_handle(cancel_handle.clone());
-            let started_fetch = self.fetch_text_callback_with_cancel_after_policy(
-                request,
-                cancel_handle,
-                move |result| {
-                    if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
-                        let status = result.as_ref().ok().map(|response| response.status);
-                        tracing::info!(
-                            target: "moli_cdp_nav_timing",
-                            url,
-                            cacheable = false,
-                            cache_role = "direct-callback",
-                            status,
-                            ok = result.is_ok(),
-                            elapsed_ms = started.elapsed().as_millis(),
-                            stage = "script_text_request_done",
-                        );
-                    }
-                    callback(result);
-                },
-            );
-            return started_fetch;
+            let client = self.clone();
+            resource_load.task_runner().spawn(async move {
+                let result = client
+                    .fetch_text_stream_with_cancel_after_policy(request, cancel_handle)
+                    .await;
+                if let (Some(started), Some(url)) = (started, timing_url.as_deref()) {
+                    let status = result.as_ref().ok().map(|response| response.status);
+                    tracing::info!(
+                        target: "moli_cdp_nav_timing",
+                        url,
+                        cacheable = false,
+                        cache_role = "direct-callback",
+                        status,
+                        ok = result.is_ok(),
+                        elapsed_ms = started.elapsed().as_millis(),
+                        stage = "script_text_request_done",
+                    );
+                }
+                callback(result);
+            });
+            return Ok(());
         }
 
         let (key, lookup) =
@@ -780,8 +780,6 @@ impl ResourceRequestClient {
             return Ok(());
         }
 
-        let request_client = self.clone();
-        let owner_load = Arc::clone(&load);
         if let Some(url) = timing_url.as_deref() {
             tracing::info!(
                 target: "moli_cdp_nav_timing",
@@ -791,27 +789,19 @@ impl ResourceRequestClient {
                 stage = "script_text_request_start",
             );
         }
+        let client = self.clone();
         let cache_request = request.clone();
-        let callback_cache_request = cache_request.clone();
-        let callback_key = key.clone();
         let cancel_handle = FetchCancelHandle::new();
         load.attach_transport_cancel(cancel_handle.clone());
-        if let Err(error) = self.fetch_text_callback_with_cancel_after_policy(
-            request,
-            cancel_handle,
-            move |result| {
-                let result = result.map_err(|error| format!("{error:#}"));
-                request_client.complete_cached_script_text_load(
-                    &callback_key,
-                    &owner_load,
-                    &callback_cache_request,
-                    result,
-                );
-            },
-        ) {
-            let result = Err(format!("{error:#}"));
-            self.complete_cached_script_text_load(&key, &load, &cache_request, result);
-        }
+        // Use the same HTTP cache transport as script requests without a load
+        // lease. The shared script cache itself is scoped to one Page.
+        resource_load.task_runner().spawn(async move {
+            let result = client
+                .fetch_text_stream_with_cancel_after_policy(request, cancel_handle)
+                .await
+                .map_err(|error| format!("{error:#}"));
+            client.complete_cached_script_text_load(&key, &load, &cache_request, result);
+        });
         Ok(())
     }
 
