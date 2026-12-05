@@ -268,27 +268,40 @@ impl NativeSvgCollector<'_, '_, '_> {
                     height: bounds.height.into(),
                 })
             })?;
-            let fill = if let Some(paint) = text.fill_server {
-                let bounds = text.layout.bounds();
-                let geometry = SvgGeometryElement::Rect {
-                    x: bounds.x.into(),
-                    y: bounds.y.into(),
-                    width: bounds.width.into(),
-                    height: bounds.height.into(),
-                    rx: 0.0,
-                    ry: 0.0,
-                };
-                let context = ShapePaintContext {
-                    element: child,
-                    computed,
-                    viewport,
-                    geometry: &geometry,
-                    depth,
-                };
-                Some(self.shape_brush(&context, paint, LonghandId::Fill, 1.0, 0.0)?)
-            } else {
-                None
-            };
+            let stroke_outset = text.layout.stroke_outset();
+            let brushes: Arc<[_]> = text
+                .paint_servers
+                .into_iter()
+                .map(|server| {
+                    let Some(style) = self.reads.svg_computed_values(server.owner) else {
+                        return SvgBrush::Solid(PaintColor::TRANSPARENT);
+                    };
+                    let bounds = if server.owner == child {
+                        text.layout.bounds()
+                    } else {
+                        text.layout
+                            .metrics_for_range(server.range)
+                            .map_or_else(LayoutRect::default, |(bounds, _)| bounds)
+                    };
+                    let geometry = SvgGeometryElement::Rect {
+                        x: bounds.x.into(),
+                        y: bounds.y.into(),
+                        width: bounds.width.into(),
+                        height: bounds.height.into(),
+                        rx: 0.0,
+                        ry: 0.0,
+                    };
+                    let context = ShapePaintContext {
+                        element: server.owner,
+                        computed: &style,
+                        viewport,
+                        geometry: &geometry,
+                        depth,
+                    };
+                    self.shape_brush(&context, server.paint, server.property, 1.0, stroke_outset)
+                        .unwrap_or(SvgBrush::Solid(PaintColor::TRANSPARENT))
+                })
+                .collect();
             let mut spans = Vec::new();
             for (handle, range) in text.ranges {
                 if let Some((bounds, _)) = text.layout.metrics_for_range(range) {
@@ -317,7 +330,7 @@ impl NativeSvgCollector<'_, '_, '_> {
                 element_index,
                 transform,
                 text: text.layout,
-                fill,
+                brushes,
                 spans: spans.into_boxed_slice(),
                 opacity: computed.clone_opacity(),
                 blend: svg_blend_mode(computed),

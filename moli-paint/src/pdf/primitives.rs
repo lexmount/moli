@@ -46,6 +46,29 @@ pub(super) fn unit(value: f32) -> NormalizedF32 {
     })
     .unwrap()
 }
+pub(super) fn stroke_from_fill(fill: Fill, style: &peniko::kurbo::Stroke) -> Stroke {
+    Stroke {
+        paint: fill.paint,
+        opacity: fill.opacity,
+        width: style.width as f32,
+        miter_limit: style.miter_limit as f32,
+        line_cap: match style.start_cap {
+            peniko::kurbo::Cap::Butt => krilla::paint::LineCap::Butt,
+            peniko::kurbo::Cap::Round => krilla::paint::LineCap::Round,
+            peniko::kurbo::Cap::Square => krilla::paint::LineCap::Square,
+        },
+        line_join: match style.join {
+            peniko::kurbo::Join::Bevel => krilla::paint::LineJoin::Bevel,
+            peniko::kurbo::Join::Round => krilla::paint::LineJoin::Round,
+            peniko::kurbo::Join::Miter => krilla::paint::LineJoin::Miter,
+        },
+        dash: (!style.dash_pattern.is_empty()).then(|| krilla::paint::StrokeDash {
+            array: style.dash_pattern.iter().map(|v| *v as f32).collect(),
+            offset: style.dash_offset as f32,
+        }),
+    }
+}
+
 pub(super) fn fill(color: PaintColor) -> Fill {
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Fill {
@@ -447,28 +470,8 @@ impl<'a, 's> PdfPainter<'a, 's> {
                         brush(&cmd.brush, cmd.brush_transform, peniko::Fill::NonZero).unwrap();
                     self.surface.push_transform(&transform(cmd.transform));
                     self.surface.set_fill(None);
-                    self.surface.set_stroke(Some(Stroke {
-                        paint: fill.paint,
-                        opacity: fill.opacity,
-                        width: cmd.style.width as f32,
-                        miter_limit: cmd.style.miter_limit as f32,
-                        line_cap: match cmd.style.start_cap {
-                            peniko::kurbo::Cap::Butt => krilla::paint::LineCap::Butt,
-                            peniko::kurbo::Cap::Round => krilla::paint::LineCap::Round,
-                            peniko::kurbo::Cap::Square => krilla::paint::LineCap::Square,
-                        },
-                        line_join: match cmd.style.join {
-                            peniko::kurbo::Join::Bevel => krilla::paint::LineJoin::Bevel,
-                            peniko::kurbo::Join::Round => krilla::paint::LineJoin::Round,
-                            peniko::kurbo::Join::Miter => krilla::paint::LineJoin::Miter,
-                        },
-                        dash: (!cmd.style.dash_pattern.is_empty()).then(|| {
-                            krilla::paint::StrokeDash {
-                                array: cmd.style.dash_pattern.iter().map(|v| *v as f32).collect(),
-                                offset: cmd.style.dash_offset as f32,
-                            }
-                        }),
-                    }));
+                    self.surface
+                        .set_stroke(Some(stroke_from_fill(fill, &cmd.style)));
                     if let Some(shape) = path(&cmd.shape) {
                         self.surface.draw_path(&shape);
                     }

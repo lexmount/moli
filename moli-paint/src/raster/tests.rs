@@ -1046,11 +1046,7 @@ fn text_stroke_is_centered_on_the_outline_and_painted_over_the_fill() {
     assert!(is_black(pixel(&plain, 21, 30)));
 
     let image = raster_stroked_ahem_box(
-        Some(moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: RED,
-            paint_first: false,
-        }),
+        Some(moli_layout::PaintTextStroke::css(8.0, RED, false)),
         0.0,
     );
     // Outer half (4px) outside the outline.
@@ -1063,14 +1059,8 @@ fn text_stroke_is_centered_on_the_outline_and_painted_over_the_fill() {
 
 #[test]
 fn paint_order_stroke_fill_paints_the_stroke_beneath_the_fill() {
-    let image = raster_stroked_ahem_box(
-        Some(moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: RED,
-            paint_first: true,
-        }),
-        0.0,
-    );
+    let image =
+        raster_stroked_ahem_box(Some(moli_layout::PaintTextStroke::css(8.0, RED, true)), 0.0);
     assert!(is_red(pixel(&image, 17, 30)), "{:?}", pixel(&image, 17, 30));
     // The fill covers the inner half of the stroke.
     assert!(
@@ -1092,11 +1082,7 @@ fn text_stroke_uses_miter_joins_and_bevels_above_limit_four() {
     run.font = snapshot.intern_font(&font);
     run.font_size = 100.0;
     run.color = PaintColor::TRANSPARENT;
-    run.stroke = Some(moli_layout::PaintTextStroke {
-        width: 10.0,
-        color: RED,
-        paint_first: false,
-    });
+    run.stroke = Some(moli_layout::PaintTextStroke::css(10.0, RED, false));
     run.glyphs = vec![
         moli_layout::PaintGlyph {
             id: 1,
@@ -1121,14 +1107,10 @@ fn text_stroke_uses_miter_joins_and_bevels_above_limit_four() {
 
 #[test]
 fn text_stroke_follows_synthetic_bold_outline_expansion() {
-    let stroke = Some(moli_layout::PaintTextStroke {
-        width: 2.0,
-        color: RED,
-        paint_first: true,
-    });
+    let stroke = Some(moli_layout::PaintTextStroke::css(2.0, RED, true));
     // Embolden is expressed in local CSS pixels, independent of the font's
     // UPEM: 2px moves the fill edge to x=18 and the stroke to 17..19.
-    let regular = raster_stroked_ahem_box(stroke, 0.0);
+    let regular = raster_stroked_ahem_box(stroke.clone(), 0.0);
     let bold = raster_stroked_ahem_box(stroke, 2.0);
     let bold_fill = raster_stroked_ahem_box(None, 2.0);
     assert_eq!(pixel(&regular, 17, 30), [255, 255, 255, 255]);
@@ -1165,11 +1147,8 @@ fn synthetic_bold_fill_and_stroke_share_css_pixel_geometry_across_upem_and_sizes
                     x: 40.0,
                     y: 100.0,
                 };
-                run.stroke = order.map(|paint_first| moli_layout::PaintTextStroke {
-                    width: 2.0,
-                    color: RED,
-                    paint_first,
-                });
+                run.stroke = order
+                    .map(|paint_first| moli_layout::PaintTextStroke::css(2.0, RED, paint_first));
                 actual.push_fragment(PaintFragment::GlyphRun(run));
 
                 // Ground truth is an ordinary rectangle expanded by 0.3px,
@@ -1239,21 +1218,9 @@ fn synthetic_bold_fill_and_stroke_share_css_pixel_geometry_across_upem_and_sizes
 fn transparent_or_zero_width_text_stroke_paints_nothing() {
     let plain = raster_stroked_ahem_box(None, 0.0);
     for stroke in [
-        moli_layout::PaintTextStroke {
-            width: 0.0,
-            color: RED,
-            paint_first: false,
-        },
-        moli_layout::PaintTextStroke {
-            width: 8.0,
-            color: PaintColor::TRANSPARENT,
-            paint_first: false,
-        },
-        moli_layout::PaintTextStroke {
-            width: f32::NAN,
-            color: RED,
-            paint_first: false,
-        },
+        moli_layout::PaintTextStroke::css(0.0, RED, false),
+        moli_layout::PaintTextStroke::css(8.0, PaintColor::TRANSPARENT, false),
+        moli_layout::PaintTextStroke::css(f32::NAN, RED, false),
     ] {
         assert_eq!(raster_stroked_ahem_box(Some(stroke), 0.0), plain);
     }
@@ -1270,11 +1237,7 @@ fn html_text_shadow_uses_fill_ink_in_both_paint_orders() {
         let mut snapshot = snapshot(140, 60, 1.0);
         let run = ahem_run(
             &mut snapshot,
-            stroke.map(|paint_first| moli_layout::PaintTextStroke {
-                width: 8.0,
-                color: RED,
-                paint_first,
-            }),
+            stroke.map(|paint_first| moli_layout::PaintTextStroke::css(8.0, RED, paint_first)),
             0.0,
         );
         snapshot.push_fragment(PaintFragment::TextShadow(moli_layout::PaintTextShadow {

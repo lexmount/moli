@@ -1,20 +1,23 @@
-use std::{ops::Range, sync::Arc};
+use std::{num::NonZeroU32, ops::Range, sync::Arc};
 
 use moli_layout::{
-    DocumentLayoutServices, LayoutRect, LayoutTransform2D, PaintColor, PaintPoint, PaintTextStroke,
+    DocumentLayoutServices, LayoutRect, PaintColor, PaintPoint, PaintTextStroke,
     svg::{
-        SvgTextLayout, SvgTextPath, SvgTextSpan, SvgViewport, resolve_svg_length,
-        resolve_svg_transform, svg_stroke_width,
+        SvgTextLayout, SvgTextLengthSpan, SvgTextPath, SvgTextPathSpan, SvgTextPosition,
+        SvgTextSpan, SvgViewport, resolve_svg_length, resolve_svg_stroke_style,
+        resolve_svg_transform,
     },
 };
 use moli_svg::{SvgAttributeState, SvgPropertyId, SvgValue};
 use style::{
-    computed_values::{direction, visibility, white_space_collapse, writing_mode},
-    properties::ComputedValues,
+    computed_values::{visibility, white_space_collapse, writing_mode},
+    properties::{ComputedValues, LonghandId},
     servo_arc::Arc as ServoArc,
     values::computed::{
-        AlignmentBaseline, BaselineShift, DominantBaseline, SVGOpacity, SVGPaint, SVGPaintKind,
+        AlignmentBaseline, BaselineShift, DominantBaseline, Length, SVGOpacity, SVGPaint,
+        SVGPaintKind,
     },
+    values::generics::box_::BaselineShiftKeyword,
 };
 
 use crate::SvgLayoutSource;
@@ -65,7 +68,7 @@ pub fn prepare_svg_text_geometry(
 pub(super) struct NativeSvgText {
     pub layout: Arc<SvgTextLayout>,
     pub ranges: Vec<(NativeNodeId, Range<usize>)>,
-    pub fill_server: Option<SVGPaint>,
+    pub paint_servers: Vec<SvgTextPaintServer>,
 }
 
 #[derive(Clone, Copy)]
@@ -75,11 +78,11 @@ pub(super) enum SvgTextPaintIntent {
     Clip,
 }
 
-#[derive(Clone)]
-enum SvgTextPaintMode {
-    Paint,
-    FillMask(SVGPaint),
-    Mask,
+pub(super) struct SvgTextPaintServer {
+    pub owner: NativeNodeId,
+    pub range: Range<usize>,
+    pub paint: SVGPaint,
+    pub property: LonghandId,
 }
 
 pub(super) fn shape_inline_svg_text(
@@ -95,147 +98,87 @@ pub(super) fn shape_inline_svg_text(
     if !node.is_svg_element("text") {
         return None;
     }
-    let element = dom.svg_element(root)?;
-    let rotation = match element.base_value(SvgPropertyId::Rotate)? {
-        SvgAttributeState::Missing => None,
-        SvgAttributeState::Valid(SvgValue::NumberList(degrees)) => Some(degrees),
-        _ => return None,
-    };
-    let desired_length = match element.base_value(SvgPropertyId::TextLength)? {
-        SvgAttributeState::Missing => None,
-        SvgAttributeState::Valid(SvgValue::Length(length)) => Some(length),
-        _ => return None,
-    };
-    if rotation.is_some() && desired_length.is_some() {
-        return None;
-    }
-    let text_path = dom.child_handles(root).find(|&node| {
-        dom.element(node)
-            .is_some_and(|tag| tag.is_svg_element("textPath"))
-    });
+    let mut ancestors = std::iter::successors(dom.parent_node(root), |&node| dom.parent_node(node));
+    let preserve_xml_space = ancestors
+        .find_map(|node| {
+            let tag = dom.element(node)?;
+            xml_space(tag.attribute_ns(XML_NS, "space"))
+        })
+        .unwrap_or_default();
     let mut input = SvgTextInput::default();
-    let mode_for_style = |style: &ComputedValues| match intent {
-        SvgTextPaintIntent::Geometry | SvgTextPaintIntent::Clip => SvgTextPaintMode::Mask,
-        SvgTextPaintIntent::Paint => {
-            let fill = style.clone_fill();
-            if matches!(fill.kind, SVGPaintKind::PaintServer(_)) {
-                SvgTextPaintMode::FillMask(fill)
-            } else {
-                SvgTextPaintMode::Paint
-            }
+    input.collect(
+        reads,
+        root,
+        style,
+        intent,
+        viewport,
+        TextContext {
+            preserve_xml_space,
+            opacity: 1.0,
+            parent_font_size: font_size(style),
+            ..Default::default()
+        },
+        0,
+    )?;
+    let writing_mode = style.clone_writing_mode();
+    let vertical = writing_mode != writing_mode::T::HorizontalTb;
+    if vertical {
+        for position in &mut input.coordinates {
+            (position.x, position.y) = (position.y, position.x.map(|x| -x));
+            (position.dx, position.dy) = (position.dy, position.dx.map(|dx| -dx));
         }
-    };
-    let (shape_style, path_placement, mode) = if let Some(path) = text_path {
-        if rotation.is_some()
-            || desired_length.is_some()
-            || !text_style_supported(reads, root, style)
-            || dom
-                .child_handles(root)
-                .filter(|&node| node != path)
-                .any(|node| {
-                    let Some(node) = dom.node(node) else {
-                        return true;
-                    };
-                    if let Some(tag) = node.as_element() {
-                        !tag.is_svg_element("title") && !tag.is_svg_element("desc")
-                    } else {
-                        node.data_value()
-                            .is_some_and(|text| node.is_text() && !text.trim().is_empty())
-                    }
-                })
-        {
-            return None;
-        }
-        let path_style = reads.svg_computed_values(path)?;
-        let placement = svg_text_path(reads, path, &path_style, viewport)?;
-        let mode = mode_for_style(&path_style);
-        input.collect(reads, path, &path_style, &mode, viewport, 1)?;
-        (path_style, Some(placement), mode)
-    } else {
-        let mode = mode_for_style(style);
-        input.collect(reads, root, style, &mode, viewport, 0)?;
-        (style.clone(), None, mode)
-    };
-    let context = moli_css_parse::CssNumericContext {
-        font_size_px: Some(f64::from(
-            style
-                .effective_zoom
-                .unzoom(style.clone_font_size().computed_size().px()),
-        )),
-        ..Default::default()
-    };
-    let coordinates = |property: SvgPropertyId| -> Option<smallvec::SmallVec<[f32; 1]>> {
-        match element.base_value(property)? {
-            SvgAttributeState::Missing => Some(smallvec::SmallVec::new()),
-            SvgAttributeState::Valid(SvgValue::LengthList(values)) => values
-                .iter()
-                .map(|length| {
-                    let basis = viewport.percentage_basis(match property {
-                        SvgPropertyId::Dx => "x",
-                        SvgPropertyId::Dy => "y",
-                        _ => property.name().local_name,
-                    });
-                    let value =
-                        resolve_svg_length(length.value, length.unit, basis, context)? as f32;
-                    value.is_finite().then_some(value)
-                })
-                .collect(),
-            _ => None,
-        }
-    };
-    let xs = coordinates(SvgPropertyId::X)?;
-    let ys = coordinates(SvgPropertyId::Y)?;
-    let dxs = coordinates(SvgPropertyId::Dx)?;
-    let dys = coordinates(SvgPropertyId::Dy)?;
-    let multi = [xs.len(), ys.len(), dxs.len(), dys.len()]
-        .into_iter()
-        .any(|len| len > 1);
-    if multi && (path_placement.is_some() || desired_length.is_some()) {
-        return None;
     }
-    let first = |coordinates: &[f32]| coordinates.first().copied().unwrap_or_default();
-    let x = first(&xs) + first(&dxs);
-    let y = if path_placement.is_none() {
-        first(&ys)
-    } else {
-        0.0
-    } + first(&dys);
+    let place_on_path = !input.paths.is_empty();
+    let reposition = place_on_path
+        || !input.lengths.is_empty()
+        || input.coordinates.iter().skip(1).any(|position| {
+            position.x.is_some()
+                || position.y.is_some()
+                || position.dx.is_some()
+                || position.dy.is_some()
+        });
+    let rotate = vertical
+        || input
+            .coordinates
+            .iter()
+            .any(|position| position.rotate.is_some());
+    let first = input.coordinates.first().copied().unwrap_or_default();
+    let origin = PaintPoint::new(
+        first.x.unwrap_or_default() + first.dx.unwrap_or_default(),
+        first.y.unwrap_or_default() + first.dy.unwrap_or_default(),
+    );
+    let collect_positions = reposition
+        || rotate
+        || !input.paint_servers.is_empty()
+        || !input.ranges.is_empty()
+        || input.spans.iter().any(|span| {
+            span.baseline_shift != 0.0
+                || span.decoration.is_some()
+                || span.style.clone_alignment_baseline() != AlignmentBaseline::Baseline
+                || !matches!(
+                    span.style.clone_dominant_baseline(),
+                    DominantBaseline::Auto | DominantBaseline::Alphabetic
+                )
+        });
     let mut layout = SvgTextLayout::shape(
         services,
         Arc::from(input.text),
-        &shape_style,
+        style,
         &input.spans,
-        PaintPoint::new(x, y),
-        !input.ranges.is_empty() || rotation.is_some() || desired_length.is_some() || multi,
+        if reposition { PaintPoint::ZERO } else { origin },
+        collect_positions,
     )?;
-    if multi {
-        layout.position_glyphs(&xs, &ys, &dxs, &dys, y, &shape_style);
+    layout.adjust_lengths(&input.lengths);
+    if reposition {
+        layout.position_glyphs(&input.coordinates, &input.spans, &input.paths, style);
     }
-    if let Some((path, offset)) = path_placement {
-        layout.place_on_path(&path, offset);
-    } else if let Some(length) = desired_length {
-        let length = resolve_svg_length(
-            length.value,
-            length.unit,
-            viewport.percentage_basis("width"),
-            context,
-        )?;
-        let stretch = match node.attribute_ns("", "lengthAdjust") {
-            None | Some("spacing") => false,
-            Some("spacingAndGlyphs") => true,
-            _ => return None,
-        };
-        layout.adjust_length(length as f32, stretch, x, &shape_style);
-    } else if let Some(rotation) = rotation {
-        layout.rotate_glyphs(&rotation);
+    if rotate || place_on_path {
+        layout.place_glyphs(&input.coordinates, &input.paths, style);
     }
     Some(NativeSvgText {
         layout: Arc::new(layout),
         ranges: input.ranges,
-        fill_server: match mode {
-            SvgTextPaintMode::FillMask(paint) => Some(paint),
-            _ => None,
-        },
+        paint_servers: input.paint_servers,
     })
 }
 
@@ -247,25 +190,6 @@ fn svg_text_path(
 ) -> Option<(SvgTextPath, f64)> {
     let dom = reads.dom_host();
     let tag = dom.element(handle)?;
-    if tag
-        .attribute_ns("", "method")
-        .is_some_and(|value| value != "align")
-        || tag
-            .attribute_ns("", "side")
-            .is_some_and(|value| value != "left")
-        || tag.attribute_ns("", "textLength").is_some()
-        || computed.clone_opacity() != 1.0
-        || !computed.clone_filter().0.is_empty()
-        || super::scene::has_mask(computed)
-        || super::scene::svg_filter_attribute(reads, handle, computed).is_some()
-        || !matches!(
-            computed.clone_clip_path(),
-            style::values::computed::basic_shape::ClipPath::None
-        )
-        || resolve_svg_transform(computed, viewport, || None)? != LayoutTransform2D::IDENTITY
-    {
-        return None;
-    }
     let mut path_length = None;
     let geometry = if let Some(data) = tag.attribute_ns("", "path") {
         moli_svg::parse_path_data(data)
@@ -285,22 +209,23 @@ fn svg_text_path(
         path_length = element.path_length();
         path
     };
-    let path = SvgTextPath::new(&geometry)?;
+    let path = if tag.attribute_ns("", "side") == Some("right") {
+        SvgTextPath::new(&geometry.reverse_subpaths())?
+    } else {
+        SvgTextPath::new(&geometry)?
+    };
     let offset = match dom
         .svg_element(handle)?
         .base_value(SvgPropertyId::StartOffset)?
     {
         SvgAttributeState::Missing => 0.0,
         SvgAttributeState::Valid(SvgValue::Length(length)) => {
-            let numeric = moli_css_parse::CssNumericContext {
-                font_size_px: Some(f64::from(
-                    computed
-                        .effective_zoom
-                        .unzoom(computed.clone_font_size().computed_size().px()),
-                )),
-                ..Default::default()
-            };
-            let value = resolve_svg_length(length.value, length.unit, path.length(), numeric)?;
+            let value = resolve_svg_length(
+                length.value,
+                length.unit,
+                path.length(),
+                numeric_context(computed),
+            )?;
             if let Some(path_length) =
                 path_length.filter(|_| length.unit != moli_svg::SvgLengthUnit::Percentage)
             {
@@ -314,88 +239,313 @@ fn svg_text_path(
     Some((path, offset))
 }
 
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
+
+fn xml_space(value: Option<&str>) -> Option<bool> {
+    match value {
+        Some("preserve") => Some(true),
+        Some("default") => Some(false),
+        _ => None,
+    }
+}
+
+fn font_size(style: &ComputedValues) -> f32 {
+    style
+        .effective_zoom
+        .unzoom(style.clone_font_size().computed_size().px())
+}
+
+fn numeric_context(style: &ComputedValues) -> moli_css_parse::CssNumericContext {
+    moli_css_parse::CssNumericContext {
+        font_size_px: Some(f64::from(font_size(style))),
+        ..Default::default()
+    }
+}
+
+fn baseline_shift(style: &ComputedValues, parent_size: f32) -> f32 {
+    use style::values::computed::font::LineHeight;
+    match style.clone_baseline_shift() {
+        BaselineShift::Keyword(BaselineShiftKeyword::Sub) => -parent_size / 5.0,
+        BaselineShift::Keyword(BaselineShiftKeyword::Super) => parent_size / 3.0,
+        BaselineShift::Keyword(_) => 0.0,
+        BaselineShift::Length(length) => {
+            let size = style.clone_font_size().computed_size().px();
+            let line_height = match style.clone_line_height() {
+                LineHeight::Normal => size * 1.2,
+                LineHeight::Number(number) => size * number.0,
+                LineHeight::Length(length) => length.0.px(),
+            };
+            style
+                .effective_zoom
+                .unzoom(length.resolve(Length::new(line_height)).px())
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct TextContext<'a> {
+    preserve_xml_space: bool,
+    baseline_shift: f32,
+    parent_font_size: f32,
+    decoration: Option<ServoArc<ComputedValues>>,
+    rotation: Option<(usize, &'a [f64])>,
+    opacity: f32,
+    brushes: [Option<NonZeroU32>; 2],
+}
+
 #[derive(Default)]
 struct SvgTextInput {
     text: String,
+    chars: usize,
     space_before_next_char: bool,
     spans: Vec<SvgTextSpan>,
     ranges: Vec<(NativeNodeId, Range<usize>)>,
+    coordinates: Vec<SvgTextPosition>,
+    paths: Vec<SvgTextPathSpan>,
+    lengths: Vec<SvgTextLengthSpan>,
+    paint_servers: Vec<SvgTextPaintServer>,
 }
 
 impl SvgTextInput {
+    #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
         reads: &dyn SvgLayoutSource<'_>,
         node: NativeNodeId,
         style: &ServoArc<ComputedValues>,
-        mode: &SvgTextPaintMode,
+        intent: SvgTextPaintIntent,
         viewport: SvgViewport,
+        mut context: TextContext<'_>,
         depth: usize,
     ) -> Option<()> {
-        if depth >= 128 || !text_style_supported(reads, node, style) {
-            return None;
+        if depth >= reads.max_tree_depth() || style.clone_display().is_none() {
+            return Some(());
         }
         let dom = reads.dom_host();
+        let tag = dom.element(node)?;
+        let element = dom.svg_element(node)?;
         let start = self.text.len();
-        let paint = text_paint(style, viewport, mode)?;
-        for child in dom.child_handles(node) {
-            let content = dom.node(child)?;
-            if content.is_text() || content.is_cdata_section() {
-                self.push_text(content.data_value()?, style, paint);
-            } else if let Some(tag) = content.as_element() {
-                if tag.is_svg_element("title") || tag.is_svg_element("desc") {
-                    continue;
-                }
-                if !tag.is_svg_element("tspan") {
-                    return None;
-                }
-                let span_style = reads.svg_computed_values(child)?;
-                if span_style.clone_display().is_none() {
-                    continue;
-                }
-                let span = dom.svg_element(child)?;
-                if span_style.clone_opacity() != 1.0
-                    || !span_style.clone_filter().0.is_empty()
-                    || !matches!(
-                        span_style.clone_clip_path(),
-                        style::values::computed::basic_shape::ClipPath::None
-                    )
-                    || super::scene::has_mask(&span_style)
-                    || super::scene::svg_filter_attribute(reads, child, &span_style).is_some()
-                    || resolve_svg_transform(&span_style, viewport, || None)?
-                        != LayoutTransform2D::IDENTITY
-                    || [
-                        SvgPropertyId::X,
-                        SvgPropertyId::Y,
-                        SvgPropertyId::Dx,
-                        SvgPropertyId::Dy,
-                        SvgPropertyId::Rotate,
-                        SvgPropertyId::TextLength,
-                    ]
-                    .into_iter()
-                    .any(|property| span.raw_attribute(property).is_some())
-                {
-                    return None;
-                }
-                self.collect(reads, child, &span_style, mode, viewport, depth + 1)?;
+        let first = self.chars;
+        if let Some(preserve) = xml_space(tag.attribute_ns(XML_NS, "space")) {
+            context.preserve_xml_space = preserve;
+        }
+        context.baseline_shift += baseline_shift(style, context.parent_font_size);
+        context.parent_font_size = font_size(style);
+        if depth != 0 {
+            context.opacity *= style.clone_opacity();
+        }
+        if matches!(intent, SvgTextPaintIntent::Paint)
+            && !style.clone_text_decoration_line().is_empty()
+        {
+            context.decoration = Some(style.clone());
+        }
+        let rotations = element.base_value(SvgPropertyId::Rotate);
+        let mut context = context;
+        if let Some(SvgAttributeState::Valid(SvgValue::NumberList(degrees))) = &rotations
+            && !degrees.is_empty()
+        {
+            context.rotation = Some((first, degrees));
+        }
+        let uses_paint = matches!(intent, SvgTextPaintIntent::Paint);
+        let first_server = self.paint_servers.len();
+        if uses_paint {
+            for (slot, (paint, property)) in [
+                (style.clone_fill(), LonghandId::Fill),
+                (style.clone_stroke(), LonghandId::Stroke),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let inherited = context.brushes[slot]
+                    .filter(|id| self.paint_servers[id.get() as usize - 1].paint == paint);
+                context.brushes[slot] = if matches!(
+                    paint.kind,
+                    SVGPaintKind::PaintServer(_)
+                        | SVGPaintKind::ContextFill
+                        | SVGPaintKind::ContextStroke
+                ) {
+                    inherited.or_else(|| {
+                        let id =
+                            NonZeroU32::new(u32::try_from(self.paint_servers.len() + 1).ok()?)?;
+                        self.paint_servers.push(SvgTextPaintServer {
+                            owner: node,
+                            range: start..start,
+                            paint,
+                            property,
+                        });
+                        Some(id)
+                    })
+                } else {
+                    None
+                };
             }
         }
-        if depth != 0 && start != self.text.len() {
+        let paint = text_paint(style, viewport, uses_paint, context.brushes);
+        for child in dom.child_handles(node) {
+            let Some(content) = dom.node(child) else {
+                continue;
+            };
+            if content.is_text() || content.is_cdata_section() {
+                if let Some(value) = content.data_value() {
+                    self.push_text(value, style, &paint, &context, uses_paint);
+                }
+            } else if let Some(tag) = content.as_element()
+                && let Some(child_style) = reads.svg_computed_values(child)
+            {
+                if tag.is_svg_element("textPath") && depth == 0 {
+                    let Some((path, start_offset)) =
+                        svg_text_path(reads, child, &child_style, viewport)
+                    else {
+                        continue;
+                    };
+                    let start = self.text.len();
+                    self.collect(
+                        reads,
+                        child,
+                        &child_style,
+                        intent,
+                        viewport,
+                        context.clone(),
+                        depth + 1,
+                    )?;
+                    if start != self.text.len() {
+                        self.paths.push(SvgTextPathSpan {
+                            range: start..self.text.len(),
+                            path,
+                            start_offset,
+                        });
+                    }
+                } else if tag.is_svg_element("tspan") || tag.is_svg_element("a") {
+                    self.collect(
+                        reads,
+                        child,
+                        &child_style,
+                        intent,
+                        viewport,
+                        context.clone(),
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        for server in &mut self.paint_servers[first_server..] {
+            if server.owner != node {
+                break;
+            }
+            server.range.end = self.text.len();
+        }
+        if start == self.text.len() {
+            return Some(());
+        }
+        if depth != 0 {
             self.ranges.push((node, start..self.text.len()));
+        }
+        if let Some(SvgAttributeState::Valid(SvgValue::Length(length))) =
+            element.base_value(SvgPropertyId::TextLength)
+            && let Some(length) = resolve_svg_length(
+                length.value,
+                length.unit,
+                viewport.percentage_basis("width"),
+                numeric_context(style),
+            )
+            && (length as f32).is_finite()
+            && length >= 0.0
+        {
+            self.lengths.push(SvgTextLengthSpan {
+                range: start..self.text.len(),
+                length: length as f32,
+                stretch_glyphs: tag.attribute_ns("", "lengthAdjust") == Some("spacingAndGlyphs"),
+            });
+        }
+        for (property, axis) in [
+            (SvgPropertyId::X, "x"),
+            (SvgPropertyId::Y, "y"),
+            (SvgPropertyId::Dx, "x"),
+            (SvgPropertyId::Dy, "y"),
+        ] {
+            let Some(SvgAttributeState::Valid(SvgValue::LengthList(lengths))) =
+                element.base_value(property)
+            else {
+                continue;
+            };
+            let basis = viewport.percentage_basis(axis);
+            let numeric = numeric_context(style);
+            for (index, length) in (first..self.chars).zip(lengths.iter()) {
+                let Some(length) = resolve_svg_length(length.value, length.unit, basis, numeric)
+                else {
+                    continue;
+                };
+                let length = length as f32;
+                if !length.is_finite() {
+                    continue;
+                }
+                let position = self.coordinate(index);
+                let coordinate = match property {
+                    SvgPropertyId::X => &mut position.x,
+                    SvgPropertyId::Y => &mut position.y,
+                    SvgPropertyId::Dx => &mut position.dx,
+                    SvgPropertyId::Dy => &mut position.dy,
+                    _ => unreachable!(),
+                };
+                // A descendant's explicit list entries override its ancestor's.
+                coordinate.get_or_insert(length);
+            }
         }
         Some(())
     }
 
-    fn push_text(&mut self, value: &str, style: &ServoArc<ComputedValues>, paint: TextPaint) {
+    fn coordinate(&mut self, index: usize) -> &mut SvgTextPosition {
+        if self.coordinates.len() <= index {
+            self.coordinates
+                .resize(index + 1, SvgTextPosition::default());
+        }
+        &mut self.coordinates[index]
+    }
+
+    fn push_character(&mut self, character: char, context: &TextContext<'_>) {
+        if let Some((first, degrees)) = context.rotation {
+            let index = (self.chars - first).min(degrees.len() - 1);
+            let character = self.chars;
+            self.coordinate(character).rotate = Some(degrees[index]);
+        }
+        self.chars += 1;
+        self.text.push(character);
+    }
+
+    fn push_text(
+        &mut self,
+        value: &str,
+        style: &ServoArc<ComputedValues>,
+        paint: &TextPaint,
+        context: &TextContext<'_>,
+        paint_effects: bool,
+    ) {
+        use white_space_collapse::T::{BreakSpaces, Collapse, Preserve, PreserveBreaks};
         let start = self.text.len();
+        let space = style.clone_white_space_collapse();
         for character in value.chars() {
-            if character.is_ascii_whitespace() {
-                self.space_before_next_char = !self.text.is_empty();
+            if matches!(space, Preserve | BreakSpaces)
+                || (space == Collapse && context.preserve_xml_space)
+            {
+                if std::mem::take(&mut self.space_before_next_char) {
+                    self.push_character(' ', context);
+                }
+                let character = match character {
+                    '\t' | '\r' => ' ',
+                    '\n' if space == Collapse => ' ',
+                    _ => character,
+                };
+                self.push_character(character, context);
+            } else if character == '\n' && space == PreserveBreaks {
+                self.space_before_next_char = false;
+                self.push_character('\n', context);
+            } else if character.is_ascii_whitespace() {
+                self.space_before_next_char = !self.text.is_empty() && !self.text.ends_with('\n');
             } else {
                 if std::mem::take(&mut self.space_before_next_char) {
-                    self.text.push(' ');
+                    self.push_character(' ', context);
                 }
-                self.text.push(character);
+                self.push_character(character, context);
             }
         }
         if start != self.text.len() {
@@ -403,36 +553,20 @@ impl SvgTextInput {
                 range: start..self.text.len(),
                 style: style.clone(),
                 color: paint.fill,
-                stroke: paint.stroke,
+                stroke: paint.stroke.clone().map(|mut stroke| {
+                    stroke.color.alpha *= context.opacity;
+                    stroke
+                }),
+                baseline_shift: context.baseline_shift,
+                decoration: context.decoration.clone(),
+                opacity: context.opacity,
+                brushes: context.brushes,
+                paint_effects,
             });
         }
     }
 }
 
-fn text_style_supported(
-    reads: &dyn SvgLayoutSource<'_>,
-    node: NativeNodeId,
-    style: &ComputedValues,
-) -> bool {
-    let Some(node) = reads.dom_host().element(node) else {
-        return false;
-    };
-    style.clone_direction() == direction::T::Ltr
-        && style.clone_writing_mode() == writing_mode::T::HorizontalTb
-        && style.clone_white_space_collapse() == white_space_collapse::T::Collapse
-        && node.attribute_ns("http://www.w3.org/XML/1998/namespace", "space") != Some("preserve")
-        && style.clone_alignment_baseline() == AlignmentBaseline::Baseline
-        && style.clone_baseline_shift() == BaselineShift::zero()
-        && matches!(
-            style.clone_dominant_baseline(),
-            DominantBaseline::Auto | DominantBaseline::Alphabetic
-        )
-        && style.clone_text_decoration_line().is_empty()
-        && style.clone_text_shadow().0.is_empty()
-        && !style.clone_display().is_none()
-}
-
-#[derive(Clone, Copy)]
 struct TextPaint {
     fill: PaintColor,
     stroke: Option<PaintTextStroke>,
@@ -441,72 +575,52 @@ struct TextPaint {
 fn text_paint(
     style: &ComputedValues,
     viewport: SvgViewport,
-    mode: &SvgTextPaintMode,
-) -> Option<TextPaint> {
-    use style::computed_values::stroke_linejoin;
-    use style::values::computed::SVGStrokeDashArray;
+    uses_paint: bool,
+    brushes: [Option<NonZeroU32>; 2],
+) -> TextPaint {
     use style::values::specified::svg::PaintOrder;
     if style.clone_visibility() != visibility::T::Visible {
-        return Some(TextPaint {
+        return TextPaint {
             fill: PaintColor::TRANSPARENT,
             stroke: None,
-        });
+        };
     }
-    match mode {
-        SvgTextPaintMode::Mask => {
-            return Some(TextPaint {
-                fill: PaintColor::new(1.0, 1.0, 1.0, 1.0),
-                stroke: None,
-            });
-        }
-        SvgTextPaintMode::FillMask(expected) => {
-            if style.clone_fill() != *expected
-                || !matches!(style.clone_stroke().kind, SVGPaintKind::None)
-            {
-                return None;
-            }
-            let SVGOpacity::Opacity(opacity) = style.clone_fill_opacity() else {
-                return None;
-            };
-            return Some(TextPaint {
-                fill: PaintColor::new(1.0, 1.0, 1.0, opacity),
-                stroke: None,
-            });
-        }
-        SvgTextPaintMode::Paint => {}
+    if !uses_paint {
+        return TextPaint {
+            fill: PaintColor::WHITE,
+            stroke: None,
+        };
     }
-    let fill = match (style.clone_fill().kind, style.clone_fill_opacity()) {
-        (SVGPaintKind::Color(fill), SVGOpacity::Opacity(opacity)) => {
-            computed_svg_color(style, fill, opacity)
+    let resolve = |paint: SVGPaint, opacity, server| {
+        let SVGOpacity::Opacity(opacity) = opacity else {
+            return PaintColor::TRANSPARENT;
+        };
+        match paint.kind {
+            SVGPaintKind::Color(fill) => computed_svg_color(style, fill, opacity),
+            _ if server => PaintColor::new(1.0, 1.0, 1.0, opacity),
+            _ => PaintColor::TRANSPARENT,
         }
-        (SVGPaintKind::None, _) => PaintColor::TRANSPARENT,
-        _ => return None,
     };
-    let stroke = match (
-        style.clone_stroke().kind,
+    let fill = resolve(
+        style.clone_fill(),
+        style.clone_fill_opacity(),
+        brushes[0].is_some(),
+    );
+    let stroke = resolve(
+        style.clone_stroke(),
         style.clone_stroke_opacity(),
-        svg_stroke_width(style, viewport),
-    ) {
-        (SVGPaintKind::None, _, _) | (_, _, None) => None,
-        (SVGPaintKind::Color(color), SVGOpacity::Opacity(opacity), Some(width)) => {
-            if !matches!(style.clone_stroke_dasharray(), SVGStrokeDashArray::Values(values) if values.is_empty())
-                || style.clone_stroke_linejoin() != stroke_linejoin::T::Miter
-                || style.clone_stroke_miterlimit().0 != PaintTextStroke::MITER_LIMIT
-            {
-                return None;
-            }
+        brushes[1].is_some(),
+    );
+    let stroke = (stroke.alpha > 0.0)
+        .then(|| {
             let order = style.clone_paint_order();
             let paint_first = (0..3)
                 .map(|index| order.order_at(index))
                 .find(|part| matches!(part, PaintOrder::Fill | PaintOrder::Stroke))
                 == Some(PaintOrder::Stroke);
-            Some(PaintTextStroke {
-                width: width as f32,
-                color: computed_svg_color(style, color, opacity),
-                paint_first,
-            })
-        }
-        _ => return None,
-    };
-    Some(TextPaint { fill, stroke })
+            resolve_svg_stroke_style(style, viewport, || 1.0)
+                .map(|outline| PaintTextStroke::svg(outline, stroke, paint_first))
+        })
+        .flatten();
+    TextPaint { fill, stroke }
 }

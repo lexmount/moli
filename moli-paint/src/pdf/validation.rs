@@ -151,7 +151,8 @@ fn glyphs(run: &PaintGlyphRun) -> bool {
         && run.glyphs.iter().all(|g| finite([g.x, g.y]))
         && run
             .stroke
-            .is_none_or(|s| s.width.is_finite() && s.width >= 0.0)
+            .as_ref()
+            .is_none_or(|s| s.width() >= 0.0 && s.outline().is_finite())
         && run.text.as_ref().is_none_or(|t| {
             t.clusters.len() == run.glyphs.len()
                 && t.clusters.iter().all(|r| t.text.get(r.clone()).is_some())

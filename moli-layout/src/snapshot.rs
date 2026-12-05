@@ -708,25 +708,78 @@ pub struct PaintGlyphRun {
     pub text: Option<PaintTextSemantics>,
     /// Maps the glyph positions from their layout coordinate space to viewport CSS pixels.
     pub transform: PaintTransform2D,
-    /// `-webkit-text-stroke` paint, if any.
+    /// Stroke paint, if any.
     pub stroke: Option<PaintTextStroke>,
 }
 
-/// `-webkit-text-stroke` paint for one glyph run.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Outline stroke paint for one glyph run.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintTextStroke {
-    /// Stroke width in CSS pixels, centered on the glyph outline.
-    pub width: f32,
-    /// Resolved `-webkit-text-stroke-color`.
+    geometry: TextStrokeGeometry,
     pub color: PaintColor,
     /// `paint-order` paints the stroke before (beneath) the fill.
     pub paint_first: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TextStrokeGeometry {
+    Css(f32),
+    Svg(std::sync::Arc<kurbo::Stroke>),
 }
 
 impl PaintTextStroke {
     /// Ordinary HTML text uses miter joins with this fixed limit, matching
     /// Chromium's PaintFlags. Backends must not substitute their defaults.
     pub const MITER_LIMIT: f32 = 4.0;
+
+    pub fn css(width: f32, color: PaintColor, paint_first: bool) -> Self {
+        Self {
+            geometry: TextStrokeGeometry::Css(width),
+            color,
+            paint_first,
+        }
+    }
+
+    pub fn svg(outline: kurbo::Stroke, color: PaintColor, paint_first: bool) -> Self {
+        Self {
+            geometry: TextStrokeGeometry::Svg(std::sync::Arc::new(outline)),
+            color,
+            paint_first,
+        }
+    }
+
+    pub fn width(&self) -> f32 {
+        match &self.geometry {
+            TextStrokeGeometry::Css(width) => *width,
+            TextStrokeGeometry::Svg(stroke) => stroke.width as f32,
+        }
+    }
+
+    pub fn outline(&self) -> std::borrow::Cow<'_, kurbo::Stroke> {
+        use std::borrow::Cow;
+        match &self.geometry {
+            TextStrokeGeometry::Css(width) => Cow::Owned(
+                kurbo::Stroke::new(f64::from(*width))
+                    .with_join(kurbo::Join::Miter)
+                    .with_miter_limit(f64::from(Self::MITER_LIMIT)),
+            ),
+            TextStrokeGeometry::Svg(stroke) => Cow::Borrowed(stroke),
+        }
+    }
+
+    pub fn outline_outset(&self, embolden: f32) -> f32 {
+        let extent = match &self.geometry {
+            TextStrokeGeometry::Css(_) => Self::MITER_LIMIT,
+            TextStrokeGeometry::Svg(stroke) => {
+                if stroke.join == kurbo::Join::Miter {
+                    stroke.miter_limit.max(1.0) as f32
+                } else {
+                    1.0
+                }
+            }
+        };
+        (self.width().max(0.0) * 0.5 + embolden.max(0.0)) * extent
+    }
 
     /// Conservative ink expansion in local CSS pixels for a centered miter
     /// stroke, including the widening used to follow synthetic bold.

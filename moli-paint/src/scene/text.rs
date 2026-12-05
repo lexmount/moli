@@ -15,9 +15,8 @@ use anyrender::PaintScene;
 use anyrender::{Filter, filters::FilterEffect};
 use moli_layout::{
     PaintColor, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle, PaintTextShadow,
-    PaintTextStroke,
 };
-use peniko::kurbo::{Affine, BezPath, Cap, Join, Rect, Stroke, Vec2};
+use peniko::kurbo::{Affine, BezPath, Cap, Rect, Stroke, Vec2};
 use peniko::{Fill, Mix};
 use std::sync::Arc;
 
@@ -113,10 +112,13 @@ pub(super) fn paint_glyph_run(
             y: glyph.y,
         })
     };
-    let stroke = run.stroke.and_then(|stroke| {
-        let width = finite_nonnegative(stroke.width);
-        (width > 0.0 && stroke.color.alpha > 0.0).then_some((stroke, width))
+    let stroke = run.stroke.as_ref().and_then(|stroke| {
+        (finite_nonnegative(stroke.width()) > 0.0 && stroke.color.alpha > 0.0)
+            .then(|| (stroke, stroke.outline()))
     });
+    let stroke_first = stroke
+        .as_ref()
+        .is_some_and(|(stroke, _)| stroke.paint_first);
     #[cfg(all(target_os = "ios", target_arch = "aarch64", target_abi = ""))]
     if let Some(path) = ios::outline(
         font.font.data.id(),
@@ -126,12 +128,10 @@ pub(super) fn paint_glyph_run(
         glyph_embolden,
     ) {
         let paint_stroke = |scene: &mut _| {
-            if let Some((stroke, width)) = stroke {
+            if let Some((stroke, outline)) = &stroke {
                 PaintScene::stroke(
                     scene,
-                    &Stroke::new(f64::from(width))
-                        .with_join(Join::Miter)
-                        .with_miter_limit(f64::from(PaintTextStroke::MITER_LIMIT)),
+                    outline.as_ref(),
                     transform,
                     to_backend_color(stroke.color),
                     None,
@@ -139,7 +139,6 @@ pub(super) fn paint_glyph_run(
                 );
             }
         };
-        let stroke_first = stroke.is_some_and(|(stroke, _)| stroke.paint_first);
         if stroke_first {
             paint_stroke(scene);
         }
@@ -158,7 +157,7 @@ pub(super) fn paint_glyph_run(
     // Fill and stroke prepare the same expanded outline. Stroke width remains
     // independent of synthetic weight, preserving both sides of the contour.
     let paint_stroke = |scene: &mut _| {
-        if let Some((stroke, width)) = stroke {
+        if let Some((stroke, outline)) = &stroke {
             PaintScene::draw_glyphs(
                 scene,
                 &font.font,
@@ -166,9 +165,7 @@ pub(super) fn paint_glyph_run(
                 false,
                 &run.normalized_coords,
                 glyph_embolden,
-                &Stroke::new(f64::from(width))
-                    .with_join(Join::Miter)
-                    .with_miter_limit(f64::from(PaintTextStroke::MITER_LIMIT)),
+                outline.as_ref(),
                 to_backend_color(stroke.color),
                 1.0,
                 transform,
@@ -177,7 +174,6 @@ pub(super) fn paint_glyph_run(
             );
         }
     };
-    let stroke_first = stroke.is_some_and(|(stroke, _)| stroke.paint_first);
     if stroke_first {
         paint_stroke(scene);
     }
