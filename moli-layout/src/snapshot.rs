@@ -495,11 +495,11 @@ pub enum PaintCompositeMode {
     Xor,
 }
 
-/// One CSS filter function after computed-value resolution.
+/// One resolved CSS filter function or an SVG filter's named operations.
 ///
 /// A CSS filter list is serialized as nested single-filter layers so the CPU
 /// backend never silently truncates AnyRender's filter graph to its first node.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PaintFilter {
     Blur(f32),
     Brightness(f32),
@@ -519,6 +519,7 @@ pub enum PaintFilter {
         blur_radius: f32,
         color: PaintColor,
     },
+    SvgGraph(std::sync::Arc<crate::svg::SvgFilterGraph>),
 }
 
 /// One resolved CSS box shadow.

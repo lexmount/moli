@@ -170,7 +170,7 @@ document.body.innerHTML = '<div id=identity><div id=child></div></div><div id=mi
             .fragments
             .iter()
             .filter_map(|fragment| match fragment {
-                moli_layout::PaintFragment::PushLayer { filter, .. } => *filter,
+                moli_layout::PaintFragment::PushLayer { filter, .. } => filter.clone(),
                 _ => None,
             })
             .collect();

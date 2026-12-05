@@ -103,7 +103,8 @@ pub(crate) fn backend_filter(filter: &PaintFilter) -> Option<Filter> {
         | PaintFilter::Opacity(_)
         | PaintFilter::Saturate(_)
         | PaintFilter::Sepia(_)
-        | PaintFilter::LuminanceToAlpha { .. } => return None,
+        | PaintFilter::LuminanceToAlpha { .. }
+        | PaintFilter::SvgGraph(_) => return None,
     };
     Some(Filter::single(effect))
 }
