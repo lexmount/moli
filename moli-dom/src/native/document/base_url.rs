@@ -156,7 +156,9 @@ impl NativeDom {
                 .join(href)
                 .ok()
                 .filter(|url| !matches!(url.scheme(), "data" | "javascript"));
-            if let Some(url) = &url {
+            if let Some(url) = &url
+                && !href.is_empty()
+            {
                 policy_check = Some(DocumentBaseUrlPolicyCheck {
                     document: document_node_id,
                     element: *element,
