@@ -8,8 +8,8 @@ use std::{
 };
 
 use moli_css_parse::CssNumericContext;
-use moli_dom::native::{DomHost, NativeDom, NativeNodeId};
-use moli_image::{MAX_SVG_ELEMENT_DEPTH, RgbaImage, SvgDecodeError, SvgImageMetadata};
+use moli_dom::native::{DomHost, NativeDom, NativeNodeId, ShadowRootBindingSnapshot};
+use moli_image::{RgbaImage, SvgDecodeError, SvgImageMetadata};
 use moli_layout::{
     DocumentLayoutServices, LayoutImageResource, LayoutSize, LayoutTransform2D,
     svg::{SvgPaintScene, SvgSceneNode, SvgViewport},
@@ -30,15 +30,24 @@ use crate::{SvgLayoutSource, collect_svg_input, inert_style::ImageStylesheets, u
 
 const MAX_SVG_IMAGE_NODES: usize = 262_144;
 const MAX_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SVG_ELEMENT_DEPTH: usize = 5_000;
+const MAX_EMBEDDED_SVG_DEPTH: usize = 8;
+
+enum EmbeddedImage {
+    Raster(Arc<RgbaImage>),
+    Svg(Arc<SvgImageDocument>),
+}
 
 /// One inert NativeDom and its stylesheet rules. Each layout evaluates its
 /// own viewport, while active consumers can share identical paint scenes.
 pub struct SvgImageDocument {
     dom: NativeDom,
+    shadow_bindings: Vec<ShadowRootBindingSnapshot>,
     root: NativeNodeId,
     metadata: SvgImageMetadata,
     stylesheets: ImageStylesheets,
-    embedded_rasters: HashMap<NativeNodeId, Arc<RgbaImage>>,
+    embedded_images: HashMap<NativeNodeId, EmbeddedImage>,
+    embedded_bytes: usize,
     depth: usize,
     layouts: Mutex<HashMap<[u32; 2], Weak<SvgPaintScene>>>,
 }
@@ -66,6 +75,15 @@ pub enum SvgImageDocumentError {
 
 impl SvgImageDocument {
     pub fn parse(bytes: &[u8], url: Url) -> Result<Self, SvgImageDocumentError> {
+        Self::parse_document(bytes, url, MAX_EMBEDDED_IMAGE_BYTES, 0)
+    }
+
+    fn parse_document(
+        bytes: &[u8],
+        url: Url,
+        embedded_budget: usize,
+        embedding_depth: usize,
+    ) -> Result<Self, SvgImageDocumentError> {
         let metadata = moli_image::probe_svg_image(bytes)?;
         let text = std::str::from_utf8(bytes).map_err(|_| SvgImageDocumentError::InvalidUtf8)?;
         let mut host = DomHost::from_dom(NativeDom::new_xml(url.clone()));
@@ -87,13 +105,23 @@ impl SvgImageDocument {
             .ok_or(SvgImageDocumentError::InvalidDocument)?;
         let depth = checked_depth(&host, root)?;
         let stylesheets = ImageStylesheets::parse(&host, document, &url);
-        let embedded_rasters = embedded_rasters(&host);
+        let (embedded_images, embedded_bytes) =
+            embedded_images(&host, embedded_budget, embedding_depth);
+        let initial_nodes = host.dom().len();
+        use_tree::initialize_image_uses(&mut host);
+        let depth = if host.dom().len() == initial_nodes {
+            depth
+        } else {
+            checked_depth(&host, root)?
+        };
         Ok(Self {
+            shadow_bindings: host.snapshot_shadow_root_bindings(),
             dom: host.into_dom(),
             root,
             metadata,
             stylesheets,
-            embedded_rasters,
+            embedded_images,
+            embedded_bytes,
             depth,
             layouts: Mutex::default(),
         })
@@ -103,23 +131,19 @@ impl SvgImageDocument {
         self.metadata
     }
 
-    /// Counts the fixed node storage and decoded embedded pixels in addition
+    /// Counts the fixed node storage and decoded embedded images in addition
     /// to the encoded-source estimate for attributes and stylesheets.
     pub fn retained_byte_estimate(&self, encoded_len: usize) -> usize {
         let nodes = self
             .dom
             .len()
             .saturating_mul(size_of::<moli_dom::native::Node>());
-        let pixels = self
-            .embedded_rasters
-            .values()
-            .map(|image| image.rgba.len())
-            .sum::<usize>();
         encoded_len
             .saturating_mul(2)
             .saturating_add(nodes)
             .max(encoded_len.saturating_mul(8))
-            .saturating_add(pixels)
+            .saturating_add(size_of_val(self.shadow_bindings.as_slice()))
+            .saturating_add(self.embedded_bytes)
     }
 
     pub fn layout(&self, size: LayoutSize) -> Option<Arc<SvgPaintScene>> {
@@ -158,7 +182,7 @@ impl SvgImageDocument {
 
     fn layout_image(&self, size: LayoutSize) -> Option<SvgPaintScene> {
         let mut host = DomHost::from_dom(self.dom.clone());
-        use_tree::initialize_image_uses(&mut host);
+        host.restore_shadow_root_bindings(self.shadow_bindings.clone());
         let computed = self.stylesheets.compute(&host, self.root, size);
         let source = ImageLayoutSource {
             document: self,
@@ -217,13 +241,21 @@ fn checked_depth(host: &DomHost, root: NativeNodeId) -> Result<usize, SvgImageDo
                 .filter(|&child| host.element(child).is_some())
                 .map(|child| (child, depth + 1)),
         );
+        if let Some((shadow, _)) = host.svg_use_instance(node) {
+            pending.extend(host.child_handles(shadow).map(|child| (child, depth + 1)));
+        }
     }
     Ok(max_depth)
 }
 
-fn embedded_rasters(host: &DomHost) -> HashMap<NativeNodeId, Arc<RgbaImage>> {
-    let mut remaining = MAX_EMBEDDED_IMAGE_BYTES;
-    host.dom()
+fn embedded_images(
+    host: &DomHost,
+    budget: usize,
+    embedding_depth: usize,
+) -> (HashMap<NativeNodeId, EmbeddedImage>, usize) {
+    let mut remaining = budget;
+    let images = host
+        .dom()
         .nodes()
         .filter_map(|node| {
             let element = node
@@ -238,8 +270,25 @@ fn embedded_rasters(host: &DomHost) -> HashMap<NativeNodeId, Arc<RgbaImage>> {
             }
             let (bytes, mime) =
                 data_url_body_and_computed_mime_type(href, MimeSniffingContext::Image)?;
-            if !is_image_mime_essence(&mime) || is_svg_image_mime_essence(&mime) {
+            if !is_image_mime_essence(&mime) || bytes.len() > remaining {
                 return None;
+            }
+            if is_svg_image_mime_essence(&mime) {
+                if embedding_depth >= MAX_EMBEDDED_SVG_DEPTH {
+                    return None;
+                }
+                let document_charge = bytes.len().checked_mul(8)?;
+                let child_budget = remaining.checked_sub(document_charge)?;
+                let base = Url::parse("about:blank").expect("valid inert SVG base URL");
+                let svg = SvgImageDocument::parse_document(
+                    &bytes,
+                    base,
+                    child_budget,
+                    embedding_depth + 1,
+                )
+                .ok()?;
+                remaining = remaining.checked_sub(svg.retained_byte_estimate(bytes.len()))?;
+                return Some((node.id(), EmbeddedImage::Svg(Arc::new(svg))));
             }
             let metadata = moli_image::probe_raster_image(&bytes).ok()?;
             if metadata.decoded_byte_len() > remaining {
@@ -249,9 +298,10 @@ fn embedded_rasters(host: &DomHost) -> HashMap<NativeNodeId, Arc<RgbaImage>> {
                 .ok()?
                 .image;
             remaining -= image.rgba.len();
-            Some((node.id(), Arc::new(image)))
+            Some((node.id(), EmbeddedImage::Raster(Arc::new(image))))
         })
-        .collect()
+        .collect();
+    (images, budget - remaining)
 }
 
 struct ImageLayoutSource<'a> {
@@ -329,13 +379,21 @@ impl<'dom> SvgLayoutSource<'dom> for ImageLayoutSource<'dom> {
             .host
             .svg_use_source_for_node(element)
             .map_or(element, |(_, source)| source);
-        let pixels = self.document.embedded_rasters.get(&source)?.clone();
-        Some(LayoutImageResource {
-            intrinsic_width: pixels.width as f32,
-            intrinsic_height: pixels.height as f32,
-            pixels: Some(pixels),
-            svg: None,
-            svg_scene: None,
+        Some(match self.document.embedded_images.get(&source)? {
+            EmbeddedImage::Raster(pixels) => LayoutImageResource {
+                intrinsic_width: pixels.width as f32,
+                intrinsic_height: pixels.height as f32,
+                pixels: Some(pixels.clone()),
+                svg: None,
+                svg_scene: None,
+            },
+            EmbeddedImage::Svg(svg) => LayoutImageResource {
+                intrinsic_width: svg.metadata().concrete_width,
+                intrinsic_height: svg.metadata().concrete_height,
+                pixels: None,
+                svg: Some(svg.clone()),
+                svg_scene: None,
+            },
         })
     }
 
@@ -482,5 +540,59 @@ mod tests {
         assert_eq!(at(&rendered, 14, 5), [0, 0, 0, 0]);
         assert_eq!(at(&rendered, 16, 5), [0, 0, 255, 255]);
         assert_eq!(at(&rendered, 22, 5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn image_document_paints_inert_embedded_raster_and_vector_images() {
+        let parsed = image(br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10">
+            <image width="10" height="10" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAFUlEQVR4nGP4z8BAEBFWMapoABQBAPuQj3FCf3VbAAAAAElFTkSuQmCC"/>
+            <image x="10" width="10" height="10" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2010%2010'%3E%3Crect%20width='10'%20height='10'%20fill='lime'/%3E%3C/svg%3E"/>
+            <image x="20" width="10" height="10" href="https://example.test/outer.png"/>
+        </svg>"#);
+        let rendered = pixels(&parsed.layout(LayoutSize::new(30.0, 10.0)).unwrap());
+        assert_eq!(at(&rendered, 5, 5), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 15, 5), [0, 255, 0, 255]);
+        assert_eq!(at(&rendered, 25, 5), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn image_document_intersects_nested_clips_and_unions_the_clipped_children() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
+            <clipPath id="child"><rect x="6" width="6" height="12"/></clipPath>
+            <clipPath id="outer"><rect x="9" width="10" height="12"/></clipPath>
+            <clipPath id="combined" clip-path="url(#outer)">
+                <rect width="16" height="12" clip-path="url(#child)"/>
+                <rect x="15" width="9" height="12"/>
+            </clipPath>
+            <rect width="32" height="12" fill="red" clip-path="url(#combined)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(32.0, 12.0)).unwrap());
+        for x in 0..32 {
+            let expected = if (9..12).contains(&x) || (15..19).contains(&x) {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 0, 0]
+            };
+            assert_eq!(at(&rendered, x, 5), expected, "pixel {x}");
+        }
+    }
+
+    #[test]
+    fn image_document_layers_masks_on_mask_contents() {
+        let parsed = image(br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
+            <mask id="inner" mask-type="alpha"><rect x="8" width="8" height="12" fill="black"/></mask>
+            <mask id="outer" mask="url(#inner)">
+                <g mask="url(#inner)"><rect width="32" height="12" fill="white"/></g>
+                <rect x="22" width="8" height="12" fill="white"/>
+            </mask>
+            <rect width="32" height="12" fill="red" mask="url(#outer)"/>
+        </svg>"##);
+        let rendered = pixels(&parsed.layout(LayoutSize::new(32.0, 12.0)).unwrap());
+        assert_eq!(at(&rendered, 5, 5), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 11, 5), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 18, 5), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 25, 5), [255, 0, 0, 255]);
     }
 }

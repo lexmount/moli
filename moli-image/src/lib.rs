@@ -26,6 +26,6 @@ pub use raster::{
 };
 pub use rgba::{GAUSSIAN_BLUR_OUTSET, RgbaImage, RgbaImageError, validate_gaussian_blur};
 pub use svg::{
-    MAX_ENCODED_SVG_BYTES, MAX_SVG_ELEMENT_DEPTH, SvgDecodeError, SvgImageMetadata,
-    probe_svg_image, svg_image_metadata_from_root_attributes,
+    MAX_ENCODED_SVG_BYTES, SvgDecodeError, SvgImageMetadata, probe_svg_image,
+    svg_image_metadata_from_root_attributes,
 };

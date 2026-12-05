@@ -12,6 +12,7 @@
 mod filters;
 mod shadows;
 mod svg_filter;
+mod svg_image;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,7 @@ use peniko::{
 #[cfg(feature = "molio")]
 use std::ops::Range;
 use std::sync::Arc;
+use svg_image::SvgImageRasterCache;
 
 /// Maximum estimated RGBA bytes simultaneously owned by the output and nested
 /// filter surfaces in one raster call.
@@ -54,7 +56,7 @@ pub enum RasterPixelFormat {
     Bgra8,
 }
 
-/// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
+/// Rasterizes a native SVG image into row-major, straight-alpha RGBA8 pixels.
 pub fn raster_svg_scene(
     scene: &moli_layout::svg::SvgPaintScene,
     width: u32,
@@ -75,6 +77,7 @@ pub fn raster_svg_scene(
     raster_snapshot(&snapshot)
 }
 
+/// Rasterizes an owned snapshot to row-major, straight-alpha RGBA8 pixels with Vello CPU.
 pub fn raster_snapshot(snapshot: &PaintSnapshot) -> Result<RasterImage, PaintError> {
     let (dimensions, _) = validated_snapshot_layout(snapshot)?;
     let mut rgba = vec![0; dimensions.byte_len];
@@ -240,6 +243,7 @@ pub fn raster_snapshot_rows_into(
     };
     let mut recording = anyrender::Scene::new();
     let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
+    let mut svg_images = SvgImageRasterCache::default();
     paint_fragment_stream(
         &mut recording,
         snapshot,
@@ -253,6 +257,7 @@ pub fn raster_snapshot_rows_into(
             f64::from(end),
         ),
         &mut shadow_image_bytes,
+        &mut svg_images,
     );
     let mut renderer = VelloCpuImageRenderer::new(region.width, region.height);
     renderer.render(
@@ -291,6 +296,7 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
         |scene| {
             paint_canvas(scene, snapshot.canvas_color, dimensions);
             let mut shadow_image_bytes = shadows::MAX_RASTER_SHADOW_IMAGE_BYTES;
+            let mut svg_images = SvgImageRasterCache::default();
             paint_fragment_stream(
                 scene,
                 snapshot,
@@ -304,6 +310,7 @@ fn render_snapshot(snapshot: &PaintSnapshot, dimensions: RasterBufferLayout, pix
                     f64::from(dimensions.height),
                 ),
                 &mut shadow_image_bytes,
+                &mut svg_images,
             );
         },
         pixels,
@@ -423,6 +430,7 @@ fn paint_fragment_stream(
     dimensions: RasterBufferLayout,
     output: Rect,
     shadow_image_bytes: &mut usize,
+    svg_images: &mut SvgImageRasterCache,
 ) {
     // Keep the needed source region for each native filter. Unfiltered layers
     // and clips inherit it, and popping a filter restores its parent's region.
@@ -445,7 +453,9 @@ fn paint_fragment_stream(
             continue;
         }
         if let PaintFragment::SvgImage(image) = fragment {
-            if let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image) {
+            if !svg_images.paint(scene, snapshot, image, scale, input)
+                && let Some(svg) = crate::scene::svg_image_snapshot(snapshot, image)
+            {
                 paint_fragment_stream(
                     scene,
                     &svg,
@@ -454,6 +464,7 @@ fn paint_fragment_stream(
                     dimensions,
                     input,
                     shadow_image_bytes,
+                    svg_images,
                 );
             }
             index += 1;
@@ -526,6 +537,7 @@ fn paint_fragment_stream(
                     dimensions,
                     output,
                     shadow_image_bytes,
+                    svg_images,
                 );
             },
             &mut filtered_rgba,

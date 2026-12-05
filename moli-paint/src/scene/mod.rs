@@ -23,7 +23,9 @@ use border::paint_border;
 use brush::{paint_fill, paint_stroke};
 pub(crate) use effects::{backend_filter, paint_box_shadow};
 use image::{paint_image, paint_svg_image};
-pub(crate) use image::{svg_image_snapshot, svg_scene_snapshot};
+pub(crate) use image::{
+    positioned_svg_image, raster_brush, svg_image_snapshot, svg_scene_snapshot,
+};
 use moli_layout::{PaintBlendMode, PaintColor, PaintCompositeMode, PaintFragment, PaintSnapshot};
 use peniko::kurbo::Rect;
 use peniko::{BlendMode, Color, Compose, Mix};

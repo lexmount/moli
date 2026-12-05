@@ -556,6 +556,36 @@ fn snapshot_svg_resource_rasterizes_at_its_resolved_destination_size() {
 }
 
 #[test]
+fn repeated_device_aligned_svg_images_keep_the_same_pixels() {
+    let source = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+        <linearGradient id="fill"><stop stop-color="red" stop-opacity=".2"/>
+            <stop offset="1" stop-color="blue" stop-opacity=".7"/></linearGradient>
+        <circle cx="10" cy="10" r="8.5" fill="url(#fill)"/>
+    </svg>"##;
+    let render = |reuse| {
+        let mut snapshot = snapshot(40, 20, 2.0);
+        let first = native_svg_scene(source, 20.0, 20.0);
+        for column in 0..2 {
+            let svg = if reuse || column == 0 {
+                first.clone()
+            } else {
+                native_svg_scene(source, 20.0, 20.0)
+            };
+            let image = snapshot.add_svg_image(svg);
+            snapshot.push_fragment(PaintFragment::SvgImage(PaintSvgImage {
+                image,
+                destination: PaintRect::new((column * 20) as f32, 0.0, 20.0, 20.0),
+                transform: PaintTransform2D::IDENTITY,
+            }));
+        }
+        raster_snapshot(&snapshot).unwrap()
+    };
+    let actual = render(true);
+    let expected = render(false);
+    assert!(actual.rgba == expected.rgba);
+}
+
+#[test]
 fn tiled_svg_image_applies_software_mask_before_repetition() {
     use moli_layout::{LayoutSize, PaintTileAxis, PaintTileGrid, PaintTileSource, PaintTiles};
 

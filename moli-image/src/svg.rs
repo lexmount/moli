@@ -9,8 +9,6 @@
 /// larger tree. Keeping this below the raster input limit bounds that expansion
 /// before the image document is parsed.
 pub const MAX_ENCODED_SVG_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum XML element nesting admitted to SVG scene conversion.
-pub const MAX_SVG_ELEMENT_DEPTH: usize = 5_000;
 
 const DEFAULT_OBJECT_WIDTH: f32 = 300.0;
 const DEFAULT_OBJECT_HEIGHT: f32 = 150.0;
