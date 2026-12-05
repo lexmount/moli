@@ -1466,7 +1466,7 @@ fn define_intersection_observer_slots(
     Some(())
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct IntersectionRectData {
     x: f64,
     y: f64,

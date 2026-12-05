@@ -332,6 +332,20 @@ where
         Some((root, frozen.input(root)?.embedded_layout_for_slot(index)?))
     }
 
+    /// Outer-to-inner embeddings on the way to a source's owning CSS tree.
+    pub(super) fn embedded_svg_css_ancestry<'tree>(
+        &'tree self,
+        source: N,
+    ) -> impl Iterator<Item = (&'tree Self, N, &'tree crate::InlineSvgEmbeddedLayout<N>)> {
+        let embedding = move |tree: &'tree Self| {
+            let (root, subtree) = tree.embedded_svg_css_layout(source)?;
+            Some((tree, root, subtree))
+        };
+        std::iter::successors(embedding(self), move |&(_, _, subtree)| {
+            embedding(&subtree.tree)
+        })
+    }
+
     pub(super) fn embedded_svg_css_space(
         &self,
         root: N,
@@ -345,7 +359,10 @@ where
         Some(space)
     }
 
-    fn local_svg_viewport_space(&self, source: N) -> Option<(LayoutSize, FrozenCoordinateSpace)> {
+    pub(super) fn local_svg_viewport_space(
+        &self,
+        source: N,
+    ) -> Option<(LayoutSize, FrozenCoordinateSpace)> {
         let viewport = self.svg_viewports.get(&source)?;
         let geometry = self.box_geometry(viewport.owner)?;
         let mut space = self.coordinate_space(geometry.coordinate_space)?;

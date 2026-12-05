@@ -404,8 +404,9 @@ fn real_intersection_entry_metrics(
     geometry: Option<&moli_layout::LayoutIntersectionGeometry>,
     embedded: Option<&EmbeddedIntersectionGeometry>,
 ) -> IntersectionEntryMetrics {
+    let target_to_viewport = geometry.map_or(LayoutTransform2D::IDENTITY, |g| g.to_viewport);
     let target_rect = geometry
-        .and_then(|geometry| rect_from_quads(&geometry.target_rects))
+        .and_then(|geometry| rect_from_quads(&geometry.target_rects, target_to_viewport))
         .unwrap_or_default();
     let expose_root_bounds = embedded.is_none_or(|frame| frame.expose_root_bounds);
     let path = embedded.and_then(|frame| frame.path.as_ref());
@@ -444,7 +445,20 @@ fn real_intersection_entry_metrics(
                 && target_is_intersection_observable(dom_host, target, options)
         })
         .and_then(|geometry| {
-            clip_intersection(target_rect, geometry, root_rect, path, with_scroll_margin)
+            let target_in_root_viewport = if target_to_viewport == LayoutTransform2D::IDENTITY {
+                target_rect
+            } else {
+                rect_from_quads(&geometry.target_rects, LayoutTransform2D::IDENTITY)
+                    .unwrap_or_default()
+            };
+            clip_intersection(
+                target_in_root_viewport,
+                geometry,
+                root_rect,
+                path,
+                with_scroll_margin,
+            )
+            .map(|rect| transform_rect(rect, target_to_viewport))
         });
     let raw_is_intersecting = intersection.is_some();
     let intersection_rect = intersection.unwrap_or_default();
@@ -463,7 +477,11 @@ fn real_intersection_entry_metrics(
         ),
         ratio,
         target_rect,
-        root_rect: expose_root_bounds.then_some(root_rect),
+        root_rect: expose_root_bounds.then(|| {
+            let root_to_viewport =
+                root_geometry.map_or(LayoutTransform2D::IDENTITY, |g| g.to_viewport);
+            transform_rect(root_rect, root_to_viewport)
+        }),
         intersection_rect,
     }
 }
@@ -491,16 +509,22 @@ fn clip_intersection(
         } else {
             rect_from_quad(segment.root_rect)
         };
-        let mut clips = segment
-            .ancestor_clips
-            .iter()
-            .map(|clip| (rect_from_quad(clip.rect), clip.is_scrollport))
-            .chain(std::iter::once((
-                viewport,
-                segment.root_is_scroll_container,
-            )));
-        intersection = clips.try_fold(intersection, |rect, (clip, is_scrollport)| {
-            let clip = with_scroll_margin(clip, is_scrollport);
+        let clips = segment.ancestor_clips.iter().map(|clip| {
+            // Resolve scroll margins in the scrollport's CSS pixels before
+            // applying an embedding transform such as an SVG viewBox scale.
+            let local = rect_from_quad(clip.rect);
+            let expanded = with_scroll_margin(local, clip.is_scrollport);
+            if expanded == local {
+                rect_from_quad(clip.to_root_viewport.map_quad(clip.rect))
+            } else {
+                transform_rect(expanded, clip.to_root_viewport)
+            }
+        });
+        let mut clips = clips.chain(std::iter::once(with_scroll_margin(
+            viewport,
+            segment.root_is_scroll_container,
+        )));
+        intersection = clips.try_fold(intersection, |rect, clip| {
             rect.intersects_or_touches(clip)
                 .then(|| rect.intersection(clip))
         })?;
@@ -525,10 +549,13 @@ fn transform_rect(
     )))
 }
 
-fn rect_from_quads(quads: &[moli_layout::LayoutQuad]) -> Option<IntersectionRectData> {
+fn rect_from_quads(
+    quads: &[moli_layout::LayoutQuad],
+    to_viewport: LayoutTransform2D,
+) -> Option<IntersectionRectData> {
     quads
         .iter()
-        .map(|quad| rect_from_quad(*quad))
+        .map(|&quad| rect_from_quad(to_viewport.map_quad(quad)))
         .reduce(|left, right| {
             let x = left.x.min(right.x);
             let y = left.y.min(right.y);

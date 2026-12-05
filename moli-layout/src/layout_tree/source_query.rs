@@ -137,14 +137,17 @@ where
 
     /// Returns the principal CSS box and the tree that owns its local box IDs.
     pub fn principal_box_for_source(&self, source: N) -> Option<(&Self, &FrozenLayoutBox<N>)> {
-        if let Some((_, subtree)) = self.embedded_svg_css_layout(source) {
-            return subtree.tree.principal_box_for_source(source);
-        }
-        let layout_box = self
-            .boxes
+        let tree = self
+            .embedded_svg_css_ancestry(source)
+            .last()
+            .map_or(self, |(_, _, subtree)| subtree.tree.as_ref());
+        Some((tree, tree.local_principal_box_for_source(source)?))
+    }
+
+    pub(super) fn local_principal_box_for_source(&self, source: N) -> Option<&FrozenLayoutBox<N>> {
+        self.boxes
             .iter()
-            .find(|layout_box| layout_box.principal_source == Some(source))?;
-        Some((self, layout_box))
+            .find(|layout_box| layout_box.principal_source == Some(source))
     }
 
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {

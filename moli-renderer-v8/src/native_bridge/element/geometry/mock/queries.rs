@@ -319,6 +319,7 @@ fn mock_intersection_geometry(
         target_rects: vec![quad_from_client_rect(target_rect)],
         root_rect,
         ancestor_clips: Vec::new(),
+        to_viewport: moli_layout::LayoutTransform2D::IDENTITY,
         target_has_layout: true,
         target_visible: target_rect.width > 0.0 && target_rect.height > 0.0,
         root_is_scroll_container: false,

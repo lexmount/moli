@@ -2016,8 +2016,9 @@ impl ResolvedLayoutStyle {
     /// The SVG positioning rectangle supplies the containing block for
     /// embedded HTML. Its size is already expressed in layout coordinates.
     pub fn svg_embedded_containing_block(inherited: &Self, size: crate::LayoutSize) -> Self {
-        let mut style =
-            Self::anonymous_from(inherited, LayoutDisplay::Block).with_transform_containing_block();
+        // The SVG scene applies the foreignObject transform at the boundary.
+        let mut style = Self::anonymous_from(inherited, LayoutDisplay::Block)
+            .with_2d_transform(LayoutTransform2D::IDENTITY);
         style.numeric.set_size(taffy::Size {
             width: taffy::style_helpers::length(size.width),
             height: taffy::style_helpers::length(size.height),

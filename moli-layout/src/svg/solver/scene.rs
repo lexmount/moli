@@ -325,14 +325,21 @@ fn collect_svg_root<S: SvgLayoutSource>(
         children,
     };
     if !collector.embedded.is_empty() {
-        scene.for_each_embedded_transform(|index, transform| {
+        scene.try_for_each_embedded_placement(|index, transform, clips| {
             if let Ok(index) = collector
                 .embedded
                 .binary_search_by_key(&index, InlineSvgEmbeddedLayout::element_index)
             {
+                collector.retained_bytes =
+                    collector.retained_bytes.saturating_add(size_of_val(clips));
+                if collector.retained_bytes > MAX_SVG_SCENE_BYTES {
+                    return None;
+                }
                 collector.embedded[index].to_svg_viewport = transform;
+                collector.embedded[index].svg_ancestor_clips = clips.into();
             }
-        });
+            Some(())
+        })?;
     }
     Some(InlineSvgInput {
         elements: collector.elements,
@@ -1079,8 +1086,9 @@ impl<'a, 'services, S: SvgLayoutSource> SvgCollector<'a, 'services, S> {
                 .foreign_object(element, size, clips_overflow, &mut services.borrow_mut())?;
         let first = self.elements.len();
         self.elements.extend(layout.descendants);
-        let embedded =
+        let mut embedded =
             InlineSvgEmbeddedLayout::new(element_index, first..self.elements.len(), layout.tree);
+        embedded.viewport_clip = clips_overflow.then_some(bounds);
         self.retained_bytes = self
             .retained_bytes
             .saturating_add(embedded.retention_metrics().estimated_geometry_bytes);
