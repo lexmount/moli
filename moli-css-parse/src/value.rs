@@ -68,7 +68,12 @@ pub fn normalize_cssom_component_value_serialization(value: &str) -> Option<Stri
     let input = value;
     let mut input = Parser::new(input);
     let mut css_text = String::new();
-    serialize_cssom_component_values(&mut input, &mut css_text, TokenSerializationType::Nothing)?;
+    serialize_component_values(
+        &mut input,
+        &mut css_text,
+        TokenSerializationType::Nothing,
+        ComponentValueSerialization::Cssom,
+    )?;
     Some(css_text.trim().to_owned())
 }
 
@@ -77,18 +82,26 @@ pub fn serialize_component_values_single_line(value: &str) -> Option<String> {
     let input = value;
     let mut input = Parser::new(input);
     let mut css_text = String::new();
-    serialize_component_values_preserving_tokens(
+    serialize_component_values(
         &mut input,
         &mut css_text,
         TokenSerializationType::Nothing,
+        ComponentValueSerialization::PreserveTokens,
     )?;
     Some(css_text.trim().to_owned())
 }
 
-fn serialize_cssom_component_values<'i>(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComponentValueSerialization {
+    Cssom,
+    PreserveTokens,
+}
+
+fn serialize_component_values<'i>(
     input: &mut Parser<'i>,
     css_text: &mut String,
     mut previous_token: TokenSerializationType,
+    mode: ComponentValueSerialization,
 ) -> Option<TokenSerializationType> {
     let mut pending_whitespace = false;
     while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
@@ -107,7 +120,12 @@ fn serialize_cssom_component_values<'i>(
         }
         pending_whitespace = false;
         previous_token = token_type;
-        serialize_cssom_component_token(&token, css_text)?;
+        match mode {
+            ComponentValueSerialization::Cssom => {
+                serialize_cssom_component_token(&token, css_text)?
+            }
+            ComponentValueSerialization::PreserveTokens => token.to_css(css_text).ok()?,
+        }
         let closing_token = match token {
             Token::Function(_) | Token::ParenthesisBlock => Some(Token::CloseParenthesis),
             Token::SquareBracketBlock => Some(Token::CloseSquareBracket),
@@ -115,7 +133,8 @@ fn serialize_cssom_component_values<'i>(
             _ => None,
         };
         if let Some(closing_token) = closing_token {
-            if let Token::Function(name) = &token
+            if mode == ComponentValueSerialization::Cssom
+                && let Token::Function(name) = &token
                 && name.eq_ignore_ascii_case("env")
             {
                 let nested: Result<(), ParseError<()>> = input.parse_nested_block(|input| {
@@ -126,53 +145,11 @@ fn serialize_cssom_component_values<'i>(
             } else {
                 let nested: Result<TokenSerializationType, ParseError<()>> = input
                     .parse_nested_block(|input| {
-                        serialize_cssom_component_values(input, css_text, previous_token)
+                        serialize_component_values(input, css_text, previous_token, mode)
                             .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
                     });
                 nested.ok()?;
             }
-            closing_token.to_css(css_text).ok()?;
-            previous_token = closing_token.serialization_type();
-        }
-    }
-    Some(previous_token)
-}
-
-fn serialize_component_values_preserving_tokens<'i>(
-    input: &mut Parser<'i>,
-    css_text: &mut String,
-    mut previous_token: TokenSerializationType,
-) -> Option<TokenSerializationType> {
-    let mut pending_whitespace = false;
-    while let Ok(token) = input.next_including_whitespace_and_comments().cloned() {
-        if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
-            pending_whitespace = true;
-            continue;
-        }
-        let token_type = token.serialization_type();
-        if pending_whitespace {
-            if !css_text.ends_with([' ', '{', '(', '[']) {
-                css_text.push(' ');
-            }
-        } else if previous_token.needs_separator_when_before(token_type) {
-            css_text.push_str("/**/");
-        }
-        pending_whitespace = false;
-        previous_token = token_type;
-        token.to_css(css_text).ok()?;
-        let closing_token = match token {
-            Token::Function(_) | Token::ParenthesisBlock => Some(Token::CloseParenthesis),
-            Token::SquareBracketBlock => Some(Token::CloseSquareBracket),
-            Token::CurlyBracketBlock => Some(Token::CloseCurlyBracket),
-            _ => None,
-        };
-        if let Some(closing_token) = closing_token {
-            let nested: Result<TokenSerializationType, ParseError<()>> =
-                input.parse_nested_block(|input| {
-                    serialize_component_values_preserving_tokens(input, css_text, previous_token)
-                        .ok_or_else(|| cssparser::ParseError::custom::<()>(()))
-                });
-            nested.ok()?;
             closing_token.to_css(css_text).ok()?;
             previous_token = closing_token.serialization_type();
         }
@@ -241,7 +218,12 @@ fn css_env_index_token_is_valid(token: &Token<'_>) -> bool {
 fn serialize_cssom_env_fallback<'i>(input: &mut Parser<'i>, css_text: &mut String) -> Option<()> {
     let fallback_start = input.position();
     let mut fallback = String::new();
-    serialize_cssom_component_values(input, &mut fallback, TokenSerializationType::Nothing)?;
+    serialize_component_values(
+        input,
+        &mut fallback,
+        TokenSerializationType::Nothing,
+        ComponentValueSerialization::Cssom,
+    )?;
     let fallback = fallback.trim();
 
     css_text.push(',');
