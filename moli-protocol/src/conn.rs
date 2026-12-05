@@ -2701,6 +2701,28 @@ impl CdpConnection {
         let target_id = pending.navigation.frame_id.clone();
         let prepared =
             crate::domains::page::PreparedRendererNavigation::prepare_fetch_request(self, pending);
+        self.publish_navigation_request_continuation(prepared, target_id);
+    }
+
+    pub(crate) fn resume_fetch_navigation_response_in_background(
+        &mut self,
+        token: DocumentNavigationToken,
+        state: NavigationDispatchState,
+        response: crate::domains::fetch::PreparedFetchNavigationResponse,
+        events: Vec<BackgroundProtocolEvent>,
+    ) {
+        let target_id = state.frame_id.clone();
+        let prepared = crate::domains::page::PreparedRendererNavigation::prepare_fetch_response(
+            self, token, state, response, events,
+        );
+        self.publish_navigation_request_continuation(prepared, target_id);
+    }
+
+    fn publish_navigation_request_continuation(
+        &mut self,
+        prepared: crate::domains::page::PreparedRendererNavigation,
+        target_id: String,
+    ) {
         self.publish_protocol_work(move |sequence| {
             crate::domains::activity::ProtocolSchedulerWork::navigation_request_continuation(
                 sequence, prepared, target_id,

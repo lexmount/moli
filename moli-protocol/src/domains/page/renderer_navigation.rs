@@ -337,6 +337,25 @@ impl PreparedRendererNavigation {
         }
     }
 
+    pub(crate) fn prepare_fetch_response(
+        conn: &CdpConnection,
+        token: DocumentNavigationToken,
+        state: NavigationDispatchState,
+        response: PreparedFetchNavigationResponse,
+        events: Vec<crate::conn::BackgroundProtocolEvent>,
+    ) -> Self {
+        let owner = state.owner().clone();
+        let source = RendererNavigationSource::new(conn, token, state);
+        let mut prefix = CommandOutputPlan::default();
+        prefix.extend_background_events(events);
+        Self {
+            work: RendererNavigationWork::Request(DocumentNavigationResponse::Prepared(response)),
+            source: Some(source),
+            owner,
+            prefix,
+        }
+    }
+
     pub(crate) async fn run(
         self,
         driver: &mut ProtocolWorkflowDriver,

@@ -257,12 +257,22 @@ async fn dropping_a_completed_response_handoff_does_not_cancel_its_registered_pa
             drop(completed);
             assert!(completions.try_recv().is_err(), "handoff drop must not synthesize a second source result");
             ctx.with_fixture(|conn| {
-let host = conn.browser_context.as_ref().unwrap().active_page_target();
-            assert!(host.fetch_owner.has_pending_fetch_request_id_for_test(&request_id));
-});
-            ctx.process_async(json!({"id": 4, "sessionId": "SID-1", "method": "Fetch.disable"})).await;
+                let host = conn.browser_context.as_ref().unwrap().active_page_target();
+                assert!(host.fetch_owner.has_pending_fetch_request_id_for_test(&request_id));
+            });
+            // Let the test scheduler consume the original navigation's resumed work.
+            ctx.enable_background_navigation_scheduler_for_test();
+            ctx.process_and_wait_for_response_async(json!({
+                "id": 4, "sessionId": "SID-1", "method": "Fetch.disable",
+            })).await;
+            ctx.expect_result(4, json!({}), Some("SID-1"));
+            wait_until_scheduler_message(&mut ctx, "resumed Page.navigate reply", |message| {
+                message["id"] == 2 && message["sessionId"] == "SID-1"
+            }).await;
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
             let responses = ctx.sent.iter().filter(|message| message["id"] == 2).count();
             assert_eq!(responses, 1, "the registered pause must retain the sole navigation result");
+            ctx.expect_result(2, json!({"frameId": "TID-1", "loaderId": LOADER_ID}), Some("SID-1"));
             assert!(completions.try_recv().is_err());
         }
         server.abort();

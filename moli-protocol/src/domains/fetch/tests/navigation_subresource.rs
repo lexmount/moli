@@ -3674,13 +3674,25 @@ async fn continue_with_auth_retries_navigation_with_digest_proxy_credentials() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_https_proxy_connect_auth_emits_407_without_extra_info_and_fails_navigation() {
+    verify_https_proxy_connect_auth_challenge(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disable_https_proxy_connect_auth_preserves_407_and_fails_navigation() {
+    verify_https_proxy_connect_auth_challenge(true).await;
+}
+
+async fn verify_https_proxy_connect_auth_challenge(disable: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed_requests = Arc::clone(&requests);
     let proxy_server = tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
+            let requests = Arc::clone(&observed_requests);
             tokio::spawn(async move {
                 let mut buf = [0u8; 8192];
                 let Ok(read) = stream.read(&mut buf).await else {
@@ -3694,6 +3706,7 @@ async fn cancel_https_proxy_connect_auth_emits_407_without_extra_info_and_fails_
                     request.starts_with("CONNECT example.test:443 HTTP/1.1\r\n"),
                     "expected HTTPS proxy CONNECT, got {request:?}"
                 );
+                requests.fetch_add(1, Ordering::SeqCst);
                 let body = "proxy auth required";
                 let response = format!(
                     "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"connect-proxy\"\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -3759,17 +3772,31 @@ async fn cancel_https_proxy_connect_auth_emits_407_without_extra_info_and_fails_
         "connect-proxy"
     );
 
-    ctx.process_async(json!({
-        "id": 883,
-        "method": "Fetch.continueWithAuth",
-        "sessionId": "SID-1",
-        "params": {
-            "requestId": "INT-1",
-            "authChallengeResponse": { "response": "CancelAuth" }
-        }
-    }))
-    .await;
-    ctx.expect_result(883, json!({}), Some("SID-1"));
+    if disable {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 883,
+            "method": "Fetch.disable",
+            "sessionId": "SID-1",
+        }))
+        .await;
+        ctx.expect_result(883, json!({}), Some("SID-1"));
+        wait_until_scheduler_message(&mut ctx, "proxy CONNECT navigation failure", |message| {
+            message["id"] == json!(881)
+        })
+        .await;
+    } else {
+        ctx.process_async(json!({
+            "id": 883,
+            "method": "Fetch.continueWithAuth",
+            "sessionId": "SID-1",
+            "params": {
+                "requestId": "INT-1",
+                "authChallengeResponse": { "response": "CancelAuth" }
+            }
+        }))
+        .await;
+        ctx.expect_result(883, json!({}), Some("SID-1"));
+    }
 
     let response = ctx
         .sent
@@ -3812,6 +3839,7 @@ async fn cancel_https_proxy_connect_auth_emits_407_without_extra_info_and_fails_
         "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
     );
 
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
     proxy_server.abort();
 }
 

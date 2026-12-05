@@ -2,9 +2,10 @@ use std::collections::HashMap;
 
 use crate::automation::{DevToolsNetworkResourceType, FrontendProtocol};
 use crate::conn::{
-    CdpConnection, CommandOwnerScope, FetchRequestStage, NavigationResponseStageOverride,
-    PendingFetchNavigation, PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequestStage,
-    TargetFetchSubresourceInterceptionSnapshot,
+    CdpConnection, CommandOwnerScope, DocumentNavigationToken, FetchRequestStage,
+    NavigationDispatchState, NavigationResponseStageOverride, PausedDocumentTransfer,
+    PendingFetchAuthNavigation, PendingFetchNavigation, PendingSubresourceFetchOwnerKind,
+    PendingSubresourceFetchRequestStage, TargetFetchSubresourceInterceptionSnapshot,
 };
 use crate::domains::command_output::CommandOutputPlan;
 
@@ -167,7 +168,7 @@ pub(super) fn capture_navigation_response_stage_override(
     })
 }
 
-pub(crate) fn resume_navigation_request(
+pub(super) fn resume_navigation_request(
     conn: &mut CdpConnection,
     mut pending: PendingFetchNavigation,
 ) -> Option<CommandOutputPlan> {
@@ -188,4 +189,104 @@ pub(crate) fn resume_navigation_request(
         conn.resume_fetch_navigation_in_background(pending);
     }
     Some(plan)
+}
+
+pub(crate) enum PausedNavigation {
+    Request(Box<PendingFetchNavigation>),
+    Auth(Box<PendingFetchAuthNavigation>),
+    Response(Box<PausedDocumentTransfer>),
+}
+
+impl PausedNavigation {
+    pub(super) fn resumable_source(
+        &mut self,
+    ) -> Option<(&DocumentNavigationToken, &mut NavigationDispatchState)> {
+        let (token, state) = match self {
+            Self::Request(pending) => (
+                pending.document_navigation_token.as_ref(),
+                &mut pending.navigation,
+            ),
+            Self::Auth(pending) => (
+                pending.document_navigation_token.as_ref(),
+                &mut pending.navigation,
+            ),
+            Self::Response(transfer) if transfer.can_resume_original_response() => {
+                transfer.navigation_parts_mut()
+            }
+            Self::Response(_) => return None,
+        };
+        Some((token?, state))
+    }
+
+    pub(super) fn into_navigation(
+        self,
+    ) -> (Option<DocumentNavigationToken>, NavigationDispatchState) {
+        match self {
+            Self::Request(pending) => (pending.document_navigation_token, pending.navigation),
+            Self::Auth(pending) => (pending.document_navigation_token, pending.navigation),
+            Self::Response(transfer) => (*transfer).into_navigation(),
+        }
+    }
+
+    pub(crate) fn resume(self, conn: &mut CdpConnection) -> Option<CommandOutputPlan> {
+        match self {
+            Self::Request(pending) => resume_navigation_request(conn, *pending),
+            Self::Auth(mut pending) => {
+                let token = pending.document_navigation_token.as_ref()?.clone();
+                let state = pending.navigation.clone();
+                if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+                    return None;
+                }
+                if let Some(event) =
+                    super::auth::forward_navigation_auth_challenge(conn, &mut pending)
+                {
+                    let mut plan = CommandOutputPlan::default();
+                    plan.push_background_event(event);
+                    return Some(plan);
+                }
+                let (response, events) =
+                    super::document_navigation::prepare_auth_challenge_response(conn, *pending);
+                if let super::PreparedFetchNavigationResponse::Transferred(plan) = response {
+                    return Some(plan);
+                }
+                conn.resume_fetch_navigation_response_in_background(token, state, response, events);
+                Some(CommandOutputPlan::default())
+            }
+            Self::Response(transfer) => {
+                let transfer = *transfer;
+                let token = transfer.navigation_token()?.clone();
+                let state = transfer.navigation().clone();
+                if !conn.accepts_pending_document_navigation_for_owner(state.owner(), &token) {
+                    return None;
+                }
+                let transfer = if let Some(sender) =
+                    conn.background_navigation_completion_sender_for_owner(state.owner())
+                {
+                    match transfer.into_pending_streaming_document_response_navigation() {
+                        Ok(pending) => {
+                            super::commands::continue_streaming_document_response_in_background(
+                                conn,
+                                sender,
+                                pending,
+                                None,
+                                Vec::new(),
+                            );
+                            return Some(CommandOutputPlan::default());
+                        }
+                        Err(transfer) => *transfer,
+                    }
+                } else {
+                    transfer
+                };
+                let response = transfer.prepare_response(conn, None, Vec::new()).ok()?;
+                conn.resume_fetch_navigation_response_in_background(
+                    token,
+                    state,
+                    response,
+                    Vec::new(),
+                );
+                Some(CommandOutputPlan::default())
+            }
+        }
+    }
 }

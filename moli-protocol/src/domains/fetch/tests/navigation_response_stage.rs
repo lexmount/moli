@@ -2320,7 +2320,7 @@ async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps
         "params": { "requestId": "INT-1" }
     }))
     .await;
-    ctx.expect_result(335, json!({}), Some("SID-1"));
+    ctx.expect_error(335, -32000, "ResponseBodyStreamActive");
 
     ctx.process_async(json!({
         "id": 336,
@@ -2329,6 +2329,27 @@ async fn take_response_body_as_stream_at_response_stage_returns_stream_and_keeps
     }))
     .await;
     ctx.expect_result(336, json!({}), None);
+
+    ctx.process_async(json!({
+        "id": 337,
+        "method": "Fetch.fulfillRequest",
+        "sessionId": "SID-1",
+        "params": {
+            "requestId": "INT-1",
+            "responseCode": 200,
+            "responseHeaders": [{ "name": "content-type", "value": "text/html" }],
+            "body": "PG1haW4+cmVwbGFjZW1lbnQ8L21haW4+"
+        }
+    }))
+    .await;
+    ctx.expect_result(337, json!({}), Some("SID-1"));
+    ctx.expect_result(
+        330,
+        json!({ "frameId": "TID-1", "loaderId": LOADER_ID }),
+        Some("SID-1"),
+    );
+    let html = loaded_page_html_for_test(&mut ctx).await;
+    assert!(html.contains("<main>replacement</main>"));
 
     server.abort();
 }
@@ -2455,7 +2476,7 @@ async fn continue_response_rejects_while_response_body_stream_is_active() {
         "params": { "requestId": "INT-1" }
     }))
     .await;
-    ctx.expect_result(344, json!({}), Some("SID-1"));
+    ctx.expect_error(344, -32000, "ResponseBodyStreamActive");
 
     server.abort();
 }
