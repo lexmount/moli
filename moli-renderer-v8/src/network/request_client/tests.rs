@@ -1222,6 +1222,52 @@ async fn cache_bypass_replaces_script_text_memory_entry() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn script_load_leases_share_the_http_cache_across_pages() -> Result<()> {
+    use crate::network::loads::resource_load_lease_for_test;
+
+    let cache_dir = tempfile::tempdir()?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/app.js", listener.local_addr()?);
+    let body = "window.cacheGeneration = 1;";
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_http_request_head(&mut stream).await.unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nCache-Control: max-age=60\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let mut config = FetchConfig::default();
+    config.set_http_cache_dir(Some(cache_dir.path().display().to_string()));
+    let loader = ResourceRequestClient::new(&config)?;
+    let owner = loader.handle();
+    let peer = owner.fork_with_isolated_page_network_policy();
+    let request = browser_navigation_request(&url)?
+        .with_script_fetch_metadata(ScriptFetchRequestMetadata::default());
+
+    let owner_load = resource_load_lease_for_test(owner.clone(), None);
+    let first = owner
+        .fetch_cacheable_script_text_stream_with_load(request.clone(), owner_load.clone())
+        .await?;
+    owner_load.finish();
+    assert_eq!(first.body_text(), body);
+    assert!(!first.from_cache);
+    // The fixture only accepts the first request. The peer has a separate
+    // Page memory cache and must load the script from the shared HTTP cache.
+    server.await?;
+    let peer_load = resource_load_lease_for_test(peer.clone(), None);
+    let cached = peer
+        .fetch_cacheable_script_text_stream_with_load(request, peer_load.clone())
+        .await?;
+    peer_load.finish();
+    assert_eq!(cached.body_text(), body);
+    assert!(cached.from_cache);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unique_script_text_fetches_stay_within_one_loader_memory_budget() -> Result<()> {
     const SCRIPT_COUNT: usize = 40;
