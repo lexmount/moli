@@ -93,8 +93,16 @@ impl CdpConnection {
         &self,
         owner: &CommandOwnerScope,
     ) -> Option<crate::conn::CommandWaitLifetime> {
+        self.fetch_command_wait_lifetime_for_target_session(owner, owner.session_id())
+    }
+
+    pub(crate) fn fetch_command_wait_lifetime_for_target_session(
+        &self,
+        owner: &CommandOwnerScope,
+        session_id: Option<&str>,
+    ) -> Option<crate::conn::CommandWaitLifetime> {
         self.target_session_owner_aggregate_fetch_config_for_owner(owner)?
-            .command_wait_lifetime(owner.session_id())
+            .command_wait_lifetime(session_id)
     }
 
     pub(crate) fn target_fetch_subresource_interception_snapshot_for_owner(
@@ -136,16 +144,6 @@ impl CdpConnection {
     ) -> bool {
         self.target_session_owner_aggregate_fetch_config_for_owner(owner)
             .is_some_and(|config| config.matches_auth_required(url))
-    }
-
-    pub(crate) fn target_fetch_matching_auth_required_network_intercepts_for_owner(
-        &self,
-        owner: &CommandOwnerScope,
-        url: &url::Url,
-    ) -> Vec<DevToolsNetworkInterceptId> {
-        self.target_session_owner_aggregate_fetch_config_for_owner(owner)
-            .map(|config| config.matching_auth_required_network_intercepts(url))
-            .unwrap_or_default()
     }
 
     pub(crate) fn target_fetch_matching_auth_required_network_intercepts_for_target(

@@ -1428,6 +1428,16 @@ pub(crate) struct TargetFetchAuthRequiredSession {
 }
 
 impl TargetFetchSubresourceInterceptionSnapshot {
+    pub(crate) fn network_intercept_is_registered(
+        &self,
+        intercept: &DevToolsNetworkInterceptId,
+        session_id: Option<&str>,
+    ) -> bool {
+        self.network_intercepts
+            .get(intercept.as_str())
+            .is_some_and(|registered| registered.session_id.as_deref() == session_id)
+    }
+
     fn ordered_fetch_sessions(
         &self,
     ) -> impl Iterator<Item = (&Option<String>, &TargetFetchSessionConfig)> {
@@ -1660,9 +1670,6 @@ impl TargetFetchSubresourceInterceptionSnapshot {
         default_session_id: Option<&str>,
         url: &Url,
     ) -> Option<TargetFetchAuthRequiredSession> {
-        if !self.enabled {
-            return None;
-        }
         let blocked_intercepts =
             matching_auth_required_network_intercepts(&self.network_intercepts, url);
         if blocked_intercepts.is_empty() {
@@ -2647,7 +2654,7 @@ mod tests {
                 realm: "test".to_owned(),
             },
             intercept_response: false,
-            response_stage_url_match_policy: ResponseStageUrlMatchPolicy::AlreadyMatched,
+            response_stage_override: None,
             auth_stage_chain: None,
         }
     }

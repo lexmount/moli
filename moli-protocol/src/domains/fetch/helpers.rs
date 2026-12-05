@@ -303,7 +303,7 @@ fn pending_subresource_auth_required_parts(
 }
 
 pub(crate) fn navigation_response_stage_request_paused_event(
-    session_id: Option<&str>,
+    handler: crate::conn::TargetFetchResponseStageSession,
     fetch_request_id: &str,
     navigation: &NavigationDispatchState,
     final_url: &url::Url,
@@ -311,30 +311,6 @@ pub(crate) fn navigation_response_stage_request_paused_event(
     response_status: u16,
     response_headers: &[(String, Vec<u8>)],
 ) -> BackgroundProtocolEvent {
-    let (payload, event) = navigation_response_stage_request_paused_parts(
-        fetch_request_id,
-        navigation,
-        final_url,
-        request_cookie_report,
-        response_status,
-        response_headers,
-    );
-    BackgroundProtocolEvent::immediate_automation_event(
-        LocalCdpEvent::FetchRequestPaused,
-        payload,
-        session_id,
-        event,
-    )
-}
-
-fn navigation_response_stage_request_paused_parts(
-    fetch_request_id: &str,
-    navigation: &NavigationDispatchState,
-    final_url: &url::Url,
-    request_cookie_report: Option<&StoredCookieQueryReport>,
-    response_status: u16,
-    response_headers: &[(String, Vec<u8>)],
-) -> (Value, AutomationEvent) {
     let network_event = NetworkRequestEvent {
         target_id: DevToolsTargetId::from(navigation.frame_id.as_str()),
         frame_id: Some(DevToolsFrameId::from(navigation.frame_id.as_str())),
@@ -363,7 +339,7 @@ fn navigation_response_stage_request_paused_parts(
         has_extra_info: false,
         error_text: None,
         loading_failed_canceled: false,
-        blocked_intercepts: Vec::new(),
+        blocked_intercepts: handler.blocked_intercepts,
         fetch_request_id: None,
         network_id: navigation
             .request_id
@@ -372,7 +348,12 @@ fn navigation_response_stage_request_paused_parts(
         auth_challenge: None,
     };
     let payload = network::fetch_request_paused_params(&network_event);
-    (payload, AutomationEvent::RequestPaused(network_event))
+    BackgroundProtocolEvent::immediate_automation_event(
+        LocalCdpEvent::FetchRequestPaused,
+        payload,
+        handler.session_id.as_deref(),
+        AutomationEvent::RequestPaused(network_event),
+    )
 }
 
 pub(crate) fn pending_subresource_response_stage_request_paused_event(

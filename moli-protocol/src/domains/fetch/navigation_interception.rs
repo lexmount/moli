@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
-use crate::automation::DevToolsNetworkResourceType;
+use crate::automation::{DevToolsNetworkResourceType, FrontendProtocol};
 use crate::conn::{
-    CdpConnection, CommandOwnerScope, PendingFetchNavigation, PendingSubresourceFetchOwnerKind,
-    PendingSubresourceFetchRequestStage, TargetFetchSubresourceInterceptionSnapshot,
+    CdpConnection, CommandOwnerScope, FetchRequestStage, NavigationResponseStageOverride,
+    PendingFetchNavigation, PendingSubresourceFetchOwnerKind, PendingSubresourceFetchRequestStage,
+    TargetFetchSubresourceInterceptionSnapshot,
 };
 use crate::domains::command_output::CommandOutputPlan;
 
@@ -113,15 +114,22 @@ pub(super) fn advance_navigation_request_stage(
     conn: &CdpConnection,
     pending: &mut PendingFetchNavigation,
 ) -> bool {
-    let owner = pending.navigation.owner();
-    let active_sessions = conn
-        .target_fetch_subresource_interception_snapshot_for_owner(owner)
-        .map(|snapshot| snapshot.fetch_session_ids(None))
-        .unwrap_or_default();
-    pending.remaining_request_stages.retain(|stage| {
-        stage.owner_kind != PendingSubresourceFetchOwnerKind::Fetch
-            || active_sessions.contains(&stage.session_id)
-    });
+    let Some(snapshot) =
+        conn.target_fetch_subresource_interception_snapshot_for_owner(pending.navigation.owner())
+    else {
+        return false;
+    };
+    let active_sessions = snapshot.fetch_session_ids(None);
+    pending
+        .remaining_request_stages
+        .retain(|stage| match stage.owner_kind {
+            PendingSubresourceFetchOwnerKind::Fetch => active_sessions.contains(&stage.session_id),
+            PendingSubresourceFetchOwnerKind::NetworkOrBidi => {
+                stage.blocked_intercepts.iter().any(|id| {
+                    snapshot.network_intercept_is_registered(id, stage.session_id.as_deref())
+                })
+            }
+        });
     if pending.remaining_request_stages.is_empty() {
         return false;
     }
@@ -130,6 +138,33 @@ pub(super) fn advance_navigation_request_stage(
     pending.interception_session_id = stage.session_id;
     pending.redirected_request_id = stage.redirected_request_id;
     true
+}
+
+pub(super) fn capture_navigation_response_stage_override(
+    conn: &CdpConnection,
+    pending: &PendingFetchNavigation,
+    session_id: Option<&str>,
+    protocol: FrontendProtocol,
+) -> Option<NavigationResponseStageOverride> {
+    let owner = pending.navigation.owner();
+    if protocol == FrontendProtocol::Cdp {
+        let lifetime = conn.fetch_command_wait_lifetime_for_target_session(owner, session_id)?;
+        return Some(NavigationResponseStageOverride::Fetch {
+            session_id: session_id.map(str::to_owned),
+            lifetime,
+        });
+    }
+    let snapshot = conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?;
+    let mut intercepts = snapshot.matching_network_intercepts(
+        FetchRequestStage::Request,
+        DevToolsNetworkResourceType::Document,
+        &pending.navigation.requested_url,
+    );
+    intercepts.retain(|id| snapshot.network_intercept_is_registered(id, session_id));
+    (!intercepts.is_empty()).then_some(NavigationResponseStageOverride::NetworkOrBidi {
+        session_id: session_id.map(str::to_owned),
+        intercepts,
+    })
 }
 
 pub(crate) fn resume_navigation_request(

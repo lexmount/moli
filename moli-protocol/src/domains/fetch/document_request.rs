@@ -71,7 +71,16 @@ impl PreparedInterceptedNavigationRequest {
             .map(|context| context.renderer_runtime());
         let request = if auth.is_some() && !pending.auth_retry_budget.try_restart() {
             None
-        } else if handle_auth && buffered && pending.intercept_response {
+        } else if handle_auth
+            && buffered
+            && (pending.intercept_response
+                || navigation::navigation_response_handler(
+                    conn,
+                    &pending,
+                    &pending.navigation.requested_url,
+                )
+                .is_some())
+        {
             // Keep the existing protocol limitation; do not expose libcurl's
             // intermediate Digest challenge as a final streaming response.
             Some(Err(UnsupportedNavigationAuthInterception(
@@ -279,8 +288,18 @@ pub(crate) fn accept_navigation_response(
         FetchNavigationResponse::Captured(response) => {
             let response = navigation::append_prior_network_observations(response, prior_journal);
             let head = response.response();
-            if handle_auth
-                && matches!(head.status, 401 | 407)
+            let auth_sessions = if handle_auth && matches!(head.status, 401 | 407) {
+                conn.target_fetch_subresource_interception_snapshot_for_owner(
+                    pending.navigation.owner(),
+                )
+                .map(|snapshot| {
+                    snapshot.matching_auth_required_pause_sessions(None, &head.final_url)
+                })
+                .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !auth_sessions.is_empty()
                 && let Some(mut challenge) = extract_auth_challenge(&head.headers)
             {
                 populate_auth_challenge_origin(
@@ -295,6 +314,7 @@ pub(crate) fn accept_navigation_response(
                     challenge,
                     head.request_cookie_report.clone(),
                     response,
+                    auth_sessions.into_iter(),
                 );
                 output.extend_background_events_after_messages([event]);
             } else if let Some(handler) =
