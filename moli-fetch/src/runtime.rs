@@ -1,7 +1,5 @@
 use std::{
     any::Any,
-    backtrace::Backtrace,
-    cell::RefCell,
     collections::BTreeSet,
     ffi::c_long,
     fmt,
@@ -10,12 +8,14 @@ use std::{
     num::{NonZeroU32, NonZeroUsize},
     rc::Rc,
     sync::{
-        Arc, Once,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
+#[cfg(panic = "unwind")]
+use std::{backtrace::Backtrace, cell::RefCell, sync::Once};
 
 use anyhow::{Context, Result, anyhow};
 use crossbeam_channel::{Receiver, Sender};
@@ -69,6 +69,7 @@ const RUNTIME_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // CURLINFO_LONG + 46 in curl's public curl.h ABI.
 const CURLINFO_HTTP_VERSION: curl_sys::CURLINFO = curl_sys::CURLINFO_LONG + 46;
 static NEXT_FETCH_RUNTIME_ID: AtomicU64 = AtomicU64::new(0);
+#[cfg(panic = "unwind")]
 static INSTALL_FETCH_RUNTIME_PANIC_HOOK: Once = Once::new();
 
 fn curl_runtime_deadline(request: &Request, config: &FetchConfig) -> Option<Instant> {
@@ -80,6 +81,7 @@ fn curl_runtime_deadline(request: &Request, config: &FetchConfig) -> Option<Inst
     }
 }
 
+#[cfg(panic = "unwind")]
 thread_local! {
     /// Panic diagnostics are opt-in per semantic owner thread. The process-wide
     /// hook below observes all panics so that it can preserve the previously
@@ -89,6 +91,7 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+#[cfg(panic = "unwind")]
 #[derive(Clone, Debug)]
 struct FetchRuntimePanicEvidence {
     location: Option<String>,
@@ -104,6 +107,7 @@ struct FetchRuntimePanicEvidence {
 /// other threads are observationally unchanged. As with every process-wide
 /// hook, an embedding application that replaces the hook later must chain the
 /// hook it takes if it wants fetch panic diagnostics to remain available.
+#[cfg(panic = "unwind")]
 fn install_fetch_runtime_panic_hook() {
     INSTALL_FETCH_RUNTIME_PANIC_HOOK.call_once(|| {
         let previous_hook = std::panic::take_hook();
@@ -135,10 +139,12 @@ fn install_fetch_runtime_panic_hook() {
     });
 }
 
+#[cfg(panic = "unwind")]
 struct FetchRuntimePanicCaptureGuard {
     previous: Option<Arc<Mutex<Option<FetchRuntimePanicEvidence>>>>,
 }
 
+#[cfg(panic = "unwind")]
 impl FetchRuntimePanicCaptureGuard {
     fn enter(capture: Arc<Mutex<Option<FetchRuntimePanicEvidence>>>) -> Self {
         let previous = FETCH_RUNTIME_PANIC_CAPTURE.with(|active| active.replace(Some(capture)));
@@ -146,6 +152,7 @@ impl FetchRuntimePanicCaptureGuard {
     }
 }
 
+#[cfg(panic = "unwind")]
 impl Drop for FetchRuntimePanicCaptureGuard {
     fn drop(&mut self) {
         FETCH_RUNTIME_PANIC_CAPTURE.with(|active| {
@@ -183,6 +190,7 @@ pub(crate) struct FetchRuntimeOwner {
     handle: FetchRuntimeHandle,
     owner_thread: Option<thread::JoinHandle<()>>,
     identity: FetchRuntimeIdentity,
+    #[cfg(panic = "unwind")]
     panic_evidence: Arc<Mutex<Option<FetchRuntimePanicEvidence>>>,
     join_report: Option<FetchRuntimeJoinReport>,
     panic_logged: bool,
@@ -215,8 +223,8 @@ impl FetchRuntimeIdentity {
 
 /// Panic evidence recovered from the semantic thread's join payload.
 ///
-/// A chained panic hook captures location and a forced backtrace on the
-/// semantic owner thread before `JoinHandle` reduces the failure to a payload.
+/// With panic unwinding, a chained hook captures the location and backtrace
+/// before `JoinHandle` reduces the failure to a payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FetchRuntimePanicReport {
     payload: String,
@@ -410,12 +418,17 @@ impl FetchRuntimeOwner {
             #[cfg(test)]
             owner_started: Arc::clone(&owner_started),
         };
-        install_fetch_runtime_panic_hook();
-        let panic_evidence = Arc::new(Mutex::new(None));
+        #[cfg(panic = "unwind")]
+        let panic_evidence = {
+            install_fetch_runtime_panic_hook();
+            Arc::new(Mutex::new(None))
+        };
+        #[cfg(panic = "unwind")]
         let thread_panic_evidence = Arc::clone(&panic_evidence);
         let owner_handle = thread::Builder::new()
             .name("lm-fetch-semantics".to_owned())
             .spawn(move || {
+                #[cfg(panic = "unwind")]
                 let _panic_capture = FetchRuntimePanicCaptureGuard::enter(thread_panic_evidence);
                 owner.run();
             })
@@ -443,6 +456,7 @@ impl FetchRuntimeOwner {
             handle,
             owner_thread: Some(owner_handle),
             identity,
+            #[cfg(panic = "unwind")]
             panic_evidence,
             join_report: None,
             panic_logged: false,
@@ -476,10 +490,7 @@ impl FetchRuntimeOwner {
         if let Some(owner_thread) = self.owner_thread.take() {
             let status = match owner_thread.join() {
                 Ok(()) => FetchRuntimeJoinStatus::Clean,
-                Err(payload) => FetchRuntimeJoinStatus::Panicked(panic_report(
-                    payload,
-                    self.panic_evidence.lock().clone(),
-                )),
+                Err(payload) => FetchRuntimeJoinStatus::Panicked(self.panic_report(payload)),
             };
             self.join_report = Some(FetchRuntimeJoinReport {
                 identity: self.identity.clone(),
@@ -489,6 +500,30 @@ impl FetchRuntimeOwner {
         self.join_report
             .clone()
             .expect("a joined fetch runtime must retain its terminal report")
+    }
+
+    fn panic_report(&self, payload: Box<dyn Any + Send + 'static>) -> FetchRuntimePanicReport {
+        let payload = if let Some(message) = payload.downcast_ref::<&'static str>() {
+            (*message).to_owned()
+        } else if let Some(message) = payload.downcast_ref::<String>() {
+            message.clone()
+        } else {
+            "non-string panic payload".to_owned()
+        };
+        #[cfg(panic = "unwind")]
+        let (location, backtrace) = self
+            .panic_evidence
+            .lock()
+            .clone()
+            .map(|evidence| (evidence.location, Some(evidence.backtrace)))
+            .unwrap_or((None, None));
+        #[cfg(not(panic = "unwind"))]
+        let (location, backtrace) = (None, None);
+        FetchRuntimePanicReport {
+            payload,
+            location,
+            backtrace,
+        }
     }
 }
 
@@ -520,27 +555,6 @@ impl Drop for FetchRuntimeOwner {
                 "fetch runtime semantic owner panicked while being joined"
             );
         }
-    }
-}
-
-fn panic_report(
-    payload: Box<dyn Any + Send + 'static>,
-    evidence: Option<FetchRuntimePanicEvidence>,
-) -> FetchRuntimePanicReport {
-    let payload = if let Some(message) = payload.downcast_ref::<&'static str>() {
-        (*message).to_owned()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    };
-    let (location, backtrace) = evidence
-        .map(|evidence| (evidence.location, Some(evidence.backtrace)))
-        .unwrap_or((None, None));
-    FetchRuntimePanicReport {
-        payload,
-        location,
-        backtrace,
     }
 }
 

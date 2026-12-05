@@ -39,7 +39,10 @@ def display_command(command: Sequence[str]) -> str:
 
 
 def run_checked(
-    command: Sequence[str], *, capture_output: bool = False
+    command: Sequence[str],
+    *,
+    capture_output: bool = False,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     rendered = display_command(command)
     print(f"+ {rendered}", flush=True)
@@ -47,6 +50,7 @@ def run_checked(
         return subprocess.run(
             [str(part) for part in command],
             cwd=REPO_ROOT,
+            env=env,
             check=True,
             text=True,
             stdout=subprocess.PIPE if capture_output else None,
@@ -138,7 +142,14 @@ def verify_linux_release_dependencies(binary: Path, target: str) -> None:
 def build_release(target: str) -> None:
     verify_release_features(target)
     command = ["cargo", "build", "--locked", "--release", "--package", "moli"]
-    run_checked(command)
+    env = None
+    if target in {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"}:
+        # Cargo scopes this wrapper to workspace crates and gives their build
+        # artifacts a separate cache key.
+        env = os.environ | {
+            "RUSTC_WORKSPACE_WRAPPER": str(REPO_ROOT / "scripts" / "release-rustc.py"),
+        }
+    run_checked(command, env=env)
 
 
 def find_strip_tool(target: str) -> str:
