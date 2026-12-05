@@ -1,6 +1,7 @@
 use super::*;
 use moli_v8_util::{get_private_value, throw_type_error, v8str};
 use moli_webapi_declare::WebApiObject;
+use moli_webidl as webidl;
 
 mod sync;
 
@@ -37,19 +38,22 @@ struct OpenedAsyncSequence<'s> {
     sync_iterator: bool,
 }
 
+#[derive(webidl::WebIdlArgs)]
+#[webidl(prefix = "ReadableStream.from")]
+struct ReadableStreamFromArgs<'s> {
+    #[webidl(required)]
+    iterable: v8::Local<'s, v8::Object>,
+}
+
 pub(super) fn readable_stream_from_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if args.length() < 1 {
-        throw_type_error(
-            scope,
-            "Failed to execute 'from' on 'ReadableStream': 1 argument required, but only 0 present.",
-        );
+    let Some(ReadableStreamFromArgs { iterable }) = webidl::parse_args(scope, &args) else {
         return;
-    }
-    let Some(sequence) = open_async_sequence(scope, args.get(0)) else {
+    };
+    let Some(sequence) = open_async_sequence(scope, iterable) else {
         return;
     };
     let source = ReadableStreamFromSourceDeclaration::new(
@@ -71,13 +75,8 @@ pub(super) fn readable_stream_from_callback<'s>(
 
 fn open_async_sequence<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
+    object: v8::Local<'s, v8::Object>,
 ) -> Option<OpenedAsyncSequence<'s>> {
-    if value.is_null_or_undefined() {
-        throw_type_error(scope, "ReadableStream.from requires an iterable");
-        return None;
-    }
-    let object = value.to_object(scope)?;
     let async_iterator_symbol = v8::Symbol::get_async_iterator(scope);
     let async_iterator_method = object.get(scope, async_iterator_symbol.into())?;
     let (iterator_method, sync_iterator) = if async_iterator_method.is_null_or_undefined() {
@@ -98,7 +97,7 @@ fn open_async_sequence<'s>(
         );
         return None;
     };
-    let iterator = call_sequence_method(scope, iterator_method.into(), value, &[])?;
+    let iterator = call_sequence_method(scope, iterator_method.into(), object.into(), &[])?;
     let Ok(iterator) = v8::Local::<v8::Object>::try_from(iterator) else {
         throw_type_error(
             scope,
