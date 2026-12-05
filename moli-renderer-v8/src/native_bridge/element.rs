@@ -92,6 +92,7 @@ mod popover;
 mod query;
 mod reflection;
 mod rendered_state;
+pub(crate) use rendered_state::text_source_is_in_rendered_content;
 mod script_execution;
 mod shadow_dom;
 mod shared;
