@@ -21,7 +21,7 @@ pub(in crate::native_bridge) fn node_click_callback<'s>(
         document::detached_click_method_callback(scope, args, rv);
         return;
     };
-    let outcome = activate_handle_via_synthetic_click(scope, runtime_ptr, handle, 0.0, 0.0, 0, 0);
+    let outcome = activate_handle_via_synthetic_click(scope, runtime_ptr, handle, args.this());
     if let Some(download) = outcome.pending_download {
         unsafe { &mut *runtime_ptr }.record_pending_download_activation(download);
     }
