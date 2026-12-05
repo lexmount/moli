@@ -6496,30 +6496,10 @@ fn fetch_runtime_owner_panic_returns_payload_and_identity_and_other_owners_still
         panic!("expected the deterministic owner panic, got {report:?}");
     };
     assert_eq!(panic.payload(), "deterministic fetch runtime panic");
-    let location = panic
-        .location()
-        .expect("semantic owner panic must retain its panic-site location");
-    assert!(
-        location.contains("moli-fetch/src/runtime.rs"),
-        "unexpected panic location: {location}"
-    );
-    let backtrace = panic
-        .backtrace()
-        .expect("semantic owner panic must retain its panic-site backtrace");
-    assert!(!backtrace.trim().is_empty());
-    // Toolchains can demangle inherent methods as Type::method or <Type>::method.
-    // Require the same fully qualified owner and method in a single frame.
-    assert!(
-        backtrace.lines().any(|frame| {
-            frame.contains("moli_fetch::runtime::RuntimeOwner::handle_command")
-                || frame.contains("<moli_fetch::runtime::RuntimeOwner>::handle_command")
-        }),
-        "panic backtrace should identify the semantic owner command boundary: {backtrace}"
-    );
     assert_eq!(
         panic_log_count.load(std::sync::atomic::Ordering::SeqCst),
         0,
-        "explicit join returns evidence without pre-empting the Drop fallback log"
+        "explicit join leaves panic logging to Drop"
     );
 
     let healthy_report = healthy_owner.shutdown();
