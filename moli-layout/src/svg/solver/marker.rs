@@ -1,14 +1,11 @@
-use moli_layout::{
+use crate::{
     LayoutPoint, LayoutSize, LayoutTransform2D,
     svg::{SvgViewport, resolve_svg_length, svg_stroke_width},
 };
 use moli_svg::{SvgAttributeState, SvgMarkerVertex, SvgMarkerVertexKind, SvgPropertyId, SvgValue};
 use style::properties::LonghandId;
 
-use crate::SvgLayoutSource;
-use moli_dom::native::NativeNodeId;
-
-use super::scene::clips_svg_overflow;
+use super::{SvgElement, SvgLayoutSource, clips_svg_overflow, svg_viewport_mapping};
 
 pub(super) struct MarkerLayout {
     pub size: LayoutSize,
@@ -52,19 +49,16 @@ impl MarkerLayout {
     }
 }
 
-pub(super) fn svg_marker_layout(
-    reads: &dyn SvgLayoutSource<'_>,
-    target: NativeNodeId,
+pub(super) fn svg_marker_layout<S: SvgLayoutSource>(
+    reads: &S,
+    target: S::NodeId,
     viewport: SvgViewport,
     consumer: &style::properties::ComputedValues,
 ) -> Option<MarkerLayout> {
-    let dom = reads.dom_host();
-    let tag = dom
-        .element(target)
-        .filter(|tag| tag.is_svg_element("marker"))?;
-    let element = dom.svg_element(target)?;
+    let element = SvgElement::new(reads, target)
+        .filter(|element| element.descriptor().kind == moli_svg::SvgElementKind::Marker)?;
     let definition_style = reads.svg_computed_values(target)?;
-    let scale = match tag.attribute_ns("", "markerUnits") {
+    let scale = match element.attribute("markerUnits") {
         Some("userSpaceOnUse") => 1.0,
         None | Some("strokeWidth") => svg_stroke_width(consumer, viewport)?,
         _ => return None,
@@ -100,13 +94,10 @@ pub(super) fn svg_marker_layout(
     {
         return None;
     }
-    let (space, mapping) = crate::svg_viewport_mapping(element, SvgViewport::new(width, height))?;
+    let (space, mapping) = svg_viewport_mapping(reads, target, SvgViewport::new(width, height))?;
     let reference = |property: SvgPropertyId, axis: &str| {
         let basis = space.percentage_basis(axis);
-        match tag
-            .attribute_ns("", property.name().local_name)
-            .map(str::trim)
-        {
+        match element.attribute(property.name().local_name).map(str::trim) {
             Some("left" | "top") => Some(0.0),
             Some("center") => Some(basis * 0.5),
             Some("right" | "bottom") => Some(basis),
@@ -117,7 +108,7 @@ pub(super) fn svg_marker_layout(
         reference(SvgPropertyId::RefX, "x")? as f32,
         reference(SvgPropertyId::RefY, "y")? as f32,
     ));
-    let orientation = match tag.attribute_ns("", "orient").map(str::trim) {
+    let orientation = match element.attribute("orient").map(str::trim) {
         Some("auto") => MarkerOrient::Auto {
             reverse_start: false,
         },
@@ -127,7 +118,7 @@ pub(super) fn svg_marker_layout(
         Some(value) => MarkerOrient::Angle(orient_angle(value)?),
         None => MarkerOrient::Angle(0.0),
     };
-    let author_overflow = tag.attribute_ns("", "overflow").is_some()
+    let author_overflow = element.attribute("overflow").is_some()
         || [LonghandId::OverflowX, LonghandId::OverflowY]
             .into_iter()
             .any(|property| {

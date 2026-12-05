@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 mod filter;
 mod hit;
+pub mod solver;
 mod text;
 pub use filter::{
     SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput, SvgFilterNode,
@@ -854,17 +855,55 @@ fn scene_children_bytes(children: &Vec<SvgSceneNode>) -> usize {
 
 /// Object bounds before paint effects, in the container's user space.
 pub fn svg_children_bounds(children: &[SvgSceneNode]) -> Option<moli_svg::SvgGeometryBox> {
-    let mut projection = SvgProjection {
-        paint: None,
-        geometry: None,
-    };
-    let bounds = projection.project_children(children, LayoutTransform2D::IDENTITY)?;
-    Some(moli_svg::SvgGeometryBox {
+    svg_transformed_children_bounds(children, LayoutTransform2D::IDENTITY)
+}
+
+fn svg_transformed_children_bounds(
+    children: &[SvgSceneNode],
+    parent: LayoutTransform2D,
+) -> Option<moli_svg::SvgGeometryBox> {
+    children
+        .iter()
+        .filter_map(|node| match node {
+            SvgSceneNode::Shape(shape) => {
+                let [a, b, c, d, e, f] = parent.concatenate(shape.transform).coefficients;
+                moli_svg::bounding_box_for_transformed_element(
+                    &shape.geometry,
+                    moli_svg::SvgMatrixComponents { a, b, c, d, e, f },
+                )
+            }
+            SvgSceneNode::Text {
+                text, transform, ..
+            } => Some(svg_transformed_rect_bounds(
+                text.bounds(),
+                parent.concatenate(*transform),
+            )),
+            SvgSceneNode::Embedded {
+                content, transform, ..
+            } => Some(svg_transformed_rect_bounds(
+                content.bounds,
+                parent.concatenate(*transform),
+            )),
+            SvgSceneNode::Container {
+                children,
+                transform,
+                ..
+            } => svg_transformed_children_bounds(children, parent.concatenate(*transform)),
+        })
+        .reduce(moli_svg::SvgGeometryBox::union)
+}
+
+fn svg_transformed_rect_bounds(
+    bounds: LayoutRect,
+    transform: LayoutTransform2D,
+) -> moli_svg::SvgGeometryBox {
+    let bounds = transform.map_rect(bounds).bounding_rect();
+    moli_svg::SvgGeometryBox {
         x: bounds.x.into(),
         y: bounds.y.into(),
         width: bounds.width.into(),
         height: bounds.height.into(),
-    })
+    }
 }
 
 struct SvgProjection {

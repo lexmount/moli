@@ -1,4 +1,4 @@
-use moli_layout::{
+use crate::{
     LayoutRect, LayoutSize, LayoutTransform2D,
     svg::{SvgViewport, resolve_svg_length, resolve_svg_transform},
 };
@@ -7,13 +7,12 @@ use moli_svg::{
 };
 use style::properties::LonghandId;
 
-use crate::SvgLayoutSource;
-use moli_dom::native::NativeNodeId;
+use super::{
+    SvgElement, SvgLayoutSource, gradient::svg_paint_server_chain, scene::clips_svg_overflow,
+};
 
-use super::{gradient::svg_paint_server_chain, scene::clips_svg_overflow};
-
-pub(super) struct PatternLayout {
-    pub source: NativeNodeId,
+pub(super) struct PatternLayout<N> {
+    pub source: N,
     pub origin: [f64; 2],
     pub tile_size: LayoutSize,
     pub grid_to_user_space: LayoutTransform2D,
@@ -21,31 +20,29 @@ pub(super) struct PatternLayout {
     pub content_viewport: SvgViewport,
 }
 
-pub(super) fn svg_pattern_layout(
-    reads: &dyn SvgLayoutSource<'_>,
-    element: NativeNodeId,
+pub(super) fn svg_pattern_layout<S: SvgLayoutSource>(
+    reads: &S,
+    element: S::NodeId,
     viewport: SvgViewport,
     bounds: SvgGeometryBox,
-) -> Option<PatternLayout> {
-    let dom = reads.dom_host();
-    let chain = svg_paint_server_chain(dom, element, |kind| kind == SvgElementKind::Pattern)?;
+) -> Option<PatternLayout<S::NodeId>> {
+    let chain = svg_paint_server_chain(reads, element, |kind| kind == SvgElementKind::Pattern)?;
     let raw = |name| {
         chain
             .iter()
-            .find_map(|&node| dom.element(node)?.attribute_ns("", name))
+            .find_map(|&node| reads.attribute(node, "", name))
     };
     let value = |property| {
         chain.iter().find_map(|&node| {
-            let element = dom.svg_element(node)?;
+            let element = SvgElement::new(reads, node)?;
             element.raw_attribute(property)?;
             element.base_value(property)
         })
     };
     let source = chain.iter().copied().find(|&node| {
-        dom.child_handles(node).any(|child| {
-            dom.svg_element(child).is_some_and(|element| {
-                element
-                    .descriptor()
+        reads.children(node).any(|child| {
+            reads.descriptor(child).is_some_and(|descriptor| {
+                descriptor
                     .capabilities
                     .contains(moli_svg::SvgCapabilities::GRAPHICS)
             })
@@ -69,7 +66,7 @@ pub(super) fn svg_pattern_layout(
     };
     let style = reads.svg_computed_values(element)?;
     if !clips_svg_overflow(&style)
-        && (dom.element(element)?.attribute_ns("", "overflow") == Some("visible")
+        && (reads.attribute(element, "", "overflow") == Some("visible")
             || [LonghandId::OverflowX, LonghandId::OverflowY]
                 .into_iter()
                 .any(|property| {
@@ -79,7 +76,7 @@ pub(super) fn svg_pattern_layout(
         return None;
     }
     let transform_source = chain.iter().copied().find(|&node| {
-        dom.svg_element(node).is_some_and(|part| {
+        SvgElement::new(reads, node).is_some_and(|part| {
             part.raw_attribute(SvgPropertyId::PatternTransform)
                 .is_some()
         })
@@ -177,7 +174,7 @@ pub(super) fn svg_pattern_layout(
 /// Lowering takes place before paint so a tiny tile cannot cause an unbounded
 /// expansion in a retained snapshot.
 pub(super) fn svg_pattern_range(
-    pattern: &PatternLayout,
+    pattern: &PatternLayout<impl Copy>,
     bounds: LayoutRect,
 ) -> Option<([f64; 2], [u32; 2])> {
     const MAX_TILES: u32 = 4096;

@@ -1,6 +1,6 @@
 use std::{num::NonZeroU32, ops::Range, sync::Arc};
 
-use moli_layout::{
+use crate::{
     DocumentLayoutServices, LayoutRect, PaintColor, PaintPoint, PaintTextStroke,
     svg::{
         SvgTextLayout, SvgTextLengthSpan, SvgTextPath, SvgTextPathSpan, SvgTextPosition,
@@ -8,7 +8,7 @@ use moli_layout::{
         resolve_svg_transform,
     },
 };
-use moli_svg::{SvgAttributeState, SvgLength, SvgPropertyId, SvgValue};
+use moli_svg::{SvgAttributeState, SvgElementKind, SvgLength, SvgPropertyId, SvgValue};
 use style::{
     computed_values::{visibility, white_space_collapse, writing_mode},
     properties::{ComputedValues, LonghandId},
@@ -20,40 +20,35 @@ use style::{
     values::generics::box_::BaselineShiftKeyword,
 };
 
-use crate::SvgLayoutSource;
-use moli_dom::native::{DomHost, NativeNodeId};
-
-use super::gradient::{computed_svg_color, svg_href_target};
+use super::{
+    SvgElement, SvgLayoutSource, SvgReference, gradient::computed_svg_color,
+    svg_geometry_for_viewport,
+};
 
 pub struct SvgTextGeometry {
     pub bounds: LayoutRect,
     pub advance: f32,
 }
 
-fn svg_text_root(dom: &DomHost, handle: NativeNodeId) -> Option<NativeNodeId> {
+fn svg_text_root<S: SvgLayoutSource>(source: &S, handle: S::NodeId) -> Option<S::NodeId> {
     let mut root = handle;
     loop {
-        let tag = dom.element(root)?;
-        if tag.is_svg_element("text") {
-            return Some(root);
+        match source.descriptor(root)?.kind {
+            SvgElementKind::Text => return Some(root),
+            SvgElementKind::Tspan | SvgElementKind::TextPath | SvgElementKind::A => {}
+            _ => return None,
         }
-        if !["tspan", "textPath", "a"]
-            .into_iter()
-            .any(|name| tag.is_svg_element(name))
-        {
-            return None;
-        }
-        root = dom.parent_node(root)?;
+        root = source.parent(root)?;
     }
 }
 
-pub fn prepare_svg_text_geometry(
-    reads: &dyn SvgLayoutSource<'_>,
-    handle: NativeNodeId,
+pub fn prepare_svg_text_geometry<S: SvgLayoutSource>(
+    reads: &S,
+    handle: S::NodeId,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
 ) -> Option<SvgTextGeometry> {
-    let root = svg_text_root(reads.dom_host(), handle)?;
+    let root = svg_text_root(reads, handle)?;
     let style = reads.svg_computed_values(root)?;
     let text = shape_inline_svg_text(
         reads,
@@ -75,11 +70,8 @@ pub fn prepare_svg_text_geometry(
     }
 }
 
-pub fn svg_text_character_count(
-    reads: &dyn SvgLayoutSource<'_>,
-    handle: NativeNodeId,
-) -> Option<u32> {
-    let root = svg_text_root(reads.dom_host(), handle)?;
+pub fn svg_text_character_count<S: SvgLayoutSource>(reads: &S, handle: S::NodeId) -> Option<u32> {
+    let root = svg_text_root(reads, handle)?;
     let style = reads.svg_computed_values(root)?;
     let input = collect_svg_text(
         reads,
@@ -101,10 +93,10 @@ pub fn svg_text_character_count(
     Some(u32::try_from(count).unwrap_or(u32::MAX))
 }
 
-pub(super) struct NativeSvgText {
+pub(super) struct ShapedSvgText<N> {
     pub layout: Arc<SvgTextLayout>,
-    pub ranges: Vec<(NativeNodeId, Range<usize>)>,
-    pub paint_servers: Vec<SvgTextPaintServer>,
+    pub ranges: Vec<(N, Range<usize>)>,
+    pub paint_servers: Vec<SvgTextPaintServer<N>>,
 }
 
 #[derive(Clone, Copy)]
@@ -115,21 +107,21 @@ pub(super) enum SvgTextIntent {
     Characters,
 }
 
-pub(super) struct SvgTextPaintServer {
-    pub owner: NativeNodeId,
+pub(super) struct SvgTextPaintServer<N> {
+    pub owner: N,
     pub range: Range<usize>,
     pub paint: SVGPaint,
     pub property: LonghandId,
 }
 
-pub(super) fn shape_inline_svg_text(
-    reads: &dyn SvgLayoutSource<'_>,
-    root: NativeNodeId,
+pub(super) fn shape_inline_svg_text<S: SvgLayoutSource>(
+    reads: &S,
+    root: S::NodeId,
     style: &ServoArc<ComputedValues>,
     viewport: SvgViewport,
     services: &mut DocumentLayoutServices,
     intent: SvgTextIntent,
-) -> Option<NativeSvgText> {
+) -> Option<ShapedSvgText<S::NodeId>> {
     let mut input = collect_svg_text(reads, root, style, viewport, intent)?;
     let mut content = input.normalize(viewport);
     let writing_mode = style.clone_writing_mode();
@@ -187,29 +179,34 @@ pub(super) fn shape_inline_svg_text(
     if rotate || place_on_path {
         layout.place_glyphs(&content.coordinates, &input.paths, style);
     }
-    Some(NativeSvgText {
+    Some(ShapedSvgText {
         layout: Arc::new(layout),
         ranges: input.ranges,
         paint_servers: input.paint_servers,
     })
 }
 
-fn collect_svg_text<'dom>(
-    reads: &dyn SvgLayoutSource<'dom>,
-    root: NativeNodeId,
+fn collect_svg_text<'a, S: SvgLayoutSource>(
+    reads: &'a S,
+    root: S::NodeId,
     style: &ServoArc<ComputedValues>,
     viewport: SvgViewport,
     intent: SvgTextIntent,
-) -> Option<SvgTextInput<'dom>> {
-    let dom = reads.dom_host();
-    if !dom.element(root)?.is_svg_element("text") {
+) -> Option<SvgTextInput<'a, S::NodeId>> {
+    if reads.descriptor(root)?.kind != SvgElementKind::Text {
         return None;
     }
-    let mut ancestors = std::iter::successors(dom.parent_node(root), |&node| dom.parent_node(node));
-    let preserve_xml_space = ancestors
-        .find_map(|node| xml_space(dom.element(node)?.attribute_ns(XML_NS, "space")))
+    let preserve_xml_space = std::iter::successors(reads.parent(root), |&node| reads.parent(node))
+        .find_map(|node| xml_space(reads.attribute(node, XML_NS, "space")))
         .unwrap_or_default();
-    let mut input = SvgTextInput::default();
+    let mut input = SvgTextInput {
+        source: Vec::new(),
+        positioning: Vec::new(),
+        ranges: Vec::new(),
+        paths: Vec::new(),
+        lengths: Vec::new(),
+        paint_servers: Vec::new(),
+    };
     input.collect(
         reads,
         root,
@@ -227,42 +224,34 @@ fn collect_svg_text<'dom>(
     Some(input)
 }
 
-fn svg_text_path(
-    reads: &dyn SvgLayoutSource<'_>,
-    handle: NativeNodeId,
+fn svg_text_path<S: SvgLayoutSource>(
+    reads: &S,
+    handle: S::NodeId,
     computed: &ComputedValues,
     viewport: SvgViewport,
 ) -> Option<(SvgTextPath, f64)> {
-    let dom = reads.dom_host();
-    let tag = dom.element(handle)?;
+    let element = SvgElement::new(reads, handle)?;
     let mut path_length = None;
-    let geometry = if let Some(data) = tag.attribute_ns("", "path") {
+    let geometry = if let Some(data) = element.attribute("path") {
         moli_svg::parse_path_data(data)
     } else {
-        let target = svg_href_target(dom, handle, tag.svg_href()?)?;
-        let element = dom.svg_element(target)?.as_geometry()?;
+        let target = reads.resolve_reference(handle, SvgReference::Href(element.href()?))?;
         let style = reads.svg_computed_values(target)?;
-        let geometry =
-            crate::svg_geometry_for_viewport(element.element(), Some(&style), viewport, |unit| {
-                reads.length_context(target, unit)
-            })?;
+        let geometry = svg_geometry_for_viewport(reads, target, Some(&style), viewport)?;
         let transform = resolve_svg_transform(&style, viewport, || {
             moli_svg::bounding_box_for_element(&geometry)
         })?;
         let mut path = moli_svg::geometry_path(&geometry)?;
         path.apply_affine(kurbo::Affine::new(transform.coefficients));
-        path_length = element.path_length();
+        path_length = SvgElement::new(reads, target)?.path_length();
         path
     };
-    let path = if tag.attribute_ns("", "side") == Some("right") {
+    let path = if element.attribute("side") == Some("right") {
         SvgTextPath::new(&geometry.reverse_subpaths())?
     } else {
         SvgTextPath::new(&geometry)?
     };
-    let offset = match dom
-        .svg_element(handle)?
-        .base_value(SvgPropertyId::StartOffset)?
-    {
+    let offset = match element.base_value(SvgPropertyId::StartOffset)? {
         SvgAttributeState::Missing => 0.0,
         SvgAttributeState::Valid(SvgValue::Length(length)) => {
             let value = resolve_svg_length(
@@ -357,15 +346,14 @@ struct TextOffset {
     characters: usize,
 }
 
-#[derive(Default)]
-struct SvgTextInput<'dom> {
+struct SvgTextInput<'dom, N> {
     source: Vec<SvgTextSourceSpan<'dom>>,
     positioning: Vec<SvgTextPositioning>,
     // Ranges are in source spans until whitespace processing assigns offsets.
-    ranges: Vec<(NativeNodeId, Range<usize>)>,
+    ranges: Vec<(N, Range<usize>)>,
     paths: Vec<SvgTextPathSpan>,
     lengths: Vec<SvgTextLengthSpan>,
-    paint_servers: Vec<SvgTextPaintServer>,
+    paint_servers: Vec<SvgTextPaintServer<N>>,
 }
 
 struct SvgTextContent {
@@ -374,12 +362,12 @@ struct SvgTextContent {
     coordinates: Vec<SvgTextPosition>,
 }
 
-impl<'dom> SvgTextInput<'dom> {
+impl<'dom, N: Copy + Eq> SvgTextInput<'dom, N> {
     #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
-        reads: &dyn SvgLayoutSource<'dom>,
-        node: NativeNodeId,
+        reads: &'dom impl SvgLayoutSource<NodeId = N>,
+        node: N,
         style: &ServoArc<ComputedValues>,
         intent: SvgTextIntent,
         viewport: SvgViewport,
@@ -389,11 +377,9 @@ impl<'dom> SvgTextInput<'dom> {
         if depth >= reads.max_tree_depth() || style.clone_display().is_none() {
             return Some(());
         }
-        let dom = reads.dom_host();
-        let tag = dom.element(node)?;
-        let element = dom.svg_element(node)?;
+        let element = SvgElement::new(reads, node)?;
         let start = self.source.len();
-        if let Some(preserve) = xml_space(tag.attribute_ns(XML_NS, "space")) {
+        if let Some(preserve) = xml_space(reads.attribute(node, XML_NS, "space")) {
             context.preserve_xml_space = preserve;
         }
         context.baseline_shift += baseline_shift(style, context.parent_font_size);
@@ -446,14 +432,8 @@ impl<'dom> SvgTextInput<'dom> {
             }
         }
         let paint = text_paint(style, viewport, uses_paint, context.brushes);
-        for child in dom.child_handles(node) {
-            let Some(content) = dom.node(child) else {
-                continue;
-            };
-            if content.is_text() || content.is_cdata_section() {
-                let Some(value) = content.data_value().filter(|value| !value.is_empty()) else {
-                    continue;
-                };
+        for child in reads.children(node) {
+            if let Some(value) = reads.text(child).filter(|value| !value.is_empty()) {
                 self.source.push(SvgTextSourceSpan {
                     text: value,
                     xml_space: context.preserve_xml_space,
@@ -473,10 +453,10 @@ impl<'dom> SvgTextInput<'dom> {
                         paint_effects: uses_paint,
                     },
                 });
-            } else if let Some(tag) = content.as_element()
+            } else if let Some(desc) = reads.descriptor(child)
                 && let Some(child_style) = reads.svg_computed_values(child)
             {
-                if tag.is_svg_element("textPath") && depth == 0 {
+                if desc.kind == SvgElementKind::TextPath && depth == 0 {
                     let path = match intent {
                         SvgTextIntent::Characters => None,
                         _ => svg_text_path(reads, child, &child_style, viewport),
@@ -506,7 +486,7 @@ impl<'dom> SvgTextInput<'dom> {
                             start_offset,
                         });
                     }
-                } else if tag.is_svg_element("tspan") || tag.is_svg_element("a") {
+                } else if matches!(desc.kind, SvgElementKind::Tspan | SvgElementKind::A) {
                     self.collect(
                         reads,
                         child,
@@ -548,7 +528,7 @@ impl<'dom> SvgTextInput<'dom> {
             self.lengths.push(SvgTextLengthSpan {
                 range: start..self.source.len(),
                 length: length as f32,
-                stretch_glyphs: tag.attribute_ns("", "lengthAdjust") == Some("spacingAndGlyphs"),
+                stretch_glyphs: element.attribute("lengthAdjust") == Some("spacingAndGlyphs"),
             });
         }
         let lengths = [

@@ -1,28 +1,17 @@
 use std::cell::RefCell;
 
+use moli_layout::svg::solver::{SvgLayoutSource, svg_nested_viewport, svg_viewport_mapping};
 use moli_layout::{
-    LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutRect, LayoutTransform2D,
+    LayoutPoint, LayoutQuery, LayoutQueryAnswer, LayoutQueryBatch, LayoutTransform2D,
     svg::SvgViewport,
 };
 use moli_svg::{SvgAttributeState, SvgElementKind, SvgPropertyId, SvgValue};
-use moli_svg_layout::{SvgLayoutSource, svg_viewport_mapping};
 
 use crate::{
     document_runtime::DomHandle,
-    dom::native::SvgElementRef,
     layout_renderer::PageSvgLayoutSource,
     native_bridge::{PageScriptHost, element::StyleObservation},
 };
-
-fn svg_nested_viewport(
-    reads: &PageSvgLayoutSource<'_, '_>,
-    element: SvgElementRef<'_>,
-    parent: SvgViewport,
-) -> Option<(SvgViewport, LayoutTransform2D, LayoutRect)> {
-    moli_svg_layout::svg_nested_viewport(element, parent, |unit| {
-        reads.length_context(element.handle(), unit)
-    })
-}
 
 pub(super) fn used_svg_viewport(
     runtime: &PageScriptHost,
@@ -58,8 +47,7 @@ pub(super) fn used_svg_viewport(
         layout_root_viewport(runtime, ancestors.pop()?)?.0
     };
     for node in ancestors.into_iter().rev() {
-        let element = dom.svg_element(node)?;
-        viewport = svg_nested_viewport(reads, element, viewport)?.0;
+        viewport = svg_nested_viewport(reads, node, viewport)?.0;
     }
     Some(viewport)
 }
@@ -120,7 +108,7 @@ fn graphics_transform_in_space(
         return None;
     }
     let (viewport, screen_transform) = layout_root_viewport(runtime, root)?;
-    let (mut viewport, outer) = svg_viewport_mapping(root_element, viewport)?;
+    let (mut viewport, outer) = svg_viewport_mapping(source, root, viewport)?;
     let mut transform = if space == SvgTransformSpace::Screen {
         screen_transform.concatenate(outer)
     } else {
@@ -133,7 +121,7 @@ fn graphics_transform_in_space(
             return None;
         }
         let (child_viewport, mapping) = if element.descriptor().kind == SvgElementKind::Svg {
-            let (child_viewport, mapping, _) = svg_nested_viewport(source, element, viewport)?;
+            let (child_viewport, mapping, _) = svg_nested_viewport(source, node, viewport)?;
             if space == SvgTransformSpace::NearestViewport && node != handle {
                 transform = LayoutTransform2D::IDENTITY;
             }

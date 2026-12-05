@@ -1409,17 +1409,32 @@ fn degenerate_css_ratio_falls_back_to_the_replaced_intrinsic_ratio() {
 /// <https://wpt.live/css/css-sizing/image-fractional-height-with-wide-aspect-ratio.html>.
 #[test]
 fn fractional_replaced_images_project_contiguous_pre_transform_destinations() {
-    let svg = Arc::new(
-        moli_svg_layout::SvgImageDocument::parse(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 12"><rect width="96" height="12" fill="green"/></svg>"##,
-            url::Url::parse("about:blank").unwrap(),
-        )
-        .expect("fixture SVG should parse"),
-    );
+    #[derive(Debug)]
+    struct FixtureSvg;
+
+    impl moli_layout::svg::SvgImageSource for FixtureSvg {
+        fn metadata(&self) -> moli_image::SvgImageMetadata {
+            moli_image::svg_image_metadata_from_root_attributes(None, None, Some("0 0 96 12"))
+        }
+
+        fn layout(
+            &self,
+            viewport: moli_layout::LayoutSize,
+        ) -> Option<Arc<moli_layout::svg::SvgPaintScene>> {
+            let input = moli_layout::svg::SvgSceneInput {
+                transform: moli_layout::LayoutTransform2D::IDENTITY,
+                clips_overflow: true,
+                root_mask: None,
+                children: Vec::new(),
+            };
+            input.project(Some(viewport), false).0.map(Arc::new)
+        }
+    }
+
     let image = LayoutImageResource {
         intrinsic_width: 96.0,
         intrinsic_height: 12.0,
-        content: LayoutImageContent::SvgSource(svg),
+        content: LayoutImageContent::SvgSource(Arc::new(FixtureSvg)),
     };
     let labels = [
         "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8",

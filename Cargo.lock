@@ -5317,13 +5317,13 @@ name = "moli-layout"
 version = "0.1.0"
 dependencies = [
  "brotlic",
+ "cssparser",
  "euclid",
  "icu_properties",
  "kurbo",
  "moli-css-parse",
  "moli-image",
  "moli-svg",
- "moli-svg-layout",
  "moli-system-fonts",
  "moli-trace",
  "parley 0.11.0",
@@ -5335,7 +5335,6 @@ dependencies = [
  "thiserror 2.0.18",
  "tracing",
  "unicode-segmentation",
- "url",
  "wuff",
 ]
 
@@ -5894,9 +5893,7 @@ dependencies = [
 name = "moli-svg-layout"
 version = "0.1.0"
 dependencies = [
- "cssparser",
  "euclid",
- "kurbo",
  "moli-browser-profile",
  "moli-css-parse",
  "moli-dom",
@@ -5909,7 +5906,6 @@ dependencies = [
  "moli-web-mime",
  "parking_lot",
  "percent-encoding 2.3.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "smallvec",
  "stylo",
  "thiserror 2.0.18",
  "url",

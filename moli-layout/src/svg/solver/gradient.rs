@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use moli_layout::{
+use crate::{
     LayoutPoint, LayoutTransform2D, PaintBrush, PaintColor, PaintGradientAlphaSpace,
     PaintGradientColorSpace, PaintGradientExtend, PaintGradientInterpolation, PaintGradientStop,
     PaintLinearGradient, PaintRadialGradient,
@@ -17,25 +17,23 @@ use style::{
     },
 };
 
-use crate::SvgLayoutSource;
-use moli_dom::native::{DomHost, NativeNodeId};
+use super::{SvgElement, SvgLayoutSource, SvgReference};
 
-pub(super) fn gradient_brush(
-    reads: &dyn SvgLayoutSource<'_>,
-    target: NativeNodeId,
+pub(super) fn gradient_brush<S: SvgLayoutSource>(
+    reads: &S,
+    target: S::NodeId,
     viewport: SvgViewport,
     geometry: &SvgGeometryElement,
     opacity: f32,
 ) -> Option<PaintBrush> {
-    let dom = reads.dom_host();
-    let kind = dom.svg_element(target)?.descriptor().kind;
+    let kind = reads.descriptor(target)?.kind;
     if !matches!(
         kind,
         SvgElementKind::LinearGradient | SvgElementKind::RadialGradient
     ) {
         return None;
     }
-    let chain = svg_paint_server_chain(dom, target, |kind| {
+    let chain = svg_paint_server_chain(reads, target, |kind| {
         matches!(
             kind,
             SvgElementKind::LinearGradient | SvgElementKind::RadialGradient
@@ -44,7 +42,7 @@ pub(super) fn gradient_brush(
     let raw = |name| {
         chain
             .iter()
-            .find_map(|&node| dom.element(node)?.attribute_ns("", name))
+            .find_map(|&node| reads.attribute(node, "", name))
     };
     let object_bounds = match raw("gradientUnits") {
         None | Some("objectBoundingBox") => true,
@@ -81,7 +79,7 @@ pub(super) fn gradient_brush(
         viewport
     };
     let transform_source = chain.iter().copied().find(|&node| {
-        dom.svg_element(node).is_some_and(|gradient| {
+        SvgElement::new(reads, node).is_some_and(|gradient| {
             gradient
                 .raw_attribute(SvgPropertyId::GradientTransform)
                 .is_some()
@@ -114,13 +112,12 @@ pub(super) fn gradient_brush(
     };
     let length = |property: SvgPropertyId, default: f64| {
         let basis = coordinate_space.percentage_basis(property.name().local_name);
-        let value =
-            chain
-                .iter()
-                .find_map(|&node| match dom.svg_element(node)?.base_value(property)? {
-                    SvgAttributeState::Valid(SvgValue::Length(length)) => Some(length),
-                    _ => None,
-                });
+        let value = chain.iter().find_map(|&node| {
+            match SvgElement::new(reads, node)?.base_value(property)? {
+                SvgAttributeState::Valid(SvgValue::Length(length)) => Some(length),
+                _ => None,
+            }
+        });
         if let Some(length) = value {
             resolve_svg_length(length.value, length.unit, basis, context)
         } else {
@@ -221,11 +218,11 @@ fn finite_point(x: f64, y: f64) -> Option<LayoutPoint> {
     (x.is_finite() && y.is_finite()).then_some(LayoutPoint::new(x, y))
 }
 
-pub(super) fn svg_paint_server_chain(
-    dom: &DomHost,
-    start: NativeNodeId,
+pub(super) fn svg_paint_server_chain<S: SvgLayoutSource>(
+    reads: &S,
+    start: S::NodeId,
     supports: impl Fn(SvgElementKind) -> bool,
-) -> Option<Vec<NativeNodeId>> {
+) -> Option<Vec<S::NodeId>> {
     let mut chain = Vec::new();
     let mut visited = HashSet::new();
     let mut current = start;
@@ -233,14 +230,13 @@ pub(super) fn svg_paint_server_chain(
         if !visited.insert(current) || chain.len() >= 128 {
             return None;
         }
-        if !supports(dom.svg_element(current)?.descriptor().kind) {
+        if !supports(reads.descriptor(current)?.kind) {
             return None;
         }
         chain.push(current);
-        let element = dom.element(current)?;
-        let Some(next) = element
-            .svg_href()
-            .and_then(|href| svg_href_target(dom, current, href))
+        let Some(next) = SvgElement::new(reads, current)?
+            .href()
+            .and_then(|href| reads.resolve_reference(current, SvgReference::Href(href)))
         else {
             return Some(chain);
         };
@@ -248,44 +244,20 @@ pub(super) fn svg_paint_server_chain(
     }
 }
 
-pub(super) fn svg_href_target(
-    dom: &DomHost,
-    element: NativeNodeId,
-    href: &str,
-) -> Option<NativeNodeId> {
-    let owner = dom
-        .svg_use_source_for_node(element)
-        .map(|(document, _)| document)
-        .or_else(|| dom.owner_document_handle(element))?;
-    let document = dom.node(owner)?.as_document()?;
-    let href = href.trim();
-    let base = if href.starts_with('#') {
-        document.url()
-    } else {
-        document.base_url()
-    };
-    let url = base.join(href).ok()?;
-    svg_fragment_target(dom, element, &url)
-}
-
-fn gradient_stops(
-    reads: &dyn SvgLayoutSource<'_>,
-    chain: &[NativeNodeId],
+fn gradient_stops<S: SvgLayoutSource>(
+    reads: &S,
+    chain: &[S::NodeId],
     opacity: f32,
 ) -> Option<Vec<PaintGradientStop>> {
-    let dom = reads.dom_host();
     let mut stops = Vec::new();
     for &source in chain {
         let mut last = 0.0f32;
-        for stop in dom.child_handles(source) {
-            let Some(element) = dom
-                .element(stop)
-                .filter(|element| element.is_svg_element("stop"))
-            else {
+        for stop in reads.children(source) {
+            if reads.descriptor(stop).map(|element| element.kind) != Some(SvgElementKind::Stop) {
                 continue;
-            };
-            let offset = element
-                .attribute_ns("", "offset")
+            }
+            let offset = reads
+                .attribute(stop, "", "offset")
                 .and_then(moli_svg::parse_length)
                 .and_then(|length| match length.unit {
                     SvgLengthUnit::Number => Some(length.value),
@@ -324,70 +296,19 @@ pub(super) fn computed_svg_color(
     PaintColor::new(red, green, blue, alpha * opacity)
 }
 
-pub(super) fn computed_svg_url_target(
-    reads: &dyn SvgLayoutSource<'_>,
-    element: NativeNodeId,
+pub(super) fn computed_svg_url_target<S: SvgLayoutSource>(
+    reads: &S,
+    element: S::NodeId,
     style: &ComputedValues,
-    reference: &style::values::computed::url::ComputedUrl,
+    url: &style::values::computed::url::ComputedUrl,
     property: style::properties::LonghandId,
-) -> Option<NativeNodeId> {
-    let url = reference.url()?;
-    let dom = reads.dom_host();
-    if let Some(target) = svg_fragment_target(dom, element, url) {
-        return Some(target);
-    }
-    let fragment = url.fragment()?;
-    // CSS url(#id) refers to the declaration's tree even when its stylesheet
-    // is linked from a different URL. Follow inheritance into the consumer
-    // when an SVG instance gets its paint from the host <use>.
-    let declaration_target = |node| svg_href_target(dom, node, &format!("#{fragment}"));
-    if let Some(local) = reads.specified_svg_url_is_local(style, property, url) {
-        return local.then(|| declaration_target(element)).flatten();
-    }
-    let parent = |node| {
-        dom.assigned_slot_for_node(node).or_else(|| {
-            let parent = dom.parent_node(node)?;
-            let parent = dom.shadow_root_host(parent).unwrap_or(parent);
-            dom.element(parent).map(|_| parent)
-        })
-    };
-    let mut node = element;
-    while let Some(ancestor) = parent(node) {
-        let style = reads.svg_computed_values(ancestor)?;
-        if let Some(local) = reads.specified_svg_url_is_local(&style, property, url) {
-            return local.then(|| declaration_target(ancestor)).flatten();
-        }
-        node = ancestor;
-    }
-    None
-}
-
-pub(super) fn svg_fragment_target(
-    dom: &DomHost,
-    element: NativeNodeId,
-    url: &url::Url,
-) -> Option<NativeNodeId> {
-    let fragment = percent_encoding::percent_decode_str(url.fragment()?)
-        .decode_utf8()
-        .ok()?;
-    if fragment.is_empty() {
-        return None;
-    }
-    let (document, origin) = dom.svg_use_source_for_node(element).or_else(|| {
-        dom.owner_document_handle(element)
-            .map(|document| (document, element))
-    })?;
-    let document_url = dom.node(document)?.as_document()?.url();
-    let mut absolute = url.clone();
-    absolute.set_fragment(None);
-    let mut document_url = document_url.clone();
-    document_url.set_fragment(None);
-    if absolute != document_url {
-        return None;
-    }
-    if dom.is_svg_use_resource_document(document) {
-        return dom.svg_use_resource_target(document, &fragment);
-    }
-    let scope = dom.containing_shadow_root(origin).unwrap_or(document);
-    dom.element_handle_by_id_in_subtree(scope, &fragment)
+) -> Option<S::NodeId> {
+    reads.resolve_reference(
+        element,
+        SvgReference::Computed {
+            style,
+            property,
+            url,
+        },
+    )
 }
