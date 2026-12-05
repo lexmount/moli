@@ -43,61 +43,22 @@ pub(super) fn range_compare_point_callback<'s>(
     let Some(parsed) = webidl::parse_args::<RangeComparePointArgs<'s>>(scope, &args) else {
         return;
     };
-    let node = parsed.node;
-    let offset = parsed.offset;
-    // Spec Range.comparePoint(node, offset):
-    //   1. If node's root != range's root, throw WrongDocumentError.
-    //   2. If node is a DocumentType, throw InvalidNodeTypeError.
-    //   3. If offset > node.length, throw IndexSizeError.
-    //   4. Otherwise compute the relative order.
-    let Some(point) = native_boundary_point_from_node(scope, node, offset) else {
-        throw_named_dom_exception(
-            scope,
-            "WrongDocumentError",
-            "The node is in a different document than the range.",
-        );
-        return;
-    };
-    let Some(start_point) =
-        native_boundary_point_from_range_boundary(scope, args.this(), RangeBoundarySide::Start)
+    let Some(position) = classify_range_point(scope, args.this(), parsed.node, parsed.offset)
     else {
-        rv.set(v8::Integer::new(scope, 0).into());
         return;
     };
-    if !native_boundary_points_share_root(scope, point, start_point) {
-        throw_named_dom_exception(
-            scope,
-            "WrongDocumentError",
-            "The node is in a different document than the range.",
-        );
-        return;
-    }
-    if native_boundary_point_is_doctype(scope, point) {
-        throw_named_dom_exception(scope, "InvalidNodeTypeError", "The node is a DocumentType.");
-        return;
-    }
-    if !native_boundary_point_is_valid(scope, point) {
-        throw_named_dom_exception(
-            scope,
-            "IndexSizeError",
-            "Index or size is negative or greater than the allowed amount.",
-        );
-        return;
-    }
-    let Some(end_point) =
-        native_boundary_point_from_range_boundary(scope, args.this(), RangeBoundarySide::End)
-    else {
-        rv.set(v8::Integer::new(scope, 0).into());
-        return;
-    };
-    let start_order = native_boundary_point_order(scope, point, start_point);
-    let end_order = native_boundary_point_order(scope, point, end_point);
-    let result = if start_order == Some(std::cmp::Ordering::Less) {
-        -1
-    } else if end_order == Some(std::cmp::Ordering::Greater) {
-        1
-    } else {
-        0
+    let result = match position {
+        RangePointPosition::DifferentRoot => {
+            throw_named_dom_exception(
+                scope,
+                "WrongDocumentError",
+                "The node is in a different document than the range.",
+            );
+            return;
+        }
+        RangePointPosition::Before => -1,
+        RangePointPosition::After => 1,
+        RangePointPosition::Inside | RangePointPosition::MissingBoundary => 0,
     };
     rv.set(v8::Integer::new(scope, result).into());
 }
@@ -110,30 +71,42 @@ pub(super) fn range_is_point_in_range_callback<'s>(
     let Some(parsed) = webidl::parse_args::<RangeIsPointInRangeArgs<'s>>(scope, &args) else {
         return;
     };
-    let node = parsed.node;
-    let offset = parsed.offset;
-    // Spec Range.isPointInRange(node, offset):
-    //   1. If node's root != range's root, return false (no throw).
-    //   2. If node is a DocumentType, throw InvalidNodeTypeError.
-    //   3. If offset > node.length, throw IndexSizeError.
-    //   4. Otherwise compute containment.
-    let Some(point) = native_boundary_point_from_node(scope, node, offset) else {
-        rv.set(v8::Boolean::new(scope, false).into());
+    let Some(position) = classify_range_point(scope, args.this(), parsed.node, parsed.offset)
+    else {
         return;
+    };
+    rv.set(v8::Boolean::new(scope, position == RangePointPosition::Inside).into());
+}
+
+#[derive(PartialEq, Eq)]
+enum RangePointPosition {
+    DifferentRoot,
+    MissingBoundary,
+    Before,
+    Inside,
+    After,
+}
+
+fn classify_range_point<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    range: v8::Local<'s, v8::Object>,
+    node: v8::Local<'s, v8::Object>,
+    offset: u32,
+) -> Option<RangePointPosition> {
+    let Some(point) = native_boundary_point_from_node(scope, node, offset) else {
+        return Some(RangePointPosition::DifferentRoot);
     };
     let Some(start_point) =
-        native_boundary_point_from_range_boundary(scope, args.this(), RangeBoundarySide::Start)
+        native_boundary_point_from_range_boundary(scope, range, RangeBoundarySide::Start)
     else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
+        return Some(RangePointPosition::MissingBoundary);
     };
     if !native_boundary_points_share_root(scope, point, start_point) {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
+        return Some(RangePointPosition::DifferentRoot);
     }
     if native_boundary_point_is_doctype(scope, point) {
         throw_named_dom_exception(scope, "InvalidNodeTypeError", "The node is a DocumentType.");
-        return;
+        return None;
     }
     if !native_boundary_point_is_valid(scope, point) {
         throw_named_dom_exception(
@@ -141,19 +114,22 @@ pub(super) fn range_is_point_in_range_callback<'s>(
             "IndexSizeError",
             "Index or size is negative or greater than the allowed amount.",
         );
-        return;
+        return None;
     }
     let Some(end_point) =
-        native_boundary_point_from_range_boundary(scope, args.this(), RangeBoundarySide::End)
+        native_boundary_point_from_range_boundary(scope, range, RangeBoundarySide::End)
     else {
-        rv.set(v8::Boolean::new(scope, false).into());
-        return;
+        return Some(RangePointPosition::MissingBoundary);
     };
     let start_order = native_boundary_point_order(scope, point, start_point);
     let end_order = native_boundary_point_order(scope, point, end_point);
-    let inside = start_order != Some(std::cmp::Ordering::Less)
-        && end_order != Some(std::cmp::Ordering::Greater);
-    rv.set(v8::Boolean::new(scope, inside).into());
+    Some(if start_order == Some(std::cmp::Ordering::Less) {
+        RangePointPosition::Before
+    } else if end_order == Some(std::cmp::Ordering::Greater) {
+        RangePointPosition::After
+    } else {
+        RangePointPosition::Inside
+    })
 }
 
 pub(super) fn range_intersects_node_callback<'s>(
