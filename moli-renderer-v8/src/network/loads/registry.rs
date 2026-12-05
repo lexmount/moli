@@ -39,7 +39,9 @@ pub(crate) enum ResourceLoadDisposition {
     Ordinary,
     /// A discarded Document consumer cannot keep this load across document.open().
     Document,
-    Keepalive { body_bytes: usize },
+    Keepalive {
+        body_bytes: usize,
+    },
 }
 
 impl ResourceLoadDisposition {
@@ -1013,11 +1015,13 @@ mod tests {
                             status_text: None,
                             headers: Vec::new(),
                             request_cookie_report: None,
+                            request_include_credentials: false,
                             cookie_set_reports: Vec::new(),
                             redirected: false,
                             redirect_chain: Vec::new(),
                             from_cache: false,
                             cache_state: Default::default(),
+                            preload_state: Default::default(),
                             negotiated_http_version: None,
                         },
                         "source".into(),

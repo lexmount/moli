@@ -2412,10 +2412,7 @@ impl ScriptVm {
                                     streaming.request_body,
                                     streaming.pending.info.resource_type,
                                     request_cookie_report,
-                                    streaming
-                                        .head
-                                        .redirect_chain
-                                        .clone(),
+                                    streaming.head.redirect_chain.clone(),
                                     streaming.head.final_url.clone(),
                                     streaming.head.status,
                                     streaming.head.headers.clone(),
@@ -2514,10 +2511,7 @@ impl ScriptVm {
                                     .record_subresource_response_started(
                                         crate::types::SubresourceResponseStarted::new(
                                             handle,
-                                            streaming
-                                                .head
-                                                .redirect_chain
-                                                .clone(),
+                                            streaming.head.redirect_chain.clone(),
                                             streaming.head.final_url.clone(),
                                             streaming.head.status,
                                             streaming.head.headers.clone(),

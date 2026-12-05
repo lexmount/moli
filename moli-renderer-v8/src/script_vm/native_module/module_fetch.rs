@@ -1102,11 +1102,10 @@ impl ScriptVm {
                     if request.is_top_level_tree_fetch() {
                         let service_worker = {
                             let host = self._context_host.borrow();
-                            crate::dynamic_script_owner::DynamicScriptServiceWorkerContext {
-                                browser_context_runtime: host.browser_context_runtime(),
-                                client_id: host.service_worker_client_id_for_window_fetch(None),
-                                document_url: self.document_runtime.document_url().clone(),
-                            }
+                            document_loader.service_worker_context(
+                                host.browser_context_runtime(),
+                                host.service_worker_client_id_for_window_fetch(None),
+                            )
                         };
                         self.resource_scheduler()
                             .schedule_main_runtime_module_root_fetch(

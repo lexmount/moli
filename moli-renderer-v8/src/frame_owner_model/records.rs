@@ -843,7 +843,9 @@ impl DocumentLifecycleRecord {
     fn post_completion_check_if_ready(&mut self) {
         if let Some(sender) = self.completion_sender.as_ref()
             && !self.completion_check_queued
-            && (self.can_prepare_complete_transition() || self.can_finish_main_load())
+            && (self.can_prepare_complete_transition()
+                || self.main_load_is_ready()
+                || self.can_finish_main_load())
         {
             self.completion_check_queued = sender.post_check().is_ok();
         }
@@ -853,7 +855,7 @@ impl DocumentLifecycleRecord {
         if !std::mem::take(&mut self.completion_check_queued) {
             return None;
         }
-        if self.can_prepare_complete_transition() {
+        if self.can_prepare_complete_transition() || self.main_load_is_ready() {
             return Some(MainDocumentCompletionCheck::DispatchWindowLoad);
         }
         if self.can_finish_main_load() {
@@ -1041,6 +1043,7 @@ impl DocumentLifecycleRecord {
             return false;
         }
         self.load = DocumentLoadEventProgress::Ready;
+        self.post_completion_check_if_ready();
         true
     }
 

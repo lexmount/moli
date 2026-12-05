@@ -257,8 +257,7 @@ pub(crate) use self::dom_manipulation::{
     PageDomManipulationTurnAction, PageDomManipulationTurnOutcome, PagePromiseRejectionTurnAction,
     RendererPageAnimationPlaybackEventTask, RendererPageAnimationPlaybackEventTaskId,
     RendererPageDocumentCompletionSender, RendererPageDomManipulationCancellation,
-    RendererPageDomManipulationOwner,
-    RendererPageDomManipulationRoute,
+    RendererPageDomManipulationOwner, RendererPageDomManipulationRoute,
     RendererPageDomManipulationSender, RendererPageDomManipulationTask,
     RendererPagePromiseRejectionTask, RendererPagePromiseRejectionTaskId, RendererPageSvgUseEvent,
 };

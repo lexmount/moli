@@ -670,10 +670,11 @@ impl ScriptVm {
             pending.info.request_headers.clone(),
             pending.info.request_body_bytes.clone(),
         )
-        .with_credentials_mode(pending.policy_context.network_credentials_mode(
-            pending.request_mode,
-            pending.credentials_mode,
-        ));
+        .with_credentials_mode(
+            pending
+                .policy_context
+                .network_credentials_mode(pending.request_mode, pending.credentials_mode),
+        );
         let head = moli_fetch::ResponseHead {
             status_text: None,
             final_url: pending.info.url.clone(),

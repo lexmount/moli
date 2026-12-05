@@ -1373,7 +1373,15 @@ async fn runtime_evaluate_child_history_back_emits_child_frame_navigation_and_li
         response.get("error").is_none(),
         "runtime evaluate should not fail: {response:?}"
     );
-    wait_for_child_frame_navigated_url(&mut ctx, &child_frame_id, child_url_a.as_str()).await;
+    // A Location assignment while the current document is still loading
+    // replaces its entry. Wait for A to load so B appends a history entry.
+    assert_child_frame_navigation_completion(
+        &mut ctx,
+        &child_frame_id,
+        Some("child-frame"),
+        Some(child_url_a.as_str()),
+    )
+    .await;
 
     let child_url_b = format!("http://{addr}/history-b");
     ctx.process_async(json!({
@@ -1393,7 +1401,13 @@ async fn runtime_evaluate_child_history_back_emits_child_frame_navigation_and_li
         response.get("error").is_none(),
         "runtime evaluate should not fail: {response:?}"
     );
-    wait_for_child_frame_navigated_url(&mut ctx, &child_frame_id, child_url_b.as_str()).await;
+    assert_child_frame_navigation_completion(
+        &mut ctx,
+        &child_frame_id,
+        Some("child-frame"),
+        Some(child_url_b.as_str()),
+    )
+    .await;
 
     ctx.sent.clear();
 

@@ -582,7 +582,10 @@ fn build_page_document_layout<'host>(
                 );
                 return Ok(Some(moli_layout::EmbeddedFrameSnapshot::new(
                     (paint.is_some() && visible).then(|| {
-                        moli_layout::PaintSnapshot::new(viewport, moli_layout::PaintColor::TRANSPARENT)
+                        moli_layout::PaintSnapshot::new(
+                            viewport,
+                            moli_layout::PaintColor::TRANSPARENT,
+                        )
                     }),
                     Vec::new(),
                 )));

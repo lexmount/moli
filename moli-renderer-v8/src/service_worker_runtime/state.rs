@@ -21,9 +21,9 @@ use crate::{
         RendererWorkerContextRuntime,
     },
     types::{
-        AsyncSubresourceNetworkContext, ServiceWorkerClientMessagePublication,
-        ServiceWorkerControllerChangeCompletion, ServiceWorkerReadyCompletion,
-        ServiceWorkerWindowClientTarget, ServiceWorkerWindowSubscription,
+        AsyncSubresourceNetworkContext, ServiceWorkerControllerChangeCompletion,
+        ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
+        ServiceWorkerWindowSubscription,
     },
     window_document_identity::WindowDocumentOwner,
     worker::WorkerMessage,
@@ -1001,7 +1001,7 @@ impl ServiceWorkerReadyJob {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) struct ServiceWorkerDocumentSubscription {
+pub(crate) struct ServiceWorkerDocumentSubscription {
     client_id: ServiceWorkerClientId,
     initial_document_owner: WindowDocumentOwner,
 }
@@ -1050,9 +1050,11 @@ pub(super) struct ServiceWorkerLifecycleNotificationDelivery {
 
 impl ServiceWorkerLifecycleNotificationDelivery {
     pub(super) fn send(self) {
-        let _ = self.completion_tx.send(WorkerMessage::ServiceWorkerRegistrationTask(Box::new(
-            self.task,
-        )));
+        let _ = self
+            .completion_tx
+            .send(WorkerMessage::ServiceWorkerRegistrationTask(Box::new(
+                self.task,
+            )));
     }
 }
 
@@ -1154,38 +1156,6 @@ impl ServiceWorkerClientEndpoint {
             Self::Page(sender) => Some(sender.clone()),
             Self::ReservedPage { .. } | Self::PendingWorker => None,
             Self::Worker(_) => None,
-        }
-    }
-
-    pub(super) fn send_client_message(
-        &self,
-        source_for_window: Option<(ServiceWorkerWindowClientTarget, ServiceWorkerObjectInfo)>,
-        payload: crate::structured_clone::V8StructuredClonePayload,
-    ) -> bool {
-        match self {
-            Self::Page(sender) => {
-                let Some((target, source)) = source_for_window else {
-                    return false;
-                };
-                sender
-                    .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
-                        target,
-                        source,
-                        payload,
-                    })
-                    .is_ok()
-            }
-            Self::ReservedPage { .. } | Self::PendingWorker => false,
-            Self::Worker(sender) => sender
-                .send(WorkerMessage::ServiceWorkerClientMessage(Box::new(
-                    crate::types::ServiceWorkerClientMessageData {
-                        source_version_id,
-                        source_script_url,
-                        source_state,
-                        payload,
-                    },
-                )))
-                .is_ok(),
         }
     }
 }

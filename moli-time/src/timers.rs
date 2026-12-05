@@ -251,9 +251,13 @@ impl<T> TimerScheduler<T> {
             .iter()
             .filter(|&(&(queue, _), _)| kind.is_none_or(|kind| queue == kind))
             .filter_map(|(&key, timer)| rank(timer).map(|rank| (key, timer, rank)))
-            .max_by(|((_, left_order), _, left_rank), ((_, right_order), _, right_rank)| {
-                left_rank.cmp(right_rank).then_with(|| right_order.cmp(left_order))
-            })
+            .max_by(
+                |((_, left_order), _, left_rank), ((_, right_order), _, right_rank)| {
+                    left_rank
+                        .cmp(right_rank)
+                        .then_with(|| right_order.cmp(left_order))
+                },
+            )
             .map(|((kind, order), timer, _)| ReadyTimerHead {
                 id: timer.id,
                 deadline: timer.deadline,
@@ -362,7 +366,6 @@ impl<T> TimerScheduler<T> {
         true
     }
 
-
     pub fn next_ready_deadline_matching(
         &self,
         now: Instant,
@@ -370,7 +373,11 @@ impl<T> TimerScheduler<T> {
     ) -> Option<Instant> {
         self.ready
             .values()
-            .chain(self.delayed.range(..=(now, u64::MAX)).map(|(_, timer)| timer))
+            .chain(
+                self.delayed
+                    .range(..=(now, u64::MAX))
+                    .map(|(_, timer)| timer),
+            )
             .filter(|timer| predicate(&timer.payload))
             .map(|timer| timer.deadline)
             .min()
@@ -381,10 +388,13 @@ impl<T> TimerScheduler<T> {
         ranges: &[TimerScheduleRange],
         now: Instant,
     ) -> bool {
-        self.ready.values().any(|timer| schedule_ranges_contain(ranges, timer.sequence))
-            || self.delayed.range(..=(now, u64::MAX)).any(|(_, timer)| {
-                schedule_ranges_contain(ranges, timer.sequence)
-            })
+        self.ready
+            .values()
+            .any(|timer| schedule_ranges_contain(ranges, timer.sequence))
+            || self
+                .delayed
+                .range(..=(now, u64::MAX))
+                .any(|(_, timer)| schedule_ranges_contain(ranges, timer.sequence))
     }
 
     pub fn schedule_snapshot(&self) -> TimerScheduleSnapshot {
@@ -700,10 +710,9 @@ mod tests {
             scheduler.next_deadline_matching(|payload| *payload == "selected"),
             Some(now + Duration::from_millis(10))
         );
+        scheduler.promote_due(now + Duration::from_millis(10));
         let running = scheduler
-            .take_next_ready_matching(now + Duration::from_millis(10), |payload| {
-                *payload == "selected"
-            })
+            .take_next_ready_matching(|payload| *payload == "selected")
             .expect("selected timer should become runnable");
         assert_eq!(
             scheduler.next_deadline_matching(|payload| *payload == "selected"),
@@ -950,7 +959,12 @@ mod tests {
             .take_next_ready_from_schedule_ranges(&[range], now)
             .expect("initial interval task should belong to the range");
         assert_eq!(ready.id, interval);
-        assert!(scheduler.reschedule_running_after(ready.id, ready.payload, 1, now));
+        assert!(scheduler.reschedule_running_at(
+            ready.id,
+            ready.payload,
+            1,
+            now + Duration::from_millis(1),
+        ));
 
         assert!(
             scheduler

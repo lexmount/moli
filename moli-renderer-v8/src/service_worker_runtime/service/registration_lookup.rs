@@ -317,7 +317,6 @@ impl ServiceWorkerRuntimeService {
         self.matching_registration_for_client_with_storage_key(client_url, &storage_key)
     }
 
-    #[cfg(test)]
     pub(crate) fn matching_registration_for_client_with_storage_key(
         &self,
         client_url: &Url,
@@ -343,7 +342,6 @@ impl ServiceWorkerRuntimeService {
         self.all_registrations_with_storage_key(document_url, &storage_key)
     }
 
-    #[cfg(test)]
     pub(crate) fn all_registrations_with_storage_key(
         &self,
         document_url: &Url,

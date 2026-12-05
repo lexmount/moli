@@ -647,11 +647,12 @@ impl ServiceWorkerRuntimeService {
                 };
                 registration.pending_unregistration = true;
                 self.delete_registration_resources_for_key_locked(&registration_key);
+                let start = ServiceWorkerUnregisterStart::complete(job, true);
                 let progress = self.unregistration_progress_for_registration_if_ready_locked(
                     &mut state,
                     registration_id,
                 );
-                (ServiceWorkerUnregisterStart::complete(job, true), progress)
+                (start, progress)
             }
         };
         for progress in progress {
@@ -689,16 +690,7 @@ impl ServiceWorkerRuntimeService {
                     aborted_jobs.push(ServiceWorkerAbortedJob::Register(callbacks));
                 }
                 self.delete_registration_resources_for_key_locked(&registration.key());
-                let controllers = controller_change_deliveries_for_controlled_clients_locked(
-                    &state,
-                    registration_id,
-                );
                 progress.extend(self.clear_registration_locked(&mut state, registration_id));
-                progress.extend(
-                    controllers
-                        .into_iter()
-                        .map(LifecycleProgress::NotifyControllerChange),
-                );
             }
             (aborted_jobs, progress)
         };
@@ -1185,13 +1177,15 @@ impl ServiceWorkerRuntimeService {
                     queued_job.mark_pending();
                     if removed && let Some(id) = registration_id.take() {
                         self.delete_registration_resources_for_key_locked(registration_key);
+                        queued_job.send_all(true);
                         progress.extend(
                             self.unregistration_progress_for_registration_if_ready_locked(
                                 state, id,
                             ),
                         );
+                    } else {
+                        queued_job.send_all(false);
                     }
-                    queued_job.send_all(removed);
                 }
             }
         }

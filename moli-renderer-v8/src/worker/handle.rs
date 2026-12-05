@@ -305,8 +305,6 @@ pub(crate) enum WorkerToParentMessage {
     },
     /// A `postMessage` payload encoded via V8 structured clone.
     Post(V8StructuredClonePayload),
-    /// A DOM manipulation task belonging to an encoded RTP transformer.
-    RtpTransform(super::rtp_tasks::RtpTransformTask),
     /// The worker encountered an unhandled error.
     Error(WorkerErrorReport),
     /// A worker `console.*` call that should be surfaced through the owning page until

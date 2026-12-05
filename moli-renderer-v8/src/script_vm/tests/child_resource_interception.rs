@@ -54,6 +54,9 @@ async fn child_script_enabling_fetch_after_registration_keeps_one_network_identi
         base_url: server.base_url(),
         initiator_url: server.base_url(),
         host_script_handle: None,
+        document_referrer_policy: None,
+        resource_timing_initiator_url: None,
+        source_fetch_timing: None,
     };
     let origin = child_loader.fetch_context().request_origin();
     let request = crate::planning::external_script_request(&script, &origin, None);

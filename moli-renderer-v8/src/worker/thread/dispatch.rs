@@ -22,6 +22,7 @@ use crate::context_bootstrap::{
 };
 use crate::diagnostics::ErrorReportOutcome;
 use crate::exception_reporting::{V8ExceptionReport, log_unhandled_promise_rejection};
+use crate::html_timer::{HtmlTimerTask, with_html_timer_task};
 use crate::network_host::{
     BodyChunkSink, MaterializedResponseBody, MaterializedResponseHead,
     build_navigation_preload_response_object_from_stream_with_metadata,
@@ -3909,16 +3910,32 @@ pub(super) fn fire_timer_callback(
     parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
     script_url: &str,
 ) {
+    fire_worker_callback(
+        isolate,
+        &timer.callback,
+        &timer.extra_args,
+        timer.html_timer,
+        parent_tx,
+        script_url,
+    );
+}
+
+pub(super) fn fire_worker_callback(
+    isolate: &mut v8::OwnedIsolate,
+    callback: &super::super::timer_callback::WorkerTimerCallback,
+    extra_args: &[v8::Global<v8::Value>],
+    html_timer: Option<HtmlTimerTask>,
+    parent_tx: &mpsc::UnboundedSender<WorkerToParentMessage>,
+    script_url: &str,
+) {
     let scope = pin!(v8::HandleScope::new(isolate));
     let scope = &mut scope.init();
-    let ctx = timer.callback.target_context(scope);
+    let ctx = callback.target_context(scope);
     let scope = &mut v8::ContextScope::new(scope, ctx);
 
     run_worker_task(scope, |scope| {
-        crate::html_timer::with_html_timer_task(scope, timer.html_timer, |scope| {
-            if let WorkerTimerCallbackOutcome::Threw(report) =
-                timer.callback.invoke(scope, &timer.extra_args)
-            {
+        with_html_timer_task(scope, html_timer, |scope| {
+            if let WorkerTimerCallbackOutcome::Threw(report) = callback.invoke(scope, extra_args) {
                 trace!(message = report.summary.as_str(), "worker callback error");
                 let global = ctx.global(scope);
                 let exception = report

@@ -21,7 +21,7 @@ use crate::v8_execution_watchdog::{
 const LIFECYCLE_EVENT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl ScriptVm {
-    pub(super) fn prepare_main_document_event<'event>(
+    pub(super) fn prepare_main_document_event(
         &self,
         target: EventTargetHandle,
         original_target: EventTargetHandle,

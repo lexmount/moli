@@ -894,6 +894,7 @@ fn truncated_redirect_journal_uses_the_actual_final_response_for_extra_info() {
         journal.has_response_observation_for_redirect_hop(1),
         false,
         None,
+        None,
     );
 
     let messages = std::iter::from_fn(|| receiver.try_recv().ok())

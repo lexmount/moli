@@ -182,7 +182,7 @@ fn dom_implementation_create_html_document_callback<'s>(
     else {
         return;
     };
-    let (relevant_context, execution_context) =
+    let (relevant_context, execution_context, owner_document) =
         dom_implementation_document_creation_context(scope, args.this());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_html_document_value(target_scope, parsed.title.as_deref(), owner_document) {
@@ -200,6 +200,7 @@ fn dom_implementation_document_creation_context<'s>(
 ) -> (
     v8::Local<'s, v8::Context>,
     Option<crate::native_bridge::DocumentExecutionContext>,
+    Option<v8::Local<'s, v8::Object>>,
 ) {
     let owner_document = dom_implementation_owner_document(scope, implementation);
     let execution_context = owner_document.and_then(|document| {
@@ -212,7 +213,7 @@ fn dom_implementation_document_creation_context<'s>(
         .and_then(|document| crate::native_bridge::node_relevant_context(scope, document))
         .or_else(|| implementation.get_creation_context(scope))
         .unwrap_or_else(|| scope.get_current_context());
-    (relevant_context, execution_context)
+    (relevant_context, execution_context, owner_document)
 }
 
 fn set_created_document_execution_context<'s>(
@@ -288,7 +289,7 @@ fn dom_implementation_create_document_callback<'s>(
     else {
         return;
     };
-    let (relevant_context, execution_context) =
+    let (relevant_context, execution_context, owner_document) =
         dom_implementation_document_creation_context(scope, args.this());
     let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
     match create_document_value(

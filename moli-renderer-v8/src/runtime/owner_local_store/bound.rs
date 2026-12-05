@@ -967,7 +967,9 @@ pub(in crate::runtime) async fn advance_page_owner_one_turn_via_local_task(
                 _ => None,
             };
             let main_completion_recheck_owner = match &task {
-                RendererPageSchedulerTask::MainDocumentRuntime(task) => task.completion_recheck_owner(),
+                RendererPageSchedulerTask::DomManipulation(
+                    crate::page_task_queue::RendererPageDomManipulationTask::CheckDocumentCompletion(owner),
+                ) => Some(*owner),
                 _ => None,
             };
             let replacement_lifecycle_snapshot = entry
@@ -1009,7 +1011,6 @@ pub(in crate::runtime) async fn advance_page_owner_one_turn_via_local_task(
                 }) || main_completion_recheck_owner.is_some_and(|owner| {
                     owner.root_document() == entry.page_vm().document_lifecycle.identity().document
                         && entry.page_vm().vm().current_main_document_task_owner() == Some(owner.document_owner())
-                        && entry.page_vm().vm().check_main_document_completion(owner.document_owner()) == Some(true)
                 }))
             {
                 let (_, pending) = entry.page_vm_and_document_lifecycle_turn_mut();

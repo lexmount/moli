@@ -3339,7 +3339,6 @@ impl PageVm {
                     && matches!(
                         **lifecycle,
                         PostParseLifecycleWork::DispatchDomContentLoaded { .. }
-                            | PostParseLifecycleWork::DispatchWindowLoad { .. }
                     )
                 {
                     let body = crate::script_vm::MainDocumentLifecycleBody::from_post_parse_work(
@@ -3349,22 +3348,11 @@ impl PageVm {
                     let (sender, mut receiver) = tokio::sync::oneshot::channel();
                     self.vm()
                         .queue_main_document_lifecycle_dom_task(body, Some(sender))?;
-                    if matches!(
-                        body,
-                        crate::script_vm::MainDocumentLifecycleBody::DomContentLoaded { .. }
-                    ) {
-                        self.run_ready_classic_defer_timers_before_domcontentloaded(
-                            &request_client,
-                        )
+                    self.run_ready_classic_defer_timers_before_domcontentloaded(&request_client)
                         .await?;
-                    }
                     loop {
                         match receiver.try_recv() {
                             Ok(crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion::Executed) => break,
-                            Ok(crate::page_task_queue::RendererPageMainDocumentLifecycleCompletion::LoadBlocked { owner }) => {
-                                self.page_task_queue.enqueue_front_post_parse_work_preserving_order(vec![PostParsePageOwnedWork::main_document_window_load(owner)]);
-                                return Ok(PostParseLifecycleLoopAdvance::Continue(Box::new(None)));
-                            }
                             Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                                 anyhow::bail!(
                                     "lifecycle DOM task disappeared before its fixture completion"

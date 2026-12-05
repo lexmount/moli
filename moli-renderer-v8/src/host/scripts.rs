@@ -1297,13 +1297,16 @@ impl HostScriptScheduler {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn enqueue_script_event_lifecycle_work(
         &mut self,
         kind: ScriptEventKind,
         handle: &str,
     ) {
-        if let Some(work) = self.plan_script_event_lifecycle_work(kind, handle) {
-            self.enqueue_post_parse_lifecycle_work(work);
+        if let Some(task) = self.plan_script_event_task(kind, handle) {
+            self.enqueue_post_parse_lifecycle_work(PostParseLifecycleWork::DispatchScriptEvent(
+                task,
+            ));
         }
     }
 

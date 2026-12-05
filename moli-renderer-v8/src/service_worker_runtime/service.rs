@@ -114,12 +114,11 @@ use super::start_completion::ServiceWorkerRuntimeCompletion;
 use super::state::ServiceWorkerDevToolsRelatedPauseOnStartPolicy;
 use super::state::{
     LifecycleProgress, ServiceWorkerClient, ServiceWorkerClientDocument,
-    ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleStart,
-    ServiceWorkerLifecycleNotificationDelivery, ServiceWorkerMessageStart,
-    ServiceWorkerNotificationStart, ServiceWorkerPeriodicSyncStart,
-    ServiceWorkerPushStart, ServiceWorkerQueuedLaunch, ServiceWorkerReadyJob,
-    ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState, ServiceWorkerSyncStart,
-    WeakServiceWorkerRuntimeService,
+    ServiceWorkerClientEndpoint, ServiceWorkerFetchJob, ServiceWorkerLifecycleNotificationDelivery,
+    ServiceWorkerLifecycleStart, ServiceWorkerMessageStart, ServiceWorkerNotificationStart,
+    ServiceWorkerPeriodicSyncStart, ServiceWorkerPushStart, ServiceWorkerQueuedLaunch,
+    ServiceWorkerReadyJob, ServiceWorkerRuntimeInner, ServiceWorkerRuntimeState,
+    ServiceWorkerSyncStart, WeakServiceWorkerRuntimeService,
 };
 use super::version::{
     ServiceWorkerFetchHandlerExistence, ServiceWorkerFetchHandlerType, ServiceWorkerIdleTimeout,
@@ -667,19 +666,26 @@ fn registration_notifications_locked(
     registration_id: ServiceWorkerRegistrationId,
     events: Vec<ServiceWorkerLifecycleClientEvent>,
 ) -> Vec<ServiceWorkerLifecycleNotificationDelivery> {
-    if state.worker_lifecycle_watchers.is_empty() && state.worker_client_lifecycle_watchers.is_empty() {
+    if state.worker_lifecycle_watchers.is_empty()
+        && state.worker_client_lifecycle_watchers.is_empty()
+    {
         return Vec::new();
     }
     let Some(registration) = state.registrations.get(&registration_id) else {
         return Vec::new();
     };
     let snapshot = service_worker_registration_snapshot_for_worker(state, registration);
-    let mut deliveries = state.worker_lifecycle_watchers.iter()
+    let mut deliveries = state
+        .worker_lifecycle_watchers
+        .iter()
         .filter_map(|(version_id, watcher)| {
             let version = state.versions.get(version_id)?;
             if version.registration_id != registration_id
                 || version.run != watcher.owner.cloned_run_identity()
-                || matches!(version.running_state, ServiceWorkerVersionRunningState::Stopped)
+                || matches!(
+                    version.running_state,
+                    ServiceWorkerVersionRunningState::Stopped
+                )
             {
                 return None;
             }
@@ -711,7 +717,10 @@ fn registration_notifications_locked(
         };
         // The service worker's own registration already has an exact-run
         // subscription. A container lookup must not duplicate its events.
-        if deliveries.iter().any(|delivery| delivery.completion_tx.same_channel(&completion_tx)) {
+        if deliveries
+            .iter()
+            .any(|delivery| delivery.completion_tx.same_channel(&completion_tx))
+        {
             continue;
         }
         deliveries.push(ServiceWorkerLifecycleNotificationDelivery {

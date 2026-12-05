@@ -1,7 +1,6 @@
 use crate::service_worker_request_ids::{
     ServiceWorkerContainerUpdateRequestId, ServiceWorkerRegistrationRequestId,
-    ServiceWorkerRegistrationUpdateRequestId,
-    ServiceWorkerUnregisterRequestId,
+    ServiceWorkerRegistrationUpdateRequestId, ServiceWorkerUnregisterRequestId,
 };
 
 use std::{
@@ -153,11 +152,15 @@ impl ServiceWorkerRegisterJob {
                     result: result.map(|_| ()),
                 });
             }
-            Self::WorkerContainer { request_id, completion_tx } => {
-                let _ = completion_tx.send(crate::worker::WorkerMessage::ServiceWorkerUpdateResult {
-                    request_id,
-                    result: Box::new(result.map(|info| (*info.snapshot).clone())),
-                });
+            Self::WorkerContainer {
+                request_id,
+                completion_tx,
+            } => {
+                let _ =
+                    completion_tx.send(crate::worker::WorkerMessage::ServiceWorkerUpdateResult {
+                        request_id,
+                        result: Box::new(result.map(|info| (*info.snapshot).clone())),
+                    });
             }
         }
     }
