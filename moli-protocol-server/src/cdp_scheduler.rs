@@ -1695,35 +1695,21 @@ impl CdpScheduler {
                 }
                 DevToolsDocumentNavigationState::PendingNavigation
                 | DevToolsDocumentNavigationState::AwaitingCommit => {
-                    let ready = self.complete_ready_protocol_residences_for_external_load_wait();
-                    let ready_was_empty = ready.is_empty();
-                    protocol_output.append(ready);
-                    if !ready_was_empty
-                        || self
-                            .state
-                            .with_state(|state| {
-                                state.devtools_context_document_navigation_state(context)
-                            })
-                            .expect("live protocol actor state")
-                            != navigation_state
-                    {
-                        continue;
-                    }
-                    match self
-                        .wait_for_interleaved_scheduler_progress_before_deadline(
-                            receivers, started, timeout,
+                    if let Err(error) = self
+                        .wait_for_document_navigation_state_progress(
+                            receivers,
+                            context,
+                            navigation_state,
+                            started,
+                            timeout,
+                            &mut protocol_output,
                         )
                         .await
                     {
-                        Ok(progress) => protocol_output.append(progress),
-                        Err(failure) => {
-                            let (progress, error) = failure.into_parts();
-                            protocol_output.append(progress);
-                            return AutomationExecution {
-                                result: Err(error),
-                                protocol_output,
-                            };
-                        }
+                        return AutomationExecution {
+                            result: Err(error),
+                            protocol_output,
+                        };
                     }
                     continue;
                 }
@@ -1743,37 +1729,22 @@ impl CdpScheduler {
                 // distinct owner turns. Let ordered ingress settle them, then
                 // resolve the target again; never infer a Document from an old
                 // loader id.
-                let ready = self.complete_ready_protocol_residences_for_external_load_wait();
-                let ready_was_empty = ready.is_empty();
-                protocol_output.append(ready);
-                if !ready_was_empty
-                    || self
-                        .state
-                        .with_state(|state| {
-                            state.devtools_context_document_navigation_state(context)
-                        })
-                        .expect("live protocol actor state")
-                        != (DevToolsDocumentNavigationState::Committed {
-                            loader_id: loader_id.clone(),
-                        })
-                {
-                    continue;
-                }
-                match self
-                    .wait_for_interleaved_scheduler_progress_before_deadline(
-                        receivers, started, timeout,
+                let expected = DevToolsDocumentNavigationState::Committed { loader_id };
+                if let Err(error) = self
+                    .wait_for_document_navigation_state_progress(
+                        receivers,
+                        context,
+                        expected,
+                        started,
+                        timeout,
+                        &mut protocol_output,
                     )
                     .await
                 {
-                    Ok(progress) => protocol_output.append(progress),
-                    Err(failure) => {
-                        let (progress, error) = failure.into_parts();
-                        protocol_output.append(progress);
-                        return AutomationExecution {
-                            result: Err(error),
-                            protocol_output,
-                        };
-                    }
+                    return AutomationExecution {
+                        result: Err(error),
+                        protocol_output,
+                    };
                 }
                 continue;
             };
@@ -1856,6 +1827,43 @@ impl CdpScheduler {
                         };
                     }
                 }
+            }
+        }
+    }
+
+    async fn wait_for_document_navigation_state_progress(
+        &mut self,
+        receivers: &mut CdpSchedulerEventReceivers,
+        context: &moli_protocol::automation::AutomationContext,
+        expected: moli_protocol::DevToolsDocumentNavigationState,
+        started: Instant,
+        timeout: Option<std::time::Duration>,
+        protocol_output: &mut ProtocolOutputSequence,
+    ) -> Result<(), DevToolsError> {
+        let ready = self.complete_ready_protocol_residences_for_external_load_wait();
+        let ready_was_empty = ready.is_empty();
+        protocol_output.append(ready);
+        if !ready_was_empty
+            || self
+                .state
+                .with_state(|state| state.devtools_context_document_navigation_state(context))
+                .expect("live protocol actor state")
+                != expected
+        {
+            return Ok(());
+        }
+        match self
+            .wait_for_interleaved_scheduler_progress_before_deadline(receivers, started, timeout)
+            .await
+        {
+            Ok(progress) => {
+                protocol_output.append(progress);
+                Ok(())
+            }
+            Err(failure) => {
+                let (progress, error) = failure.into_parts();
+                protocol_output.append(progress);
+                Err(error)
             }
         }
     }
