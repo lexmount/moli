@@ -741,4 +741,31 @@ mod tests {
             assert!(matches!(value, SnapshotValue::Nodes(nodes) if nodes.is_empty()));
         }
     }
+
+    #[test]
+    fn id_function_returns_one_element_per_id_in_document_order() {
+        let mut builder = SnapshotBuilder::new();
+        let document = builder.append_document();
+        let root = builder.append_element(document, "root", None, None, false);
+        let first = builder.append_element(root, "item", None, None, false);
+        builder.append_attribute(first, "id", "duplicate", None, None);
+        let second = builder.append_element(root, "item", None, None, false);
+        builder.append_attribute(second, "id", "duplicate", None, None);
+        let other = builder.append_element(root, "item", None, None, false);
+        builder.append_attribute(other, "id", "other", None, None);
+        let snapshot = builder.finish(document);
+
+        let nodes =
+            evaluate_snapshot_xpath(&snapshot, "id('other duplicate')", document, false).unwrap();
+        assert!(matches!(nodes, SnapshotValue::Nodes(nodes) if nodes == [first, other]));
+
+        let count = evaluate_snapshot_xpath(
+            &snapshot,
+            "count(id('duplicate other duplicate'))",
+            document,
+            false,
+        )
+        .unwrap();
+        assert!(matches!(count, SnapshotValue::Number(count) if count == 2.0));
+    }
 }
