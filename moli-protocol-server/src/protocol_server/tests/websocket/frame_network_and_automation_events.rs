@@ -1306,21 +1306,37 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
         json!({ "url": page_url }),
     )
     .await;
-    messages.extend(
-        recv_until_match(&mut socket, |message| {
-            message["sessionId"] == json!(target.session_id)
-                && message["method"] == json!("Page.domContentEventFired")
-        })
-        .await,
-    );
+    let loader_id = messages
+        .iter()
+        .find(|message| message["id"] == json!(40_u64))
+        .and_then(|message| message["result"]["loaderId"].as_str())
+        .unwrap_or_else(|| panic!("Page.navigate should return a loader ID: {messages:#?}"))
+        .to_owned();
+    let is_navigation_dcl = |message: &serde_json::Value| {
+        message["sessionId"] == json!(target.session_id)
+            && message["method"] == "Page.lifecycleEvent"
+            && message["params"]["loaderId"] == loader_id
+            && message["params"]["name"] == "DOMContentLoaded"
+    };
+    if !messages.iter().any(is_navigation_dcl) {
+        messages.extend(recv_until_match(&mut socket, is_navigation_dcl).await);
+    }
 
+    // Both events carry the same timestamp. Use the loader-scoped marker
+    // to identify the matching Page.domContentEventFired in the stream.
+    let dcl_marker_index = messages
+        .iter()
+        .position(is_navigation_dcl)
+        .expect("navigation DCL");
+    let dcl_timestamp = &messages[dcl_marker_index]["params"]["timestamp"];
     let dcl_index = messages
         .iter()
         .position(|message| {
             message["sessionId"] == json!(target.session_id)
-                && message["method"] == json!("Page.domContentEventFired")
+                && message["method"] == "Page.domContentEventFired"
+                && &message["params"]["timestamp"] == dcl_timestamp
         })
-        .expect("Page.domContentEventFired should be emitted");
+        .unwrap_or_else(|| panic!("navigation Page.domContentEventFired missing: {messages:#?}"));
     let script_request = messages
         .iter()
         .position(|message| {
@@ -1342,7 +1358,7 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
                 && message["params"]["type"] == json!("Script")
                 && message["params"]["requestId"] == json!(script_request_id)
         })
-        .expect("parser script responseReceived should be emitted before DCL");
+        .unwrap_or_else(|| panic!("parser script responseReceived missing at DCL: {messages:#?}"));
     let script_finished = messages
         .iter()
         .position(|message| {
@@ -1350,7 +1366,7 @@ async fn websocket_cdp_parser_script_network_backlog_flushes_before_domcontentlo
                 && message["method"] == json!("Network.loadingFinished")
                 && message["params"]["requestId"] == json!(script_request_id)
         })
-        .expect("parser script loadingFinished should be emitted before DCL");
+        .unwrap_or_else(|| panic!("parser script loadingFinished missing at DCL: {messages:#?}"));
 
     assert!(
         script_request < dcl_index && script_response < dcl_index && script_finished < dcl_index,
