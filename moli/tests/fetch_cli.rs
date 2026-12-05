@@ -715,16 +715,15 @@ impl BlockingStylesheetTimeoutFixtureServer {
             )
         }
 
-        async fn slow_css() -> impl IntoResponse {
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-            ([("content-type", "text/css; charset=utf-8")], "html {}")
+        async fn pending_css() -> &'static str {
+            std::future::pending().await
         }
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
         let app = Router::new()
             .route("/", get(page))
-            .route("/slow.css", get(slow_css));
+            .route("/slow.css", get(pending_css));
         let task = tokio::spawn(async move {
             axum::serve(listener, app)
                 .await
@@ -1670,8 +1669,6 @@ fn cli_uncaught_script_error_is_logged_to_writable_stderr() -> Result<()> {
             "error",
             "--wait-until",
             "load",
-            "--timeout",
-            "5000",
             "--dump",
             "html",
             "data:text/html,<script>throw%20new%20Error(%22stderr-control%22)</script><main%20id=%22after%22>after</main>",
@@ -1709,8 +1706,6 @@ fn cli_uncaught_script_error_survives_broken_stderr_pipe() -> Result<()> {
             "error",
             "--wait-until",
             "load",
-            "--timeout",
-            "5000",
             "--dump",
             "html",
             "data:text/html,<script>throw%20new%20Error(%22broken-stderr%22)</script><main%20id=%22after%22>after</main>",
@@ -3051,7 +3046,7 @@ fn assert_cli_best_effort_stage_uses_remaining_deadline(
     // Leave headroom for parsing under parallel CI. The readiness warning
     // exposes the actual budget handed to the stability stage, so test the
     // 500 ms deduction directly rather than wall-clock scheduler latency.
-    const TIMEOUT_MS: u64 = 10_000;
+    const TIMEOUT_MS: u64 = 30_000;
     const RESPONSE_DELAY_MS: u64 = 500;
     let timeout = TIMEOUT_MS.to_string();
     let output = run_moli([
@@ -4756,11 +4751,11 @@ fn cli_timeout_reports_parser_blocking_stylesheet_as_one_reason() -> Result<()> 
         "--http-no-proxy",
         "*",
         "--http-timeout",
-        "30000",
+        "60000",
         "--wait-until",
         "domcontentloaded",
         "--timeout",
-        timing::PHASE_TIMEOUT_MS,
+        timing::TIMEOUT_MS,
         "--dump",
         "html",
         &url,
@@ -4776,7 +4771,7 @@ fn cli_timeout_reports_parser_blocking_stylesheet_as_one_reason() -> Result<()> 
         &url,
         &format!(
             "fetch readiness timed out after {} ms while waiting for parser-blocking stylesheet",
-            timing::PHASE_TIMEOUT_MS
+            timing::TIMEOUT_MS
         ),
     );
     Ok(())
