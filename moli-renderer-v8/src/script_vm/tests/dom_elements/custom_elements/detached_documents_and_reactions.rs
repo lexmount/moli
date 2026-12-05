@@ -2386,6 +2386,62 @@ fn child_parser_checkpoints_once_before_adoption_agency_custom_element_construct
 }
 
 #[test]
+fn parser_token_attributes_react_before_customized_builtin_insertion() {
+    let mut vm = new_storage_html_test_vm("https://parser-builtin-attribute-reactions.test/");
+    vm.eval(
+        r#"
+(() => {
+const frame = document.createElement("iframe");
+frame.srcdoc = `<!doctype html><body>
+<div id="anchor-container"></div>
+<div id="script-container"></div>
+<script>
+const reactions = [];
+customElements.define("parser-reaction-anchor", class extends HTMLAnchorElement {
+  static observedAttributes = ["name"];
+  constructor() {
+    super();
+    document.getElementById("anchor-container").append(this);
+  }
+  attributeChangedCallback(name, oldValue, newValue) {
+    reactions.push(this.parentNode.id + "/" + name + "=" + newValue);
+  }
+}, {extends: "a"});
+customElements.define("parser-reaction-script", class extends HTMLScriptElement {
+  static observedAttributes = ["data-token"];
+  constructor() {
+    super();
+    this.type = "text/plain";
+    document.getElementById("script-container").append(this);
+  }
+  attributeChangedCallback(name, oldValue, newValue) {
+    reactions.push(this.parentNode.id + "/" + name + "=" + newValue);
+  }
+}, {extends: "script"});
+</script>
+<a is="parser-reaction-anchor" name="entry"></a>
+<script>
+document.write('<script is="parser-reaction-script" data-token="written"><' + '/script>');
+const reactionsAfterWrite = reactions.join(",");
+</script>
+<script>
+parent.parserAttributeReactions = [reactionsAfterWrite, reactions.join(",")].join("|");
+</script>`;
+document.body.append(frame);
+})()
+"#,
+    )
+    .expect("customized built-in parser fixture should evaluate");
+    vm.drain_pending_child_frame_work_for_test();
+
+    let expected = "anchor-container/name=entry,script-container/data-token=written";
+    assert_eq!(
+        vm.eval("parserAttributeReactions").unwrap(),
+        format!("{expected}|{expected}")
+    );
+}
+
+#[test]
 fn child_document_write_constructs_and_connects_predefined_custom_elements_without_a_body() {
     // Give the two iframe siblings an element parent instead of an empty Document.
     let mut vm = new_storage_html_test_vm("https://document-write-custom-elements.test/");
