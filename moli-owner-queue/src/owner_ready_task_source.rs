@@ -85,16 +85,8 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
         &self,
         task: T,
     ) -> Result<(), OwnerReadyTaskRouteClosed<T>> {
-        let mut state = lock_state(&self.shared.state);
-        if !state.source_open {
-            return Err(OwnerReadyTaskRouteClosed(task));
-        }
-        state.incoming.push_back(task);
-        if !state.ready {
-            state.ready = true;
-            self.shared.signal.signal_ready();
-        }
-        Ok(())
+        self.send_materialized_tasks(std::iter::once(task))
+            .map(|_| ())
     }
 
     /// Enqueue one producer batch under the same readiness boundary.
@@ -109,7 +101,14 @@ impl<T, S: OwnerTaskReadySignal> OwnerReadyTaskRoute<T, S> {
         // Materialize user-provided iterator code before taking the readiness
         // lock. Only queue mutation and the documented notification callback
         // may run inside the critical section.
-        let mut tasks = tasks.into_iter().collect::<Vec<_>>().into_iter();
+        let tasks = tasks.into_iter().collect::<Vec<_>>().into_iter();
+        self.send_materialized_tasks(tasks)
+    }
+
+    fn send_materialized_tasks(
+        &self,
+        mut tasks: impl ExactSizeIterator<Item = T>,
+    ) -> Result<usize, OwnerReadyTaskRouteClosed<T>> {
         let enqueued = tasks.len();
         if enqueued == 0 {
             return Ok(0);
