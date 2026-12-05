@@ -5,17 +5,51 @@ use moli_web_mime::{
 
 use crate::types::byte_len;
 
+pub fn encode_canvas_rgba8(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    mime_type: &str,
+    quality: Option<f64>,
+) -> Option<(Vec<u8>, &'static str)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if mime_type.eq_ignore_ascii_case("image/jpeg") {
+        encode_jpeg_rgba8(bytes, width, height, quality).map(|bytes| (bytes, "image/jpeg"))
+    } else {
+        encode_png_rgba8(&bytes, width, height).map(|bytes| (bytes, "image/png"))
+    }
+}
+
+pub fn encode_canvas_data_url(
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    mime_type: &str,
+    quality: Option<f64>,
+) -> Option<String> {
+    if width == 0 || height == 0 {
+        return Some("data:,".to_owned());
+    }
+    let (bytes, mime_type) = encode_canvas_rgba8(bytes, width, height, mime_type, quality)?;
+    Some(data_url(mime_type, bytes))
+}
+
 pub fn encode_data_url(bytes: &[u8], width: u32, height: u32) -> Option<String> {
     if width == 0 || height == 0 {
         return Some("data:,".to_owned());
     }
+    encode_png_rgba8(bytes, width, height).map(|bytes| data_url("image/png", bytes))
+}
+
+fn encode_png_rgba8(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     if byte_len(width, height)? != bytes.len() {
         return None;
     }
-    let png_bytes = moli_image::encode_png_rgba8(width, height, bytes)
-        .ok()?
-        .bytes;
-    Some(data_url("image/png", png_bytes))
+    moli_image::encode_png_rgba8(width, height, bytes)
+        .ok()
+        .map(|png| png.bytes)
 }
 
 pub fn encode_jpeg_data_url(
@@ -24,10 +58,7 @@ pub fn encode_jpeg_data_url(
     height: u32,
     quality: Option<f64>,
 ) -> Option<String> {
-    if width == 0 || height == 0 {
-        return Some("data:,".to_owned());
-    }
-    encode_jpeg_rgba8(bytes, width, height, quality).map(|bytes| data_url("image/jpeg", bytes))
+    encode_canvas_data_url(bytes, width, height, "image/jpeg", quality)
 }
 
 pub fn encode_jpeg_rgba8(
