@@ -27,12 +27,12 @@ async fn prepare_commit_fixture(
     let (mut ctx, mut token, mut navigation) = super::navigation_error::navigation_fixture();
     if replace_existing {
         ctx.with_fixture(|conn| {
-            conn.finish_renderer_document_navigation_for_owner(&navigation.owner, &token)
+            conn.finish_renderer_document_navigation_for_owner(navigation.owner(), &token)
                 .unwrap()
         });
         ctx.with_fixture(|conn| {
             conn.clear_pending_document_navigation_for_owner_if_loader_matches(
-                &navigation.owner,
+                navigation.owner(),
                 &token.loader_id,
             )
         });
@@ -40,7 +40,7 @@ async fn prepare_commit_fixture(
             .await;
         token = ctx.with_fixture(|conn| {
             conn.start_document_navigation_for_owner(
-                &navigation.owner,
+                navigation.owner(),
                 navigation.loader_id.clone(),
             )
             .unwrap()
@@ -48,7 +48,7 @@ async fn prepare_commit_fixture(
     }
     navigation.requested_url = Url::parse("https://example.test/prepared").unwrap();
     ctx.with_fixture(|conn| {
-        conn.runtime_session_owner_slot_mut_for_owner(&navigation.owner)
+        conn.runtime_session_owner_slot_mut_for_owner(navigation.owner())
             .unwrap()
             .claim_background_navigation_completion(&token, None)
             .unwrap()
@@ -215,7 +215,7 @@ async fn background_protocol_completion_rejoins_waits_and_keeps_its_original_pub
             for already_acked in [false, true] {
                 for cancel_phase in 0..3 {
                     let CommitFixture { mut ctx, token, mut navigation, prepared,  mut completions } = commit_fixture(replace_existing).await;
-                    if already_acked { navigation.navigate_id = None; }
+                    if already_acked { navigation.reply_to = None; }
                     ctx.enable_page_events_for_test(Some("SID-1"));
                     ctx.process_async(json!({"id":180,"sessionId":"SID-1","method":"Network.enable"})).await;
                     ctx.expect_result(180, json!({}), Some("SID-1"));
@@ -348,7 +348,7 @@ async fn owned_protocol_tail_preserves_the_renderer_journal_prefix_during_docume
                     ctx.expect_result(189, json!({}), Some("SID-1"));
                     let output_start = ctx.sent.len();
                     let previous_source = ctx.with_fixture(|conn| conn
-                        .target_root_document_lifecycle_identity_for_owner(&navigation.owner)
+                        .target_root_document_lifecycle_identity_for_owner(navigation.owner())
                         .expect("the predecessor has a bound native Document"));
                     ctx.with_fixture(|conn| conn.start_background_prepared_navigation_commit(
                         token.clone(),
@@ -399,7 +399,7 @@ async fn owned_protocol_tail_preserves_the_renderer_journal_prefix_during_docume
                     if !observe_commit_in_gap {
                         ctx.route_direct_command_renderer_predecessor_for_test(predecessor.clone())
                             .await;
-                        child_events = project_child_fact_during_handoff(&ctx.handle(), &navigation.owner, source).await;
+                        child_events = project_child_fact_during_handoff(&ctx.handle(), navigation.owner(), source).await;
                         assert_eq!(child_events.len(), 1, "Native child output precedes Page-handle adoption");
                         ctx.with_fixture(|conn| { assert!(child_events[0].route_is_current(conn)) });
                     }
@@ -410,15 +410,15 @@ async fn owned_protocol_tail_preserves_the_renderer_journal_prefix_during_docume
                     let completed = ctx.drive_owned_wait(&mut wait).await;
                     let history_before_publication = ctx.with_fixture(|conn| {
                         assert_eq!(
-                            conn.with_target_host_for_owner_mut(&navigation.owner, |owner| owner.navigation_history.recorded_document.map(|(_, document)| document)).flatten(),
+                            conn.with_target_host_for_owner_mut(navigation.owner(), |owner| owner.navigation_history.recorded_document.map(|(_, document)| document)).flatten(),
                             Some(source.document),
                             "adoption retains the reply's stable Document before its native journal is consumed"
                         );
-                        conn.target_session_owner_navigation_history_snapshot_for_owner(&navigation.owner).unwrap()
+                        conn.target_session_owner_navigation_history_snapshot_for_owner(navigation.owner()).unwrap()
                     });
                     ctx.with_fixture(|conn| { assert!(
                         !conn.accepts_pending_document_navigation_for_owner(
-                            &navigation.owner,
+                            navigation.owner(),
                             &token
                         )
                     ) });
@@ -430,13 +430,13 @@ async fn owned_protocol_tail_preserves_the_renderer_journal_prefix_during_docume
                             .await;
                     }
                     ctx.with_fixture(|conn| {
-                        let history_after_publication = conn.target_session_owner_navigation_history_snapshot_for_owner(&navigation.owner).unwrap();
+                        let history_after_publication = conn.target_session_owner_navigation_history_snapshot_for_owner(navigation.owner()).unwrap();
                         assert_eq!(history_after_publication.0, history_before_publication.0, "late native publication cannot append the adopted Document a second time");
                         assert_eq!(history_after_publication.1.iter().map(|entry| entry.id).collect::<Vec<_>>(), history_before_publication.1.iter().map(|entry| entry.id).collect::<Vec<_>>());
                     });
                     ctx.with_fixture(|conn| {
 let slot = conn
-                        .runtime_session_owner_slot_for_owner(&navigation.owner)
+                        .runtime_session_owner_slot_for_owner(navigation.owner())
                         .unwrap();
                     assert!(
                         slot.accepts_resource_fetch_source(source),
@@ -449,8 +449,8 @@ let slot = conn
                     assert_eq!(page.page_id(), snapshot.frame.page_id);
                     assert_eq!(binding.renderer_document_identity(), source);
 });
-                    ctx.with_fixture(|conn| { assert!(conn.target_root_document_protocol_attachment_identity_for_owner(&navigation.owner, source).is_none(), "retaining metadata does not grant the unbound Document new business authority") });
-                    let late_child = project_child_fact_during_handoff(&ctx.handle(), &navigation.owner, source).await;
+                    ctx.with_fixture(|conn| { assert!(conn.target_root_document_protocol_attachment_identity_for_owner(navigation.owner(), source).is_none(), "retaining metadata does not grant the unbound Document new business authority") });
+                    let late_child = project_child_fact_during_handoff(&ctx.handle(), navigation.owner(), source).await;
                     assert_eq!(late_child.len(), usize::from(observe_commit_in_gap), "adoption must preserve the original child fact without replaying it");
                     child_events.extend(late_child);
                     assert_eq!(child_events.len(), 1, "the exact Native child fact must survive protocol binding handoff");
@@ -458,7 +458,7 @@ let slot = conn
                     for title in ["first unbound title", "latest unbound title"] {
                         ctx.with_fixture(|conn| { assert_eq!(
                             conn.apply_renderer_document_title_for_owner(
-                                &navigation.owner,
+                                navigation.owner(),
                                 &moli_core::RendererDocumentTitleChanged {
                                     source_document: source,
                                     title: title.into()
@@ -470,7 +470,7 @@ let slot = conn
                     }
                     ctx.with_fixture(|conn| {
                         assert_eq!(conn.apply_renderer_document_title_for_owner(
-                            &navigation.owner,
+                            navigation.owner(),
                             &moli_core::RendererDocumentTitleChanged {
                                 source_document: previous_source,
                                 title: "late predecessor title".into(),
@@ -480,7 +480,7 @@ let slot = conn
                     });
                     let (_, visible) = ctx.with_fixture(|conn| conn
                         .ingest_renderer_document_lifecycle_events_for_owner(
-                            &navigation.owner,
+                            navigation.owner(),
                             facts,
                         ));
                     assert!(visible.is_empty());
@@ -543,7 +543,7 @@ let slot = conn
                     }
                     ctx.with_fixture(|conn| { assert!(
                         !conn
-                            .runtime_session_owner_slot_for_owner(&navigation.owner)
+                            .runtime_session_owner_slot_for_owner(navigation.owner())
                             .unwrap()
                             .page_slot()
                             .owns_prepared_document_handoff(&token)
@@ -590,7 +590,7 @@ async fn owned_protocol_tail_does_not_finish_a_rebound_sessions_successor_naviga
             let route = ctx.with_fixture(|conn| conn.session_route(Some("SID-1")).unwrap());
             ctx.with_fixture(|conn| conn.register_session_route_for_test("SID-1", route));
             let successor = ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(&navigation.owner, "LID-successor".into())
+                conn.start_document_navigation_for_owner(navigation.owner(), "LID-successor".into())
                     .unwrap()
             });
             let CdpCommandTaskStep::Complete(outcome) = ctx.with_fixture(|conn| {
@@ -622,7 +622,7 @@ async fn owned_protocol_tail_does_not_finish_a_rebound_sessions_successor_naviga
             ctx.with_fixture(|conn| {
                 assert!({
                     conn.accepts_pending_document_navigation_for_owner(
-                        &navigation.owner,
+                        navigation.owner(),
                         &successor,
                     )
                 })
@@ -695,7 +695,7 @@ async fn early_journal_load_rechecks_network_idle_when_navigation_finishes() {
             assert_eq!(milestone_count(&ctx.sent, "networkIdle"), 0);
             ctx.with_fixture(|conn| {
                 assert!(
-                    conn.runtime_session_owner_slot_for_owner(&navigation.owner)
+                    conn.runtime_session_owner_slot_for_owner(navigation.owner())
                         .unwrap()
                         .page_slot()
                         .has_pending_document_navigation()
@@ -835,7 +835,7 @@ async fn streamed_body_and_load_settle_before_stopping_prepared_navigation() {
             assert_eq!(load_events(&ctx.sent), expected);
             assert!(!ctx.sent.iter().any(|message| message["id"] == 1));
             assert!(ctx.with_fixture(|conn| {
-                conn.accepts_pending_document_navigation_for_owner(&navigation.owner, &token)
+                conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &token)
             }));
             ctx.process_async(json!({
                 "id": 10, "sessionId": "SID-1", "method": "Network.getResponseBody",
@@ -853,7 +853,7 @@ async fn streamed_body_and_load_settle_before_stopping_prepared_navigation() {
             .await;
             ctx.expect_result(11, json!({}), Some("SID-1"));
             assert!(!ctx.with_fixture(|conn| {
-                conn.accepts_pending_document_navigation_for_owner(&navigation.owner, &token)
+                conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &token)
             }));
             let outcome =
                 ctx.with_fixture(|conn| conn.admit_background_navigation_completion(held_adoption));
@@ -936,7 +936,7 @@ async fn prepared_document_lifecycle_arriving_before_protocol_binding_is_replaye
                 .await;
             let mut messages = ctx.sent[start..].to_vec();
             let (_, visible) = ctx.with_fixture(|conn| {
-                conn.ingest_renderer_document_lifecycle_events_for_owner(&navigation.owner, events)
+                conn.ingest_renderer_document_lifecycle_events_for_owner(navigation.owner(), events)
             });
             assert!(
                 visible.is_empty(),
@@ -1074,7 +1074,7 @@ async fn aborting_owned_commit_before_admission_preserves_page_and_reports_failu
             ctx.process_async(json!({"id": 89, "method": "Network.enable", "sessionId": "SID-1"}))
                 .await;
             let previous = ctx.with_fixture(|conn| {
-                conn.renderer_page_residence_identity_for_owner(&navigation.owner)
+                conn.renderer_page_residence_identity_for_owner(navigation.owner())
             });
             ctx.with_fixture(|conn| {
                 conn.start_background_prepared_navigation_commit(
@@ -1116,7 +1116,7 @@ async fn aborting_owned_commit_before_admission_preserves_page_and_reports_failu
             );
             ctx.with_fixture(|conn| {
                 assert_eq!(
-                    conn.renderer_page_residence_identity_for_owner(&navigation.owner),
+                    conn.renderer_page_residence_identity_for_owner(navigation.owner()),
                     previous
                 )
             });
@@ -1161,16 +1161,16 @@ async fn replaced_navigation_cancels_queued_commit_admission_and_settles_once() 
         .run_until(async {
             let CommitFixture { mut ctx, token, navigation, prepared,  mut completions } = commit_fixture(true).await;
             ctx.with_fixture(|conn| conn.start_background_prepared_navigation_commit(token.clone(), navigation.clone(), prepared));
-            let current = ctx.with_fixture(|conn| conn.start_document_navigation_for_owner(&navigation.owner, "replacement".into()).unwrap());
+            let current = ctx.with_fixture(|conn| conn.start_document_navigation_for_owner(navigation.owner(), "replacement".into()).unwrap());
             let completion = completions.recv().await.unwrap();
             assert!(matches!(&completion, BackgroundNavigationCompletion::PreparedDocument(result) if result.transaction.is_none() && result.navigation.is_err()));
-            let page_before = ctx.with_fixture(|conn| conn.renderer_page_residence_identity_for_owner(&navigation.owner));
+            let page_before = ctx.with_fixture(|conn| conn.renderer_page_residence_identity_for_owner(navigation.owner()));
             let outcome = ctx.with_fixture(|conn| conn.admit_background_navigation_completion(completion));
             let messages = ctx.route_fixture_background_turns(&mut completions, outcome).await;
             assert_eq!(messages.iter().filter(|message| message["id"] == json!(1)).count(), 1);
             assert!(messages.iter().any(|message| message["result"]["errorText"] == json!("net::ERR_ABORTED")));
-            ctx.with_fixture(|conn| { assert_eq!(conn.renderer_page_residence_identity_for_owner(&navigation.owner), page_before) });
-            ctx.with_fixture(|conn| { assert!(conn.accepts_pending_document_navigation_for_owner(&navigation.owner, &current)) });
+            ctx.with_fixture(|conn| { assert_eq!(conn.renderer_page_residence_identity_for_owner(navigation.owner()), page_before) });
+            ctx.with_fixture(|conn| { assert!(conn.accepts_pending_document_navigation_for_owner(navigation.owner(), &current)) });
             assert!(completions.try_recv().is_err());
         })
         .await;
@@ -1186,21 +1186,21 @@ async fn cancelled_adoption_cannot_clean_up_a_replacement_page() {
             let commit = crate::conn::PreparedDocumentCommitState::new();
             let mut waiting = Box::pin(commit.commit(ctx.handle(), token.clone(), &navigation, prepared));
             assert!(waiting.as_mut().now_or_never().is_none(), "hold the real admitted Native replacement");
-            let current = ctx.with_fixture(|conn| conn.start_document_navigation_for_owner(&navigation.owner, "replacement".into()).unwrap());
+            let current = ctx.with_fixture(|conn| conn.start_document_navigation_for_owner(navigation.owner(), "replacement".into()).unwrap());
             drop(waiting);
             let completion = BackgroundNavigationCompletion::PreparedDocument(Box::new(commit.cancel(token.clone(), navigation.clone())));
             drop(gate);
             assert!(matches!(&completion, BackgroundNavigationCompletion::PreparedDocument(result) if result.transaction.is_some() && result.navigation.is_err()));
-            ctx.with_fixture(|conn| conn.finish_renderer_document_navigation_for_owner(&navigation.owner, &current).unwrap());
-            ctx.with_fixture(|conn| conn.clear_pending_document_navigation_for_owner_if_loader_matches(&navigation.owner, &current.loader_id));
+            ctx.with_fixture(|conn| conn.finish_renderer_document_navigation_for_owner(navigation.owner(), &current).unwrap());
+            ctx.with_fixture(|conn| conn.clear_pending_document_navigation_for_owner_if_loader_matches(navigation.owner(), &current.loader_id));
             ctx.install_navigation_fixture_for_session_owner("data:text/html,<title>replacement</title>", Some("SID-1")).await;
-            let replacement = ctx.with_fixture(|conn| conn.renderer_page_residence_identity_for_owner(&navigation.owner));
-            let attachment = ctx.with_fixture(|conn| conn.current_renderer_agent_attachment_id_for_owner(&navigation.owner));
+            let replacement = ctx.with_fixture(|conn| conn.renderer_page_residence_identity_for_owner(navigation.owner()));
+            let attachment = ctx.with_fixture(|conn| conn.current_renderer_agent_attachment_id_for_owner(navigation.owner()));
             let outcome = ctx.with_fixture(|conn| conn.admit_background_navigation_completion(completion));
             let messages = ctx.route_fixture_background_turns(&mut completions, outcome).await;
             assert_eq!(messages.iter().filter(|message| message["id"] == json!(1)).count(), 1);
-            ctx.with_fixture(|conn| { assert_eq!(conn.renderer_page_residence_identity_for_owner(&navigation.owner), replacement) });
-            ctx.with_fixture(|conn| { assert_eq!(conn.current_renderer_agent_attachment_id_for_owner(&navigation.owner), attachment) });
+            ctx.with_fixture(|conn| { assert_eq!(conn.renderer_page_residence_identity_for_owner(navigation.owner()), replacement) });
+            ctx.with_fixture(|conn| { assert_eq!(conn.current_renderer_agent_attachment_id_for_owner(navigation.owner()), attachment) });
             ctx.process_async(json!({
                 "id": 95, "sessionId": "SID-1", "method": "Runtime.evaluate",
                 "params": {"expression": "document.title", "returnByValue": true}
@@ -1228,19 +1228,19 @@ async fn non_document_background_completion_keeps_one_terminal_and_preserves_suc
             } = commit_fixture(true).await;
             drop(prepared);
             let current_page = ctx.with_fixture(|conn| {
-                conn.renderer_page_residence_identity_for_owner(&navigation.owner)
+                conn.renderer_page_residence_identity_for_owner(navigation.owner())
             });
             let replacement = successor.then(|| {
                 ctx.with_fixture(|conn| {
                     conn.start_document_navigation_for_owner(
-                        &navigation.owner,
+                        navigation.owner(),
                         navigation.loader_id.clone(),
                     )
                     .unwrap()
                 })
             });
-            let command_id = navigation.navigate_id.unwrap();
-            let owner = navigation.owner.clone();
+            let command_id = navigation.reply_command_id().unwrap();
+            let owner = navigation.owner().clone();
             let response = if download {
                 Ok(NavigationLoadOutcome::download(
                     crate::conn::DownloadNavigation {
@@ -1319,7 +1319,7 @@ async fn cancelled_replacement_observer_keeps_adopted_page_runnable() {
                 ..
             } = commit_fixture(true).await;
             let old_agent = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(navigation.owner())
                     .unwrap()
                     .renderer_devtools_agent_token()
             });
@@ -1335,7 +1335,7 @@ async fn cancelled_replacement_observer_keeps_adopted_page_runnable() {
             // A direct owner command runs behind the native commit. Keep the
             // commit future unpolled so protocol cannot yet adopt its new agent.
             let native_barrier = ctx.with_fixture(|conn| {
-                conn.loaded_page_mut_for_owner(&navigation.owner)
+                conn.loaded_page_mut_for_owner(navigation.owner())
                     .unwrap()
                     .start_runtime_realm_inventory()
                     .unwrap()
@@ -1359,12 +1359,12 @@ async fn cancelled_replacement_observer_keeps_adopted_page_runnable() {
             // A newer navigation cancels the old task before its ready native
             // result is adopted. This is the Page.navigate overlap window.
             let successor = ctx.with_fixture(|conn| {
-                conn.start_document_navigation_for_owner(&navigation.owner, "LID-successor".into())
+                conn.start_document_navigation_for_owner(navigation.owner(), "LID-successor".into())
                     .unwrap()
             });
             drop(pending_commit);
             let next_command = ctx.with_fixture(|conn| {
-                let page = conn.loaded_page_mut_for_owner(&navigation.owner).unwrap();
+                let page = conn.loaded_page_mut_for_owner(navigation.owner()).unwrap();
                 assert_eq!(page.renderer_devtools_agent_token(), old_agent);
                 assert!(page.renderer_agent_attachment_id().is_some());
                 page.start_runtime_realm_inventory().unwrap()
@@ -1388,7 +1388,7 @@ async fn cancelled_replacement_observer_keeps_adopted_page_runnable() {
             ctx.with_fixture(|conn| {
                 assert!(
                     conn.accepts_pending_document_navigation_for_owner(
-                        &navigation.owner,
+                        navigation.owner(),
                         &successor,
                     )
                 );
@@ -1437,12 +1437,13 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
     } = commit_fixture(replace_existing).await;
     // Like the websocket regression, exercise the policy of an enabled
     // Network handler; disabled handlers retain but do not apply blocked URLs.
-    ctx.process_async(json!({"id": 190, "sessionId": "SID-1", "method": "Network.enable"}))
+    let session_id = "SID-1";
+    ctx.process_async(json!({"id": 190, "sessionId": session_id, "method": "Network.enable"}))
         .await;
-    ctx.expect_result(190, json!({}), Some("SID-1"));
+    ctx.expect_result(190, json!({}), Some(session_id));
     let enable = |conn: &mut CdpConnection| {
         conn.start_enable_fetch_for_owner(
-            &navigation.owner,
+            &CommandOwnerScope::for_session(session_id),
             false,
             vec![crate::conn::FetchInterceptionPattern {
                 url_pattern: "*/policy-probe".into(),
@@ -1471,7 +1472,7 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
     };
     ctx.with_fixture(|conn| {
         assert!(
-            conn.runtime_session_owner_slot_for_owner(&navigation.owner)
+            conn.runtime_session_owner_slot_for_owner(navigation.owner())
                 .unwrap()
                 .page_slot()
                 .prepared_document_output_binding()
@@ -1492,7 +1493,7 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
             page.document_command_target(document).unwrap()
         }
         crate::conn::CommittedNavigationPage::Replaced(_) => ctx.with_fixture(|conn| {
-            conn.loaded_page_mut_for_owner(&navigation.owner)
+            conn.loaded_page_mut_for_owner(navigation.owner())
                 .unwrap()
                 .document_command_target(document)
                 .unwrap()
@@ -1513,12 +1514,12 @@ async fn verify_unprojected_request_policy(replace_existing: bool, policy: LateR
             LateRequestPolicy::EnableFetch => enable(conn),
             LateRequestPolicy::DisableFetch => {
                 let (_, update) = conn
-                    .start_disable_fetch_for_session_owner(navigation.owner.session_id())
+                    .start_disable_fetch_for_session_owner(Some(session_id))
                     .unwrap();
                 update.transpose()
             }
             LateRequestPolicy::BlockUrls => conn.start_set_blocked_url_patterns_for_session_owner(
-                navigation.owner.session_id(),
+                Some(session_id),
                 vec!["*/policy-probe".into()],
             ),
         })

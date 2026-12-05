@@ -1028,8 +1028,7 @@ pub(crate) struct PreparedStreamingNavigationResponse {
 
 pub(crate) struct BackgroundNavigationEarlyResult {
     sender: BackgroundEventSender,
-    navigate_id: u64,
-    session_id: Option<String>,
+    reply_to: NavigationReplyTarget,
     result_payload: Value,
 }
 
@@ -1083,24 +1082,21 @@ impl BackgroundNavigationBodyCompletionSink {
 impl BackgroundNavigationEarlyResult {
     pub(crate) fn new(
         sender: BackgroundEventSender,
-        navigate_id: u64,
-        session_id: Option<String>,
+        reply_to: NavigationReplyTarget,
         result_payload: Value,
     ) -> Self {
         Self {
             sender,
-            navigate_id,
-            session_id,
+            reply_to,
             result_payload,
         }
     }
 
     fn emit(self) -> bool {
-        let session_id = self.session_id;
         self.sender
             .send(BackgroundProtocolEvent::command_success(
-                Some(self.navigate_id),
-                session_id.as_deref(),
+                Some(self.reply_to.command_id),
+                self.reply_to.session_id.as_deref(),
                 self.result_payload,
             ))
             .is_ok()
@@ -1844,10 +1840,10 @@ impl CdpConnection {
             return Err(BackgroundNavigationClaimError::Stale);
         }
         let (browser_context_id, _) = self
-            .target_owner_identity_for_owner(&navigation.owner)
+            .target_owner_identity_for_owner(navigation.owner())
             .filter(|(_, target_id)| target_id.as_deref() == Some(token.target_id.as_str()))
             .ok_or(BackgroundNavigationClaimError::Stale)?;
-        let target_page = self.target_page_residence_identity_for_owner(&navigation.owner);
+        let target_page = self.target_page_residence_identity_for_owner(navigation.owner());
         let slot = &mut self
             .browser_context_by_id_mut(&browser_context_id)
             .and_then(|context| context.page_target_mut(&token.target_id))
@@ -1888,12 +1884,12 @@ impl CdpConnection {
             .filter(|token| {
                 token.target_id == navigation.frame_id
                     && token.loader_id == navigation.loader_id
-                    && self.accepts_pending_document_navigation_for_owner(&navigation.owner, token)
+                    && self.accepts_pending_document_navigation_for_owner(navigation.owner(), token)
             })
             .ok_or(moli_fetch::FetchCancelled)?;
         let mut inputs = self.navigation_request_load_inputs(navigation);
         inputs.document_replacement = self
-            .runtime_session_owner_slot_for_owner(&navigation.owner)
+            .runtime_session_owner_slot_for_owner(navigation.owner())
             .and_then(|slot| {
                 let page_slot = slot.page_slot();
                 let cancellation = page_slot.document_navigation_cancellation_handle(token)?;
@@ -1906,7 +1902,7 @@ impl CdpConnection {
                     ),
                     identity: StablePageNavigationCommitTarget {
                         target_page: self
-                            .target_page_residence_identity_for_owner(&navigation.owner)?,
+                            .target_page_residence_identity_for_owner(navigation.owner())?,
                         renderer_page: RendererPageResidenceIdentity::from_page(page),
                     },
                 })
@@ -1919,11 +1915,11 @@ impl CdpConnection {
         navigation: &NavigationDispatchState,
     ) -> TargetNavigationLoadInputs {
         let group = self.navigation_browsing_context_group_for_owner(
-            &navigation.owner,
+            navigation.owner(),
             navigation.request_load_policy == NavigationRequestLoadPolicy::BrowserInitiated,
         );
         let mut inputs = apply_navigation_request_load_policy(
-            self.navigation_load_inputs_for_owner(&navigation.owner),
+            self.navigation_load_inputs_for_owner(navigation.owner()),
             navigation.request_load_policy,
         )
         .with_main_document_commit_seed(
@@ -2690,7 +2686,7 @@ impl CdpConnection {
             self.shared_resource_runtime_for_navigation_load_inputs(&load_inputs);
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_reservation =
-            self.reserve_renderer_page_for_owner(&navigation.owner, &load_inputs, &engine);
+            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
         BackgroundNavigationLoadJob {
             engine,
             page_reservation,
@@ -2739,7 +2735,7 @@ impl CdpConnection {
         let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_reservation =
-            self.reserve_renderer_page_for_owner(&navigation.owner, &load_inputs, &engine);
+            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
         let (response, network_observation_journal) =
             response.into_parts_with_observation_journal();
         Ok(PreparedStreamingNavigationResponse {
@@ -2781,7 +2777,7 @@ impl CdpConnection {
             self.shared_resource_runtime_for_navigation_load_inputs(&load_inputs);
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let page_reservation =
-            self.reserve_renderer_page_for_owner(&navigation.owner, &load_inputs, &engine);
+            self.reserve_renderer_page_for_owner(navigation.owner(), &load_inputs, &engine);
         Ok(PreparedStreamingNavigationResponse {
             reserved_service_worker_client: None,
             engine,
@@ -3263,7 +3259,7 @@ impl CdpConnection {
     ) -> Result<moli_core::network::NavigationInterception> {
         let load_inputs = self.navigation_load_inputs_for_navigation(Some(token), navigation)?;
         let cancellation = self
-            .runtime_session_owner_slot_for_owner(&navigation.owner)
+            .runtime_session_owner_slot_for_owner(navigation.owner())
             .and_then(|slot| slot.document_navigation_cancellation_handle(token))
             .ok_or(moli_fetch::FetchCancelled)?
             .child_for_subrequest();
@@ -4121,8 +4117,7 @@ mod tests {
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let early_result = BackgroundNavigationEarlyResult::new(
             sender,
-            42,
-            Some("SID-nav".to_owned()),
+            crate::conn::NavigationReplyTarget::new(42, Some("SID-nav")),
             json!({ "frameId": "FRAME-1", "loaderId": "LOADER-1" }),
         );
 
