@@ -462,4 +462,25 @@ mod tests {
         assert_eq!(at(&rendered, 17, 4), [0, 0, 255, 255]);
         assert_eq!(at(&rendered, 17, 9), [0, 0, 0, 0]);
     }
+
+    #[test]
+    fn image_document_resolves_branched_filter_inputs_and_primitive_subregions() {
+        let parsed = image(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="12">
+            <filter id="shadow" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="12"
+                    color-interpolation-filters="sRGB">
+                <feOffset in="SourceAlpha" dx="12" result="shape"/>
+                <feFlood flood-color="blue" x="15" width="10" result="paint"/>
+                <feComposite in="paint" in2="shape" operator="in" result="shadow"/>
+                <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+            <rect x="1" y="1" width="6" height="8" fill="red" filter="url(#shadow)"/>
+        </svg>"##,
+        );
+        let rendered = pixels(&parsed.layout(LayoutSize::new(32.0, 12.0)).unwrap());
+        assert_eq!(at(&rendered, 3, 5), [255, 0, 0, 255]);
+        assert_eq!(at(&rendered, 14, 5), [0, 0, 0, 0]);
+        assert_eq!(at(&rendered, 16, 5), [0, 0, 255, 255]);
+        assert_eq!(at(&rendered, 22, 5), [0, 0, 0, 0]);
+    }
 }

@@ -32,7 +32,7 @@ pub(super) fn validate(snapshot: &PaintSnapshot) -> Result<(), PdfError> {
                 filter,
                 ..
             } => (
-                shape(clip) && opacity.is_finite() && filter.is_none_or(valid_filter),
+                shape(clip) && opacity.is_finite() && filter.as_ref().is_none_or(valid_filter),
                 *transform,
             ),
             PaintFragment::PushClip {
@@ -179,8 +179,8 @@ fn brush(b: &PaintBrush) -> bool {
         }
     }
 }
-fn valid_filter(f: PaintFilter) -> bool {
-    match f {
+fn valid_filter(f: &PaintFilter) -> bool {
+    match *f {
         PaintFilter::Blur(v)
         | PaintFilter::Brightness(v)
         | PaintFilter::Contrast(v)
@@ -197,5 +197,6 @@ fn valid_filter(f: PaintFilter) -> bool {
             blur_radius,
             ..
         } => point(offset) && blur_radius.is_finite(),
+        PaintFilter::SvgGraph(ref graph) => graph.maximum_outset().is_finite(),
     }
 }

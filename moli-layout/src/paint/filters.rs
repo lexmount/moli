@@ -63,7 +63,7 @@ pub(crate) fn project_computed_filters(
             })
         })
         .filter(|effect| {
-            let identity = is_identity_color_filter(*effect);
+            let identity = is_identity_color_filter(effect);
             has_identity_effect |= identity;
             !identity
         })
@@ -76,8 +76,8 @@ pub(crate) fn project_computed_filters(
     }
 }
 
-fn is_identity_color_filter(filter: PaintFilter) -> bool {
-    match filter {
+fn is_identity_color_filter(filter: &PaintFilter) -> bool {
+    match *filter {
         PaintFilter::Brightness(amount)
         | PaintFilter::Contrast(amount)
         | PaintFilter::Opacity(amount)
@@ -89,7 +89,8 @@ fn is_identity_color_filter(filter: PaintFilter) -> bool {
         PaintFilter::Blur(_)
         | PaintFilter::DropShadow { .. }
         | PaintFilter::Offset(_)
-        | PaintFilter::LuminanceToAlpha { .. } => false,
+        | PaintFilter::LuminanceToAlpha { .. }
+        | PaintFilter::SvgGraph(_) => false,
     }
 }
 
@@ -124,6 +125,10 @@ pub(super) fn expanded_filter_clip(rect: LayoutRect, effects: &[PaintFilter]) ->
                 offset.x.max(0.0),
                 offset.y.max(0.0),
             ),
+            PaintFilter::SvgGraph(ref graph) => {
+                let outset = graph.maximum_outset();
+                (-outset, -outset, outset, outset)
+            }
             PaintFilter::Brightness(_)
             | PaintFilter::Contrast(_)
             | PaintFilter::Grayscale(_)

@@ -769,6 +769,7 @@ fn color_filter_layers_are_executed_by_the_one_shot_rgba_fallback() {
 #[test]
 fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
     for filter in [None, Some(PaintFilter::Invert(1.0))] {
+        let filtered = filter.is_some();
         let mut snapshot = snapshot(2, 2, 1.0);
         snapshot.canvas_color = PaintColor::TRANSPARENT;
         snapshot.push_fragment(PaintFragment::PushLayer {
@@ -787,7 +788,7 @@ fn transparent_raster_and_filter_readbacks_preserve_straight_alpha() {
         let image = raster_snapshot(&snapshot).unwrap();
         assert_eq!(
             pixel(&image, 0, 0),
-            if filter.is_some() {
+            if filtered {
                 [0, 255, 255, 128]
             } else {
                 [255, 0, 0, 128]

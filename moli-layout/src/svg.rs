@@ -1,6 +1,11 @@
 use std::sync::Arc;
 
+mod filter;
 mod text;
+pub use filter::{
+    SvgFilterColorTransform, SvgFilterComposite, SvgFilterGraph, SvgFilterInput, SvgFilterNode,
+    SvgFilterOperation,
+};
 pub use text::{SvgTextLayout, SvgTextPath, SvgTextSpan};
 
 use moli_css_parse::CssNumericContext;
@@ -197,10 +202,17 @@ impl SvgEffects {
                 SvgClip::Mask(mask) => mask.retained_bytes(),
             })
             + self.mask.as_ref().map_or(0, SvgMask::retained_bytes)
-            + self
-                .filter
-                .as_ref()
-                .map_or(0, |filter| size_of_val(filter.effects.as_ref()))
+            + self.filter.as_ref().map_or(0, |filter| {
+                size_of_val(filter.effects.as_ref())
+                    + filter
+                        .effects
+                        .iter()
+                        .map(|effect| match effect {
+                            PaintFilter::SvgGraph(graph) => graph.estimated_bytes(),
+                            _ => 0,
+                        })
+                        .sum::<usize>()
+            })
     }
 }
 
@@ -264,7 +276,7 @@ impl SvgMask {
     fn filter(&self) -> Option<PaintFilter> {
         match &self.source {
             SvgMaskSource::Geometry(_) => None,
-            SvgMaskSource::Scene(scene) => scene.filter,
+            SvgMaskSource::Scene(scene) => scene.filter.clone(),
         }
     }
 
@@ -381,6 +393,7 @@ fn filter_source_region(region: LayoutRect, effects: &[PaintFilter]) -> LayoutRe
                     blur_radius * moli_image::GAUSSIAN_BLUR_OUTSET
                         + offset.x.abs().max(offset.y.abs())
                 }
+                PaintFilter::SvgGraph(ref graph) => graph.maximum_outset(),
                 _ => 0.0,
             }
     });
@@ -1269,7 +1282,7 @@ impl SvgPaintScene {
                             composite: crate::PaintCompositeMode::SrcOver,
                             clip: PaintShape::rect(source_region),
                             transform,
-                            filter: Some(*effect),
+                            filter: Some(effect.clone()),
                         });
                     }
                 }
