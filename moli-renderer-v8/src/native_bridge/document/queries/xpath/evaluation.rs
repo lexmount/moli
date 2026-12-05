@@ -1,14 +1,17 @@
 use super::super::*;
-use super::live_dom::{LiveXPathResultNode, LiveXPathValue, evaluate_live_parsed_xpath};
+use super::live_dom::{
+    LiveXPathNodeKind, LiveXPathResultNode, LiveXPathValue, evaluate_live_parsed_xpath,
+};
 use super::result::{
     XPathIteratorMutationState, build_xpath_nodes_result, build_xpath_scalar_result,
 };
-use super::snapshot::{build_xpath_snapshot, xpath_context_node_id};
+use super::snapshot::{XPathSnapshot, build_xpath_snapshot, xpath_context_node_id};
 use crate::native_bridge::document::{
-    detached_node_type, detached_tree_query_version, detached_tree_root_object,
-    live_get_attribute_node_ns_object, live_get_attribute_node_object,
+    AttrReference, detached_node_type, detached_tree_query_version, detached_tree_root_object,
+    live_get_attribute_node_ns_object,
 };
-use moli_xpath::{SnapshotValue, evaluate_parsed_snapshot_xpath};
+use crate::native_bridge::wrapped_handle_value;
+use moli_xpath::{SnapshotNodeId, SnapshotValue, evaluate_parsed_snapshot_xpath};
 
 use super::XPathEvaluationError;
 use super::types::{XPATH_NUMBER_TYPE, XPATH_STRING_TYPE};
@@ -17,7 +20,7 @@ pub(super) fn evaluate_xpath_over_live_dom<'s, 'i>(
     scope: &mut v8::PinScope<'s, 'i>,
     runtime_ptr: *mut PageScriptHost,
     expression: &moli_xpath::Expression,
-    context_handle: DomHandle,
+    context: LiveXPathNodeKind,
     requested_result_type: u32,
 ) -> Result<Option<v8::Local<'s, v8::Object>>, XPathEvaluationError> {
     let (value, baseline_query_version) = {
@@ -25,7 +28,7 @@ pub(super) fn evaluate_xpath_over_live_dom<'s, 'i>(
         let value = evaluate_live_parsed_xpath(
             runtime.dom_host(),
             expression,
-            context_handle,
+            context,
             requested_result_type,
         )?;
         (value, runtime.dom_host().query_version())
@@ -65,13 +68,11 @@ fn live_xpath_result_node_object<'s>(
 ) -> Option<v8::Local<'s, v8::Object>> {
     match node {
         LiveXPathResultNode::Node(handle) => {
-            let runtime = unsafe { &mut *runtime_ptr };
-            runtime
-                .native_bridge_mut()
-                .wrap_handle(scope, runtime_ptr, handle)
+            v8::Local::<v8::Object>::try_from(wrapped_handle_value(scope, runtime_ptr, handle)?)
+                .ok()
         }
         LiveXPathResultNode::Attribute { owner, index } => {
-            let (name, namespace_uri, local_name) = {
+            let (namespace_uri, local_name) = {
                 let runtime = unsafe { &*runtime_ptr };
                 let attribute = runtime
                     .dom_host()
@@ -80,22 +81,59 @@ fn live_xpath_result_node_object<'s>(
                     .attributes()
                     .get(index)?;
                 (
-                    attribute.name(),
                     (!attribute.namespace().is_empty()).then(|| attribute.namespace().to_owned()),
                     attribute.local_name().to_owned(),
                 )
             };
-            let runtime = unsafe { &mut *runtime_ptr };
-            let owner = runtime
-                .native_bridge_mut()
-                .wrap_handle(scope, runtime_ptr, owner)?;
-            if let Some(namespace_uri) = namespace_uri.as_deref() {
-                live_get_attribute_node_ns_object(scope, owner, Some(namespace_uri), &local_name)
-            } else {
-                live_get_attribute_node_object(scope, owner, &name)
-            }
+            let owner =
+                v8::Local::<v8::Object>::try_from(wrapped_handle_value(scope, runtime_ptr, owner)?)
+                    .ok()?;
+            live_get_attribute_node_ns_object(scope, owner, namespace_uri.as_deref(), &local_name)
         }
     }
+}
+
+pub(super) fn evaluate_xpath_over_attribute<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    attr: AttrReference<'s>,
+    expression: &moli_xpath::Expression,
+    requested_result_type: u32,
+) -> Result<Option<v8::Local<'s, v8::Object>>, XPathEvaluationError> {
+    if let Some(owner) = attr.owner(scope) {
+        let namespace = attr.namespace.as_deref().unwrap_or_default();
+        let runtime = unsafe { &*owner.runtime_ptr };
+        let index = runtime
+            .dom_host()
+            .node(owner.handle)
+            .and_then(|node| node.as_element())
+            .and_then(|element| {
+                element.attributes().iter().position(|candidate| {
+                    candidate.namespace() == namespace && candidate.local_name() == attr.local_name
+                })
+            });
+        if let Some(index) = index {
+            return evaluate_xpath_over_live_dom(
+                scope,
+                owner.runtime_ptr,
+                expression,
+                LiveXPathNodeKind::Attribute {
+                    owner: owner.handle,
+                    index,
+                },
+                requested_result_type,
+            );
+        }
+    }
+
+    let snapshot = XPathSnapshot::from_detached_attribute(scope, attr);
+    evaluate_xpath_over_snapshot(
+        scope,
+        &snapshot,
+        expression,
+        snapshot.root_id,
+        requested_result_type,
+        None,
+    )
 }
 
 pub(super) fn evaluate_xpath_over_object_tree<'s, 'i>(
@@ -125,6 +163,24 @@ pub(super) fn evaluate_xpath_over_object_tree<'s, 'i>(
         ));
     };
 
+    evaluate_xpath_over_snapshot(
+        scope,
+        &snapshot,
+        expression,
+        context_id,
+        requested_result_type,
+        iterator_mutation_state,
+    )
+}
+
+fn evaluate_xpath_over_snapshot<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    snapshot: &XPathSnapshot<'s>,
+    expression: &moli_xpath::Expression,
+    context_id: SnapshotNodeId,
+    requested_result_type: u32,
+    iterator_mutation_state: Option<XPathIteratorMutationState<'s>>,
+) -> Result<Option<v8::Local<'s, v8::Object>>, XPathEvaluationError> {
     let value = evaluate_parsed_snapshot_xpath(&snapshot.snapshot, expression, context_id)
         .map_err(|_| XPathEvaluationError::InvalidExpression)?;
 

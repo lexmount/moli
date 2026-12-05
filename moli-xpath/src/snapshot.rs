@@ -155,19 +155,40 @@ impl SnapshotBuilder {
         prefix: Option<String>,
         namespace: Option<String>,
     ) -> SnapshotNodeId {
-        let id = self.push_node(
-            Some(element),
+        let id = self.push_attribute(Some(element), local_name, value, prefix, namespace);
+        if let SnapshotNodeKind::Element(data) = &mut self.nodes[element].kind {
+            data.attributes.push(id);
+        }
+        id
+    }
+
+    pub fn append_detached_attribute(
+        &mut self,
+        local_name: impl Into<String>,
+        value: impl Into<String>,
+        prefix: Option<String>,
+        namespace: Option<String>,
+    ) -> SnapshotNodeId {
+        self.push_attribute(None, local_name, value, prefix, namespace)
+    }
+
+    fn push_attribute(
+        &mut self,
+        owner: Option<SnapshotNodeId>,
+        local_name: impl Into<String>,
+        value: impl Into<String>,
+        prefix: Option<String>,
+        namespace: Option<String>,
+    ) -> SnapshotNodeId {
+        self.push_node(
+            owner,
             SnapshotNodeKind::Attribute(SnapshotAttributeData {
                 prefix,
                 namespace: namespace.unwrap_or_default(),
                 local_name: local_name.into(),
                 value: value.into(),
             }),
-        );
-        if let SnapshotNodeKind::Element(data) = &mut self.nodes[element].kind {
-            data.attributes.push(id);
-        }
-        id
+        )
     }
 
     pub fn append_text(
@@ -686,6 +707,30 @@ mod tests {
         let value =
             evaluate_snapshot_xpath(&snapshot, "string(//div[@id='b'])", document, true).unwrap();
         assert!(matches!(value, SnapshotValue::String(value) if value == "Beta"));
+    }
+
+    #[test]
+    fn name_functions_read_attribute_expanded_names() {
+        let mut builder = SnapshotBuilder::new();
+        let document = builder.append_document();
+        let root = builder.append_element(document, "root", None, None, false);
+        builder.append_attribute(
+            root,
+            "key",
+            "value",
+            Some("p".into()),
+            Some("urn:attribute".into()),
+        );
+        let snapshot = builder.finish(document);
+
+        for (expression, expected) in [
+            ("name(/*/@*)", "p:key"),
+            ("local-name(/*/@*)", "key"),
+            ("namespace-uri(/*/@*)", "urn:attribute"),
+        ] {
+            let result = evaluate_snapshot_xpath(&snapshot, expression, document, false).unwrap();
+            assert!(matches!(result, SnapshotValue::String(value) if value == expected));
+        }
     }
 
     #[test]
