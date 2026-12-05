@@ -20,6 +20,12 @@ where
 {
     /// Ordered scroll inputs from the hit box through this document's viewport.
     pub fn wheel_scroll_chain_for_source(&self, source: N) -> Vec<LayoutScrollInput<N>> {
+        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
+            let mut chain = subtree.tree.wheel_scroll_chain_for_source(source);
+            chain.retain(|input| !input.is_viewport);
+            chain.extend(self.wheel_scroll_chain_for_source(root));
+            return chain;
+        }
         let start = self.source_output(source).and_then(|output| {
             output
                 .principal_box
@@ -45,6 +51,25 @@ where
         &self,
         source: N,
     ) -> Option<LayoutScrollIntoViewGeometry<N>> {
+        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
+            let mut geometry = subtree.tree.scroll_into_view_geometry_for_source(source)?;
+            let space = self.embedded_svg_css_space(root, subtree)?;
+            for quad in &mut geometry.target_rects {
+                *quad = space.local_to_viewport.map_quad(*quad);
+            }
+            // The synthetic containing block is a viewport for CSS layout.
+            // Scrolling can continue at the enclosing SVG box's CSS ancestors.
+            geometry
+                .scroll_containers
+                .retain(|container| container.source != subtree.tree.source_root());
+            for container in &mut geometry.scroll_containers {
+                container.metrics.place_in_viewport(space);
+            }
+            if let Some(outer) = self.scroll_into_view_geometry_for_source(root) {
+                geometry.scroll_containers.extend(outer.scroll_containers);
+            }
+            return Some(geometry);
+        }
         let output = self.source_output(source)?;
         let (target_box, target_rects) = if let Some(box_id) = output.principal_box {
             let mut rects = self.client_rects_for_source(source);

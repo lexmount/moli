@@ -267,6 +267,15 @@ impl DomHost {
         self.note_tracked_target(target, LayoutInputChange::Scroll);
     }
 
+    /// Marks a scroll offset baked into an embedded layout's paint and geometry.
+    pub fn note_embedded_layout_scroll_change(&self, target: DomHandle) {
+        self.record_mutation_with_layout_input(
+            MutationScope::LocalState,
+            [target],
+            LayoutInputChange::Scroll,
+        );
+    }
+
     pub fn note_tracked_inline_style_target(&self, target: DomHandle) {
         self.note_tracked_target(target, LayoutInputChange::InlineStyle);
     }
@@ -346,13 +355,22 @@ impl DomHost {
         layout_targets: impl IntoIterator<Item = DomHandle>,
         inline_style: bool,
     ) {
-        let revision = self.dom_version.get().saturating_add(1);
-        self.dom_version.set(revision);
         let change = if inline_style {
             LayoutInputChange::InlineStyle
         } else {
             LayoutInputChange::Native
         };
+        self.record_mutation_with_layout_input(scope, layout_targets, change);
+    }
+
+    fn record_mutation_with_layout_input(
+        &self,
+        scope: MutationScope,
+        layout_targets: impl IntoIterator<Item = DomHandle>,
+        change: LayoutInputChange,
+    ) {
+        let revision = self.dom_version.get().saturating_add(1);
+        self.dom_version.set(revision);
         for handle in layout_targets {
             if let Some(document) = self.layout_document_for_mutation_target(handle) {
                 self.document_layout_versions

@@ -161,6 +161,29 @@ EMBEDDED_GEOMETRY = """(() => {
     const {x, y, width, height} = node.getBoundingClientRect();
     return {screen, ctm, rect: [x, y, width, height], hit: document.elementFromPoint(32, 24)?.id};
 })()"""
+EMBEDDED_SCROLL = """<svg width="240" height="160" viewBox="0 0 120 80">
+  <foreignObject id="foreign" x="10" y="10" width="100" height="70">
+    <div id="scroller" style="width:80px;height:40px;overflow:hidden">
+      <div id="first" style="height:20px;background:red"></div>
+      <div id="rest" style="height:80px;background:blue;position:relative">
+        <div id="end" style="position:absolute;top:66px;width:4px;height:10px"></div>
+      </div>
+    </div>
+  </foreignObject>
+</svg>"""
+EMBEDDED_SCROLL_METRICS = """(() => {
+    const node = id => document.getElementById(id);
+    const scroller = node('scroller');
+    const dimensions = [scroller.offsetWidth, scroller.clientWidth, scroller.scrollHeight,
+        scroller.getBoundingClientRect().width, scroller.offsetParent?.id];
+    const hit = () => document.elementFromPoint(30, 30)?.id;
+    const before = [node('rest').getBoundingClientRect().y, hit()];
+    node('end').scrollIntoView({block:'end'});
+    const intoView = scroller.scrollTop;
+    scroller.scrollTop = 20;
+    return {dimensions, before, intoView, scrolled: scroller.scrollTop,
+        after: [node('rest').getBoundingClientRect().y, hit()]};
+})()"""
 CANVAS = """(async () => {
     const canvas = document.createElement('canvas');
     canvas.width = 400;
@@ -185,6 +208,9 @@ CANVAS = """(async () => {
             oneAxis: await bitmapSize(image, {resizeWidth: 60}),
             twoAxes: await bitmapSize(image, {resizeWidth: 80, resizeHeight: 40}),
         });
+    }
+    for (const image of [...document.images].slice(2)) {
+        results.push(await bitmapSize(image, {resizeWidth: 20, resizeHeight: 30}));
     }
     return results;
 })()"""
@@ -213,7 +239,7 @@ def hits(points):
 
 def svg_canvas_images():
     images = []
-    for size in ['width="80" height="80"', '']:
+    for size in ['width="80" height="80"', '', 'width="0"', 'height="0"']:
         svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" {size}>'
                '<rect width="10" height="10" fill="red"/></svg>')
         encoded = base64.b64encode(svg.encode()).decode()
@@ -257,6 +283,8 @@ def cases():
         Case("CSS viewport units and rotated curve", VIEWPORT, VIEWPORT_GEOMETRY, numeric_tolerance=0.1),
         Case("SVG viewport inside foreignObject", EMBEDDED_VIEWPORT, EMBEDDED_GEOMETRY,
              {"rect": (32, 24), "outside rect": (40, 24)}),
+        Case("foreignObject CSSOM and programmatic scroll", EMBEDDED_SCROLL, EMBEDDED_SCROLL_METRICS,
+             {"inside scrolled content": (30, 30), "outside scroll clip": (30, 108)}),
         Case("SVG canvas size and ImageBitmap resizing", svg_canvas_images(), CANVAS),
     ]
 

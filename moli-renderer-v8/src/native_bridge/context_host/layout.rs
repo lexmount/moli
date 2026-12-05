@@ -1077,6 +1077,7 @@ impl PageScriptHost {
             .filter_map(|query| match *query {
                 LayoutQuery::ClientRects { source }
                 | LayoutQuery::ContentQuads { source }
+                | LayoutQuery::ElementMetrics { source }
                 | LayoutQuery::ScrollIntoViewGeometry { source } => Some(source),
                 LayoutQuery::IntersectionGeometry { target, .. } => Some(target),
                 _ => None,

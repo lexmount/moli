@@ -136,6 +136,9 @@ where
     }
 
     pub fn scroll_input_for_source(&self, source: N) -> Option<LayoutScrollInput<N>> {
+        if let Some((_, subtree)) = self.embedded_svg_css_layout(source) {
+            return subtree.tree.scroll_input_for_source(source);
+        }
         self.scroll_input_for_box(self.source_output(source)?.principal_box?)
     }
 
@@ -221,13 +224,28 @@ where
         source: N,
         mut offset_parent_is_exposed: impl FnMut(N) -> bool,
     ) -> Option<LayoutElementMetrics<N>> {
+        self.element_metrics(source, &mut offset_parent_is_exposed)
+    }
+
+    fn element_metrics(
+        &self,
+        source: N,
+        offset_parent_is_exposed: &mut impl FnMut(N) -> bool,
+    ) -> Option<LayoutElementMetrics<N>> {
+        if let Some((root, subtree)) = self.embedded_svg_css_layout(source) {
+            let mut metrics = subtree
+                .tree
+                .element_metrics(source, offset_parent_is_exposed)?;
+            metrics.place_in_viewport(self.embedded_svg_css_space(root, subtree)?);
+            return Some(metrics);
+        }
         let output = self.source_output(source)?;
         let box_id = output.principal_box?;
         let geometry = self.box_geometry(box_id)?;
         let extent = self.scroll_extent(box_id)?;
         let coordinate_space = self.coordinate_space(geometry.coordinate_space)?;
         let is_root = box_id == self.root_box;
-        let offset_parent_id = self.offset_parent_box(box_id, &mut offset_parent_is_exposed);
+        let offset_parent_id = self.offset_parent_box(box_id, offset_parent_is_exposed);
         let offset_parent = offset_parent_id.and_then(|id| {
             self.boxes
                 .get(id.index())

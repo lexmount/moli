@@ -821,6 +821,15 @@ impl<N> Debug for InlineSvgInput<N> {
 }
 
 impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
+    pub(crate) fn embedded_layout_for_slot(
+        &self,
+        slot: usize,
+    ) -> Option<&InlineSvgEmbeddedLayout<N>> {
+        self.embedded
+            .iter()
+            .find(|layout| layout.descendants.contains(&slot))
+    }
+
     pub(crate) fn dom_metrics(&self, slot: usize) -> Option<SvgDomMetrics> {
         let index = self
             .dom_metrics
@@ -881,14 +890,12 @@ impl<N: Copy + Debug + Eq + Hash> InlineSvgInput<N> {
         if geometry {
             for subtree in &self.embedded {
                 let sources = &self.elements[subtree.descendants.clone()];
-                objects.extend(subtree.tree.client_rects_for_sources(sources).map(
-                    |(source, quad)| {
-                        let points = quad
-                            .points
-                            .map(|point| subtree.to_svg_viewport.map_point(point));
-                        (source, crate::LayoutQuad { points })
-                    },
-                ));
+                objects.extend(
+                    subtree
+                        .tree
+                        .client_rects_for_sources(sources)
+                        .map(|(source, quad)| (source, subtree.to_svg_viewport.map_quad(quad))),
+                );
             }
         }
         (paint, objects)

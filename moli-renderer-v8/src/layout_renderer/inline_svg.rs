@@ -354,17 +354,17 @@ pub(crate) fn pending_svg_geometry(
         return Vec::new();
     }
     let host = runtime.dom_host();
-    let dom = host.dom();
     let mut seen = HashSet::new();
     sources
         .filter_map(|source| {
             // Object quads belong to elements. Nested SVGs use the nearest
             // ancestor that acquired a measured CSS viewport of its own.
-            dom.element(source)?;
+            host.element(source)?;
             let mut node = source;
-            while let Some(parent) = dom.parent_node(node) {
-                let parent = host.shadow_root_host(parent).unwrap_or(parent);
-                if dom
+            while let Some(parent) =
+                crate::dom_presentation::flat_parent(host, tree.source_root(), node)
+            {
+                if host
                     .element(parent)
                     .is_some_and(|element| element.is_svg_element("svg"))
                     && let Some(size) = tree.pending_svg_viewport(parent)

@@ -69,6 +69,16 @@ pub struct LayoutElementMetrics<N> {
     pub pointer_events: bool,
 }
 
+impl<N> LayoutElementMetrics<N> {
+    pub(super) fn place_in_viewport(&mut self, space: super::model::FrozenCoordinateSpace) {
+        self.border_origin_in_viewport_ignoring_css_transforms = space
+            .local_to_viewport_ignoring_css_transforms
+            .map_point(self.border_origin_in_viewport_ignoring_css_transforms);
+        self.scrollport = space.local_to_viewport.map_quad(self.scrollport);
+        self.scrollable_overflow = space.local_to_viewport.map_quad(self.scrollable_overflow);
+    }
+}
+
 /// One ResizeObserver box size in logical CSS pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LayoutResizeObserverSize {
