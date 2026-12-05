@@ -382,7 +382,7 @@ fn computed_font_variant_shorthand_value(
         .iter()
         .map(|property| resolution.computed_property(runtime, handle, property))
         .collect::<Vec<_>>();
-    serialize_font_variant_shorthand_values(&values).unwrap_or_default()
+    super::super::properties::serialize_font_variant_longhands(&values).unwrap_or_default()
 }
 
 fn computed_mask_shorthand_value(
