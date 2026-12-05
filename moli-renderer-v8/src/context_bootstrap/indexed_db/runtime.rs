@@ -3,7 +3,8 @@ use super::*;
 use crate::context_bootstrap::exposed_interfaces::build_intrinsic_interface_instance;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 use crate::web_api_interfaces;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
+use tokio::sync::mpsc;
 
 const INDEXED_DB_RUNTIME_STATE_SLOT: &str = "moli.IndexedDb.runtimeState";
 const INDEXED_DB_FACTORY_FIELD: &str = "moli.IndexedDb.runtime.factory";
@@ -12,7 +13,9 @@ const INDEXED_DB_TASK_QUEUE_FIELD: &str = "moli.IndexedDb.runtime.taskQueue";
 const INDEXED_DB_TRANSACTION_QUEUE_FIELD: &str = "moli.IndexedDb.runtime.transactionQueue";
 
 struct IndexedDbWorkerTaskWake {
-    tx: tokio::sync::mpsc::UnboundedSender<()>,
+    tx: mpsc::UnboundedSender<()>,
+    ready_tx: mpsc::UnboundedSender<IndexedDbTaskId>,
+    ready_rx: RefCell<mpsc::UnboundedReceiver<IndexedDbTaskId>>,
 }
 
 struct IndexedDbTransactionStartWake {
@@ -93,6 +96,12 @@ pub(in crate::context_bootstrap::indexed_db) fn push_unique_object_to_indexed_db
 
 pub(crate) fn indexed_db_has_pending_tasks(scope: &mut v8::PinScope<'_, '_>) -> bool {
     flush_indexed_db_transaction_start_wake(scope);
+    if let Some(wake) = scope
+        .get_current_context()
+        .get_slot::<IndexedDbWorkerTaskWake>()
+    {
+        return !wake.ready_rx.borrow().is_empty();
+    }
     let global = scope.get_current_context().global(scope);
     let Some(state) = get_private_object(scope, global, INDEXED_DB_RUNTIME_STATE_SLOT) else {
         return false;
@@ -114,24 +123,48 @@ pub(crate) fn indexed_db_has_pending_tasks(scope: &mut v8::PinScope<'_, '_>) -> 
 
 pub(crate) fn set_worker_indexed_db_task_wake_for_context(
     context: v8::Local<'_, v8::Context>,
-    tx: tokio::sync::mpsc::UnboundedSender<()>,
+    tx: mpsc::UnboundedSender<()>,
 ) {
-    let _previous = context.set_slot(Rc::new(IndexedDbWorkerTaskWake { tx }));
+    let (ready_tx, ready_rx) = mpsc::unbounded_channel();
+    let _previous = context.set_slot(Rc::new(IndexedDbWorkerTaskWake {
+        tx,
+        ready_tx,
+        ready_rx: RefCell::new(ready_rx),
+    }));
 }
 
-pub(in crate::context_bootstrap::indexed_db) fn signal_worker_indexed_db_task_wake(
-    scope: &mut v8::PinScope<'_, '_>,
+pub(in crate::context_bootstrap::indexed_db) fn queue_worker_indexed_db_task<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    task: v8::Local<'s, v8::Object>,
+    task_id: IndexedDbTaskId,
 ) -> bool {
     let context = scope.get_current_context();
     let Some(wake) = context.get_slot::<IndexedDbWorkerTaskWake>() else {
         return false;
     };
-    wake.tx.send(()).is_ok()
+    // A pending factory task posts its ID when its native condition is ready.
+    if !indexed_db_task_is_ready(scope, task) {
+        return true;
+    }
+    wake.ready_tx.send(task_id).is_ok() && wake.tx.send(()).is_ok()
 }
 
 pub(in crate::context_bootstrap::indexed_db) fn pop_first_indexed_db_task<'s>(
     scope: &mut v8::PinScope<'s, '_>,
 ) -> Option<v8::Local<'s, v8::Object>> {
+    if let Some(wake) = scope
+        .get_current_context()
+        .get_slot::<IndexedDbWorkerTaskWake>()
+    {
+        // Consume readiness in publication order, including callbacks arriving
+        // while the worker is selecting its next database task.
+        loop {
+            let task_id = wake.ready_rx.borrow_mut().try_recv().ok()?;
+            if let Some(task) = take_indexed_db_task_by_id(scope, task_id, true) {
+                return Some(task);
+            }
+        }
+    }
     let queue = indexed_db_runtime_array(scope, IndexedDbRuntimeArray::TaskQueue)?;
     let mut first = None;
     let next = v8::Array::new(scope, 0);
@@ -398,12 +431,16 @@ pub(super) fn indexed_db_sql_completion_wake(
                 .is_ok()
         });
     }
-    let sender = scope
+    if let Some(wake) = scope
         .get_current_context()
         .get_slot::<IndexedDbWorkerTaskWake>()
-        .map(|wake| wake.tx.clone());
+    {
+        let sender = wake.tx.clone();
+        let ready = wake.ready_tx.clone();
+        return std::sync::Arc::new(move || ready.send(task).is_ok() && sender.send(()).is_ok());
+    }
     // Standalone contexts observe a ready result on their next explicit pump.
-    std::sync::Arc::new(move || sender.as_ref().is_none_or(|sender| sender.send(()).is_ok()))
+    std::sync::Arc::new(|| true)
 }
 
 pub(super) fn indexed_db_transaction_start_wake(

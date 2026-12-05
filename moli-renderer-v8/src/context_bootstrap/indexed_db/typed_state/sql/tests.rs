@@ -978,7 +978,8 @@ fn waiting_sql_tasks_do_not_spin_or_block_ready_owner_tasks() {
     // An unrelated ready task may run while the SQL command is queued.
     let task = v8::Object::new(scope);
     register_indexed_db_task(scope, task, IndexedDbTaskKind::DatabasesSettle, None);
-    push_object_to_indexed_db_runtime_array(scope, IndexedDbRuntimeArray::TaskQueue, task);
+    enqueue_indexed_db_task(scope, task);
+    assert!(wakes.try_recv().is_ok());
     assert!(
         pop_first_indexed_db_task(scope)
             .unwrap()
@@ -992,6 +993,55 @@ fn waiting_sql_tasks_do_not_spin_or_block_ready_owner_tasks() {
     assert!(flush_next_indexed_db_task(scope));
     assert!(completed.get());
     assert!(!flush_next_indexed_db_task(scope));
+}
+
+#[test]
+fn worker_dispatches_sql_tasks_in_completion_order() {
+    crate::ensure_v8_for_test();
+    let backend = Backend::new();
+    let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+    let scope = &mut scope.init();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    runtime(scope, &backend);
+
+    let source = source(scope);
+    let observed = Rc::new(RefCell::new(Vec::new()));
+    let mut completions = Vec::new();
+    for _ in 0..2 {
+        let observed = observed.clone();
+        submit_indexed_db_sql_completion_task(
+            scope,
+            source,
+            |complete| {
+                completions.push(complete);
+                Ok(backend.client.clone())
+            },
+            move |_, _, reply| {
+                let Ok(CommandResult::Count(index)) = reply.result else {
+                    panic!("expected a count receipt");
+                };
+                observed.borrow_mut().push(index);
+            },
+        )
+        .unwrap();
+    }
+
+    for (index, complete) in completions.into_iter().enumerate().rev() {
+        complete(Completion {
+            database: backend.client.id(),
+            generation: backend.client.identity().generation,
+            active_transaction: None,
+            result: Ok(CommandResult::Count(index as u64)),
+        });
+    }
+
+    assert!(flush_next_indexed_db_task(scope));
+    assert!(flush_next_indexed_db_task(scope));
+    assert_eq!(&*observed.borrow(), &[1, 0]);
+    assert!(!indexed_db_has_pending_tasks(scope));
 }
 
 #[test]
