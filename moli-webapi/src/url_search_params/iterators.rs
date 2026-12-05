@@ -1,13 +1,11 @@
 use super::*;
 use crate::interfaces as web_api_interfaces;
 use crate::url_search_params::storage::url_search_params_pairs;
+use crate::webidl_iterator::{pair_iterator_prototype, pair_iterator_result};
 use moli_url::search_params::{
     SearchParamsIteratorKind, SearchParamsIteratorValue, search_params_iterator_step,
 };
-use moli_v8_util::{
-    get_private_object, get_private_value, materialize_hidden_function_template_prototype,
-    set_private_value,
-};
+use moli_v8_util::{get_private_object, get_private_value, set_private_value};
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
 
 const URL_SEARCH_PARAMS_ITERATOR_TARGET_SLOT: &str = "__moliUrlSearchParamsIteratorTarget";
@@ -42,15 +40,6 @@ struct UrlSearchParamsIteratorPrototypeDeclaration {
     next: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct UrlSearchParamsIteratorResultDeclaration<'scope> {
-    #[webapi(data_property, enumerable)]
-    done: bool,
-    #[webapi(data_property, enumerable)]
-    value: v8::Local<'scope, v8::Value>,
-}
-
 pub(super) fn live_url_search_params_iterator<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
@@ -59,33 +48,15 @@ pub(super) fn live_url_search_params_iterator<'s>(
     let iterator = UrlSearchParamsIteratorDeclaration::new(target, 0, kind.as_str())
         .bind(scope)
         .ok()?;
-    let prototype = url_search_params_iterator_prototype(scope)?;
+    let prototype = pair_iterator_prototype(
+        scope,
+        URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_SLOT,
+        UrlSearchParamsIteratorPrototypeDeclaration::build,
+    )?;
     iterator
         .set_prototype(scope, prototype.into())?
         .then_some(())?;
     Some(iterator.into())
-}
-
-fn url_search_params_iterator_prototype<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let global = scope.get_current_context().global(scope);
-    if let Some(existing) =
-        get_private_value(scope, global, URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_SLOT)
-            .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())
-    {
-        return Some(existing);
-    }
-
-    let template = UrlSearchParamsIteratorPrototypeDeclaration::build(scope);
-    let prototype = materialize_hidden_function_template_prototype(scope, template)?;
-    set_private_value(
-        scope,
-        global,
-        URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_SLOT,
-        prototype.into(),
-    );
-    Some(prototype)
 }
 
 fn url_search_params_iterator_next_callback<'s>(
@@ -123,7 +94,7 @@ fn url_search_params_iterator_next_callback<'s>(
         SearchParamsIteratorKind::parse(&kind_name).unwrap_or(SearchParamsIteratorKind::Entries);
     let step = search_params_iterator_step(&pairs, index, kind);
     if step.done {
-        let result = url_search_params_iterator_result(scope, v8::undefined(scope).into(), true);
+        let result = pair_iterator_result(scope, v8::undefined(scope).into(), true);
         rv.set(result.into());
         return;
     }
@@ -154,16 +125,6 @@ fn url_search_params_iterator_next_callback<'s>(
         URL_SEARCH_PARAMS_ITERATOR_INDEX_SLOT,
         v8::Integer::new(scope, step.next_index.min(i32::MAX as usize) as i32).into(),
     );
-    let result = url_search_params_iterator_result(scope, value, false);
+    let result = pair_iterator_result(scope, value, false);
     rv.set(result.into());
-}
-
-fn url_search_params_iterator_result<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    value: v8::Local<'s, v8::Value>,
-    done: bool,
-) -> v8::Local<'s, v8::Object> {
-    UrlSearchParamsIteratorResultDeclaration::new(done, value)
-        .bind(scope)
-        .expect("URLSearchParams iterator result declaration should bind")
 }
