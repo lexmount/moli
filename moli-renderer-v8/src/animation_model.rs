@@ -127,6 +127,15 @@ impl KeyframeEffect {
         self.animation.upgrade()
     }
 
+    pub(crate) fn detached_copy(&self) -> Self {
+        Self {
+            timing: self.timing.clone(),
+            frames: self.frames.clone(),
+            easing: self.easing.clone(),
+            ..Self::new(self.target)
+        }
+    }
+
     pub(crate) fn set_keyframes(&mut self, mut frames: Vec<SpecifiedKeyframes>) {
         for frame in &mut frames {
             moli_animation::ensure_neutral_endpoints(&mut frame.values);

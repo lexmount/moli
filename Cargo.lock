@@ -8613,7 +8613,7 @@ dependencies = [
 [[package]]
 name = "selectors"
 version = "0.41.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "bitflags",
  "cssparser",
@@ -8788,7 +8788,7 @@ dependencies = [
 [[package]]
 name = "servo_arc"
 version = "0.5.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "serde",
  "stable_deref_trait",
@@ -9225,7 +9225,7 @@ dependencies = [
 [[package]]
 name = "stylo"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "app_units",
  "arrayvec",
@@ -9281,7 +9281,7 @@ dependencies = [
 [[package]]
 name = "stylo_atoms"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "string_cache",
  "string_cache_codegen",
@@ -9290,7 +9290,7 @@ dependencies = [
 [[package]]
 name = "stylo_derive"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",
@@ -9302,7 +9302,7 @@ dependencies = [
 [[package]]
 name = "stylo_dom"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "bitflags",
  "stylo_malloc_size_of",
@@ -9311,7 +9311,7 @@ dependencies = [
 [[package]]
 name = "stylo_malloc_size_of"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "app_units",
  "cssparser",
@@ -9329,7 +9329,7 @@ dependencies = [
 [[package]]
 name = "stylo_static_prefs"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "toml",
 ]
@@ -9348,7 +9348,7 @@ dependencies = [
 [[package]]
 name = "stylo_traits"
 version = "0.22.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "app_units",
  "bitflags",
@@ -9903,7 +9903,7 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 [[package]]
 name = "to_shmem"
 version = "0.6.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "cssparser",
  "servo_arc",
@@ -9916,7 +9916,7 @@ dependencies = [
 [[package]]
 name = "to_shmem_derive"
 version = "0.2.0"
-source = "git+https://github.com/lexmount/stylo?rev=5f19d69686a16e6536b1895028818f4f5b53033e#5f19d69686a16e6536b1895028818f4f5b53033e"
+source = "git+https://github.com/lexmount/stylo?rev=edfddc0b3c9f046cd5942177bc61e4161477bed9#edfddc0b3c9f046cd5942177bc61e4161477bed9"
 dependencies = [
  "darling 0.20.11",
  "proc-macro2",

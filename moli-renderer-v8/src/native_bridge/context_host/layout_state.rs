@@ -252,7 +252,10 @@ impl DocumentLayoutState {
         &self,
         document: DomHandle,
     ) -> Option<std::rc::Rc<moli_selector::QueryContainerSizes>> {
-        self.latest_layout.member(document)?.frozen_container_sizes.clone()
+        self.latest_layout
+            .member(document)?
+            .frozen_container_sizes
+            .clone()
     }
 
     pub(super) fn append_svg_geometry(

@@ -203,6 +203,7 @@ struct ScreenLayoutContext {
     viewport: LayoutViewport,
     environment: ScreenLayoutEnvironment,
     source_dom_version: u64,
+    animation_sample: Option<Instant>,
 }
 
 impl PageScriptHost {
@@ -234,8 +235,8 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let context = self.screen_layout_context(state)?;
-        let documents = self.screen_capture_inputs(context.environment);
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
+        let documents = self.screen_capture_inputs(context);
         if documents[0].root.is_none() {
             self.clear_realtime_layout_working_sets();
         }
@@ -303,6 +304,7 @@ impl PageScriptHost {
         &self,
         _state: &RealtimeLayoutState,
         feedback: ScreenLayoutFeedback,
+        sampled_animation: bool,
     ) {
         if moli_trace::cpu_profile_enabled() {
             tracing::info!(
@@ -344,6 +346,12 @@ impl PageScriptHost {
                     .track_layout_changes(retain_main.then_some(main));
             }
         }
+        if sampled_animation {
+            self.document_layout_state
+                .borrow_mut()
+                .mark_visual_state_dirty();
+            self.note_realtime_animation_sample();
+        }
     }
 
     fn did_complete_screen_layout(&self, state: &RealtimeLayoutState) {
@@ -365,16 +373,8 @@ impl PageScriptHost {
 
     #[cfg(feature = "devtools")]
     pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
-        let Some(state) = &self.realtime_layout_state else {
-            return false;
-        };
         let _time = self.common.animation_clock.enter_script_time(sample);
-        state
-            .published
-            .borrow()
-            .as_ref()
-            .is_some_and(|inputs| inputs.animation_sample.is_none_or(|time| time == sample))
-            && self.realtime_screen_layout_is_current()
+        self.realtime_screen_layout_is_current()
     }
 
     #[cfg(feature = "devtools")]

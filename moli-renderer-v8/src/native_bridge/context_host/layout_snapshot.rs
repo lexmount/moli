@@ -130,17 +130,6 @@ impl LatestLayoutTreeCache {
         )
     }
 
-    pub(super) fn container_sizes(
-        &self,
-        document: DomHandle,
-    ) -> Option<Rc<moli_selector::QueryContainerSizes>> {
-        self.latest
-            .as_ref()?
-            .container_sizes
-            .get(&document)
-            .cloned()
-    }
-
     pub(super) fn append_svg_geometry(
         &mut self,
         document: DomHandle,

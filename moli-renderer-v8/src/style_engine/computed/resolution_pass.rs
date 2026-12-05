@@ -255,6 +255,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             .and_then(|element| element.borrow_data()?.styles.get_primary().cloned());
         Some(cascade::<StyloElement>(
             stylist,
+            stylist.device(),
             None,
             &node,
             &shared.guards,

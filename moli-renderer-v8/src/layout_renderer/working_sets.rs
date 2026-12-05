@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::time::Instant;
 
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
 use moli_selector::QueryContainerSizes;
@@ -81,6 +82,7 @@ pub(crate) struct DocumentLayoutRevisions {
     pub(crate) stylesheets: u64,
     pub(crate) resources: u64,
     pub(crate) environment: ScreenLayoutEnvironment,
+    pub(crate) animation_sample: Option<Instant>,
 }
 
 impl DocumentLayoutRevisions {
