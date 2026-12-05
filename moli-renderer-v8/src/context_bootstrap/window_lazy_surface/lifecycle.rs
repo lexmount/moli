@@ -13,14 +13,17 @@ pub(in crate::context_bootstrap) fn ensure_window_lazy_surface_value<'s>(
     let Some(relevant_context) = receiver.get_creation_context(scope) else {
         return Ok(None);
     };
+    let popup_viewport = (surface == WindowLazySurface::VisualViewport
+        && crate::native_bridge::lightweight_popup_id_from_window(scope, receiver).is_some())
+    .then_some(receiver);
     if relevant_context == scope.get_current_context() {
-        let target_window = relevant_context.global(scope);
+        let target_window = popup_viewport.unwrap_or_else(|| relevant_context.global(scope));
         return ensure_in_current_realm(scope, target_window, surface).map(Some);
     }
 
     let value = {
         let target_scope = &mut v8::ContextScope::new(scope, relevant_context);
-        let target_window = relevant_context.global(target_scope);
+        let target_window = popup_viewport.unwrap_or_else(|| relevant_context.global(target_scope));
         let value = ensure_in_current_realm(target_scope, target_window, surface)?;
         v8::Global::new(target_scope, value)
     };
@@ -124,6 +127,13 @@ fn cache_value<'s>(
     value: v8::Local<'s, v8::Value>,
 ) {
     set_private_value(scope, window, surface.slot(), value);
+    // Lightweight shells have an own cache but use the shared Window
+    // template, so only a Window global has detached callback data.
+    if surface == WindowLazySurface::VisualViewport
+        && crate::native_bridge::lightweight_popup_id_from_window(scope, window).is_some()
+    {
+        return;
+    }
     super::super::runtime_state::update_window_surface_detached_fallback(
         scope,
         window,

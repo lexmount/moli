@@ -8,7 +8,7 @@ use crate::context_bootstrap::window_accessors::{
 };
 use crate::context_bootstrap::{MEDIA_QUERY_LIST_MEDIA_SLOT, MEDIA_QUERY_LIST_ONCHANGE_SLOT};
 use crate::native_bridge::{
-    PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
+    OwnerDispatchScope, PageScriptHost, WindowDocumentTaskTarget, WindowExecutionContextBinding,
 };
 use crate::style_engine::{
     StyleViewport, StyloStyleEnvironment,
@@ -22,6 +22,8 @@ use crate::web_api_interfaces;
 use crate::webidl;
 use moli_webapi::media_query_list::new_media_query_list;
 use moli_webapi_declare::WebApiFunctionTemplate;
+
+const MEDIA_QUERY_LIGHTWEIGHT_POPUP_SLOT: &str = "__moliMediaQueryLightweightPopup";
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::MediaQueryList)]
@@ -137,7 +139,8 @@ pub(in crate::context_bootstrap) fn read_media_query_matches<'s>(
         return Some(evaluate_match_media_query_list(&media, None));
     };
     let host = unsafe { &*host_ptr };
-    let Some(document) = window_current_dispatch_scope(scope, global, host)
+    let Some(document) = media_query_popup_scope(scope, list)
+        .or_else(|| window_current_dispatch_scope(scope, global, host))
         .and_then(|dispatch| host.window_document_handle_for_dispatch_scope(dispatch))
     else {
         return Some(false);
@@ -178,7 +181,11 @@ pub(in crate::context_bootstrap) fn media_query_listeners_changed<'s>(
         }
         return;
     }
-    let Some(target) = host.current_window_document_task_target(scope) else {
+    let target = match media_query_popup_scope(scope, list) {
+        Some(dispatch) => host.current_window_document_task_target_for_dispatch_scope(dispatch),
+        None => host.current_window_document_task_target(scope),
+    };
+    let Some(target) = target else {
         return;
     };
     let Some(document) = host.window_document_handle_for_dispatch_scope(target.dispatch_scope())
@@ -386,6 +393,12 @@ pub(crate) fn window_match_media_callback<'s>(
     }
     let host = context_host_ptr_from_global_bridge(scope).map(|host| unsafe { &*host });
     let mql = new_media_query_list(scope, serialized_query);
+    if let Some(popup_id) =
+        crate::native_bridge::lightweight_popup_id_from_window(scope, args.this())
+    {
+        let value = v8::BigInt::new_from_u64(scope, popup_id);
+        set_private_value(scope, mql, MEDIA_QUERY_LIGHTWEIGHT_POPUP_SLOT, value.into());
+    }
     initialize_simple_event_target(scope, mql);
     if let Some(host) = host {
         // Media change events follow creation order, even when listeners were
@@ -401,6 +414,15 @@ pub(crate) fn window_match_media_callback<'s>(
         set_private_value(scope, mql, MEDIA_QUERY_ID_SLOT, value.into());
     }
     rv.set(mql.into());
+}
+
+fn media_query_popup_scope<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    list: v8::Local<'s, v8::Object>,
+) -> Option<OwnerDispatchScope> {
+    let value = get_private_value(scope, list, MEDIA_QUERY_LIGHTWEIGHT_POPUP_SLOT)?;
+    let id = v8::Local::<v8::BigInt>::try_from(value).ok()?.u64_value().0;
+    Some(OwnerDispatchScope::LightweightPopup(id))
 }
 
 fn media_query_list_slot_value<'s>(
