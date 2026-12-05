@@ -396,7 +396,7 @@ fn start_devtools_continue_intercepted_request_command(
                 pending.interception_session_id.as_deref(),
                 &pending,
             );
-            let navigation_owner = pending.navigation.owner.clone();
+            let navigation_owner = pending.navigation.owner().clone();
             conn.register_pending_fetch_navigation_request_for_owner(&navigation_owner, pending);
             let mut plan = CommandOutputPlan::success();
             plan.push_background_event(event);

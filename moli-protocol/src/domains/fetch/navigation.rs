@@ -56,7 +56,7 @@ impl NavigationTermination {
             prepared_commit: None,
             transferred: NavigationResponseTransfer::default(),
             pending: Some(Box::new((
-                conn.background_navigation_completion_sender_for_owner(&navigation.owner)?,
+                conn.background_navigation_completion_sender_for_owner(navigation.owner())?,
                 token?.clone(),
                 navigation.clone(),
             ))),
@@ -116,7 +116,7 @@ pub(super) fn navigation_response_handler(
             blocked_intercepts: Vec::new(),
         });
     }
-    let owner = &pending.navigation.owner;
+    let owner = pending.navigation.owner();
     conn.target_fetch_subresource_interception_snapshot_for_owner(owner)?
         .matching_response_stage_pause_sessions(
             None,
@@ -160,7 +160,7 @@ pub(super) fn pause_streaming_response_stage_navigation_into_buffer(
     // publish Fetch.requestPaused. Continue/fulfill owns document replacement.
     let (response, network_observation_journal) = response.into_parts_with_observation_journal();
     conn.register_pending_fetch_response_transfer_for_owner(
-        &pending.navigation.owner,
+        pending.navigation.owner(),
         pending.fetch_request_id.clone(),
         crate::conn::PausedDocumentTransfer::pending(
             pending.fetch_request_id.clone(),
@@ -256,7 +256,7 @@ pub(super) fn pause_buffered_raw_response_stage_navigation_into_buffer(
         &network_observation_journal,
     );
     conn.register_pending_fetch_response_transfer_for_owner(
-        &pending.navigation.owner,
+        pending.navigation.owner(),
         pending.fetch_request_id.clone(),
         crate::conn::PausedDocumentTransfer::pending(
             pending.fetch_request_id.clone(),
@@ -342,7 +342,7 @@ fn navigation_auth_required_blocked_intercepts(
         return pending.auth_required_blocked_intercepts.clone();
     }
     let intercepts = conn.target_fetch_matching_auth_required_network_intercepts_for_owner(
-        &pending.navigation.owner,
+        pending.navigation.owner(),
         &pending.navigation.requested_url,
     );
     if !intercepts.is_empty() {
@@ -413,7 +413,7 @@ pub(super) fn register_navigation_auth_required_event(
     };
     let mut auth_event_session_id = pending.interception_session_id.clone();
     let mut auth_event_blocked_intercepts = blocked_intercepts.clone();
-    let owner = &pending.navigation.owner;
+    let owner = pending.navigation.owner();
     let auth_sessions = conn
         .target_fetch_subresource_interception_snapshot_for_owner(owner)
         .map(|snapshot| {
@@ -432,7 +432,7 @@ pub(super) fn register_navigation_auth_required_event(
         let mut remaining_sessions = Vec::new();
         for session in auth_sessions.into_iter().skip(1) {
             let Some(next_request_id) =
-                conn.allocate_fetch_navigation_request_id_for_owner(&pending.navigation.owner)
+                conn.allocate_fetch_navigation_request_id_for_owner(pending.navigation.owner())
             else {
                 break;
             };
@@ -455,7 +455,7 @@ pub(super) fn register_navigation_auth_required_event(
     }
     pending_auth.action_session_id = auth_event_session_id.clone();
     conn.register_pending_fetch_auth_navigation_for_owner(
-        &pending.navigation.owner,
+        pending.navigation.owner(),
         pending.fetch_request_id.clone(),
         pending_auth.clone(),
     );

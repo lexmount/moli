@@ -118,8 +118,8 @@ async fn finish(
                     }
                     DocumentNavigationOutcome::Transferred(plan) => {
                         context.retain_output(plan.into_background_event_plan(
-                            completed.state.navigate_id,
-                            completed.state.initiating_session_id(),
+                            completed.state.reply_command_id(),
+                            completed.state.reply_session_id(),
                         ));
                     }
                     DocumentNavigationOutcome::Superseded => {
@@ -337,8 +337,8 @@ pub(super) fn finish_untracked_navigation(
     output.push_success();
     output.extend_plan_as_background_events(
         source.into_plan(),
-        state.navigate_id,
-        state.initiating_session_id(),
+        state.reply_command_id(),
+        state.reply_session_id(),
     );
     FetchCommandTaskStep::Complete(output.into_output_plan())
 }
@@ -391,7 +391,7 @@ pub(super) fn start_request(
     let scheme = pending.navigation.requested_url.scheme();
     let handle_auth = scheme != "data"
         && conn.target_fetch_matches_auth_required_for_owner(
-            &pending.navigation.owner,
+            pending.navigation.owner(),
             &pending.navigation.requested_url,
         );
     let response = if handle_auth
@@ -434,8 +434,8 @@ pub(super) fn start_request(
             out.push_success();
             out.extend_plan_as_background_events(
                 output.into_plan(),
-                state.navigate_id,
-                state.initiating_session_id(),
+                state.reply_command_id(),
+                state.reply_session_id(),
             );
             if let Some(termination) = termination.as_mut() {
                 termination.disarm();
@@ -527,8 +527,8 @@ pub(super) fn start_fulfill(
                     output.push_success();
                     output.extend_plan_as_background_events(
                         *plan,
-                        navigation.navigate_id,
-                        navigation.initiating_session_id(),
+                        navigation.reply_command_id(),
+                        navigation.reply_session_id(),
                     );
                     return FetchCommandTaskStep::Complete(output.into_output_plan());
                 }
@@ -676,11 +676,8 @@ pub(super) fn start_cancel_auth(
         &pending,
         &response.response().final_url,
     ) {
-        let command_id = pending.navigation.navigate_id;
-        let session_id = pending
-            .navigation
-            .initiating_session_id()
-            .map(str::to_owned);
+        let command_id = pending.navigation.reply_command_id();
+        let session_id = pending.navigation.reply_session_id().map(str::to_owned);
         let mut output = CommandOutputBuffer::default();
         super::navigation::pause_buffered_raw_response_stage_navigation_into_buffer(
             conn,

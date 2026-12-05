@@ -552,11 +552,11 @@ impl CdpConnection {
         body_artifact: CompletedDownloadBodyArtifact,
     ) -> Result<Option<PreparedNavigationDownload>> {
         let owner_context_id = self
-            .target_owner_identity_for_owner(&state.owner)
+            .target_owner_identity_for_owner(state.owner())
             .map(|(browser_context_id, _)| browser_context_id)
             .or_else(|| self.browser_context.as_ref().map(|bc| bc.id.clone()));
         self.prepare_download_from_response(
-            &state.owner,
+            state.owner(),
             owner_context_id.as_deref(),
             // Foreground selection can change while navigation is in flight.
             // Keep the initiating frame captured by the dispatch snapshot.

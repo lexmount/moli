@@ -499,7 +499,7 @@ fn next_chained_navigation_auth_required_event(
     pending.owner_kind = next_pause.owner_kind;
     pending.fetch_request_id = next_pause.request_id.clone();
     if !conn.register_pending_fetch_auth_navigation_for_owner(
-        &pending.navigation.owner,
+        pending.navigation.owner(),
         next_pause.request_id.clone(),
         pending.clone(),
     ) {
