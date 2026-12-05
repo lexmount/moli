@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use moli_fetch::{
-    NetworkFetchResult, RawResponse, RedirectInfo, Request, Response, ResponseHead,
+    NetworkFetchResult, RawResponse, RedirectInfo, RedirectSource, Request, Response, ResponseHead,
     StreamingRawResponse,
 };
 use url::Url;
@@ -162,20 +162,16 @@ impl NavigationInterception {
     pub fn follow_redirect(
         &mut self,
         head: &ResponseHead,
+        source: RedirectSource,
         network_extra_info_available: bool,
     ) -> Result<Option<RedirectInfo>> {
-        self.follow_redirect_with_observation(
-            head,
-            moli_fetch::RedirectSource::Network,
-            network_extra_info_available,
-            None,
-        )
+        self.follow_redirect_with_observation(head, source, network_extra_info_available, None)
     }
 
     pub fn follow_redirect_with_response_extra_info(
         &mut self,
         head: &ResponseHead,
-        source: moli_fetch::RedirectSource,
+        source: RedirectSource,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<Option<RedirectInfo>> {
         self.follow_redirect_with_observation(
@@ -189,7 +185,7 @@ impl NavigationInterception {
     fn follow_redirect_with_observation(
         &mut self,
         head: &ResponseHead,
-        source: moli_fetch::RedirectSource,
+        source: RedirectSource,
         network_extra_info_available: bool,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<Option<RedirectInfo>> {
@@ -224,7 +220,7 @@ impl NavigationInterception {
         &mut self,
         head: ResponseHead,
         next_url: Url,
-        source: moli_fetch::RedirectSource,
+        source: RedirectSource,
         network_extra_info_available: bool,
         response_extra_info: Option<moli_fetch::NetworkResponseExtraInfo>,
     ) -> Result<RedirectInfo> {
@@ -250,7 +246,7 @@ impl NavigationInterception {
         self.follow_redirect_to(
             head,
             next_url,
-            moli_fetch::RedirectSource::SyntheticResponse,
+            RedirectSource::SyntheticResponse,
             false,
             None,
         )

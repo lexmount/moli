@@ -45,7 +45,7 @@ async fn redirect_body_cancellation_does_not_cancel_the_next_navigation_hop() {
     navigation.set_manual_redirects(true);
     let response = navigation.fetch_raw_stream().await.unwrap();
     let redirect = navigation
-        .follow_redirect(&response.response().head(), false)
+        .follow_redirect(&response.response().head(), RedirectSource::Network, false)
         .unwrap()
         .unwrap();
     assert_eq!(redirect.to_url.path(), "/final");
@@ -157,7 +157,7 @@ async fn buffered_auth_redirect_does_not_wait_for_its_body_or_cancel_the_next_ho
     .unwrap();
     assert_eq!(response.response().status, 302);
     let redirect = navigation
-        .follow_redirect(&response.response().head(), false)
+        .follow_redirect(&response.response().head(), RedirectSource::Network, false)
         .unwrap()
         .unwrap();
     assert_eq!(redirect.to_url.path(), "/final");
