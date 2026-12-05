@@ -3,6 +3,7 @@ use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     page_task_queue::RenderingUpdateTarget,
 };
+use std::time::Instant;
 
 /// Phase order is independent of task admission and layout policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,7 +39,10 @@ pub(super) enum RenderingEvent {
         end: bool,
     },
     PostParseAutofocus,
-    AnimationStartScan(EventTargetHandle),
+    Animation {
+        style_changed: bool,
+        deadline: Option<Instant>,
+    },
     FullscreenError(DomHandle),
 }
 
@@ -49,7 +53,7 @@ impl RenderingEvent {
             Self::VisualViewportScroll => RenderingEventPhase::Scroll,
             Self::DocumentScroll { .. } | Self::ElementScroll { .. } => RenderingEventPhase::Scroll,
             Self::PostParseAutofocus => RenderingEventPhase::Autofocus,
-            Self::AnimationStartScan(_) => RenderingEventPhase::Animation,
+            Self::Animation { .. } => RenderingEventPhase::Animation,
             Self::FullscreenError(_) => RenderingEventPhase::Fullscreen,
         }
     }
@@ -68,6 +72,36 @@ pub(crate) struct PreparedRenderingEvent {
 }
 
 impl PreparedRenderingEvent {
+    fn coalesce(&mut self, other: &Self) -> bool {
+        if self.target != other.target {
+            return false;
+        }
+        match (&mut self.payload, other.payload) {
+            (
+                RenderingEvent::Animation {
+                    style_changed,
+                    deadline,
+                },
+                RenderingEvent::Animation {
+                    style_changed: changed,
+                    deadline: next,
+                },
+            ) => {
+                *style_changed |= changed;
+                *deadline = (*deadline).min(next);
+                true
+            }
+            (payload, other) => *payload == other,
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match self.payload {
+            RenderingEvent::Animation { deadline, .. } => deadline,
+            _ => None,
+        }
+    }
+
     /// Resolve at delivery, including between callbacks in a claimed batch.
     fn resolve(&self, host: &PageScriptHost) -> Option<WindowDocumentTaskTarget> {
         let current = host
@@ -78,7 +112,7 @@ impl PreparedRenderingEvent {
 
 impl RenderingEvents {
     fn queue(&mut self, event: PreparedRenderingEvent) {
-        if !self.pending.contains(&event) {
+        if !self.pending.iter_mut().any(|entry| entry.coalesce(&event)) {
             self.pending.push(event);
         }
     }
@@ -103,19 +137,26 @@ impl RenderingEvents {
         &mut self,
         target: RenderingUpdateTarget,
         phase: RenderingEventPhase,
+        now: Instant,
     ) -> Vec<PreparedRenderingEvent> {
         self.pending
             .extract_if(.., |event| {
-                event.target == target && event.payload.phase() == phase
+                event.target == target
+                    && event.payload.phase() == phase
+                    && event.deadline().is_none_or(|deadline| deadline <= now)
             })
             .collect()
     }
 
     fn restore(&mut self, uncalled: Vec<PreparedRenderingEvent>) {
-        for event in uncalled.into_iter().rev() {
+        for mut event in uncalled.into_iter().rev() {
             // The older uncalled entry takes precedence over work enqueued
             // during dispatch, including a new copy of the same event.
-            if let Some(index) = self.pending.iter().position(|pending| pending == &event) {
+            if let Some(index) = self
+                .pending
+                .iter()
+                .position(|pending| event.coalesce(pending))
+            {
                 self.pending.remove(index);
             }
             self.pending.insert(0, event);
@@ -151,13 +192,29 @@ impl PageScriptHost {
         true
     }
 
+    pub(super) fn rendering_event_deadline(&self) -> Option<Instant> {
+        self.rendering
+            .rendering_events
+            .borrow()
+            .pending
+            .iter()
+            .filter(|event| event.resolve(self).is_some())
+            .filter_map(PreparedRenderingEvent::deadline)
+            .min()
+    }
+
     pub(crate) fn has_rendering_events(&self) -> bool {
         self.rendering
             .rendering_events
             .borrow()
             .pending
             .iter()
-            .any(|event| event.resolve(self).is_some())
+            .any(|event| {
+                event
+                    .deadline()
+                    .is_none_or(|deadline| deadline <= self.animation_time())
+                    && event.resolve(self).is_some()
+            })
     }
 
     pub(crate) fn take_rendering_events(
@@ -171,7 +228,10 @@ impl PageScriptHost {
         };
         // Like Blink's ScriptedAnimationController::DispatchEvents, remove
         // the entire filtered batch before any callback can enqueue more.
-        state.rendering_events.borrow_mut().take(target, phase)
+        state
+            .rendering_events
+            .borrow_mut()
+            .take(target, phase, self.animation_time())
     }
 
     pub(crate) fn restore_rendering_events(&self, mut uncalled: Vec<PreparedRenderingEvent>) {
@@ -269,13 +329,32 @@ impl PageScriptHost {
             RenderingEvent::PostParseAutofocus => {
                 super::super::element::process_post_parse_autofocus(scope, host_ptr)
             }
-            RenderingEvent::AnimationStartScan(event_target) => {
-                super::super::element::dispatch_animation_start_scan(
+            RenderingEvent::Animation { style_changed, .. } => {
+                let dispatched = super::super::animation::service::dispatch_animation_update(
                     scope,
                     host_ptr,
                     document,
-                    event_target,
-                )
+                    target.owner(),
+                    style_changed,
+                );
+                // Keep timeline boundaries on the same Page frame source as
+                // scroll and rAF. A reentrant style change takes precedence.
+                if self.window_document_owner_is_current_for_dispatch_scope(
+                    target.owner(),
+                    target.dispatch_scope(),
+                ) && let Some(deadline) = self
+                    .animation_service()
+                    .next_deadline(target.owner(), self.animation_time())
+                {
+                    self.queue_rendering_events(
+                        target,
+                        &[RenderingEvent::Animation {
+                            style_changed: false,
+                            deadline: Some(deadline),
+                        }],
+                    );
+                }
+                dispatched
             }
         };
         target.dispatch_scope().restore(scope, previous_scope);
@@ -318,7 +397,7 @@ mod tests {
         events.queue(event(document, uncalled));
         events.queue(event(document, next_uncalled));
 
-        let batch = events.take(document, phase);
+        let batch = events.take(document, phase, Instant::now());
         let payloads = |entries: &[PreparedRenderingEvent]| {
             entries
                 .iter()
@@ -331,9 +410,12 @@ mod tests {
         events.restore(batch.into_iter().skip(1).collect());
 
         assert_eq!(
-            payloads(&events.take(document, phase)),
+            payloads(&events.take(document, phase, Instant::now())),
             [uncalled, next_uncalled, reentrant]
         );
-        assert_eq!(payloads(&events.take(other_document, phase)), [first]);
+        assert_eq!(
+            payloads(&events.take(other_document, phase, Instant::now())),
+            [first]
+        );
     }
 }

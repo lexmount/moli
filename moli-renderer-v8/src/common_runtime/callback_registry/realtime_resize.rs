@@ -205,7 +205,7 @@ impl CallbackRegistry {
             entries.entries.iter().any(|(id, entry)| {
                 matches(entry)
                     && entry.observer.is_some()
-                    && host.realtime_rendering_target_is_runnable(entry.target)
+                    && host.rendering_target_is_runnable(entry.target)
                     && state
                         .bindings
                         .get(id)

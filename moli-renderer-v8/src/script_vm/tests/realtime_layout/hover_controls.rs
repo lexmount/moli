@@ -53,6 +53,8 @@ async fn realtime_hover_controls_repaint_anonymous_text_and_keep_transition_timi
                 <a class=button id=resize>Resize</a>"#,
             );
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            // The retained and fresh paints compare the same transition sample.
+            let _sample = vm.enter_animation_task_time(false);
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             for (scroll, expected) in [
@@ -187,6 +189,8 @@ async fn realtime_hover_controls_repeated_popover_geometry_and_paint_match_fresh
                 <div id=other><div>grid</div><div>tracks</div></div>"#,
             );
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            // The retained and fresh paints compare the same transition sample.
+            let _sample = vm.enter_animation_task_time(false);
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             let initial = vm.layout_pass_observability_for_test().3.unwrap().box_count;
@@ -244,6 +248,8 @@ async fn realtime_hover_controls_diff_decoration_and_timing_together() {
                 <a id=resize>Resize</a><a id=remove>Remove</a>"#,
             );
             let host = vm.context_host_weak_for_test().upgrade().unwrap();
+            // The retained and fresh paints compare the same transition sample.
+            let _sample = vm.enter_animation_task_time(false);
             let session = RendererScreencastPaintSession::default();
             paint(&mut vm, &session);
             for (y, id, rect, relayout) in [

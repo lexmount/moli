@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -6,8 +7,6 @@ use std::{
     marker::PhantomData,
     num::NonZeroUsize,
     ptr::NonNull,
-    rc::Rc,
-    sync::Arc as SharedArc,
     vec,
 };
 

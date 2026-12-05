@@ -33,7 +33,7 @@ pub(super) struct NativeLayoutStyleResolver<'a, 'world, 'dom> {
 
 enum LayoutStyleReads<'a, 'world, 'dom> {
     Retained(&'a mut StyleResolutionPass<'world, 'dom>),
-    Animated(Box<StyleObservation<'a>>),
+    Animated(&'a mut StyleObservation<'world>),
 }
 
 #[derive(Default)]
@@ -62,6 +62,16 @@ pub(super) fn with_layout_styles<R>(
 ) -> R {
     let mut observation =
         layout_style_read_scope(runtime, document, viewport, environment_override);
+    with_layout_style_observation(&mut observation, document, screen_style_coverage, prepare)
+}
+
+pub(super) fn with_layout_style_observation<R>(
+    observation: &mut StyleObservation<'_>,
+    document: DomHandle,
+    mut screen_style_coverage: Option<&mut ScreenStyleCoverage>,
+    prepare: impl FnOnce(&mut NativeLayoutStyleResolver<'_, '_, '_>) -> R,
+) -> R {
+    let runtime = observation.runtime();
     if runtime.animation_service().has_effects()
         || runtime.document_has_css_lifecycle_style_sources(document)
         || element_tree_has_inline_css_lifecycle(runtime, document)
@@ -77,7 +87,7 @@ pub(super) fn with_layout_styles<R>(
         return NativeLayoutStyleResolver::prepare(
             runtime,
             document,
-            LayoutStyleReads::Animated(Box::new(observation)),
+            LayoutStyleReads::Animated(observation),
             screen_style_coverage,
             prepare,
         );
@@ -108,14 +118,14 @@ impl<'a, 'world, 'dom> NativeLayoutStyleResolver<'a, 'world, 'dom> {
             runtime,
             document,
             reads,
-            scripting_enabled: runtime.document_scripting_enabled(document),
             svg_embedded_root: None,
+            scripting_enabled: runtime.document_scripting_enabled(document),
             screen_style_coverage,
             profile: moli_trace::cpu_profile_enabled()
                 .then(NativeLayoutStyleResolverProfile::default),
         };
         let result = prepare(&mut resolver);
-        resolver.trace_profile();
+        resolver.trace_profile(document);
         result
     }
 
@@ -140,18 +150,22 @@ impl<'a, 'world, 'dom> NativeLayoutStyleResolver<'a, 'world, 'dom> {
             }
         }
     }
+    pub(super) fn set_svg_embedded_root(&mut self, root: DomHandle, size: LayoutSize) {
+        self.svg_embedded_root = Some((root, size));
+    }
 
-    fn trace_profile(&self) {
+    fn trace_profile(&self, document: DomHandle) {
         let Some(profile) = self.profile.as_ref() else {
             return;
         };
         if let LayoutStyleReads::Retained(pass) = &self.reads {
             pass.trace_profile();
         }
+
         tracing::info!(
             target: "moli_cpu_profile",
             stage = "layout_style_resolver",
-            document = self.document.index_u32(),
+            document = document.index_u32(),
             primary_count = profile.primary_count,
             primary_read_us = profile.primary_read_ns / 1_000,
             primary_projection_us = profile.primary_projection_ns / 1_000,
@@ -203,26 +217,8 @@ fn layout_style_viewport(runtime: &PageScriptHost, viewport: LayoutViewport) -> 
     .with_device_pixel_ratio(screen.device_pixel_ratio)
 }
 
-impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
-    fn can_reuse_element_style(&mut self, node: DomHandle, previous: &ResolvedLayoutStyle) -> bool {
-        // Pending damage schedules the check. Intermediate computed styles can
-        // accumulate damage even when the published box already matches.
-        self.read_element_styles(node)
-            .is_some_and(|(primary, before, after)| {
-                before.is_none()
-                    && after.is_none()
-                    && previous
-                        .stylo_computed_values()
-                        .is_some_and(|previous| same_layout_style(previous, &primary))
-                    && !suppresses_noscript_box(
-                        self.runtime.dom_host(),
-                        node,
-                        self.scripting_enabled,
-                    )
-            })
-    }
-
-    fn element_styles(
+impl NativeLayoutStyleResolver<'_, '_, '_> {
+    fn resolve_element_styles(
         &mut self,
         node: DomHandle,
         previous: Option<&ResolvedLayoutStyle>,
@@ -239,6 +235,10 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
             }
             return Ok(LayoutElementStyleUpdate::Resolved(None));
         };
+        let embedded_size = self
+            .svg_embedded_root
+            .filter(|&(root, _)| root == node)
+            .map(|(_, size)| size);
         let eager_pseudo_count = u64::from(before.is_some()) + u64::from(after.is_some());
         if let Some(profile) = self.profile.as_mut() {
             profile.primary_count = profile.primary_count.saturating_add(1);
@@ -325,15 +325,19 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
     fn can_reuse_element_style(&mut self, node: DomHandle, previous: &ResolvedLayoutStyle) -> bool {
         // Pending damage schedules the check. Intermediate computed styles can
         // accumulate damage even when the published box already matches.
-        self.pass.element_styles(node).is_some_and(|styles| {
-            let (primary, before, after) = styles.into_element_computed_values();
-            let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
-            (embedded_root || (before.is_none() && after.is_none()))
-                && previous
-                    .stylo_computed_values()
-                    .is_some_and(|previous| same_layout_style(previous, &primary))
-                && !suppresses_noscript_box(self.runtime.dom_host(), node, self.scripting_enabled)
-        })
+        self.read_element_styles(node)
+            .is_some_and(|(primary, before, after)| {
+                let embedded_root = self.svg_embedded_root.is_some_and(|(root, _)| root == node);
+                (embedded_root || (before.is_none() && after.is_none()))
+                    && previous
+                        .stylo_computed_values()
+                        .is_some_and(|previous| same_layout_style(previous, &primary))
+                    && !suppresses_noscript_box(
+                        self.runtime.dom_host(),
+                        node,
+                        self.scripting_enabled,
+                    )
+            })
     }
 
     fn refresh_element_styles(
@@ -366,6 +370,7 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
                     })
             }
         };
+
         if let Some(profile) = self.profile.as_mut() {
             profile.marker_count = profile.marker_count.saturating_add(1);
             profile.marker_read_ns = profile.marker_read_ns.saturating_add(
@@ -425,7 +430,12 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if let Some(coverage) = &mut self.screen_style_coverage {
             coverage.lazy_pseudo_owners.insert(node);
         }
-        let content = self.pass.pseudo_style(node, "details-content")?;
+        let content = match &mut self.reads {
+            LayoutStyleReads::Retained(pass) => pass.pseudo_style(node, "details-content"),
+            LayoutStyleReads::Animated(observation) => observation
+                .read(node)
+                .pseudo_computed_values("details-content"),
+        }?;
         let collapsed = crate::style_engine::hides_contents(&content);
         let mut style = ResolvedLayoutStyle::from_stylo(content);
         if collapsed {

@@ -23,8 +23,7 @@ use style::{
     style_resolver::{PseudoElementResolution, StyleResolverForElement},
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    traversal::{resolve_style, restyle_element},
-    traversal_flags::TraversalFlags,
+    traversal::restyle_element,
     values::specified::{Margin, NoCalcLength},
 };
 
@@ -32,9 +31,9 @@ use style::{
 use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard,
-    child_restyle_scope, document_quirks_mode, install_shadow_cascade_data_for_resolution,
-    marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
+    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
+    install_shadow_cascade_data_for_resolution, marker_style_decision,
+    populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
 
@@ -242,6 +241,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             .and_then(|element| element.borrow_data()?.styles.get_primary().cloned());
         Some(cascade::<StyloElement>(
             stylist,
+            stylist.device(),
             None,
             &node,
             &shared.guards,
@@ -612,14 +612,6 @@ impl Drop for StyleResolutionPass<'_, '_> {
             .world
             .document_state
             .note_element_style_resolutions(self.resolutions);
-    }
-}
-
-struct EmptyRegisteredSpeculativePainters;
-
-impl RegisteredSpeculativePainters for EmptyRegisteredSpeculativePainters {
-    fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
-        None
     }
 }
 

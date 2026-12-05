@@ -47,7 +47,8 @@ mod retained;
 mod style_paths;
 pub(crate) use stylesheet::{
     NativeStylesheetFontFaceProjection, NativeStylesheetFontFaceRuleProjection,
-    StylesheetFontFaceProjection, StylesheetFontFaceRuleProjection, initial_font_size_px,
+    StylesheetFontFaceProjection, StylesheetFontFaceRuleProjection,
+    declarations_may_have_css_lifecycle, initial_font_size_px,
     native_font_face_projection_for_stylesheet, native_font_face_rules_for_stylesheet,
 };
 #[cfg(test)]
@@ -86,7 +87,7 @@ pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
     ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
     MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
-    StyloComputedStyleSnapshot, marker_style_decision, serialize_resolved_computed_property,
+    StyloComputedStyleSnapshot, hides_contents, marker_style_decision,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
 pub(in crate::style_engine) use drain::StyleInvalidationDrainBoundary;

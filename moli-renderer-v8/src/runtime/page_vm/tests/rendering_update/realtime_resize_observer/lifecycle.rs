@@ -52,9 +52,10 @@ fn realtime_resize_observer_samples_an_advancing_animation_without_raf() {
             r#"["running",true]"#,
         );
         page.vm_mut().eval("observer.disconnect()").unwrap();
-        assert!(
-            page.next_rendering_opportunity_deadline_for_test()
-                .is_none()
+        assert_eq!(
+            page.next_rendering_opportunity_deadline_for_test(),
+            Some(start + Duration::from_secs(1)),
+            "only the playback end boundary should remain after the last consumer leaves"
         );
     });
 }

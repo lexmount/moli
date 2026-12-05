@@ -68,7 +68,7 @@ impl From<Duration> for EffectDuration {
 
 /// Timing specified by an effect. Playback uses these values through the
 /// current association, so moving an effect does not copy its timing.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EffectTiming {
     pub delay: CssTime,
     pub end_delay: CssTime,

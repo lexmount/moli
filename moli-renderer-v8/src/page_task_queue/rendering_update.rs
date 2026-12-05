@@ -41,12 +41,6 @@ impl RendererPageRenderingUpdateTaskId {
 /// the frame admission, including on pages without a presentation clock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RendererPageRenderingUpdateTaskKind {
-    DocumentScrollEvents,
-    /// One coalesced CSS animation/transition rescan for the owning Document.
-    /// Queued from style invalidation so class/style/attribute changes that
-    /// start or finish an animation or transition are observed.
-    AnimationTransitionScan,
-    PostParseAutofocus,
     EnvironmentChange,
     FrameLifecycle,
 }
@@ -158,7 +152,7 @@ mod tests {
             .send(
                 generation(12),
                 RendererPageRenderingUpdateTaskId::from_raw(2),
-                RendererPageRenderingUpdateTaskKind::AnimationTransitionScan,
+                RendererPageRenderingUpdateTaskKind::EnvironmentChange,
             )
             .expect("second environment task should enqueue");
 
@@ -188,7 +182,7 @@ mod tests {
         );
         assert_eq!(
             second.kind(),
-            RendererPageRenderingUpdateTaskKind::AnimationTransitionScan
+            RendererPageRenderingUpdateTaskKind::EnvironmentChange
         );
     }
 

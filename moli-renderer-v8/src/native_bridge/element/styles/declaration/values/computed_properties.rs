@@ -131,12 +131,8 @@ pub(super) fn computed_style_property_value_after_style_update(
         return value;
     }
     if matches!(property, "background-position" | "mask-position")
-        && let Some(value) = computed_axis_position_shorthand_value(
-            runtime,
-            handle,
-            property.strip_suffix("position").unwrap_or_default(),
-            resolution,
-        )
+        && let Some(value) =
+            computed_axis_position_shorthand_value(runtime, handle, property, resolution)
     {
         return value;
     }

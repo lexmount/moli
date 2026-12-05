@@ -28,12 +28,8 @@ use super::super::super::super::PageScriptHost;
 use super::observation::{ComputedStyleRead, StyleComputationContext, StyleObservation};
 use super::sizing::used_size_from_layout_snapshot;
 use super::{
-    StyleMode, all_shorthand_applies_to, animation_shorthand_longhands, css_wide_keyword,
-    font_variant_longhands, inline_state_property_priority_with_pdb,
-    inline_state_property_value_with_pdb, known_style_property, normalize_css_integer_token,
-    shorthand_longhands, style_entries, style_entries_property_priority_with_pdb,
-    style_entries_property_value_with_pdb, text_decoration_shorthand_longhands,
-    transition_shorthand_longhands,
+    StyleMode, all_shorthand_applies_to, css_wide_keyword, font_variant_longhands,
+    normalize_css_integer_token, style_entries, transition_shorthand_longhands,
 };
 
 #[derive(Clone, Copy)]

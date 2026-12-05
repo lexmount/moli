@@ -50,7 +50,8 @@ impl ScriptVm {
             PreAnimationPhase::Resize,
             PreAnimationPhase::Queued(RenderingEventPhase::Scroll),
             PreAnimationPhase::Media,
-            PreAnimationPhase::Queued(RendererPageRenderingUpdateTaskKind::AnimationTransitionScan),
+            PreAnimationPhase::Queued(RenderingEventPhase::Animation),
+            PreAnimationPhase::Queued(RenderingEventPhase::Fullscreen),
         ] {
             let mut index = 0;
             while let Some(target) = unsafe { &*host_ptr }.rendering_document(id, root, index) {

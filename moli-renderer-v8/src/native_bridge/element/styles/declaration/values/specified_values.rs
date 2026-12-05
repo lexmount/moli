@@ -264,11 +264,9 @@ fn keyframe_child_rule_snapshots_property_values(
         let Some(style_text) = snapshot.declaration_text.as_deref() else {
             continue;
         };
-        let value =
-            crate::native_bridge::element::parse_inline_css_text_with_base(style_text, None)
-                .into_iter()
-                .find(|entry| entry.name == property)
-                .map(|entry| entry.value);
+        let value = moli_css_parse::parse_declaration_block(style_text)
+            .property_value(property)
+            .filter(|value| !value.is_empty());
         let Some(value) = value else {
             continue;
         };

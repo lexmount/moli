@@ -224,6 +224,24 @@ pub(super) fn keyframe_effect_constructor_callback<'s>(
         throw_type_error(scope, "Please use new KeyframeEffect()");
         return;
     }
+    if args.length() == 1
+        && let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
+    {
+        let Some(effect) = require_effect_receiver(scope, source) else {
+            return;
+        };
+        operations::synchronize_effect_style(scope, source, &effect);
+        let copy = effect.borrow().detached_copy();
+        let target = copy
+            .target
+            .and_then(|target| wrappers::node_wrapper(scope, target))
+            .map_or_else(|| v8::null(scope).into(), Into::into);
+        let copy = std::rc::Rc::new(std::cell::RefCell::new(copy));
+        wrappers::initialize_effect_object(scope, args.this(), target, copy);
+        rv.set(args.this().into());
+        return;
+    }
     if !operations::validate_target(scope, args.get(0)) {
         return;
     }

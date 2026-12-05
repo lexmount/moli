@@ -1,7 +1,8 @@
-use std::rc::Rc;
-
-use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
-use moli_selector::QueryContainerSizes;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use moli_layout::{
     DocumentLayoutServices, FrozenLayoutTree, LayoutQuery, LayoutQueryAnswer, LayoutSize,
@@ -26,33 +27,44 @@ pub(crate) struct DocumentLayout {
     pub(crate) svg_viewports: Option<Box<SvgViewportSample>>,
 }
 
-pub(crate) struct PublishedDocumentLayout {
-    pub(crate) frame: Option<DomHandle>,
-    pub(crate) owner: Option<FrameDocumentTaskOwner>,
-    pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
-    pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
-    pub(crate) revisions: Option<DocumentLayoutRevisions>,
-    pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
-    pub(crate) frozen_container_sizes: Option<Rc<QueryContainerSizes>>,
+enum DocumentLayoutWork {
+    Retained(Box<RetainedLayoutWorld<DomHandle>>),
+    Measured(Box<MeasuredDocumentLayout>),
 }
 
-impl PublishedDocumentLayout {
-    pub(crate) fn new(
-        frame: Option<DomHandle>,
-        owner: Option<FrameDocumentTaskOwner>,
-        tree: FrozenLayoutTree<DomHandle>,
-        work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
-        revisions: Option<DocumentLayoutRevisions>,
-    ) -> Self {
-        let retention = tree.retention_metrics();
-        Self {
-            frame,
-            owner,
-            tree: Box::new(tree),
-            work,
-            revisions,
-            retention,
-            frozen_container_sizes: None,
+impl DocumentLayout {
+    pub(crate) fn layout_services(&self) -> &Rc<RefCell<DocumentLayoutServices>> {
+        self.services.get_or_init(Rc::default)
+    }
+
+    pub(crate) fn publish(&mut self, publication: DocumentLayoutPublication) {
+        self.published = Some(publication.geometry);
+        self.work = publication.work.map(DocumentLayoutWork::Retained);
+    }
+
+    pub(crate) fn clear_publication(&mut self) {
+        self.published = None;
+        self.clear_work();
+    }
+
+    pub(crate) fn clear_work(&mut self) {
+        drop(self.take_measurement());
+        self.work = None;
+    }
+
+    pub(crate) fn is_owned_by(&self, owner: FrameDocumentTaskOwner) -> bool {
+        self.published
+            .as_ref()
+            .is_some_and(|member| member.owner == Some(owner))
+            || self
+                .pending_measurement()
+                .is_some_and(|current| current.input.owner() == Some(owner))
+    }
+
+    pub(crate) fn retained_work(&self) -> Option<&RetainedLayoutWorld<DomHandle>> {
+        match &self.work {
+            Some(DocumentLayoutWork::Retained(work)) => Some(work),
+            _ => None,
         }
     }
 
@@ -294,6 +306,7 @@ pub(crate) struct PublishedDocumentLayout {
     pub(crate) tree: Box<FrozenLayoutTree<DomHandle>>,
     pub(crate) revisions: Option<DocumentLayoutRevisions>,
     pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
+    pub(crate) frozen_container_sizes: Option<Rc<moli_selector::QueryContainerSizes>>,
 }
 
 /// A pending publication transfers the snapshot and its matching work to a Document slot.
@@ -321,6 +334,7 @@ impl DocumentLayoutPublication {
                 tree: Box::new(tree),
                 revisions,
                 retention,
+                frozen_container_sizes: None,
             },
             work,
         }
@@ -340,6 +354,7 @@ pub(crate) struct DocumentLayoutRevisions {
     pub(crate) stylesheets: u64,
     pub(crate) resources: u64,
     pub(crate) environment: ScreenLayoutEnvironment,
+    pub(crate) animation_sample: Option<std::time::Instant>,
 }
 
 impl DocumentLayoutRevisions {

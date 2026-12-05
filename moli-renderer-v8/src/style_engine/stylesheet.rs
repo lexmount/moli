@@ -144,27 +144,32 @@ pub(in crate::style_engine) fn stylesheet_may_have_css_lifecycle(
     css_rules_may_have_lifecycle(stylesheet.contents(&guard).rules(&guard), &guard)
 }
 
+pub(crate) fn declarations_may_have_css_lifecycle(
+    block: &style::properties::PropertyDeclarationBlock,
+) -> bool {
+    block
+        .declarations()
+        .iter()
+        .any(|declaration| match declaration.id() {
+            PropertyDeclarationId::Longhand(id) => {
+                id.name().starts_with("animation-") || id.name().starts_with("transition-")
+            }
+            PropertyDeclarationId::Custom(_) => false,
+        })
+}
+
 fn css_rules_may_have_lifecycle(
     rules: &[CssRule],
     guard: &style::shared_lock::SharedRwLockReadGuard<'_>,
 ) -> bool {
-    let block_may_apply = |block: &style::properties::PropertyDeclarationBlock| {
-        block
-            .declarations()
-            .iter()
-            .any(|declaration| match declaration.id() {
-                PropertyDeclarationId::Longhand(id) => {
-                    id.name().starts_with("animation-") || id.name().starts_with("transition-")
-                }
-                PropertyDeclarationId::Custom(_) => false,
-            })
-    };
     rules.iter().any(|rule| {
         let applies = match rule {
             CssRule::Import(_) | CssRule::Keyframes(_) => true,
-            CssRule::Style(rule) => block_may_apply(rule.read_with(guard).block.read_with(guard)),
+            CssRule::Style(rule) => {
+                declarations_may_have_css_lifecycle(rule.read_with(guard).block.read_with(guard))
+            }
             CssRule::NestedDeclarations(rule) => {
-                block_may_apply(rule.read_with(guard).block.read_with(guard))
+                declarations_may_have_css_lifecycle(rule.read_with(guard).block.read_with(guard))
             }
             _ => false,
         };

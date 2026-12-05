@@ -26,6 +26,7 @@ mod activation;
 #[cfg(feature = "molio")]
 pub(crate) use activation::replace_contenteditable_selection_after_beforeinput;
 mod anchors;
+pub(in crate::native_bridge) use attributes::{SetAttributeArgs, SetAttributeNsArgs};
 mod attributes;
 mod canvas;
 mod class_list;
@@ -169,27 +170,15 @@ pub(crate) use shadow_dom::{
     element_internals_validity_for_target_handle, element_internals_will_validate_for_handle,
     ensure_shadow_root_adopted_style_sheets_initialized,
 };
-#[cfg(test)]
 pub(crate) use styles::ComputedStyleRead;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_properties_for_inspector_handle;
 #[cfg(feature = "devtools")]
 pub(crate) use styles::computed_style_property_values_for_document_snapshot;
 pub(crate) use styles::{
-    ComputedStyleExportValues, ComputedStyleRead, StyleMode, commit_animation_style_values,
+    ComputedStyleExportValues, StyleMode, commit_animation_style_values,
     computed_style_export_values_for_document_snapshot, css_animation_effect_keyframes,
-    cssom_style_entry_requires_structured_parser,
-    cssom_style_property_mutation_affected_names_with_pdb,
-    cssom_style_property_mutation_cleanup_names_with_pdb,
-    cssom_style_property_uses_preferred_pdb_supplemental_entries,
-    cssom_style_property_write_can_use_pdb_storage, cssom_text_decoration_line_value_is_compat,
-    parse_cssom_style_property_entries_for_write, parse_cssom_style_property_entries_with_base,
-    parse_inline_css_text_with_base, pdb_property_priority_for_cssom_query_with_side_entries,
-    pdb_property_value_for_cssom_query_with_side_entries, raw_inline_style_property_value,
-    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
-    serialize_transition_shorthand_from_longhands, set_pdb_block_property_collecting_entries,
-    style_entries_css_text_with_pdb, style_entries_property_priority_with_pdb,
-    style_entries_property_value_with_pdb, style_property_value,
+    raw_inline_style_property_value, style_property_value,
 };
 
 use super::document::{

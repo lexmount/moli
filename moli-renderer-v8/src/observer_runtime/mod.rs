@@ -32,8 +32,9 @@ pub(crate) use dom_access::{
     has_pending_realtime_resize_observers, prune_realtime_resize_observers,
     realtime_resize_observer_box_was_removed, rebind_realtime_resize_observer_document,
     register_realtime_resize_observer, request_realtime_resize_observer_checks,
-    request_realtime_resize_observer_document, retire_realtime_resize_observer_controller,
-    retire_realtime_resize_observer_document, take_realtime_resize_observers,
+    request_realtime_resize_observer_document, resize_observer_sampling_sources,
+    retire_realtime_resize_observer_controller, retire_realtime_resize_observer_document,
+    take_realtime_resize_observers,
 };
 
 use crate::web_api_interfaces;

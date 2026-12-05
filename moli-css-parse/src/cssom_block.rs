@@ -83,10 +83,8 @@ impl CssDeclarationBlock {
         block
     }
 
-    pub(crate) fn with_declarations<T>(
-        &self,
-        read: impl FnOnce(&PropertyDeclarationBlock) -> T,
-    ) -> T {
+    /// Inspect parsed declarations without copying the block or serializing CSS text.
+    pub fn with_declarations<T>(&self, read: impl FnOnce(&PropertyDeclarationBlock) -> T) -> T {
         match &self.0 {
             BlockStorage::Owned(block) => read(block),
             BlockStorage::Published(block, lock) => read(block.read_with(&lock.read())),

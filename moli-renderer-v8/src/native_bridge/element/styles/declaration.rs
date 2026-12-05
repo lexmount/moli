@@ -24,9 +24,7 @@ pub(super) use values::{
     style_property_value_for_pseudo_with_context, style_property_value_with_context,
 };
 pub(crate) use values::{
-    css_animation_effect_keyframes, raw_inline_style_property_value,
-    serialize_animation_range_shorthand, serialize_animation_shorthand_from_longhands,
-    serialize_transition_shorthand_from_longhands, style_property_value,
+    css_animation_effect_keyframes, raw_inline_style_property_value, style_property_value,
 };
 
 fn normalize_css_integer_token(value: &str) -> Option<String> {

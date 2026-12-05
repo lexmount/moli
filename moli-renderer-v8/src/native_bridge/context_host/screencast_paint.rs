@@ -66,6 +66,11 @@ impl RendererScreencastPaintSession {
         Arc::downgrade(self.0.raster.get_or_init(Arc::default))
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_raster_stream_for_test(&self) -> bool {
+        self.0.raster.get().is_some()
+    }
+
     pub(super) fn has_frame_subscribers(&self) -> bool {
         self.0.subscribed_presentation().is_some()
     }

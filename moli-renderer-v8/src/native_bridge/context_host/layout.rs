@@ -23,7 +23,8 @@ use crate::{
     },
     document_runtime::DomHandle,
     layout_renderer::{
-        FrozenContainerSizes, LayoutPassFeedback, PublishedDocumentLayout,
+        DocumentLayoutPublication, FrozenContainerSizes, LayoutInputRetention, LayoutPassFeedback,
+        PublishedDocumentLayout, SvgViewportSample, SvgViewportSampleKey,
         layout_viewport_for_surface,
     },
     native_bridge::element::iframe_handle_viewport,
@@ -667,22 +668,22 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
-        mut embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut embedded: HashMap<DomHandle, DocumentLayoutPublication>,
         mut container_sizes: FrozenContainerSizes,
     ) {
         let metrics = pass.metrics;
         let viewport = pass.viewport;
         let work = pass.take_retained_layout();
-        let mut main = PublishedDocumentLayout::new(
+        let mut main = DocumentLayoutPublication::new(
             None,
             self.current_main_document_task_owner(),
             pass.into_tree(),
             work,
             None,
         );
-        main.frozen_container_sizes = container_sizes.remove(&document);
+        main.geometry.frozen_container_sizes = container_sizes.remove(&document);
         for (document, publication) in &mut embedded {
-            publication.frozen_container_sizes = container_sizes.remove(document);
+            publication.geometry.frozen_container_sizes = container_sizes.remove(document);
         }
         {
             let mut state = self.document_layout_state.borrow_mut();
