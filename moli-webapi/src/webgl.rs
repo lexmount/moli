@@ -900,15 +900,11 @@ fn is_webgl2_context<'s>(
     web_api_interfaces::WebGL2RenderingContext::is_instance(scope, object)
 }
 
-pub fn webgl2_color_space_getter_callback<'s>(
+fn webgl2_color_space_getter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::WebGL2RenderingContext::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
@@ -929,15 +925,11 @@ pub fn webgl2_color_space_getter_callback<'s>(
     );
 }
 
-pub fn webgl2_color_space_setter_callback<'s>(
+fn webgl2_color_space_setter_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if !web_api_interfaces::WebGL2RenderingContext::is_instance(scope, args.this()) {
-        throw_type_error(scope, "Illegal invocation");
-        return;
-    }
     let Some(slot) = callback_data_item(
         scope,
         &args,
