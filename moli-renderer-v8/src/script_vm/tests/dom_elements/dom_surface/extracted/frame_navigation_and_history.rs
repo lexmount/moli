@@ -4552,6 +4552,37 @@ JSON.stringify({
 }
 
 #[test]
+fn nested_initial_about_blank_iframe_dispatches_load_without_navigation() {
+    let mut vm = new_storage_html_test_vm("https://nested-initial-blank.test/");
+    let result = vm
+        .eval(
+            r##"
+(() => {
+    const outer = document.createElement("iframe");
+    outer.src = "about:blank";
+    (document.body || document.documentElement).appendChild(outer);
+    const doc = outer.contentDocument;
+    return JSON.stringify([null, "about:blank", "about:blank#inner"].map(src => {
+        const frame = doc.createElement("iframe");
+        const events = [];
+        frame.addEventListener("load", () => events.push(frame.contentDocument.readyState));
+        if (src !== null) frame.src = src;
+        doc.body.appendChild(frame);
+        return [events, frame.contentDocument.URL, frame.contentWindow.navigation.activation];
+    }));
+})()
+"##,
+        )
+        .expect("nested initial iframe loads should dispatch");
+    assert_eq!(
+        result,
+        r##"[[["complete"],"about:blank",null],[["complete"],"about:blank",null],[["complete"],"about:blank#inner",null]]"##
+    );
+    assert!(!vm.has_pending_child_navigation_commit_for_test());
+    assert!(!vm.has_ready_child_frame_semantic_turn_for_test(ChildFrameSemanticTurnKind::HostLoad));
+}
+
+#[test]
 fn child_joint_history_pushes_accumulate_across_distinct_frames() {
     let mut vm = new_storage_test_vm("https://joint-child-length.test/page.html");
 
