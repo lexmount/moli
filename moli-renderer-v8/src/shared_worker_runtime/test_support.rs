@@ -83,6 +83,24 @@ impl SharedWorkerPageClientHarness {
         self.worker_host_bridge_sender.clone()
     }
 
+    pub(super) fn has_worker_host_bridge_task(&self) -> bool {
+        use crate::page_task_queue::{RendererPageNetworkingOwner, RendererPageReadyDescriptor};
+
+        self.sources
+            .borrow_mut()
+            .ready_descriptors()
+            .iter()
+            .any(|descriptor| {
+                matches!(
+                    descriptor,
+                    RendererPageReadyDescriptor::Networking {
+                        owner: RendererPageNetworkingOwner::WorkerHostBridge(_),
+                        ..
+                    }
+                )
+            })
+    }
+
     pub(super) fn pop_shared_worker_client_event(
         &self,
     ) -> Option<crate::page_task_queue::RendererPageSharedWorkerClientEventTask> {

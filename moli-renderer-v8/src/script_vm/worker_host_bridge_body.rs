@@ -72,20 +72,6 @@ impl ScriptVm {
             });
         }
 
-        let console_message = match &event {
-            WorkerRuntimeEvent::SharedWorkerMessage { message, .. } => match message.as_ref() {
-                WorkerToParentMessage::Console(message) => Some(message.clone()),
-                _ => None,
-            },
-            WorkerRuntimeEvent::Message { .. } | WorkerRuntimeEvent::HostBridgeDrained { .. } => {
-                None
-            }
-        };
-        if let Some(message) = console_message {
-            self.record_worker_console_message(message);
-            return Ok(WorkerHostBridgeBodyEffect::StateAppliedWithoutPageContext);
-        }
-
         if let WorkerRuntimeEvent::Message { worker_id, message } = &event
             && let WorkerToParentMessage::RuntimeInspectorMessages(batches) = message.as_ref()
         {
@@ -140,30 +126,6 @@ impl ScriptVm {
             WorkerRuntimeEvent::Message { worker_id, message } => {
                 self.apply_dedicated_worker_host_bridge_record_body(worker_id, *message)
             }
-        }
-    }
-
-    fn record_worker_console_message(&mut self, message: crate::worker::WorkerConsoleMessage) {
-        if let Some(execution_context_id) = self.runtime_observable_default_execution_context_id() {
-            self.runtime_observable_source_queue.record_console_message(
-                crate::runtime::RuntimeConsoleMessageSnapshot {
-                    execution_context_id,
-                    message: message.message,
-                    args: message.args,
-                    stack: message.stack,
-                },
-            );
-        } else if let Some(runtime) = self.current_main_world() {
-            let context_token = runtime.runtime_observable_context_token;
-            self.runtime_observable_source_queue
-                .record_pending_console_event(
-                    crate::native_bridge::PendingRuntimeObservableConsoleSourceEvent::new(
-                        context_token,
-                        message.message,
-                        message.args,
-                        message.stack,
-                    ),
-                );
         }
     }
 

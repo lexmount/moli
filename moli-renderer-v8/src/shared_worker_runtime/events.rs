@@ -2,11 +2,8 @@ use std::sync::Arc;
 
 use tracing::trace;
 
-use crate::{
-    page_task_queue::is_worker_host_bridge_message,
-    worker::{
-        WorkerErrorPhase, WorkerParentErrorEventKind, WorkerRuntimeEvent, WorkerToParentMessage,
-    },
+use crate::worker::{
+    WorkerErrorPhase, WorkerParentErrorEventKind, WorkerRuntimeEvent, WorkerToParentMessage,
 };
 
 use super::host::RendererSharedWorkerHost;
@@ -139,16 +136,13 @@ impl RendererSharedWorkerHost {
             WorkerToParentMessage::RuntimeInspectorMessages(messages) => {
                 self.record_runtime_inspector_messages_if_running(messages, script_url);
             }
-            message @ WorkerToParentMessage::Console(_) => {
-                if let WorkerToParentMessage::Console(console) = &message {
-                    self.record_console_message_if_running(console);
-                }
+            WorkerToParentMessage::Console(console) => {
+                self.record_console_message_if_running(console);
+            }
+            message @ WorkerToParentMessage::SubresourceNetwork(_) => {
                 self.send_host_bridge_message(message, script_url);
             }
-            message if is_worker_host_bridge_message(&message) => {
-                self.send_host_bridge_message(message, script_url);
-            }
-            WorkerToParentMessage::SubresourceNetwork(_) | WorkerToParentMessage::Post(_) => {
+            WorkerToParentMessage::Post(_) => {
                 trace!(url = %script_url, ?message, "dropping unsupported shared worker parent message");
             }
         }

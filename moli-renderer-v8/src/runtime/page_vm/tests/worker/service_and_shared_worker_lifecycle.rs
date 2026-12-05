@@ -803,7 +803,7 @@ async fn module_shared_worker_credentials_omit_omits_script_cookies() {
 
 #[cfg(feature = "devtools")]
 #[tokio::test]
-async fn shared_worker_console_flows_through_runtime_observable_source() {
+async fn shared_worker_console_arguments_publish_on_the_worker_target() {
     run_page_vm_async_test(async move {
         let mut page_vm = test_page_vm();
         let local_executor = page_vm.local_executor.clone();
@@ -846,19 +846,45 @@ async fn shared_worker_console_flows_through_runtime_observable_source() {
                     "SharedWorker console probe should connect",
                 )
                 .await?;
-                let (snapshot, target_events) =
-                    drain_until_shared_worker_console_activity(&mut page_vm, &mut output_rx)
-                        .await?;
-                assert!(
-                    has_console_probe_created_event(&target_events),
-                    "SharedWorker target lifecycle should include the running worker"
-                );
-                assert!(
-                    has_console_probe_target_console_event(&target_events),
-                    "SharedWorker console should also surface on the target lifecycle lane"
-                );
-                let console = shared_worker_console_entry(&snapshot)
-                    .expect("SharedWorker console entry should be present");
+                let console = tokio::time::timeout(Duration::from_secs(10), async {
+                    let mut worker_instance_id = None;
+                    while let Some(transport_message) = output_rx.recv().await {
+                        let crate::runtime::RendererOutputTransportMessage::Publication(output) =
+                            transport_message
+                        else {
+                            continue;
+                        };
+                        for record in output.into_records() {
+                            let (_, item) = record.into_parts();
+                            let RendererOutputItem::OwnerAction(
+                                RendererOwnerAction::SharedWorkerTargetLifecycle(event),
+                            ) = item
+                            else {
+                                continue;
+                            };
+                            match event {
+                                RendererSharedWorkerTargetEvent::Created(info)
+                                    if info.name == "console-probe"
+                                        && info.url.starts_with("data:text/javascript,") =>
+                                {
+                                    worker_instance_id = Some(info.instance_id);
+                                }
+                                RendererSharedWorkerTargetEvent::Console {
+                                    instance_id,
+                                    message,
+                                } if Some(instance_id) == worker_instance_id
+                                    && message.message == SHARED_WORKER_CONSOLE_MESSAGE =>
+                                {
+                                    return Ok(message);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    anyhow::bail!("renderer output closed while waiting for SharedWorker console");
+                })
+                .await
+                .expect("SharedWorker should publish a console event after target creation")?;
                 assert_eq!(console.args[0]["value"], "shared-console");
                 assert_eq!(console.args[1]["value"], "console-probe");
                 assert_eq!(console.args[2]["value"], 7);

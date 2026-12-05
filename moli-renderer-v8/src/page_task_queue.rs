@@ -520,7 +520,7 @@ pub(crate) use self::worker_host_bridge::{
     PageWorkerHostBridgeCurrentEffect, PageWorkerHostBridgeTargetEffect,
     PageWorkerHostBridgeTurnAction, PageWorkerHostBridgeTurnOutcome,
     RendererPageWorkerHostBridgeOwner, RendererPageWorkerHostBridgeTask,
-    RendererWorkerHostBridgeEventSender, is_worker_host_bridge_message,
+    RendererWorkerHostBridgeEventSender,
 };
 
 /// Minimal page-owned task queue.

@@ -2,7 +2,7 @@
 //!
 //! DedicatedWorker client callbacks use their own typed source. This bridge
 //! carries the remaining host-facing records (Network/Fetch,
-//! console and relay terminal markers) in relay FIFO order. The queue lives
+//! DedicatedWorker console and relay terminal markers) in relay FIFO order. The queue lives
 //! for the Page lifetime, while every task is stamped with the root Document
 //! that supplied the producer so a late old-PageVm record cannot mutate a
 //! replacement PageVm whose Worker ids happen to collide.
@@ -12,7 +12,7 @@ use moli_shared_worker::SharedWorkerInstanceId;
 use crate::{
     runtime::{PageOwnerTurnOutcome, RendererDocumentToken},
     types::DedicatedWorkerId,
-    worker::{WorkerRuntimeEvent, WorkerToParentMessage},
+    worker::WorkerRuntimeEvent,
 };
 
 use super::networking::{RendererPageNetworkingRoute, RendererPageNetworkingTask};
@@ -48,21 +48,6 @@ impl RendererPageWorkerHostBridgeOwner {
     pub(crate) const fn target(self) -> RendererWorkerHostBridgeTarget {
         self.target
     }
-}
-
-pub(crate) fn is_worker_host_bridge_message(message: &WorkerToParentMessage) -> bool {
-    #[cfg(test)]
-    if matches!(
-        message,
-        WorkerToParentMessage::PendingSubresourceFetch(_)
-            | WorkerToParentMessage::SubresourceContinue(_)
-    ) {
-        return true;
-    }
-    matches!(
-        message,
-        WorkerToParentMessage::SubresourceNetwork(_) | WorkerToParentMessage::Console(_)
-    )
 }
 
 fn worker_host_bridge_target(event: &WorkerRuntimeEvent) -> RendererWorkerHostBridgeTarget {

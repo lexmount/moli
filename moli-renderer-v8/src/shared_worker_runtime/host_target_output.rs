@@ -112,16 +112,16 @@ impl RendererSharedWorkerHost {
 
     pub(super) fn record_console_message_if_running(
         self: &Arc<Self>,
-        console: &WorkerConsoleMessage,
+        console: WorkerConsoleMessage,
     ) -> bool {
         self.publish_target_event_if_running(
             RendererSharedWorkerTargetEvent::Console {
                 instance_id: self.instance_id(),
                 message: RendererSharedWorkerConsoleMessage {
                     reported_by_inspector: true,
-                    message: console.message.clone(),
-                    args: console.args.clone(),
-                    stack: console.stack.clone(),
+                    message: console.message,
+                    args: console.args,
+                    stack: console.stack,
                 },
             },
             || {},
@@ -263,16 +263,85 @@ impl RendererSharedWorkerHost {
 
 #[cfg(test)]
 mod tests {
-    use moli_shared_worker::SharedWorkerInstanceId;
+    use moli_shared_worker::{
+        SharedWorkerConnectAction, SharedWorkerDescriptor, SharedWorkerInstanceId,
+        SharedWorkerLoadReady,
+    };
 
     use crate::{
+        message_port_runtime::new_message_port_registry,
         runtime::{
-            RendererOutputItem, RendererOwnerAction, RendererRuntimeInspectorMessage,
-            RendererSharedWorkerTargetEvent,
+            RendererOutputItem, RendererOutputTransportMessage, RendererOwnerAction,
+            RendererRuntimeInspectorMessage, RendererSharedWorkerTargetEvent,
+            renderer_output_transport_channel,
         },
         shared_worker_runtime::test_support,
-        worker::{WorkerConsoleMessage, WorkerRuntimeInspectorMessageBatch},
+        worker::{WorkerConsoleMessage, WorkerRuntimeInspectorMessageBatch, WorkerToParentMessage},
     };
+
+    #[test]
+    fn shared_worker_console_publishes_to_its_target_without_enqueuing_a_page_task() {
+        let service = test_support::runtime_service();
+        let key = test_support::shared_worker_key();
+        let SharedWorkerConnectAction::StartLoading {
+            instance_id,
+            client_id,
+        } = test_support::connect_matching(
+            &service,
+            key.clone(),
+            SharedWorkerDescriptor::default(),
+        )
+        else {
+            panic!("expected a new SharedWorker");
+        };
+        let host = test_support::loading_host_with_runtime_service(instance_id, &key, &service);
+        let ports = new_message_port_registry();
+        let (client_port, worker_port, page) = test_support::page_message_port_pair(&ports);
+        host.add_client(
+            client_id,
+            page.shared_worker_client(client_id, client_port, worker_port, ports),
+        );
+        assert!(matches!(
+            test_support::finish_loading_matching(&service, &key, instance_id, host.clone()),
+            SharedWorkerLoadReady::Running { .. }
+        ));
+        let (tx, mut rx) = renderer_output_transport_channel();
+        service.bind_target_output_transport(tx);
+        rx.try_recv().expect("SharedWorker stream open");
+
+        host.handle_worker_parent_message(
+            WorkerToParentMessage::Console(WorkerConsoleMessage {
+                message: "shared-worker-console".to_owned(),
+                args: Vec::new(),
+                stack: None,
+            }),
+            key.script_url(),
+        );
+
+        let RendererOutputTransportMessage::Publication(publication) = rx
+            .try_recv()
+            .expect("SharedWorker console should be published")
+        else {
+            panic!("expected a SharedWorker output publication");
+        };
+        let [record] = publication.records() else {
+            panic!("expected one SharedWorker console record");
+        };
+        assert!(matches!(
+            record.item(),
+            RendererOutputItem::OwnerAction(RendererOwnerAction::SharedWorkerTargetLifecycle(
+                RendererSharedWorkerTargetEvent::Console { instance_id: actual, message }
+            )) if *actual == instance_id && message.message == "shared-worker-console"
+        ));
+        assert!(
+            rx.try_recv().is_err(),
+            "expected one SharedWorker publication"
+        );
+        assert!(
+            !page.has_worker_host_bridge_task(),
+            "SharedWorker console must stay off the Page queue"
+        );
+    }
 
     #[test]
     fn non_running_host_drops_tail_target_output() {
@@ -284,7 +353,7 @@ mod tests {
             stack: None,
         };
 
-        assert!(!host.record_console_message_if_running(&console));
+        assert!(!host.record_console_message_if_running(console));
         assert!(!host.record_runtime_inspector_messages_if_running(
             vec![WorkerRuntimeInspectorMessageBatch {
                 inspector_session_id: Some("SID-worker".to_owned()),

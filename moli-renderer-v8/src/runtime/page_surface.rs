@@ -2269,23 +2269,6 @@ impl RendererRuntimeObservableSourceQueue {
             ));
     }
 
-    pub(crate) fn record_pending_console_event(
-        &mut self,
-        event: PendingRuntimeObservableConsoleSourceEvent,
-    ) {
-        self.pending_console_events.push(event);
-    }
-
-    pub(crate) fn record_console_message(&mut self, message: RuntimeConsoleMessageSnapshot) {
-        let context_count_end =
-            source_item_next_context_count(&self.source_items, message.execution_context_id);
-        self.source_items
-            .push(RendererRuntimeObservableSourceItem::console_message(
-                message,
-                context_count_end,
-            ));
-    }
-
     #[cfg(test)]
     pub(crate) fn sync_console_events(
         &mut self,
