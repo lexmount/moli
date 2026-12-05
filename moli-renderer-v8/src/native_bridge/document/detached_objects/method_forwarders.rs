@@ -622,10 +622,7 @@ pub(in crate::native_bridge) fn detached_click_method_callback<'s>(
         scope,
         runtime_ptr,
         handle,
-        0.0,
-        0.0,
-        0,
-        0,
+        target,
     );
     if let Some(download) = outcome.pending_download {
         unsafe { &mut *runtime_ptr }.record_pending_download_activation(download);
