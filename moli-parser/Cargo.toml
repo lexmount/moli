@@ -19,6 +19,7 @@ moli-page-types = { path = "../moli-types/moli-page-types" }
 moli-script = { path = "../moli-script" }
 moli-stylesheet-blocking = { path = "../moli-stylesheet-blocking" }
 markup5ever = "0.40"
+roxmltree = "0.21.2"
 url = "2.5.7"
 xml5ever = "0.40.0"
 xmlparser = "0.13.6"

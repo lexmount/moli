@@ -5260,11 +5260,8 @@ version = "0.1.0"
 dependencies = [
  "image",
  "libjpeg-turbo-rs",
- "moli-system-fonts",
  "png",
- "roxmltree 0.21.2",
  "thiserror 2.0.18",
- "usvg",
  "xmlparser",
 ]
 
@@ -5477,6 +5474,7 @@ dependencies = [
  "moli-page-types",
  "moli-script",
  "moli-stylesheet-blocking",
+ "roxmltree 0.21.2",
  "url",
  "xml5ever",
  "xmlparser",
@@ -6260,8 +6258,10 @@ dependencies = [
  "moli-core",
  "moli-fetch",
  "moli-image",
+ "moli-layout",
+ "moli-paint",
+ "moli-svg-layout",
  "moli-web-mime",
- "resvg",
  "serde",
  "serde_json",
  "tempfile",
@@ -10351,11 +10351,11 @@ dependencies = [
 [[package]]
 name = "usvg"
 version = "0.48.1"
-source = "git+https://github.com/lexmount/resvg?rev=a137793a5749c27862b724eef60c4734526b14a0#a137793a5749c27862b724eef60c4734526b14a0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "977d0a4abdef933f424a99fe09f95576e089b90aebc6f016a3bc813762493e91"
 dependencies = [
  "base64 0.23.1",
  "data-url",
- "flate2",
  "fontdb",
  "harfrust",
  "imagesize 0.15.0",
