@@ -9,7 +9,9 @@ use std::{
 };
 
 mod timers;
-pub use timers::{ReadyTimer, ReadyTimerHead, TimerId, TimerScheduleRange, TimerScheduleSnapshot, TimerScheduler};
+pub use timers::{
+    ReadyTimer, ReadyTimerHead, TimerId, TimerScheduleRange, TimerScheduleSnapshot, TimerScheduler,
+};
 
 /// Whether a task became runnable immediately or through deadline admission.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

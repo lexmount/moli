@@ -851,7 +851,6 @@ pub(crate) use dedicated_worker_client_event_body::DedicatedWorkerClientEventBod
 #[cfg(test)]
 pub(crate) use indexed_db_task_body::IndexedDbStaleTaskCleanupEffect;
 pub(crate) use indexed_db_task_body::IndexedDbTaskBodyEffect;
-#[cfg(test)]
 pub(crate) use main_document_lifecycle::MainDocumentLifecycleTargetEffect;
 pub(crate) use main_document_lifecycle::{
     MainDocumentLifecycleBody, MainDocumentLifecycleBodyKind, MainDocumentLifecycleCallbackEffect,

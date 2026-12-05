@@ -128,7 +128,7 @@ impl ScriptVm {
             unsafe { &*host_ptr }.run_realtime_layout_phase(id, root)?;
         }
         invoked |= resize_invoked;
-        invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root);
+        invoked |= Self::run_realtime_focus_fixup(scope, host_ptr, id, root)?;
         if unsafe { &*host_ptr }.realtime_rendering_opportunity_is_current(id, root) {
             crate::observer_runtime::sample_realtime_intersections(scope, host_ptr)?;
         }
@@ -205,7 +205,8 @@ impl ScriptVm {
         host_ptr: *mut PageScriptHost,
         id: RendererPageRenderingUpdateTaskId,
         root: WindowDocumentTaskTarget,
-    ) -> bool {
+    ) -> Result<bool> {
+        unsafe { &*host_ptr }.begin_realtime_focus_fixup();
         let mut index = 0;
         let mut invoked = false;
         while let Some(target) = unsafe { &*host_ptr }.realtime_rendering_document(id, root, index)
@@ -217,7 +218,8 @@ impl ScriptVm {
             invoked |= unsafe { &mut *host_ptr }
                 .dispatch_rendering_focus_fixup(scope, host_ptr, target, None);
         }
-        invoked
+        unsafe { &*host_ptr }.finish_realtime_focus_fixup(id, root, invoked)?;
+        Ok(invoked)
     }
 
     fn admit_realtime_lazy_images(

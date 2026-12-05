@@ -215,6 +215,7 @@ impl MoliStyleEngine {
                 old_state.set(StyloElementState::FOCUS_WITHIN, within);
             }
             let world = self.world_for_document(document);
+            world.document_state.note_screen_state_change();
             world.document_state.note_style_input_change();
             if world_has_style_state(self, &world) {
                 world
@@ -249,7 +250,7 @@ impl MoliStyleEngine {
         };
         let world = self.world_for_document(document);
         if state.contains(StyloElementState::HOVER) && host.is_connected(element) {
-            world.document_state.note_screen_hover_change();
+            world.document_state.note_screen_state_change();
         }
         if state.intersects(StyloElementState::LTR | StyloElementState::RTL)
             && html_auto_directionality_root(host, element) == Some(element)

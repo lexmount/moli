@@ -487,7 +487,8 @@ impl ResourceRequestClient {
         let mut client = Self::from_browser_resource_runtime_with_page_network_policy(
             seed.browser_resource_runtime(),
             seed.page_network_policy(),
-        ).with_navigation_timing_seed(seed);
+        )
+        .with_navigation_timing_seed(seed);
         client.context = RequestClientContext::Navigation {
             local_file_url: seed
                 .loaded_local_file()
@@ -512,19 +513,17 @@ impl ResourceRequestClient {
         matches!(self.context, RequestClientContext::Document(_))
     }
 
-    pub(crate) fn document_resource_loader(
+    pub(super) fn document_resource_authority(
         &self,
-    ) -> Result<Option<super::context::DocumentResourceLoader>> {
+    ) -> Result<Option<Arc<DocumentResourceLoaderAuthority>>> {
         let RequestClientContext::Document(authority) = &self.context else {
             return Ok(None);
         };
         let authority = authority
             .upgrade()
             .ok_or_else(|| anyhow!("net::ERR_ABORTED"))?;
-        let loader =
-            super::context::DocumentResourceLoader::from_authority(self.clone(), authority);
-        ensure!(loader.accepts_ordinary_loads(), "net::ERR_ABORTED");
-        Ok(Some(loader))
+        ensure!(authority.accepts_ordinary_loads(), "net::ERR_ABORTED");
+        Ok(Some(authority))
     }
 
     pub(crate) fn has_document_file_access(&self) -> bool {

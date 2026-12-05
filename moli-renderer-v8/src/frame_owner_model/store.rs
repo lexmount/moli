@@ -1786,17 +1786,6 @@ impl FrameOwnerStore {
             .is_some_and(|document| document.lifecycle_progress.defer_main_load_for_resources())
     }
 
-    pub(crate) fn current_main_document_load_waits_for_resources(
-        &self,
-        owner: FrameDocumentTaskOwner,
-    ) -> bool {
-        self.main_document_task_owner_is_current(owner)
-            && self
-                .documents
-                .get(&owner.document_id)
-                .is_some_and(|document| document.lifecycle_progress.main_load_waits_for_resources())
-    }
-
     pub(crate) fn resume_current_main_document_load_after_resources(
         &mut self,
         owner: FrameDocumentTaskOwner,

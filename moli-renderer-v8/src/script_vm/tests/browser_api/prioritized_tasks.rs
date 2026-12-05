@@ -4,7 +4,7 @@ use super::*;
 const PROBE: &str = include_str!("prioritized_tasks.js");
 
 #[tokio::test]
-async fn scheduler_facade_runs_tasks_in_queue_order_and_yields_in_window_and_worker() {
+async fn scheduler_runs_tasks_by_priority_and_yields_in_window_and_worker() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
     let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
         "https://prioritized-tasks.test/",
@@ -82,10 +82,10 @@ async fn scheduler_facade_runs_tasks_in_queue_order_and_yields_in_window_and_wor
             "trusted": false,
         },
         "order": [
-            "background", "timer", "dynamic", "blocking", "microtask", "blocking-peer", "visible",
-            "continuation",
+            "dynamic", "blocking", "microtask", "continuation", "blocking-peer", "visible",
+            "background", "timer",
         ],
-        "yieldOrder": ["started", "peer", "resumed"],
+        "yieldOrder": ["started", "resumed", "peer"],
         "change": [["prioritychange", "background", "user-blocking", true, true, true]],
         "composite": {
             "priority": "background",

@@ -619,6 +619,37 @@ async fn activate_service_worker_with_window_tasks_paused(
     .expect("worker should activate while the Window task source is paused");
 }
 
+async fn drain_service_worker_lookups_before_child_navigation(
+    vm: &mut crate::runtime::PageVmTaskExecutorTestHarness,
+    runtime: &crate::runtime::RendererBrowserContextRuntime,
+    loader: &ResourceRequestClient,
+    complete: &str,
+) {
+    let (wake_tx, mut wake_rx) = tokio::sync::mpsc::unbounded_channel();
+    runtime.add_service_worker_owner_wake_sender(wake_tx);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while vm.eval(complete).unwrap() != "true" {
+            runtime.drain_service_worker_service_lane();
+            if !vm
+                .run_one_service_worker_internal_task_executor_turn(loader)
+                .await
+                .unwrap()
+            {
+                tokio::select! {
+                    wake = wake_rx.recv() => {
+                        wake.expect("ServiceWorker dispatch wake source");
+                    }
+                    work = vm.wait_for_task_executor_work_arrival() => {
+                        assert!(work);
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("registration lookups should settle before committing the child navigation");
+}
+
 #[tokio::test]
 async fn service_worker_retained_window_controller_starts_at_its_navigation_state() {
     assert_service_worker_retained_window_controller(false).await;
@@ -676,7 +707,9 @@ async fn assert_service_worker_retained_window_controller(observe_installing: bo
     .await;
     vm.eval(
         r#"
-        const frame = document.body.appendChild(document.createElement('iframe'));
+        const frame = document.createElement('iframe');
+        frame.src = '/app/frame.html';
+        document.body.appendChild(frame);
         const child = frame.contentWindow;
         const originalDocument = frame.contentDocument;
         const container = child.navigator.serviceWorker;
@@ -691,19 +724,17 @@ async fn assert_service_worker_retained_window_controller(observe_installing: bo
     )
     .unwrap();
     if observe_installing {
-        drain_service_worker_test_until_eval_equals(
+        drain_service_worker_lookups_before_child_navigation(
             &mut vm,
             &runtime,
             &loader,
             "retainedWorker?.state === 'installing'",
-            "true",
         )
         .await;
     }
     vm.eval("installing.postMessage('finish')").unwrap();
     activate_service_worker_with_window_tasks_paused(&runtime).await;
 
-    vm.eval("frame.src = '/app/frame.html'").unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             vm.run_one_page_resource_completion_selected_task_executor_turn(&loader)
@@ -1001,9 +1032,9 @@ async fn service_worker_pending_controller_consumes_a_real_activation_before_exp
     {}
     assert_eq!(
         reader
-            .eval("[container.controller !== original, original.state, ...events].join('|')")
+            .eval("[container.controller !== original, original.state, container.controller.state, ...events].join('|')")
             .unwrap(),
-        "true|redundant|controller:activated:true"
+        "true|redundant|activated|controller:activating:true"
     );
     server.await.unwrap();
 }
@@ -1034,6 +1065,7 @@ async fn service_worker_borrowed_lookup_observes_lifecycle_in_the_promise_window
     vm.eval(
         r#"
         let result = 'pending';
+        let readResult;
         (async () => {
           const sw = navigator.serviceWorker;
           const frame = document.createElement('iframe');
@@ -1062,8 +1094,11 @@ async fn service_worker_borrowed_lookup_observes_lifecycle_in_the_promise_window
             worker.state === 'activated',
           ];
           checks.push(await observed.unregister());
-          result = [...checks, registration.active === null, observed.active === null,
-                    worker.state, ...states].join('|');
+          readResult = () => {
+            if (registration.active === null && observed.active === null) {
+              result = [...checks, true, true, worker.state, ...states].join('|');
+            }
+          };
         })().catch(error => { result = String(error); });
         "#,
     )
@@ -1072,7 +1107,7 @@ async fn service_worker_borrowed_lookup_observes_lifecycle_in_the_promise_window
         &mut vm,
         &runtime,
         &loader,
-        "result === 'pending'",
+        "(readResult?.(), result === 'pending')",
         "false",
     )
     .await;
@@ -1146,13 +1181,17 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
         "updatefound:true",
         "installed",
         "activating",
+        "controller:activating:true",
         "activated|active:true:true",
     ] {
-        assert!(
-            vm.run_one_service_worker_internal_task_executor_turn(&loader)
-                .await
-                .expect("drain Window lifecycle task")
-        );
+        let previous = published.join("|");
+        while vm.eval("registrationEvents.join('|')").unwrap() == previous {
+            assert!(
+                vm.run_one_service_worker_internal_task_executor_turn(&loader)
+                    .await
+                    .expect("drain Window lifecycle task")
+            );
+        }
         published.push(transition);
         assert_eq!(
             vm.eval("registrationEvents.join('|')").unwrap(),
@@ -1164,11 +1203,7 @@ async fn service_worker_register_publishes_installing_before_queued_activation()
         .await
         .unwrap()
     {}
-    published.extend([
-        "controller:activated:true",
-        "match:activated:true",
-        "all:activated:true",
-    ]);
+    published.extend(["match:activated:true", "all:activated:true"]);
     assert_eq!(
         vm.eval("registrationEvents.join('|')").unwrap(),
         published.join("|")
@@ -1222,7 +1257,7 @@ async fn service_worker_document_open_restores_registration_phase_after_owner_re
     assert_eq!(vm.eval("[keptRegistration.installing === null, keptRegistration.active === keptWorker, keptWorker.state].join('|')").unwrap(), "true|true|activated");
     assert_eq!(
         vm.eval("controllerAfterOpen").unwrap(),
-        "true|true|activated"
+        "true|true|activating"
     );
     assert_eq!(vm.eval("readyAfterOpen").unwrap(), "true");
     server.await.unwrap();
@@ -1320,6 +1355,19 @@ async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
     let (requested_tx, requested_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
+        let (mut initial_frame, _) = listener.accept().await.unwrap();
+        let request = read_storage_bucket_partition_request_head(&mut initial_frame)
+            .await
+            .unwrap();
+        assert!(request.starts_with("GET /before.html "));
+        initial_frame
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        drop(initial_frame);
+
         let (mut worker, _) = listener.accept().await.unwrap();
         let request = read_storage_bucket_partition_request_head(&mut worker)
             .await
@@ -1356,8 +1404,20 @@ async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
     vm.eval(
         r#"
         const frame = document.createElement('iframe');
+        const oldURL = new URL('/before.html', location.href).href;
+        let oldLoaded = false;
+        frame.onload = () => { oldLoaded = frame.contentDocument.URL === oldURL; };
+        frame.src = oldURL;
         (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_test_until_eval_equals(&mut vm, &runtime, &loader, "oldLoaded", "true")
+        .await;
+    vm.eval(
+        r#"
         const oldWindow = frame.contentWindow;
+        const oldObject = oldWindow.Object;
         const oldDocument = frame.contentDocument;
         let oldRegisterSettled = false;
         oldWindow.navigator.serviceWorker.register(location.origin + '/app/worker.js').then(
@@ -1383,10 +1443,10 @@ async fn service_worker_late_register_cannot_subscribe_a_retired_document() {
     drain_service_worker_test_until_eval_equals(&mut vm, &runtime, &loader, "loaded", "true").await;
     assert_eq!(
         vm.eval(
-            "[frame.contentWindow === oldWindow, frame.contentDocument !== oldDocument].join('|')"
+            "[frame.contentWindow === oldWindow, frame.contentWindow.Object !== oldObject, frame.contentDocument !== oldDocument].join('|')"
         )
         .unwrap(),
-        "true|true"
+        "true|true|true"
     );
     release_tx.send(()).unwrap();
     activate_service_worker_with_window_tasks_paused(&runtime).await;
@@ -1469,14 +1529,19 @@ async fn service_worker_retained_window_keeps_objects_and_subscriptions_after_na
     vm.eval(
         r#"
         let result = 'pending';
+        const frame = document.createElement('iframe');
+        const url = new URL('/next.html', location.href).href;
+        const loaded = new Promise(resolve => {
+          frame.onload = () => { if (frame.contentDocument.URL === url) resolve(); };
+        });
+        frame.src = url;
+        (document.body || document.documentElement || document).appendChild(frame);
+        const child = frame.contentWindow;
+        const originalObject = child.Object;
+        const originalDocument = frame.contentDocument;
+        const container = child.navigator.serviceWorker;
+        const retained = [];
         (async () => {
-          const frame = document.createElement('iframe');
-          (document.body || document.documentElement || document).appendChild(frame);
-          const child = frame.contentWindow;
-          const originalObject = child.Object;
-          const originalDocument = frame.contentDocument;
-          const container = child.navigator.serviceWorker;
-          const retained = [];
           for (const path of ['/app/page.html', '/other/page.html']) {
             const registration = await container.getRegistration(path);
             const worker = registration.active;
@@ -1485,11 +1550,21 @@ async fn service_worker_retained_window_keeps_objects_and_subscriptions_after_na
             retained.push({registration, worker, states});
           }
 
-          const url = new URL('/next.html', location.href).href;
-          const loaded = new Promise(resolve => {
-            frame.onload = () => { if (frame.contentDocument.URL === url) resolve(); };
-          });
-          frame.src = url;
+        })().catch(error => { result = String(error); });
+        "#,
+    )
+    .unwrap();
+    drain_service_worker_lookups_before_child_navigation(
+        &mut vm,
+        &runtime,
+        &loader,
+        "retained.length === 2 || result !== 'pending'",
+    )
+    .await;
+    assert_eq!(vm.eval("result").unwrap(), "pending");
+    vm.eval(
+        r#"
+        (async () => {
           await loaded;
           const after = await container.getRegistration('/app/page.html');
           const identity = [
@@ -1688,34 +1763,58 @@ async fn service_worker_message_source_is_published_before_message_and_observes_
     registrar
         .eval("registration.active.postMessage('send')")
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        loop {
-            runtime.drain_service_worker_service_lane();
-            assert!(
-                !observer
-                    .run_one_service_worker_client_message_executor_turn(&loader)
-                    .await
-                    .unwrap()
-            );
-            if observer
-                .run_one_service_worker_internal_task_executor_turn(&loader)
-                .await
-                .unwrap()
-            {
-                break;
-            }
-            wake_rx.recv().await.expect("service lane wake source");
-        }
-    })
-    .await
-    .expect("message source should arrive on the internal task source");
-    assert_eq!(observer.eval("messageStates.join('|')").unwrap(), "");
     assert!(
-        observer
+        !observer
             .run_one_service_worker_client_message_executor_turn(&loader)
             .await
             .unwrap()
     );
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            runtime.drain_service_worker_service_lane();
+            let handled_registrar_task = registrar
+                .run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .unwrap();
+            let handled_observer_task = observer
+                .run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .unwrap();
+            if handled_observer_task {
+                assert_eq!(observer.eval("messageStates.join('|')").unwrap(), "");
+                if observer
+                    .run_one_service_worker_client_message_executor_turn(&loader)
+                    .await
+                    .unwrap()
+                {
+                    break;
+                }
+            }
+            // clients.matchAll() samples each Window on its user
+            // interaction task source after the internal request is queued.
+            let sampled_registrar = registrar
+                .run_one_user_interaction_executor_turn(&loader)
+                .await
+                .unwrap();
+            let sampled_observer = observer
+                .run_one_user_interaction_executor_turn(&loader)
+                .await
+                .unwrap();
+            if !handled_registrar_task
+                && !handled_observer_task
+                && !sampled_registrar
+                && !sampled_observer
+            {
+                tokio::select! {
+                    wake = wake_rx.recv() => { wake.expect("service lane wake source"); }
+                    work = registrar.wait_for_task_executor_work_arrival() => { assert!(work); }
+                    work = observer.wait_for_task_executor_work_arrival() => { assert!(work); }
+                }
+            }
+        }
+    })
+    .await
+    .expect("message source should arrive on the internal task source");
     assert_eq!(
         observer.eval("messageStates.join('|')").unwrap(),
         "from-worker:activated"
@@ -1850,13 +1949,19 @@ async fn service_worker_pending_ready_observes_clear_queued_before_its_wrapper_e
             .await
             .unwrap()
     );
-    assert_eq!(reader.eval("readyWorker.state").unwrap(), "activated");
+    assert_eq!(reader.eval("readyWorker.state").unwrap(), "activating");
     assert!(
         reader
             .run_one_service_worker_internal_task_executor_turn(&loader)
             .await
             .unwrap()
     );
+    assert_eq!(reader.eval("readyWorker.state").unwrap(), "activated");
+    while reader
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
     assert_eq!(reader.eval("[readyRegistration.active === null, readyRegistration.installing === null, readyWorker.state].join('|')").unwrap(), "true|true|redundant");
     server.await.unwrap();
 }

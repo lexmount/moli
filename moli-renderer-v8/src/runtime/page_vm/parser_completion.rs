@@ -228,11 +228,10 @@ impl PageVm {
             && matches!(
                 **lifecycle,
                 PostParseLifecycleWork::DispatchDomContentLoaded { .. }
-                    | PostParseLifecycleWork::DispatchWindowLoad { .. }
             )
         {
             let body = MainDocumentLifecycleBody::from_post_parse_work(lifecycle)
-                .expect("selected DCL/load work must have a typed lifecycle body");
+                .expect("selected DOMContentLoaded work must have a typed lifecycle body");
             self.queue_post_parse_lifecycle_dom_task(
                 pending_document_lifecycle_turn
                     .as_mut()
@@ -240,10 +239,8 @@ impl PageVm {
                 body,
                 *task,
             )?;
-            if matches!(body, MainDocumentLifecycleBody::DomContentLoaded { .. }) {
-                self.run_ready_classic_defer_timers_before_domcontentloaded(loader)
-                    .await?;
-            }
+            self.run_ready_classic_defer_timers_before_domcontentloaded(loader)
+                .await?;
             return self.outcome_after_exact_post_parse_action(
                 pending_document_lifecycle_turn,
                 document,

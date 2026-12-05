@@ -65,6 +65,14 @@ impl PageVm {
         };
         let root_document = self.document_lifecycle.identity().document;
         match owner {
+            RendererPageDomManipulationOwner::CheckDocumentCompletion(owner) => {
+                owner.root_document() == root_document
+                    && self.vm().current_main_document_task_owner() == Some(owner.document_owner())
+                    && self
+                        .document_lifecycle
+                        .active_document_replacement_drive_identity()
+                        == Some(self.document_lifecycle.identity())
+            }
             RendererPageDomManipulationOwner::MainDocumentLifecycle(owner) => {
                 owner.root_document == root_document
                     && self.vm().current_main_document_task_owner() == Some(owner.body.owner())
@@ -173,6 +181,17 @@ impl PageVm {
         descriptor: RendererPageReadyDescriptor,
     ) -> bool {
         match descriptor {
+            RendererPageReadyDescriptor::DomManipulation {
+                owner:
+                    crate::page_task_queue::RendererPageDomManipulationOwner::CheckDocumentCompletion(
+                        owner,
+                    ),
+                ..
+            } => {
+                owner.root_document() != self.document_lifecycle.identity().document
+                    || self.vm().current_main_document_task_owner() != Some(owner.document_owner())
+                    || !self.vm().has_pending_javascript_location_navigation()
+            }
             RendererPageReadyDescriptor::DomManipulation {
                 owner:
                     crate::page_task_queue::RendererPageDomManipulationOwner::ChildDocumentLifecycle(

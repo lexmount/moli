@@ -228,6 +228,7 @@ impl ServiceWorkerRuntimeService {
                 }
             });
         }
+        publish_controller_change_for_controlled_clients_locked(state, registration_id);
         execute_pending_clear_locked(state, registration_id)
     }
 
@@ -808,7 +809,10 @@ impl ServiceWorkerRuntimeService {
                     })
                     .map(|(event_id, job)| ServiceWorkerFetchCompletion {
                         event_id: *event_id,
-                        owner: ServiceWorkerRunOwner::new(job.version_id(), job.run_identity().clone()),
+                        owner: ServiceWorkerRunOwner::new(
+                            job.version_id(),
+                            job.run_identity().clone(),
+                        ),
                         result: ServiceWorkerFetchResult::Failure(
                             "service worker was replaced by a newer active worker".to_owned(),
                         ),

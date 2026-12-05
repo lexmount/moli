@@ -71,7 +71,10 @@ fn set_style_css_text<'s>(
         ))
     } else {
         let runtime = unsafe { &*runtime_ptr };
-        if let Some(attribute) = runtime.dom_host().dom().find_attribute_ns(handle, None, "style")
+        if let Some(attribute) = runtime
+            .dom_host()
+            .dom()
+            .find_attribute_ns(handle, None, "style")
             && attribute
                 .cssom_style()
                 .is_some_and(CssomStyleAttribute::is_cssom_authored)

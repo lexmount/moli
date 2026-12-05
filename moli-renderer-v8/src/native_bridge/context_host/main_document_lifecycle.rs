@@ -443,17 +443,6 @@ impl PageScriptHost {
             .current_materialized_realm_id_for_document_task_owner(owner)
     }
 
-    pub(crate) fn connected_style_network_frame_id(
-        &self,
-        owner: crate::frame_owner_model::FrameDocumentTaskOwner,
-    ) -> Option<String> {
-        // Network records use None for the root frame so the protocol can
-        // supply its target ID instead of the renderer's internal main ID.
-        self.frame_owner_store
-            .child_frame_id_for_document_task_owner(owner)
-            .map(|id| id.0.clone())
-    }
-
     pub(crate) fn connected_style_resource_timing_context<'s>(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
@@ -623,14 +612,6 @@ impl PageScriptHost {
         self.frame_owner_store
             .current_main_document_window_load_is_ready(owner)
             && !self.media_delays_document_load_event(self.document_handle())
-    }
-
-    pub(crate) fn current_main_document_load_waits_for_resources(
-        &self,
-        owner: FrameDocumentTaskOwner,
-    ) -> bool {
-        self.frame_owner_store
-            .current_main_document_load_waits_for_resources(owner)
     }
 
     pub(crate) fn begin_current_main_document_load_dispatch(

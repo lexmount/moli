@@ -85,26 +85,6 @@ pub(crate) enum ControlledResourceStream {
 }
 
 impl ControlledResourceStream {
-    /// Fetch delivery may need the full body for opaque-response checks.
-    /// Other resource consumers do not inherit Fetch API filtering semantics.
-    pub(super) fn requires_buffered_response(
-        &self,
-        request: &moli_fetch::Request,
-        head: &ResponseHead,
-        web_security_disabled: bool,
-    ) -> bool {
-        matches!(self, Self::WorkerFetch(_))
-            && super::super::network_response_filter(
-                request
-                    .browser_origin()
-                    .expect("native Fetch has a requesting origin"),
-                head,
-                request.request_mode,
-                web_security_disabled,
-            )
-            .is_some()
-    }
-
     pub(super) fn policy_violations(
         &self,
         violations: Vec<crate::content_security_policy::ContentSecurityPolicyUrlViolation>,

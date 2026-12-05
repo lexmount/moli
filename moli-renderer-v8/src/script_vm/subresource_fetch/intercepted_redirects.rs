@@ -1,5 +1,5 @@
 use super::*;
-use moli_fetch::{RedirectInfo, Request, RequestRedirectMode, ResponseHead};
+use moli_fetch::{RedirectInfo, Request, ResponseHead};
 
 pub(super) fn follow_intercepted_redirect(
     mut request: Request,

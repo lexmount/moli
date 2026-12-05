@@ -322,7 +322,10 @@ impl<Entry> PageTurnScheduler<Entry> {
             {
                 notification = Some(descriptor);
             }
-            if matches!(descriptor, RendererPageReadyDescriptor::WindowMessage { .. }) {
+            if matches!(
+                descriptor,
+                RendererPageReadyDescriptor::WindowMessage { .. }
+            ) {
                 posted_message = Some(descriptor);
             }
             let scheduling = descriptor.scheduling_info();
@@ -340,7 +343,9 @@ impl<Entry> PageTurnScheduler<Entry> {
             (delayed, notification)
             && immediate.is_none_or(|(key, _)| key.0 == PageTaskPriority::Normal)
         {
-            if self.notifications_while_timer_waited < MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER {
+            if self.notifications_while_timer_waited
+                < MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER
+            {
                 self.notifications_while_timer_waited += 1;
                 self.delayed_while_immediate_waited = 0;
                 return Some(task);
@@ -1449,11 +1454,20 @@ mod tests {
         let timer = timer_descriptor(base, 2, TaskQueueKind::Delayed);
         let upload = upload_descriptor(base, 3);
 
-        assert_eq!(scheduler.select_ready_descriptor([foreground, upload]), Some(foreground));
+        assert_eq!(
+            scheduler.select_ready_descriptor([foreground, upload]),
+            Some(foreground)
+        );
         for _ in 0..MAX_NETWORK_NOTIFICATIONS_BEFORE_DELAYED_TIMER {
-            assert_eq!(scheduler.select_ready_descriptor([foreground, timer, upload]), Some(upload));
+            assert_eq!(
+                scheduler.select_ready_descriptor([foreground, timer, upload]),
+                Some(upload)
+            );
         }
-        assert_eq!(scheduler.select_ready_descriptor([foreground, timer, upload]), Some(timer));
+        assert_eq!(
+            scheduler.select_ready_descriptor([foreground, timer, upload]),
+            Some(timer)
+        );
     }
 
     #[test]
@@ -1525,7 +1539,8 @@ mod tests {
                 if matches!(expected, RendererPageReadyDescriptor::FontLoading { .. }) {
                     factories.iter().enumerate().find_map(|(index, make)| {
                         let head = make(base, index as u64 + 2);
-                        matches!(head, RendererPageReadyDescriptor::WindowMessage { .. }).then_some(head)
+                        matches!(head, RendererPageReadyDescriptor::WindowMessage { .. })
+                            .then_some(head)
                     })
                 } else {
                     Some(expected)
@@ -1542,11 +1557,20 @@ mod tests {
         let font = font_loading_descriptor(base, 1);
         let message = window_message_descriptor(base, 2);
         for _ in 0..MAX_POSTED_MESSAGES_BEFORE_FONT_TASK {
-            assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(message));
+            assert_eq!(
+                scheduler.select_ready_descriptor([font, message]),
+                Some(message)
+            );
         }
-        assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(font));
+        assert_eq!(
+            scheduler.select_ready_descriptor([font, message]),
+            Some(font)
+        );
         assert_eq!(scheduler.select_ready_descriptor([font]), Some(font));
-        assert_eq!(scheduler.select_ready_descriptor([font, message]), Some(message));
+        assert_eq!(
+            scheduler.select_ready_descriptor([font, message]),
+            Some(message)
+        );
     }
 
     #[test]

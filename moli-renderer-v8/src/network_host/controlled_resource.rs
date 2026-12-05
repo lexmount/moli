@@ -9,8 +9,8 @@ mod worker_service_worker;
 pub(crate) use context::{ControlledXhrContext, XhrInterceptionRoute};
 use result::BufferedResourceResponse;
 pub(crate) use result::{BufferedXhrContext, ResourceLoadResult, start_buffered_xhr};
-pub(crate) use stream::{ControlledResourceCompletion, ControlledResourceStream};
 pub(crate) use service_worker::XhrServiceWorkerContext;
+pub(crate) use stream::{ControlledResourceCompletion, ControlledResourceStream};
 
 #[cfg(any(test, feature = "devtools"))]
 use moli_fetch::ResponseHead;
@@ -152,15 +152,15 @@ impl ControlledResourceLoad {
         if self.observe_request && self.load.request_client().is_document_bound() {
             self.load.publish_network(item)
         } else {
-            self.interception.as_ref().is_some_and(|output| output.publish_network(item))
+            self.interception
+                .as_ref()
+                .is_some_and(|output| output.publish_network(item))
         }
     }
 
     fn effective_credentials_mode(&self) -> moli_fetch::RequestCredentialsMode {
-        self.policy_context.network_credentials_mode(
-            self.request.request_mode,
-            self.request.credentials_mode,
-        )
+        self.policy_context
+            .network_credentials_mode(self.request.request_mode, self.request.credentials_mode)
     }
 
     pub(crate) fn with_redirect_owner(mut self, owner: Option<super::RedirectOwner>) -> Self {
@@ -234,7 +234,7 @@ impl ControlledResourceLoad {
         let result = self.run_inner(None).await;
         let (response, body) = match self.normalize_cancellation(result) {
             Ok((Some(delivered), headers)) => {
-                let BufferedResourceResponse { response, body } = delivered;
+                let BufferedResourceResponse { response, body, .. } = delivered;
                 let extra_info = headers.map(|headers| moli_fetch::NetworkRequestExtraInfo {
                     headers,
                     cookie_report: response.request_cookie_report.clone().unwrap_or_default(),
@@ -250,7 +250,9 @@ impl ControlledResourceLoad {
         self.publish_completed();
         let source = match self.selected_response_head.take() {
             Some(selected) if selected.skip_fetch_security_validation => {
-                let response_url = selected.response_filter.as_ref()
+                let response_url = selected
+                    .response_filter
+                    .as_ref()
                     .and_then(|filter| filter.service_worker_metadata())
                     .and_then(|metadata| metadata.final_url().cloned());
                 crate::network::ResourceResponseSource::ServiceWorker {
@@ -329,7 +331,7 @@ impl ControlledResourceLoad {
         {
             // The protocol skips redirect announcements already published at
             // the native boundary while retaining each hop's metadata.
-            completed.publish_network(interception);
+            interception.record_subresource_network(completed.network_record.clone());
         }
         self.publish_completed();
         ControlledResourceCompletion::Buffered(Box::new(completed))
@@ -1032,23 +1034,15 @@ impl ControlledResourceLoad {
                     skip_fetch_security_validation: response.source
                         == moli_fetch::RedirectSource::ServiceWorker,
                 });
-                // Whole-body security checks are needed for opaque responses,
-                // not for every request authored with mode: "no-cors".
-                let buffer_for_delivery = stream.as_ref().is_some_and(|stream| {
-                    stream.requires_buffered_response(
-                        &self.request,
-                        &response.head,
-                        self.load.request_client().web_security_disabled(),
-                    )
-                });
                 let synthetic_without_worker_filter = is_synthetic
-                    && self.response_filter.as_ref().is_none_or(|filter| {
-                        filter.service_worker_metadata().is_none()
-                    });
+                    && self
+                        .response_filter
+                        .as_ref()
+                        .is_none_or(|filter| filter.service_worker_metadata().is_none());
                 let delivered = response
                     .deliver(
                         &self.info,
-                        if synthetic_without_worker_filter || manual || buffer_for_delivery {
+                        if synthetic_without_worker_filter || manual {
                             None
                         } else {
                             stream.as_deref_mut()

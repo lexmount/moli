@@ -2165,13 +2165,7 @@ impl RendererPageOwnedTaskSourcesTestHarness {
                         }
                 )
             })
-            .min_by_key(|descriptor| {
-                (
-                    descriptor.runnable_since(),
-                    descriptor.enqueue_order().unwrap_or(0),
-                    descriptor.source_kind(),
-                )
-            })
+            .min_by_key(|descriptor| descriptor.scheduling_info().order_key())
             .map(|descriptor| match descriptor {
                 RendererPageReadyDescriptor::ChildFrameTask { owner, .. }
                 | RendererPageReadyDescriptor::DomManipulation {

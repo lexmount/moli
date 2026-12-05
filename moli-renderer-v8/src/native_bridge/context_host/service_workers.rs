@@ -17,8 +17,7 @@ use crate::service_worker_runtime::{
     ServiceWorkerFetchRequestMetadata, ServiceWorkerNavigationPreloadState,
     ServiceWorkerNavigationPreloadStateError, ServiceWorkerPushSubscriptionSnapshot,
     ServiceWorkerRegistrationId, ServiceWorkerRequestDestination, ServiceWorkerUnregisterStart,
-    ServiceWorkerUpdateViaCache, ServiceWorkerVersionId,
-    ServiceWorkerWindowClientDocument,
+    ServiceWorkerUpdateViaCache, ServiceWorkerVersionId, ServiceWorkerWindowClientDocument,
 };
 use crate::structured_clone::V8StructuredClonePayload;
 use crate::types::{
@@ -426,7 +425,8 @@ impl PageScriptHost {
 
     fn retire_service_worker_document_requests(&mut self, retired_owner: WindowDocumentOwner) {
         self.retire_web_mcp_document(retired_owner);
-        self.service_worker_client_message_queues.remove(&retired_owner);
+        self.service_worker_client_message_queues
+            .remove(&retired_owner);
         let registration_count = self.pending_service_worker_registrations.len();
         let unregister_count = self.pending_service_worker_unregisters.len();
         let ready_count = self.pending_service_worker_ready.len();
@@ -1838,23 +1838,13 @@ impl PageScriptHost {
         &self,
         owner: OwnerDispatchScope,
     ) -> ServiceWorkerClientId {
-        self.service_worker_client_id_for_window_owner(owner)
-            .unwrap_or(self.service_worker_client_id)
-    }
-
-    fn service_worker_client_id_for_window_owner(
-        &self,
-        owner: OwnerDispatchScope,
-    ) -> Option<ServiceWorkerClientId> {
-        match owner {
-            OwnerDispatchScope::Top => Some(self.service_worker_client_id),
+        let client_id = match owner {
             OwnerDispatchScope::Child(handle) => {
                 self.frame_owner_service_worker_client_id_for_child(handle)
             }
-            OwnerDispatchScope::LightweightPopup(popup_id) => {
-                self.service_worker_popup_clients.get(&popup_id).copied()
-            }
-        }
+            _ => self.service_worker_client_id_for_window_owner(owner),
+        };
+        client_id.unwrap_or(self.service_worker_client_id)
     }
 
     fn frame_owner_service_worker_client_id_for_child(

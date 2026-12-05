@@ -462,10 +462,7 @@ enum WorkerModulePendingBootstrapState {
 
 impl WorkerModulePendingBootstrap {
     pub(super) fn is_waiting_for_evaluation(&self) -> bool {
-        matches!(
-            &self.state,
-            WorkerModulePendingBootstrapState::Evaluation { .. }
-        )
+        matches!(&self.state, WorkerModulePendingBootstrapState::Evaluation)
     }
 
     fn resume_tree(
@@ -780,7 +777,9 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
         position: module_tree::TextPosition::default(),
     });
     let options = WorkerModuleGraphFetchOptions {
-        root_source_location: Some((key.clone(), job.source_location.clone())),
+        root_source_location: tree::native_key(&job.key)
+            .ok()
+            .map(|key| (key, job.source_location.clone())),
         referrer_url: job.base_url.clone(),
         initiator_url: job.fetch_initiator_url.clone(),
         csp_source: WorkerModuleGraphFetchCspSource::DynamicImportGraph,
@@ -816,13 +815,39 @@ pub(super) fn run_next_worker_dynamic_module_import(scope: &mut v8::PinScope<'_,
 pub(super) fn take_worker_module_graph_fetches(
     scope: &mut v8::PinScope<'_, '_>,
 ) -> Vec<WorkerModuleGraphFetchRequest> {
-    let Some(work) = scope
-        .get_current_context()
-        .get_slot::<RefCell<WorkerModuleTrees>>()
-    else {
+    let context = scope.get_current_context();
+    let Some(work) = context.get_slot::<RefCell<WorkerModuleTrees>>() else {
         return Vec::new();
     };
-    std::mem::take(&mut work.borrow_mut().fetches_to_start)
+    let mut work = work.borrow_mut();
+    let Some(imports) = context.get_slot::<RefCell<WorkerDynamicModuleResolver>>() else {
+        return std::mem::take(&mut work.fetches_to_start);
+    };
+    let imports = imports.borrow();
+    let Some(first) = imports.pending_imports.front() else {
+        return std::mem::take(&mut work.fetches_to_start);
+    };
+    work.fetches_to_start
+        .extract_if(.., |request| {
+            if request.csp_source != WorkerModuleGraphFetchCspSource::DynamicImportGraph {
+                return true;
+            }
+            // Let matching imports already on the task queue join the shared
+            // request before a synchronous response can retire it. Newly
+            // queued imports cannot extend the wait, and each turn still
+            // processes one import alongside the other Worker task sources.
+            let last = request.wait_for_queued_import.or_else(|| {
+                let key = tree::tree_key(&request.key);
+                imports
+                    .pending_imports
+                    .iter()
+                    .rfind(|job| job.key == key)
+                    .map(|job| job.tree_id)
+            });
+            request.wait_for_queued_import = last;
+            last.is_none_or(|last| first.tree_id.0 > last.0)
+        })
+        .collect()
 }
 
 pub(super) struct WorkerModuleGraphFetchOutcome {
@@ -1348,6 +1373,7 @@ pub(super) struct WorkerModuleGraphFetchRequest {
     referrer_policy: Option<String>,
     browser_request_metadata: BrowserRequestMetadata,
     source_location: Option<ContentSecurityPolicySourceLocation>,
+    wait_for_queued_import: Option<module_tree::ModuleTreeId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1377,6 +1403,7 @@ impl WorkerModuleGraphFetchRequest {
             referrer_policy,
             browser_request_metadata,
             source_location: None,
+            wait_for_queued_import: None,
         }
     }
 

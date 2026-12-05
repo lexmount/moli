@@ -69,7 +69,8 @@ async function(method, action = 'none', destination = 'network') {
       }
       else win.location.href = '/history.html?forbidden';
     });
-  if (action === 'close-before' || action === 'close-pagehide') {
+  const closing = action === 'close-before' || action === 'close-pagehide';
+  if (closing) {
     win.addEventListener(action === 'close-before' ? 'beforeunload' : 'pagehide', () => {
       win.close();
       Promise.resolve().then(() => microtasks.push('close'));
@@ -106,8 +107,14 @@ async function(method, action = 'none', destination = 'network') {
       return snapshot();
     },
     async waitForCommit() {
-      for (let i = 0; i < 500 && !win.closed && (win.document === doc || win.document.readyState !== 'complete'); i++)
+      for (let i = 0; i < 500; i++) {
+        // Window.closed is observable before the queued close task unloads its documents.
+        const finished = win.closed
+          ? !closing || events.includes('grandchild:unload')
+          : win.document !== doc && win.document.readyState === 'complete';
+        if (finished) break;
         await new Promise(resolve => setTimeout(resolve, 10));
+      }
       await tick();
       return snapshot();
     },
