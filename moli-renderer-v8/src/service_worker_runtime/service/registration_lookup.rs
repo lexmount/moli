@@ -152,24 +152,20 @@ impl ServiceWorkerRuntimeService {
             &current_url,
             storage_key,
         );
-        let (matching, all) = if client_url.is_some() {
-            (
-                matching_registration_snapshot_locked(&state, &current_url, storage_key),
-                Vec::new(),
-            )
-        } else {
-            (
-                None,
-                registration_snapshots_for_storage_key_locked(&state, storage_key),
-            )
-        };
-        for snapshot in matching.iter().chain(&all) {
-            state.observe_registration_for_window(snapshot.registration_id(), observer);
-        }
         let result = if client_url.is_some() {
-            ServiceWorkerRegistrationResult::Matching(matching)
+            let snapshot = matching_registration_snapshot_locked(&state, &current_url, storage_key);
+            ServiceWorkerRegistrationResult::Matching(
+                snapshot
+                    .map(|snapshot| state.export_registration(Arc::new(snapshot), Some(observer))),
+            )
         } else {
-            ServiceWorkerRegistrationResult::All(all)
+            let snapshots = registration_snapshots_for_storage_key_locked(&state, storage_key);
+            ServiceWorkerRegistrationResult::All(
+                snapshots
+                    .into_iter()
+                    .map(|snapshot| state.export_registration(Arc::new(snapshot), Some(observer)))
+                    .collect(),
+            )
         };
         let _ =
             completion_tx.send_service_worker_registration(ServiceWorkerRegistrationCompletion {

@@ -445,10 +445,12 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             request_id: child_ready_request_id,
             document_owner: child_ready_owner.window_document_owner(),
             registration:
-                crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
-                ready_scope.clone(),
-                url::Url::parse("https://service-worker-owner.test/ready-worker.js").unwrap(),
-            ),
+                crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(
+                    crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot::active_for_binding_test(
+                        ready_scope.clone(),
+                        url::Url::parse("https://service-worker-owner.test/ready-worker.js").unwrap(),
+                    ),
+                ),
         })
         .expect("owner-bound child ready completion should enter the typed Page source");
     run_page_service_worker_internal_tasks_until_request_consumed_for_test(
@@ -573,7 +575,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             request_id: binding_request_id,
             document_owner: binding_owner.window_document_owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
-                registration_snapshot.clone(),
+                crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone()),
             )),
         })
         .expect("owner-bound child registration should enter the typed Page source");
@@ -619,7 +621,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             storage_key: "wrong-partition".to_owned(),
             change: crate::types::ServiceWorkerRegistrationChange {
                 registration_id: registration_snapshot.registration_id(),
-                attributes: Some(std::sync::Arc::new(registration_snapshot.clone())),
+                attributes: Some(crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone())),
                 cleared: false,
                 worker_states: Vec::new(),
                 events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],
@@ -648,7 +650,7 @@ async fn service_worker_window_requests_bind_and_retire_exact_document_owners() 
             storage_key: lifecycle_storage_key,
             change: crate::types::ServiceWorkerRegistrationChange {
                 registration_id: registration_snapshot.registration_id(),
-                attributes: Some(std::sync::Arc::new(registration_snapshot)),
+                attributes: Some(crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot)),
                 cleared: false,
                 worker_states: Vec::new(),
                 events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],

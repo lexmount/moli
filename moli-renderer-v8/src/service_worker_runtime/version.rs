@@ -95,7 +95,7 @@ pub(super) enum ServiceWorkerPendingStartEvent {
 }
 
 /// A version advances through these phases until it becomes redundant.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ServiceWorkerVersionLifecycleState {
     Installing,
     Installed,

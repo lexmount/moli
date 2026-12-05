@@ -1,5 +1,6 @@
 use super::*;
 use crate::service_worker_request_ids::request_id_for_test;
+use crate::service_worker_runtime::service::publication::RegistrationPublication;
 
 #[test]
 fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_same_owner() {
@@ -38,10 +39,11 @@ fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_sa
         let mut state = service.inner.state.lock();
         state.publish_registration_lifecycle(
             registration_id,
-            true,
-            false,
-            &[],
-            &[ServiceWorkerLifecycleClientEvent::UpdateFound],
+            RegistrationPublication {
+                attributes_changed: true,
+                update_found: true,
+                ..Default::default()
+            },
         );
     }
     for (name, page) in [("first", &mut first_page), ("second", &mut second_page)] {
@@ -52,7 +54,7 @@ fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_sa
         let change = notification.change;
         assert_eq!(change.registration_id, registration_id);
         assert_eq!(
-            *notification.window.upgrade().unwrap(),
+            notification.window.upgrade().unwrap().window,
             owner.window_identity()
         );
         assert_eq!(notification.storage_key, storage_key);
@@ -74,10 +76,10 @@ fn registration_lifecycle_subscriptions_deliver_to_independent_pages_with_the_sa
     ));
     service.inner.state.lock().publish_registration_lifecycle(
         registration_id,
-        true,
-        false,
-        &[],
-        &[],
+        RegistrationPublication {
+            attributes_changed: true,
+            ..Default::default()
+        },
     );
     assert!(first_page.pop_internal().is_none());
     assert!(matches!(
@@ -129,10 +131,10 @@ fn registration_lifecycle_subscription_keeps_fifo_across_retained_window_client_
     service.watch_registration_lifecycle(registration_id, client);
     service.inner.state.lock().publish_registration_lifecycle(
         registration_id,
-        false,
-        false,
-        &[],
-        &[ServiceWorkerLifecycleClientEvent::UpdateFound],
+        RegistrationPublication {
+            update_found: true,
+            ..Default::default()
+        },
     );
 
     let replacement = service.register_reserved_client_with_storage_key(
@@ -168,10 +170,10 @@ fn registration_lifecycle_subscription_keeps_fifo_across_retained_window_client_
         panic!("the retained subscription should see unregister without a new lookup");
     };
     assert!(first.window.ptr_eq(&second.window));
-    assert_eq!(
-        first.change.events,
+    assert!(matches!(
+        first.change.events.as_slice(),
         [ServiceWorkerLifecycleClientEvent::UpdateFound]
-    );
+    ));
     assert!(second.change.cleared);
     assert!(page.pop_internal().is_none());
 }

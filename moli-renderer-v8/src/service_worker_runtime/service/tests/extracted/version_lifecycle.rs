@@ -1623,7 +1623,10 @@ fn pending_ready_job_waits_for_target_registration_activation() {
         other => panic!("expected ready completion, got {other:?}"),
     };
     assert_eq!(completion.request_id, request_id_for_test(91));
-    assert_eq!(completion.registration.scope_url(), &admin_scope_url);
+    assert_eq!(
+        completion.registration.snapshot.scope_url(),
+        &admin_scope_url
+    );
 }
 #[test]
 fn update_install_waits_when_existing_active_version_has_not_been_skipped() {
@@ -2142,7 +2145,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     let waiting_run = RendererServiceWorkerRunIdentity::fresh();
     let mut client_queue = crate::page_task_queue::RendererPageServiceWorkerTestHarness::new();
     let client_id = ServiceWorkerClientId::from_u64_for_test(1);
-    {
+    let before_activation = {
         let mut state = service.inner.state.lock();
         state.live_clients.insert(
             client_id,
@@ -2238,8 +2241,11 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
                 last_start_error: None,
             },
         );
-        state.observe_registration_for_window_client(registration_id, client_id);
-    }
+        let window = state.window_subscription_for_client(client_id).unwrap();
+        let snapshot =
+            service_worker_registration_snapshot(&state, &state.registrations[&registration_id]);
+        state.export_registration(Arc::new(snapshot), Some(&window))
+    };
 
     service.finish_lifecycle_event_completed(ServiceWorkerLifecycleCompletion {
         event_id: ServiceWorkerEventId(2),
@@ -2280,6 +2286,7 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
             .attributes
             .as_ref()
             .unwrap()
+            .snapshot
             .active()
             .unwrap()
             .version_id(),
@@ -2287,7 +2294,11 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     );
     assert!(lifecycle.events.is_empty());
     assert_eq!(
-        lifecycle.worker_states,
+        lifecycle
+            .worker_states
+            .iter()
+            .map(|change| (change.version_id, change.state))
+            .collect::<Vec<_>>(),
         vec![
             (
                 waiting_version_id,
@@ -2307,6 +2318,25 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
         panic!("expected replacement controllerchange completion");
     };
     assert_eq!(completion.target.client_id, client_id);
+    let controller = completion
+        .controller
+        .expect("new active worker is the controller");
+    let waiting_observation = before_activation.waiting.as_ref().unwrap();
+    let active_observation = before_activation.active.as_ref().unwrap();
+    assert!(lifecycle.worker_states[0].observes(waiting_observation));
+    assert!(lifecycle.worker_states[1].observes(active_observation));
+    assert!(!lifecycle.worker_states[0].observes(&controller.observation));
+    assert!(
+        !lifecycle.worker_states[0].observes(
+            lifecycle
+                .attributes
+                .as_ref()
+                .unwrap()
+                .active
+                .as_ref()
+                .unwrap()
+        )
+    );
 
     let Some(crate::page_task_queue::RendererServiceWorkerInternalTask::Lifecycle(lifecycle)) =
         client_queue.pop_internal()
@@ -2317,18 +2347,29 @@ fn skip_waiting_update_activation_replaces_previous_active_version() {
     assert_eq!(lifecycle.registration_id, registration_id);
     assert!(lifecycle.attributes.is_none());
     assert!(lifecycle.worker_states.is_empty());
+    let [
+        ServiceWorkerLifecycleClientEvent::WorkerStateChanged(activated),
+        ServiceWorkerLifecycleClientEvent::WorkerStateChanged(redundant),
+    ] = lifecycle.events.as_slice()
+    else {
+        panic!("expected one statechange per existing observation");
+    };
     assert_eq!(
-        lifecycle.events,
-        vec![
-            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                version_id: waiting_version_id,
-                state: ServiceWorkerVersionLifecycleState::Activated,
-            },
-            ServiceWorkerLifecycleClientEvent::WorkerStateChanged {
-                version_id: active_version_id,
-                state: ServiceWorkerVersionLifecycleState::Redundant,
-            },
-        ]
+        (activated.version_id, activated.state),
+        (
+            waiting_version_id,
+            ServiceWorkerVersionLifecycleState::Activated
+        )
     );
+    assert_eq!(
+        (redundant.version_id, redundant.state),
+        (
+            active_version_id,
+            ServiceWorkerVersionLifecycleState::Redundant
+        )
+    );
+    assert!(activated.observes(waiting_observation));
+    assert!(redundant.observes(active_observation));
+    assert!(!activated.observes(&controller.observation));
     assert!(!client_queue.has_ready_task());
 }

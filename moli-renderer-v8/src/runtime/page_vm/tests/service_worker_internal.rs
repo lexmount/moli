@@ -7,7 +7,10 @@ use crate::{
         ServiceWorkerInternalCallbackEffect,
     },
     runtime::{IntoPageTaskCompletion, PageTaskCompletion},
-    service_worker_runtime::{ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionId},
+    service_worker_runtime::{
+        ServiceWorkerRegistrationObjectInfo, ServiceWorkerRegistrationSnapshot,
+        ServiceWorkerVersionId,
+    },
     types::{
         ServiceWorkerClientFocusRequestCompletion, ServiceWorkerLifecycleClientEvent,
         ServiceWorkerLifecycleNotification, ServiceWorkerReadyCompletion,
@@ -49,7 +52,9 @@ navigator.serviceWorker.ready.then(registration => {
         .send_service_worker_ready(ServiceWorkerReadyCompletion {
             request_id,
             document_owner,
-            registration: registration.clone(),
+            registration: ServiceWorkerRegistrationObjectInfo::for_binding_test(
+                registration.clone(),
+            ),
         })
         .expect("ready completion should enter the stable internal source");
     anyhow::ensure!(
@@ -99,7 +104,9 @@ fn send_updatefound(
             storage_key: target.storage_key.clone(),
             change: crate::types::ServiceWorkerRegistrationChange {
                 registration_id: target.registration.registration_id(),
-                attributes: Some(std::sync::Arc::new(target.registration.clone())),
+                attributes: Some(ServiceWorkerRegistrationObjectInfo::for_binding_test(
+                    target.registration.clone(),
+                )),
                 cleared: false,
                 worker_states: Vec::new(),
                 events: vec![ServiceWorkerLifecycleClientEvent::UpdateFound],
@@ -143,7 +150,9 @@ navigator.serviceWorker.ready.then(registration => {
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
                 request_id,
                 document_owner: crate::native_bridge::WindowDocumentOwner::for_test(u64::MAX),
-                registration: registration.clone(),
+                registration: ServiceWorkerRegistrationObjectInfo::for_binding_test(
+                    registration.clone(),
+                ),
             })
             .expect("wrong-owner completion should enter the stable internal source");
         let task = page_vm
@@ -166,7 +175,7 @@ navigator.serviceWorker.ready.then(registration => {
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
                 request_id,
                 document_owner,
-                registration,
+                registration: ServiceWorkerRegistrationObjectInfo::for_binding_test(registration),
             })
             .expect("ready completion should enter the stable internal source");
 

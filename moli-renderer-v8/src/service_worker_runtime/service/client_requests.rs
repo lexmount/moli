@@ -10,20 +10,19 @@ impl ServiceWorkerRuntimeService {
             return;
         };
         let registration_id = version.registration_id;
-        let script_url = version.script_url.clone();
-        let source_state = version.lifecycle_state;
+        let snapshot = service_worker_version_snapshot(Some(version)).unwrap();
         let target = client.window_completion_target();
         let endpoint = client.endpoint.clone();
-        state.observe_registration_for_window_client(registration_id, message.target_client_id);
+        let source_for_window = target.and_then(|target| {
+            let window = state.window_subscription_for_client(target.client_id)?;
+            Some((
+                target,
+                state.export_worker(registration_id, snapshot, &window),
+            ))
+        });
         // Publish the source on the same lane as registrations and state
         // changes. The Page queues the user message after this publication.
-        endpoint.send_client_message(
-            target,
-            message.source_version_id,
-            script_url,
-            source_state,
-            message.payload,
-        );
+        endpoint.send_client_message(source_for_window, message.payload);
     }
 
     pub(super) fn finish_worker_message(&self, message: ServiceWorkerWorkerMessage) {

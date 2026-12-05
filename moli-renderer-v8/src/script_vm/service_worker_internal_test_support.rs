@@ -40,7 +40,7 @@ impl ScriptVm {
     pub(crate) fn service_worker_subscription_for_test(
         &self,
         owner: crate::native_bridge::WindowDocumentOwner,
-    ) -> Option<std::sync::Weak<crate::window_document_identity::WindowIdentity>> {
+    ) -> Option<std::sync::Weak<crate::types::ServiceWorkerWindowReceiver>> {
         self._context_host
             .borrow()
             .service_worker_subscription_for_test(owner)

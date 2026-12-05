@@ -3,6 +3,11 @@ use crate::service_worker_request_ids::{
     ServiceWorkerClientsOpenWindowRequestId, ServiceWorkerReadyRequestId,
     ServiceWorkerRegistrationRequestId, ServiceWorkerUnregisterRequestId,
 };
+use crate::service_worker_runtime::{
+    ServiceWorkerObjectInfo, ServiceWorkerObjectObservation, ServiceWorkerRegistrationObjectInfo,
+    ServiceWorkerVersionId, ServiceWorkerVersionLifecycleState,
+};
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use url::Url;
@@ -978,12 +983,12 @@ impl AsyncSubresourceFetchEvent {
 pub(super) enum ServiceWorkerRegistrationResult {
     Register(
         std::result::Result<
-            crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+            ServiceWorkerRegistrationObjectInfo,
             crate::service_worker_runtime::ServiceWorkerRegistrationError,
         >,
     ),
-    Matching(Option<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>),
-    All(Vec<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>),
+    Matching(Option<ServiceWorkerRegistrationObjectInfo>),
+    All(Vec<ServiceWorkerRegistrationObjectInfo>),
 }
 
 #[derive(Debug)]
@@ -997,7 +1002,7 @@ pub(super) struct ServiceWorkerRegistrationCompletion {
 pub(super) struct ServiceWorkerReadyCompletion {
     pub(super) request_id: ServiceWorkerReadyRequestId,
     pub(super) document_owner: crate::window_document_identity::WindowDocumentOwner,
-    pub(super) registration: crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot,
+    pub(super) registration: ServiceWorkerRegistrationObjectInfo,
 }
 
 #[derive(Debug)]
@@ -1025,8 +1030,9 @@ pub(super) struct ServiceWorkerClientMessageCompletion {
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerClientMessagePublication {
-    pub(super) message: ServiceWorkerClientMessageCompletion,
-    pub(super) source_state: crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
+    pub(super) target: ServiceWorkerWindowClientTarget,
+    pub(super) source: ServiceWorkerObjectInfo,
+    pub(super) payload: crate::structured_clone::V8StructuredClonePayload,
 }
 
 #[derive(Debug)]
@@ -1101,24 +1107,91 @@ pub(super) struct ServiceWorkerNotificationActionNavigateRequestCompletion {
     pub(super) url: url::Url,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone)]
 pub(super) enum ServiceWorkerLifecycleClientEvent {
     UpdateFound,
-    WorkerStateChanged {
-        version_id: crate::service_worker_runtime::ServiceWorkerVersionId,
-        state: crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
-    },
+    WorkerStateChanged(Arc<ServiceWorkerObjectStateChange>),
+}
+
+#[derive(Debug)]
+pub(super) struct ServiceWorkerObjectStateChange {
+    pub(super) version_id: ServiceWorkerVersionId,
+    pub(super) state: ServiceWorkerVersionLifecycleState,
+    pub(super) observers: Vec<Weak<ServiceWorkerObjectObservation>>,
+}
+
+impl ServiceWorkerObjectStateChange {
+    pub(super) fn observes(&self, observation: &Arc<ServiceWorkerObjectObservation>) -> bool {
+        self.observers
+            .iter()
+            .any(|candidate| std::ptr::eq(candidate.as_ptr(), Arc::as_ptr(observation)))
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct ServiceWorkerWindowSubscription {
-    pub(crate) window: std::sync::Arc<crate::window_document_identity::WindowIdentity>,
+    pub(crate) receiver: Arc<ServiceWorkerWindowReceiver>,
     pub(crate) sender: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
 }
 
 #[derive(Debug)]
+pub(crate) struct ServiceWorkerWindowReceiver {
+    pub(crate) window: crate::window_document_identity::WindowIdentity,
+    pub(crate) storage_key: String,
+    pending_controller: parking_lot::Mutex<Option<ServiceWorkerObjectInfo>>,
+}
+
+impl ServiceWorkerWindowSubscription {
+    pub(crate) fn new(
+        window: crate::window_document_identity::WindowIdentity,
+        storage_key: String,
+        sender: crate::page_task_queue::RendererPageServiceWorkerTaskSender,
+    ) -> Self {
+        Self {
+            receiver: Arc::new(ServiceWorkerWindowReceiver {
+                window,
+                storage_key,
+                pending_controller: Default::default(),
+            }),
+            sender,
+        }
+    }
+}
+
+impl ServiceWorkerWindowReceiver {
+    pub(crate) fn set_pending_controller(&self, controller: Option<ServiceWorkerObjectInfo>) {
+        *self.pending_controller.lock() = controller;
+    }
+
+    pub(crate) fn take_pending_controller(&self) -> Option<ServiceWorkerObjectInfo> {
+        self.pending_controller.lock().take()
+    }
+
+    pub(super) fn update_pending_controller(
+        &self,
+        storage_key: &str,
+        changes: &[Arc<ServiceWorkerObjectStateChange>],
+    ) -> bool {
+        if self.storage_key != storage_key || changes.is_empty() {
+            return false;
+        }
+        let mut pending = self.pending_controller.lock();
+        let Some(info) = pending.as_mut() else {
+            return false;
+        };
+        let Some(change) = changes.iter().find(|change| {
+            change.version_id == info.snapshot.version_id() && change.observes(&info.observation)
+        }) else {
+            return false;
+        };
+        info.snapshot.set_lifecycle_state(change.state);
+        true
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct ServiceWorkerLifecycleNotification {
-    pub(super) window: std::sync::Weak<crate::window_document_identity::WindowIdentity>,
+    pub(super) window: Weak<ServiceWorkerWindowReceiver>,
     pub(super) storage_key: String,
     pub(super) change: ServiceWorkerRegistrationChange,
 }
@@ -1126,21 +1199,16 @@ pub(super) struct ServiceWorkerLifecycleNotification {
 #[derive(Debug)]
 pub(super) struct ServiceWorkerRegistrationChange {
     pub(super) registration_id: crate::service_worker_runtime::ServiceWorkerRegistrationId,
-    pub(super) attributes:
-        Option<std::sync::Arc<crate::service_worker_runtime::ServiceWorkerRegistrationSnapshot>>,
+    pub(super) attributes: Option<ServiceWorkerRegistrationObjectInfo>,
     pub(super) cleared: bool,
-    pub(super) worker_states: Vec<(
-        crate::service_worker_runtime::ServiceWorkerVersionId,
-        crate::service_worker_runtime::ServiceWorkerVersionLifecycleState,
-    )>,
+    pub(super) worker_states: Vec<Arc<ServiceWorkerObjectStateChange>>,
     pub(super) events: Vec<ServiceWorkerLifecycleClientEvent>,
 }
 
 #[derive(Debug)]
 pub(super) struct ServiceWorkerControllerChangeCompletion {
     pub(super) target: ServiceWorkerWindowClientTarget,
-    pub(super) controller:
-        Option<std::sync::Arc<crate::service_worker_runtime::ServiceWorkerVersionSnapshot>>,
+    pub(super) controller: Option<ServiceWorkerObjectInfo>,
 }
 
 /// Page-owned streams capture locally. Native XHR only tracks delivery and

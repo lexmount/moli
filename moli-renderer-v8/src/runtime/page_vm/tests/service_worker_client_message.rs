@@ -6,7 +6,10 @@ use crate::{
         ServiceWorkerClientMessageEventKind,
     },
     runtime::{IntoPageTaskCompletion, PageTaskCompletion},
-    service_worker_runtime::ServiceWorkerVersionId,
+    service_worker_runtime::{
+        ServiceWorkerObjectInfo, ServiceWorkerVersionId, ServiceWorkerVersionLifecycleState,
+        ServiceWorkerVersionSnapshot,
+    },
     types::{ServiceWorkerClientMessageCompletion, ServiceWorkerClientMessagePublication},
 };
 
@@ -29,11 +32,16 @@ fn publish_client_message(
     root: crate::runtime::RendererDocumentToken,
     message: ServiceWorkerClientMessageCompletion,
 ) -> anyhow::Result<()> {
+    let source = ServiceWorkerObjectInfo::new(ServiceWorkerVersionSnapshot::new(
+        message.source_version_id,
+        message.source_script_url.clone(),
+        ServiceWorkerVersionLifecycleState::Activated,
+    ));
     page.service_worker_task_sender_for_root_for_test(root)
         .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
-            message,
-            source_state:
-                crate::service_worker_runtime::ServiceWorkerVersionLifecycleState::Activated,
+            target: message.target,
+            source,
+            payload: message.payload,
         })
         .expect("message source publication should enter the internal task source");
     let task = page

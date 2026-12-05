@@ -27,7 +27,7 @@ pub(crate) enum RendererServiceWorkerInternalTask {
     Unregister(ServiceWorkerUnregisterCompletion),
     Lifecycle(ServiceWorkerLifecycleNotification),
     ControllerChange(ServiceWorkerControllerChangeCompletion),
-    ClientMessagePublication(ServiceWorkerClientMessagePublication),
+    ClientMessagePublication(Box<ServiceWorkerClientMessagePublication>),
     ClientNavigateRequest(ServiceWorkerClientNavigateRequestCompletion),
     ClientFocusRequest(ServiceWorkerClientFocusRequestCompletion),
     ClientsOpenWindowRequest(ServiceWorkerClientsOpenWindowRequestCompletion),

@@ -17,6 +17,10 @@ impl ScriptVm {
         let Some(window) = notification.window.upgrade() else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
+        let pending_controller_updated = window.update_pending_controller(
+            &notification.storage_key,
+            &notification.change.worker_states,
+        );
         let Some(objects) = self
             ._context_host
             .borrow()
@@ -26,14 +30,18 @@ impl ScriptVm {
                 &notification.storage_key,
             )
         else {
-            return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
+            return Ok(if pending_controller_updated {
+                ServiceWorkerInternalBodyEffect::InternalActionApplied
+            } else {
+                ServiceWorkerInternalBodyEffect::ExactTargetUnavailable
+            });
         };
         let callback_effect = self.with_default_context_scope(move |scope, host_ptr| {
             Ok(
                 crate::context_bootstrap::dispatch_service_worker_lifecycle_notification(
                     scope,
                     host_ptr,
-                    *window,
+                    window.window,
                     objects,
                     notification.change,
                 ),
@@ -50,7 +58,6 @@ impl ScriptVm {
         &mut self,
         completion: ServiceWorkerControllerChangeCompletion,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
-        let controller = completion.controller.clone();
         let Some(owner) = self
             ._context_host
             .borrow()
@@ -62,10 +69,7 @@ impl ScriptVm {
         let callback_effect = self.with_default_context_scope(move |scope, host_ptr| {
             Ok(
                 crate::context_bootstrap::dispatch_service_worker_controller_change(
-                    scope,
-                    host_ptr,
-                    owner,
-                    controller.as_deref(),
+                    scope, host_ptr, owner,
                 ),
             )
         })?;
