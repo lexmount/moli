@@ -770,6 +770,40 @@ fn iframe_insertion_observers_do_not_create_later_siblings() {
 }
 
 #[test]
+fn inline_script_observes_frames_in_post_connection_order() {
+    let mut vm = new_storage_html_test_vm("https://frame-post-connection.test/");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const events = [];
+  const first = document.createElement('iframe');
+  const last = document.createElement('iframe');
+  first.onload = () => events.push('first load');
+  last.onload = () => events.push('last load');
+  globalThis.recordInsertedFrames = () => {
+    events.push([
+      first.contentWindow !== null,
+      first.contentWindow === window.frames[0],
+      last.isConnected,
+      last.contentWindow === null,
+      window.frames.length,
+    ].join(','));
+  };
+  const script = document.createElement('script');
+  script.textContent = 'recordInsertedFrames()';
+  const container = document.body.appendChild(document.createElement('div'));
+  container.replaceChildren(first, script, last);
+  events.push(window.frames.length);
+  return events.join('|');
+})()
+"#,
+        )
+        .expect("inline script should record the frame insertion order");
+    assert_eq!(result, "first load|true,true,true,true,1|last load|2");
+}
+
+#[test]
 fn no_src_iframe_initial_about_blank_load_is_synchronous_at_connection() {
     let mut vm = new_storage_test_vm("https://iframe-initial-load-timing.test/");
 
