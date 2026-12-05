@@ -13,10 +13,9 @@ use crate::document_runtime::DomHandle;
 use super::{
     active_stylesheets::{
         ActiveStylesheet, ActiveStylesheetCollection, ActiveStylesheetReconciliation,
-        StylesheetSetUpdate, note_exact_rule_change_notifications,
-        note_full_cascade_update_fallback, stylesheet_set_updates,
+        StylesheetSetUpdate, stylesheet_set_updates,
     },
-    source::store::{LiveStylesheetCascadeUpdate, StyloStylesheetSource},
+    source::store::StyloStylesheetSource,
     state::RetainedStyleSystem,
 };
 
@@ -389,37 +388,17 @@ fn notify_shadow_stylesheet_rule_changes(
     reconciliation: &ActiveStylesheetReconciliation,
     guard: &SharedRwLockReadGuard<'_>,
 ) -> bool {
-    if reconciliation
-        .in_place_updates()
-        .iter()
-        .any(|update| matches!(update.cascade_update(), LiveStylesheetCascadeUpdate::Full))
-    {
-        note_full_cascade_update_fallback();
-        return true;
-    }
-    for update in reconciliation.in_place_updates() {
-        let LiveStylesheetCascadeUpdate::Rules(changes) = update.cascade_update() else {
-            unreachable!("full updates were handled above");
-        };
-        note_exact_rule_change_notifications(changes.len());
-        for change in changes {
-            let ancestors = change
-                .ancestors()
-                .iter()
-                .map(style::stylesheets::CssRuleRef::from)
-                .collect::<Vec<_>>();
-            author_styles.stylesheets.rule_changed(
-                Some(device),
-                custom_media,
-                update.stylesheet(),
-                change.rule(),
-                guard,
-                change.change_kind(),
-                &ancestors,
-            );
-        }
-    }
-    false
+    reconciliation.visit_in_place_rule_changes(|stylesheet, change, ancestors| {
+        author_styles.stylesheets.rule_changed(
+            Some(device),
+            custom_media,
+            stylesheet,
+            change.rule(),
+            guard,
+            change.change_kind(),
+            ancestors,
+        );
+    })
 }
 
 fn publish_shadow_cascade_data(retained: &mut RetainedStyleSystem) {
