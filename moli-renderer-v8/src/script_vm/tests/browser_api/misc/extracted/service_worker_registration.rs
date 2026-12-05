@@ -2904,8 +2904,14 @@ async fn service_worker_registration_update_installs_changed_script_and_fires_up
           });
           (async () => {
             const reg = await navigator.serviceWorker.register("worker.js", { scope: "./" });
-            await navigator.serviceWorker.ready;
-            const beforeVersion = await askWorker(reg.active);
+            const active = (await navigator.serviceWorker.ready).active;
+            // Wait for the first worker's activate event and initial claim.
+            if (active.state !== "activated") {
+              await new Promise(resolve => active.addEventListener("statechange", () => {
+                if (active.state === "activated") resolve();
+              }));
+            }
+            const beforeVersion = await askWorker(active);
             let updateFoundCount = 0;
             const controllerChanged = new Promise(resolve => {
               navigator.serviceWorker.addEventListener("controllerchange", () => resolve(true), { once: true });
