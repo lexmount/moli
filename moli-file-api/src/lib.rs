@@ -1,4 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use encoding_rs::{Encoding, UTF_8};
 use moli_web_mime::{mime_charset, normalize_web_api_mime_type};
 
 mod blob_data;
@@ -78,69 +79,13 @@ pub fn file_reader_text(
     mime_type: &str,
 ) -> String {
     let encoding = explicit_encoding_label
-        .and_then(file_reader_text_encoding_from_label)
-        .or_else(|| file_reader_text_encoding_from_mime_type(mime_type))
-        .or_else(|| file_reader_text_encoding_from_bom(bytes))
-        .unwrap_or(FileReaderTextEncoding::Utf8);
-    let bytes = strip_matching_file_reader_bom(bytes, encoding);
-    match encoding {
-        FileReaderTextEncoding::Utf8 => {
-            let (text, _, _) = encoding_rs::UTF_8.decode(bytes);
-            text.into_owned()
-        }
-        FileReaderTextEncoding::Utf16Le => {
-            let (text, _, _) = encoding_rs::UTF_16LE.decode(bytes);
-            text.into_owned()
-        }
-        FileReaderTextEncoding::Utf16Be => {
-            let (text, _, _) = encoding_rs::UTF_16BE.decode(bytes);
-            text.into_owned()
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileReaderTextEncoding {
-    Utf8,
-    Utf16Le,
-    Utf16Be,
-}
-
-fn file_reader_text_encoding_from_mime_type(mime_type: &str) -> Option<FileReaderTextEncoding> {
-    mime_charset(mime_type)
-        .as_deref()
-        .and_then(file_reader_text_encoding_from_label)
-}
-
-fn file_reader_text_encoding_from_label(label: &str) -> Option<FileReaderTextEncoding> {
-    let label = label.trim().to_ascii_lowercase();
-    match label.as_str() {
-        "utf-8" | "utf8" | "unicode-1-1-utf-8" => Some(FileReaderTextEncoding::Utf8),
-        "utf-16" | "utf-16le" => Some(FileReaderTextEncoding::Utf16Le),
-        "utf-16be" => Some(FileReaderTextEncoding::Utf16Be),
-        _ => None,
-    }
-}
-
-fn file_reader_text_encoding_from_bom(bytes: &[u8]) -> Option<FileReaderTextEncoding> {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        Some(FileReaderTextEncoding::Utf8)
-    } else if bytes.starts_with(&[0xFE, 0xFF]) {
-        Some(FileReaderTextEncoding::Utf16Be)
-    } else if bytes.starts_with(&[0xFF, 0xFE]) {
-        Some(FileReaderTextEncoding::Utf16Le)
-    } else {
-        None
-    }
-}
-
-fn strip_matching_file_reader_bom(bytes: &[u8], encoding: FileReaderTextEncoding) -> &[u8] {
-    match encoding {
-        FileReaderTextEncoding::Utf8 if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => &bytes[3..],
-        FileReaderTextEncoding::Utf16Be if bytes.starts_with(&[0xFE, 0xFF]) => &bytes[2..],
-        FileReaderTextEncoding::Utf16Le if bytes.starts_with(&[0xFF, 0xFE]) => &bytes[2..],
-        _ => bytes,
-    }
+        .and_then(|label| Encoding::for_label(label.as_bytes()))
+        .or_else(|| {
+            let charset = mime_charset(mime_type)?;
+            Encoding::for_label(charset.as_bytes())
+        })
+        .unwrap_or(UTF_8);
+    encoding.decode(bytes).0.into_owned()
 }
 
 #[cfg(test)]
@@ -249,32 +194,46 @@ mod tests {
     }
 
     #[test]
-    fn file_reader_text_encoding_uses_mime_charset_parser() {
+    fn file_reader_text_selects_a_fallback_encoding() {
         assert_eq!(
-            file_reader_text_encoding_from_mime_type("Text/Plain ; Charset=\"utf-16le\""),
-            Some(FileReaderTextEncoding::Utf16Le)
+            file_reader_text(&[0x80], None, "Text/Plain ; Charset=\"windows-1252\""),
+            "€"
         );
         assert_eq!(
-            file_reader_text_encoding_from_mime_type("text/plain; charset=utf-16be"),
-            Some(FileReaderTextEncoding::Utf16Be)
+            file_reader_text(&[0x80], Some("windows-1252"), "text/plain;charset=utf-8"),
+            "€"
         );
         assert_eq!(
-            file_reader_text_encoding_from_mime_type("charset=utf-8"),
-            None,
-            "invalid MIME strings should not provide a charset"
+            file_reader_text(
+                &[0x83, 0x65],
+                Some("invalid"),
+                "text/plain;charset=Shift_JIS"
+            ),
+            "テ"
         );
-    }
-
-    #[test]
-    fn file_reader_text_prefers_explicit_and_mime_encoding_before_bom() {
         assert_eq!(
-            file_reader_text(&[b'A', 0x00], Some("utf-8"), "text/plain;charset=utf-16le"),
-            "A\0"
+            file_reader_text(&[0x80], None, "charset=windows-1252"),
+            "\u{fffd}"
         );
         assert_eq!(
             file_reader_text(&[b'A', 0x00], None, "text/plain;charset=utf-16le"),
             "A"
         );
-        assert_eq!(file_reader_text(&[0xFF, 0xFE, b'A', 0x00], None, ""), "A");
+    }
+
+    #[test]
+    fn file_reader_text_consumes_one_bom_and_uses_its_encoding() {
+        assert_eq!(
+            file_reader_text(&[0xff, 0xfe, b'A', 0], Some("windows-1252"), "text/plain"),
+            "A"
+        );
+        assert_eq!(
+            file_reader_text(
+                b"\xef\xbb\xbf\xef\xbb\xbfA",
+                None,
+                "text/plain;charset=utf-8"
+            ),
+            "\u{feff}A"
+        );
     }
 }
