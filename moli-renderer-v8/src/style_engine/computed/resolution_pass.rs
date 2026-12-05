@@ -24,7 +24,6 @@ use style::{
     shared_lock::StylesheetGuards,
     stylesheets::{PagePseudoClassFlags, layer_rule::LayerOrder},
     stylist::RuleInclusion,
-    thread_state::{self, ThreadState},
     traversal::{resolve_style, restyle_element},
     traversal_flags::TraversalFlags,
     values::specified::{Margin, NoCalcLength},
@@ -34,7 +33,8 @@ use style::{
 use super::STYLE_RESOLUTION_CONTEXTS;
 use super::{
     DocumentStyleWorld, DomHandle, DomHost, MarkerStyleDecision, MoliStyleEngine,
-    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, child_restyle_scope, document_quirks_mode,
+    StyloAnonymousBoxKind, StyloComputedStyleSnapshot, StyloLayoutThreadStateGuard,
+    child_restyle_scope, document_quirks_mode, install_shadow_cascade_data_for_resolution,
     marker_style_decision, populate_inline_style_attribute_for_resolution, record_screen_restyle,
     stylo_pseudo_element_for_computed_style, with_cached_pseudo_style,
 };
@@ -255,6 +255,7 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
             .and_then(|element| element.borrow_data()?.styles.get_primary().cloned());
         Some(cascade::<StyloElement>(
             stylist,
+            stylist.device(),
             None,
             &node,
             &shared.guards,
@@ -577,46 +578,11 @@ impl Drop for StyleResolutionPass<'_, '_> {
     }
 }
 
-fn install_shadow_cascade_data_for_resolution(
-    world: &DocumentStyleWorld,
-    dom_adapter: &moli_selector::StyloDomHostBinding<'_>,
-) {
-    world
-        .document_state
-        .with_shadow_cascade_data(|shadow_cascade_data| {
-            for (root, cascade_data) in shadow_cascade_data {
-                dom_adapter.set_shadow_cascade_data(*root, cascade_data.clone());
-            }
-        });
-}
-
 struct EmptyRegisteredSpeculativePainters;
 
 impl RegisteredSpeculativePainters for EmptyRegisteredSpeculativePainters {
     fn get(&self, _name: &Atom) -> Option<&dyn RegisteredSpeculativePainter> {
         None
-    }
-}
-
-struct StyloLayoutThreadStateGuard {
-    entered: bool,
-}
-
-impl StyloLayoutThreadStateGuard {
-    fn enter() -> Self {
-        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
-        if entered {
-            thread_state::enter(ThreadState::LAYOUT);
-        }
-        Self { entered }
-    }
-}
-
-impl Drop for StyloLayoutThreadStateGuard {
-    fn drop(&mut self) {
-        if self.entered {
-            thread_state::exit(ThreadState::LAYOUT);
-        }
     }
 }
 

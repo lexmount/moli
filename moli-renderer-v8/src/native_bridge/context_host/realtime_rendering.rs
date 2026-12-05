@@ -196,11 +196,16 @@ impl PageScriptHost {
         document: DomHandle,
         retired: FrameDocumentTaskOwner,
         current: FrameDocumentTaskOwner,
+        dispatch_scope: OwnerDispatchScope,
     ) {
         debug_assert_eq!(retired.local_window_id, current.local_window_id);
         self.retire_document_layout_publication(document, retired);
         let retired = WindowDocumentOwner::Frame(retired);
         let current = WindowDocumentOwner::Frame(current);
+        self.replace_animation_document_owner(
+            retired,
+            Some(WindowDocumentTaskTarget::new(current, dispatch_scope)),
+        );
         // Callback residence can follow document.open().
         let pending_media = self.media_queries.borrow_mut().rebind(retired, current);
         let Some(state) = &self.realtime_layout_state else {
@@ -316,6 +321,8 @@ impl PageScriptHost {
                 consumed: None,
             });
             frame.publish_display_tick_request();
+            drop(frame);
+            self.refresh_realtime_rendering_opportunity();
         }
     }
 
@@ -395,11 +402,23 @@ impl PageScriptHost {
             frame.clear_cadence();
             return;
         }
+        // A completed observer check clears its request, while its observed
+        // targets still need the geometry from subsequent animation frames.
+        let has_animation_consumer =
+            crate::observer_runtime::has_active_realtime_resize_observers(self)
+                || crate::observer_runtime::has_active_realtime_intersection_observers(self);
+        #[cfg(feature = "devtools")]
+        let has_animation_consumer =
+            has_animation_consumer || state.has_screencast_frame_subscribers();
+        #[cfg(feature = "molio")]
+        let has_animation_consumer = has_animation_consumer || frame.display_clock.is_some();
         let sample_all_intersections = frame.source_requested
             || callbacks_pending
             || resize_pending
             || environment_pending
-            || events_pending;
+            || events_pending
+            || (has_animation_consumer
+                && self.has_advancing_viewport_animation(frame.sampled_now()));
         let pending = frame.scheduled().filter(|pending| pending.target == target);
         if sample_all_intersections
             && pending.is_some_and(|pending| pending.sample_all_intersections)
@@ -540,6 +559,31 @@ impl PageScriptHost {
         Ok(true)
     }
 
+    fn has_advancing_viewport_animation(&self, now: Instant) -> bool {
+        self.animation_service()
+            .has_advancing_effects(now, |target| {
+                let dom = self.dom_host();
+                dom.is_connected(target)
+                    && matches!(
+                        self.owner_dispatch_scope_for_node(target),
+                        Some(OwnerDispatchScope::Top | OwnerDispatchScope::Child(_))
+                    )
+                    && dom
+                        .owner_document_handle(target)
+                        .is_some_and(|document| self.document_is_fully_active(document))
+            })
+    }
+
+    pub(crate) fn realtime_frame_sample_time(&self) -> Option<Instant> {
+        Some(
+            self.realtime_layout_state
+                .as_ref()?
+                .frame
+                .borrow()
+                .sampled_now(),
+        )
+    }
+
     pub(crate) fn realtime_intersection_sample(&self) -> (Instant, bool) {
         let frame = self
             .realtime_layout_state
@@ -548,7 +592,18 @@ impl PageScriptHost {
             .frame
             .borrow();
         let running = frame.running().expect("running Realtime frame");
-        (frame.sampled_now(), running.sample_all_intersections)
+        (self.animation_time(), running.sample_all_intersections)
+    }
+
+    pub(super) fn note_realtime_animation_sample(&self) {
+        let Some(state) = &self.realtime_layout_state else {
+            return;
+        };
+        if let FramePhase::Running(running) = &mut state.frame.borrow_mut().phase {
+            running.sample_all_intersections = true;
+            running.source_changed = true;
+            crate::observer_runtime::request_realtime_resize_observer_checks(self);
+        }
     }
 
     pub(crate) fn realtime_opportunity_has_source_changes(&self) -> bool {
@@ -630,6 +685,8 @@ impl PageScriptHost {
         let Some(state) = &self.realtime_layout_state else {
             return;
         };
+        #[cfg(feature = "devtools")]
+        let presentation;
         {
             let mut frame = state.frame.borrow_mut();
             let Some(running) = frame
@@ -641,6 +698,11 @@ impl PageScriptHost {
                 return;
             };
             let current_root = running.documents[0];
+            #[cfg(feature = "devtools")]
+            {
+                presentation =
+                    (succeeded && running.sample_all_intersections).then(|| self.animation_time());
+            }
             frame.phase = FramePhase::Idle;
             if !succeeded
                 && self.window_document_owner_is_current_for_dispatch_scope(
@@ -660,6 +722,10 @@ impl PageScriptHost {
         self.prune_realtime_environment();
         self.prune_realtime_rendering_events();
         crate::observer_runtime::prune_realtime_resize_observers(self);
+        #[cfg(feature = "devtools")]
+        if let Some(sample) = presentation {
+            state.notify_screencast_frame_ready(sample);
+        }
         self.refresh_realtime_rendering_opportunity();
     }
 }

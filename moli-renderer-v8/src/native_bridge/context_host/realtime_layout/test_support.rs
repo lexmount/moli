@@ -38,10 +38,10 @@ impl PageScriptHost {
 
     pub(crate) fn realtime_layout_input_snapshot_for_test(&self) -> Option<String> {
         let state = self.realtime_layout_state.as_ref()?;
-        let context = self.screen_layout_context(state);
+        let context = self.screen_layout_context(state, self.animation_layout_sample());
         let inputs = context
             .as_ref()
-            .map(|context| self.screen_capture_inputs(context.environment));
+            .map(|context| self.screen_capture_inputs(*context));
         let layout = self.document_layout_state.borrow();
         let mut published = layout
             .latest_layout

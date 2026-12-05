@@ -20,7 +20,10 @@ use crate::{
         CompletedStylesheetWebFont, StylesheetLoadBlockingResource, StylesheetSubresourceRequest,
     },
     document_runtime::DomHandle,
-    layout_renderer::{LayoutPassFeedback, PublishedDocumentLayout, layout_viewport_for_surface},
+    layout_renderer::{
+        FrozenContainerSizes, LayoutPassFeedback, PublishedDocumentLayout,
+        layout_viewport_for_surface,
+    },
     native_bridge::element::iframe_handle_viewport,
     script_vm::web_fonts::DocumentWebFontCompletion,
     style_engine::{StyleViewport, StyloStyleEnvironment},
@@ -228,6 +231,13 @@ impl PageScriptHost {
             self.invalidate_layout_inputs(LayoutInputChange::Projection);
         }
         changed
+    }
+
+    pub(crate) fn invalidate_animation_layout(&self) {
+        self.clear_layout_rect_cache();
+        if let Ok(mut layout) = self.document_layout_state.try_borrow_mut() {
+            layout.clear_latest_layout();
+        }
     }
 
     pub(crate) fn invalidate_layout_inputs(&self, change: LayoutInputChange) {
@@ -453,6 +463,13 @@ impl PageScriptHost {
             return Err(LayoutError::ReentrantLayoutPass);
         }
         let document = self.document_handle();
+        if self.animation_service().has_ticking_effects() {
+            // Sampling is demand-driven. A live effect invalidates only the
+            // requested layout, without a periodic render or full DOM scan.
+            self.document_layout_state
+                .borrow_mut()
+                .clear_latest_layout();
+        }
         if self
             .document_layout_state
             .borrow()
@@ -659,24 +676,26 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
         mut pass: LayoutPassResult<DomHandle>,
-        embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut embedded: HashMap<DomHandle, PublishedDocumentLayout>,
+        mut container_sizes: FrozenContainerSizes,
     ) {
         let metrics = pass.metrics;
         let viewport = pass.viewport;
         let work = pass.take_retained_layout();
+        let mut main = PublishedDocumentLayout::new(
+            None,
+            self.current_main_document_task_owner(),
+            pass.into_tree(),
+            work,
+            None,
+        );
+        main.frozen_container_sizes = container_sizes.remove(&document);
+        for (document, publication) in &mut embedded {
+            publication.frozen_container_sizes = container_sizes.remove(document);
+        }
         {
             let mut state = self.document_layout_state.borrow_mut();
-            state.latest_layout.publish(
-                document,
-                PublishedDocumentLayout::new(
-                    None,
-                    self.current_main_document_task_owner(),
-                    pass.into_tree(),
-                    work,
-                    None,
-                ),
-                embedded,
-            );
+            state.latest_layout.publish(document, main, embedded);
             state.discard_full_screen_paint();
         }
         self.finish_layout_geometry_publication(document, viewport, Some(metrics), true);

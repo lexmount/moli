@@ -11,7 +11,7 @@ use style::{
     font_face::{FontFaceRule, Source, SourceList},
     font_metrics::FontMetrics,
     moli_font_face::supports_font_source,
-    properties::{ComputedValues, style_structs::Font},
+    properties::{ComputedValues, PropertyDeclarationId, style_structs::Font},
     servo::media_features::PointerCapabilities,
     servo_arc::Arc as ServoArc,
     shared_lock::{Locked, SharedRwLock, ToCssWithGuard},
@@ -122,13 +122,52 @@ pub(super) fn install_active_stylesheet(
     )
 }
 
-pub(super) fn stylesheet_import_urls(css_text: &str, base_url: &url::Url) -> Vec<url::Url> {
+pub(super) fn stylesheet_imports_and_css_lifecycle(
+    css_text: &str,
+    base_url: &url::Url,
+) -> (Vec<url::Url>, bool) {
     let stylesheet = moli_css_parse::parse_detached_author_stylesheet_with_stylo(
         css_text,
         base_url,
         QuirksMode::NoQuirks,
     );
-    moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet).urls
+    let imports = moli_css_parse::stylesheet_imports_from_native_with_stylo(&stylesheet);
+    (imports.urls, stylesheet_may_have_css_lifecycle(&stylesheet))
+}
+
+pub(in crate::style_engine) fn stylesheet_may_have_css_lifecycle(
+    stylesheet: &ServoArc<Stylesheet>,
+) -> bool {
+    let guard = stylesheet.shared_lock.read();
+    css_rules_may_have_lifecycle(stylesheet.contents(&guard).rules(&guard), &guard)
+}
+
+fn css_rules_may_have_lifecycle(
+    rules: &[CssRule],
+    guard: &style::shared_lock::SharedRwLockReadGuard<'_>,
+) -> bool {
+    let block_may_apply = |block: &style::properties::PropertyDeclarationBlock| {
+        block
+            .declarations()
+            .iter()
+            .any(|declaration| match declaration.id() {
+                PropertyDeclarationId::Longhand(id) => {
+                    id.name().starts_with("animation-") || id.name().starts_with("transition-")
+                }
+                PropertyDeclarationId::Custom(_) => false,
+            })
+    };
+    rules.iter().any(|rule| {
+        let applies = match rule {
+            CssRule::Import(_) | CssRule::Keyframes(_) => true,
+            CssRule::Style(rule) => block_may_apply(rule.read_with(guard).block.read_with(guard)),
+            CssRule::NestedDeclarations(rule) => {
+                block_may_apply(rule.read_with(guard).block.read_with(guard))
+            }
+            _ => false,
+        };
+        applies || css_rules_may_have_lifecycle(rule.children(guard), guard)
+    })
 }
 
 #[derive(Clone, Debug)]

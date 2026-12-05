@@ -741,6 +741,7 @@ impl PageScriptHost {
                     document_handle,
                     retired_owner,
                     current_owner,
+                    OwnerDispatchScope::Child(child_handle),
                 );
                 host.request_realtime_rendering_opportunity();
                 host.replace_document_resource_loader_for_document_open(

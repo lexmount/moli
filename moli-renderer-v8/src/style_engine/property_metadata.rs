@@ -1,7 +1,8 @@
 use std::{cmp::Ordering, sync::LazyLock};
 
-use style::properties::{LonghandId, PropertyId, ShorthandId};
+use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId, ShorthandId};
 use style::stylesheets::{CssRuleType, CssRuleTypes};
+use style::values::computed::TransitionProperty;
 
 use crate::css_style::{mask_compat_property_name, stylo_property_is_chromium_exposed};
 
@@ -91,15 +92,164 @@ fn stylo_property_is_enabled_for_style_rule(name: &str) -> bool {
     id.allowed_in_rule(CssRuleTypes::from(CssRuleType::Style))
 }
 
+static TRANSITION_ALL_LONGHANDS: LazyLock<Box<[LonghandId]>> = LazyLock::new(|| {
+    super::ensure_stylo_browser_compat_prefs();
+    let mut longhands = ShorthandId::All
+        .longhands()
+        .filter(|id| {
+            !id.is_logical() && id.is_animatable() && computed_property_is_queryable(id.name())
+        })
+        .collect::<Vec<_>>();
+    longhands.sort_unstable_by_key(|id| id.name());
+    longhands.dedup();
+    longhands.into_boxed_slice()
+});
+
+/// Expand each transition declaration into physical longhands before choosing
+/// the last matching list index. `all` and shorthands use the same Stylo metadata.
+pub(crate) fn transition_property_longhands(
+    declarations: impl IntoIterator<Item = TransitionProperty>,
+    writing_mode: style::logical_geometry::WritingMode,
+) -> Vec<(OwnedPropertyDeclarationId, usize)> {
+    super::ensure_stylo_browser_compat_prefs();
+    let mut declarations = declarations.into_iter().peekable();
+    let Some(first) = declarations.next() else {
+        return Vec::new();
+    };
+    if first.is_all() && declarations.peek().is_none() {
+        return TRANSITION_ALL_LONGHANDS
+            .iter()
+            .map(|&id| (OwnedPropertyDeclarationId::Longhand(id), 0))
+            .collect();
+    }
+    let mut matched = std::collections::HashMap::new();
+    for (index, property) in std::iter::once(first).chain(declarations).enumerate() {
+        match property {
+            TransitionProperty::Custom(name) => {
+                matched.insert(OwnedPropertyDeclarationId::Custom(name), index);
+            }
+            TransitionProperty::NonCustom(id) => {
+                let mut admit = |id: LonghandId| {
+                    let id = id.to_physical(writing_mode);
+                    if id.is_animatable() && computed_property_is_queryable(id.name()) {
+                        matched.insert(OwnedPropertyDeclarationId::Longhand(id), index);
+                    }
+                };
+                match id.longhand_or_shorthand() {
+                    Ok(id) => admit(id),
+                    Err(ShorthandId::All) => {
+                        for &id in TRANSITION_ALL_LONGHANDS.iter() {
+                            matched.insert(OwnedPropertyDeclarationId::Longhand(id), index);
+                        }
+                    }
+                    Err(shorthand) => {
+                        for id in shorthand.longhands() {
+                            admit(id);
+                        }
+                    }
+                }
+            }
+            TransitionProperty::Unsupported(_) => {}
+        }
+    }
+    let mut matched = matched.into_iter().collect::<Vec<_>>();
+    matched.sort_unstable_by(|(left, _), (right, _)| transition_property_order(left, right));
+    matched
+}
+
+/// Transition composite order and matching use CSS property-name order.
+/// Compare atoms and static names without serializing the identities.
+pub(crate) fn transition_property_order(
+    left: &OwnedPropertyDeclarationId,
+    right: &OwnedPropertyDeclarationId,
+) -> Ordering {
+    use OwnedPropertyDeclarationId::{Custom, Longhand};
+    match (left, right) {
+        (Custom(left), Custom(right)) => (**left).cmp(right),
+        (Longhand(left), Longhand(right)) => left.name().cmp(right.name()),
+        (Custom(_), Longhand(_)) => Ordering::Less,
+        (Longhand(_), Custom(_)) => Ordering::Greater,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
-    use style::properties::PropertyId;
+    use style::properties::{LonghandId, OwnedPropertyDeclarationId, PropertyId};
+    use style::values::computed::TransitionProperty;
 
     use super::{
         computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
     };
+
+    #[test]
+    fn transition_all_cache_matches_physical_longhand_metadata() {
+        use style::properties::ShorthandId;
+        crate::style_engine::ensure_stylo_browser_compat_prefs();
+        let mode = style::logical_geometry::WritingMode::horizontal_tb();
+        let expected = ShorthandId::All
+            .longhands()
+            .map(|id| id.to_physical(mode))
+            .filter(|id| id.is_animatable() && super::computed_property_is_queryable(id.name()))
+            .map(|id| id.name())
+            .collect::<std::collections::BTreeSet<_>>();
+        let cached = super::transition_property_longhands([TransitionProperty::all()], mode);
+        assert_eq!(
+            cached
+                .iter()
+                .map(|(id, _)| id.as_borrowed().name())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert!(
+            cached.iter().all(
+                |(id, index)| matches!(id, OwnedPropertyDeclarationId::Longhand(_)) && *index == 0
+            )
+        );
+    }
+
+    #[test]
+    fn transition_matching_expands_shorthands_and_preserves_last_list_index() {
+        let property = |name| match PropertyId::parse_enabled_for_all_content(name).unwrap() {
+            PropertyId::Custom(name) => TransitionProperty::Custom(name),
+            PropertyId::NonCustom(id) => TransitionProperty::NonCustom(id),
+        };
+        let writing_mode = style::logical_geometry::WritingMode::horizontal_tb();
+        let matched = super::transition_property_longhands(
+            ["all", "margin", "margin-left", "font-size", "--x"].map(property),
+            writing_mode,
+        );
+        let index = |name: &str| {
+            matched
+                .iter()
+                .find(|(id, _)| id.as_borrowed().name() == name)
+                .map(|(_, i)| *i)
+        };
+        assert_eq!(index("font-size"), Some(3));
+        assert_eq!(index("margin-left"), Some(2));
+        assert_eq!(index("margin-right"), Some(1));
+        assert_eq!(index("--x"), Some(4));
+        assert_eq!(index("margin"), None);
+        assert_eq!(index("all"), None);
+        let logical = super::transition_property_longhands(
+            ["margin-inline", "margin-left"].map(property),
+            writing_mode,
+        );
+        assert_eq!(
+            logical,
+            vec![
+                (
+                    OwnedPropertyDeclarationId::Longhand(LonghandId::MarginLeft),
+                    1
+                ),
+                (
+                    OwnedPropertyDeclarationId::Longhand(LonghandId::MarginRight),
+                    0
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn computed_longhands_follow_stylo_metadata_and_cssom_order() {

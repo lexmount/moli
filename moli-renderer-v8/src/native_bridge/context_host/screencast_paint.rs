@@ -2,9 +2,13 @@ use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
     sync::{Arc, OnceLock, Weak},
+    time::Instant,
 };
 
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{Notify, watch},
+    task::JoinHandle,
+};
 
 use super::layout_state::DocumentLayoutState;
 use crate::raster_worker::RendererRasterStream;
@@ -16,13 +20,20 @@ pub struct RendererScreencastPaintSession(Arc<ScreencastPaintSession>);
 
 struct ScreencastPaintSession {
     active: watch::Sender<()>,
+    presentation: OnceLock<ScreencastPresentation>,
     raster: OnceLock<Arc<RendererRasterStream>>,
+}
+
+struct ScreencastPresentation {
+    latest: watch::Sender<Option<Instant>>,
+    ready: Arc<Notify>,
 }
 
 impl Default for RendererScreencastPaintSession {
     fn default() -> Self {
         Self(Arc::new(ScreencastPaintSession {
             active: watch::Sender::new(()),
+            presentation: OnceLock::new(),
             raster: OnceLock::new(),
         }))
     }
@@ -36,8 +47,39 @@ impl std::fmt::Debug for RendererScreencastPaintSession {
 }
 
 impl RendererScreencastPaintSession {
+    /// Wake the protocol scheduler when this consumer's page finishes a frame.
+    pub fn frame_updates(
+        &self,
+        ready: impl FnOnce() -> Arc<Notify>,
+    ) -> watch::Receiver<Option<Instant>> {
+        self.0
+            .presentation
+            .get_or_init(|| ScreencastPresentation {
+                latest: watch::Sender::new(None),
+                ready: ready(),
+            })
+            .latest
+            .subscribe()
+    }
+
     pub(crate) fn raster_stream(&self) -> Weak<RendererRasterStream> {
         Arc::downgrade(self.0.raster.get_or_init(Arc::default))
+    }
+
+    pub(super) fn has_frame_subscribers(&self) -> bool {
+        self.0.subscribed_presentation().is_some()
+    }
+
+    pub(crate) fn latest_frame_sample(&self) -> Option<Instant> {
+        *self.0.subscribed_presentation()?.latest.borrow()
+    }
+}
+
+impl ScreencastPaintSession {
+    fn subscribed_presentation(&self) -> Option<&ScreencastPresentation> {
+        self.presentation
+            .get()
+            .filter(|presentation| presentation.latest.receiver_count() > 0)
     }
 }
 
@@ -51,6 +93,7 @@ impl Eq for RendererScreencastPaintSession {}
 
 struct ScreenPaintConsumer {
     closed: watch::Receiver<()>,
+    session: Weak<ScreencastPaintSession>,
     cleanup: JoinHandle<()>,
 }
 
@@ -68,7 +111,7 @@ impl ScreenPaintConsumers {
         &self,
         session: &RendererScreencastPaintSession,
         document_layout: &Rc<RefCell<DocumentLayoutState>>,
-    ) {
+    ) -> bool {
         let store = self.0.get_or_init(Default::default);
         let mut consumers = store.borrow_mut();
         consumers.retain(|consumer| consumer.closed.has_changed().is_ok());
@@ -77,7 +120,7 @@ impl ScreenPaintConsumers {
             .iter()
             .any(|consumer| consumer.closed.same_channel(&closed))
         {
-            return;
+            return false;
         }
 
         // The task releases paint on the local thread even when the page is
@@ -98,7 +141,36 @@ impl ScreenPaintConsumers {
                 }
             }
         });
-        consumers.push(ScreenPaintConsumer { closed, cleanup });
+        consumers.push(ScreenPaintConsumer {
+            closed,
+            session: Arc::downgrade(&session.0),
+            cleanup,
+        });
+        true
+    }
+
+    pub(super) fn notify_frame_ready(&self, sample: Instant) {
+        if let Some(store) = self.0.get() {
+            for consumer in &*store.borrow() {
+                if let Some(session) = consumer.session.upgrade()
+                    && let Some(presentation) = session.subscribed_presentation()
+                {
+                    presentation.latest.send_replace(Some(sample));
+                    presentation.ready.notify_one();
+                }
+            }
+        }
+    }
+
+    pub(super) fn has_frame_subscribers(&self) -> bool {
+        self.0.get().is_some_and(|store| {
+            store.borrow().iter().any(|consumer| {
+                consumer
+                    .session
+                    .upgrade()
+                    .is_some_and(|session| session.subscribed_presentation().is_some())
+            })
+        })
     }
 
     pub(super) fn is_active(&self) -> bool {

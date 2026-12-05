@@ -1,4 +1,8 @@
+use std::rc::Rc;
+use std::time::Instant;
+
 use moli_layout::{DocumentLayoutServices, FrozenLayoutTree, RetainedLayoutWorld};
+use moli_selector::QueryContainerSizes;
 
 use crate::{
     document_runtime::DomHandle, frame_owner_model::FrameDocumentTaskOwner,
@@ -19,6 +23,7 @@ pub(crate) struct PublishedDocumentLayout {
     pub(crate) work: Option<Box<RetainedLayoutWorld<DomHandle>>>,
     pub(crate) revisions: Option<DocumentLayoutRevisions>,
     pub(crate) retention: moli_layout::LayoutTreeRetentionMetrics,
+    pub(crate) frozen_container_sizes: Option<Rc<QueryContainerSizes>>,
 }
 
 impl PublishedDocumentLayout {
@@ -37,6 +42,7 @@ impl PublishedDocumentLayout {
             work,
             revisions,
             retention,
+            frozen_container_sizes: None,
         }
     }
 
@@ -76,6 +82,7 @@ pub(crate) struct DocumentLayoutRevisions {
     pub(crate) stylesheets: u64,
     pub(crate) resources: u64,
     pub(crate) environment: ScreenLayoutEnvironment,
+    pub(crate) animation_sample: Option<Instant>,
 }
 
 impl DocumentLayoutRevisions {

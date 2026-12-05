@@ -17,10 +17,15 @@ pub(crate) struct ScreenProjectionStyleUpdates {
 }
 
 mod active_stylesheets;
+mod animation;
 #[cfg(test)]
 pub(crate) use active_stylesheets::{
     exact_rule_change_notification_count_for_test, full_cascade_update_fallback_count_for_test,
     reset_live_stylesheet_update_counts_for_test,
+};
+pub(crate) use animation::{
+    AnimationStyleContext, TransitionDeclaration, sampled_root_font_basis_changed,
+    transition_declarations, transition_endpoint, transition_endpoints,
 };
 mod cache;
 mod cause;
@@ -31,6 +36,8 @@ pub(crate) use computed::take_style_resolution_context_count_for_test;
 mod document_world;
 mod drain;
 mod invalidation;
+mod keyframes;
+pub(crate) use keyframes::{CssAnimationTimeline, ResolvedKeyframe, css_animation_declarations};
 pub(crate) mod media_list;
 mod mutation_effect;
 mod native_invalidation;
@@ -77,8 +84,8 @@ mod world_update;
 use cleanup::StyleInvalidationCleanup;
 pub(crate) use computed::{
     ComputedDisplayKind, ComputedRenderedStyleFacts, ComputedTextTransformKind,
-    ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, MarkerStyleDecision,
-    StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
+    ComputedTextWrapModeKind, ComputedWhiteSpaceCollapseKind, ElementComputedValues,
+    MarkerStyleDecision, StyleObservationSnapshot, StyleResolutionPass, StyloAnonymousBoxKind,
     StyloComputedStyleSnapshot, marker_style_decision, serialize_resolved_computed_property,
 };
 use document_world::{DocumentStyleWorld, DocumentStyleWorlds};
@@ -87,6 +94,7 @@ pub(crate) use drain::StyleInvalidationTurnExitBoundary;
 pub(crate) use mutation_effect::{StyleMutationEffect, normalized_style_attribute_name};
 pub(crate) use property_metadata::{
     computed_longhand_count, computed_longhand_name_at, computed_property_is_queryable,
+    transition_property_order,
 };
 pub(crate) use registered_properties::{
     CssCustomPropertyRegistration, CssCustomPropertyRegistrationRecord,

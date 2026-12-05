@@ -530,6 +530,7 @@ impl PageScriptHost {
             opfs_owner_state: None,
             history_queue: HistoryQueueState::default(),
             rendering_updates: super::rendering_updates::RenderingUpdateState::default(),
+            animation_service: crate::native_bridge::animation::state::AnimationService::default(),
             scroll_observable_effect_batch:
                 super::interaction_batch::ScrollObservableEffectBatchState::default(),
             view_transition_updates:
@@ -788,6 +789,7 @@ impl PageScriptHost {
             self.document_handle(),
             transition.retired_owner(),
             transition.current_owner(),
+            OwnerDispatchScope::Top,
         );
         let image_decode_retirement =
             self.retire_image_decode_requests_for_document_owner(scope, transition.retired_owner());
@@ -842,6 +844,10 @@ impl PageScriptHost {
         );
         self.initialize_realtime_document_fonts();
         self.request_realtime_rendering_opportunity();
+    }
+
+    pub(crate) fn has_page_task_capabilities(&self) -> bool {
+        self.page_task_capabilities.get().is_some()
     }
 
     pub(crate) fn page_websocket_sender(

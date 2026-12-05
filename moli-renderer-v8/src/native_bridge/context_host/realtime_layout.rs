@@ -4,6 +4,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     rc::Rc,
+    time::Instant,
 };
 
 #[cfg(feature = "devtools")]
@@ -140,6 +141,16 @@ impl Default for RealtimeLayoutState {
 }
 
 impl RealtimeLayoutState {
+    #[cfg(feature = "devtools")]
+    pub(super) fn notify_screencast_frame_ready(&self, sample: Instant) {
+        self.screen_paint_consumers.notify_frame_ready(sample);
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(super) fn has_screencast_frame_subscribers(&self) -> bool {
+        self.screen_paint_consumers.has_frame_subscribers()
+    }
+
     pub(super) fn invalidate(&self) {
         // Exhaustion fails closed. Saturation or wraparound must not make a
         // later source compare equal to an earlier publication.
@@ -192,6 +203,7 @@ struct ScreenLayoutContext {
     viewport: LayoutViewport,
     environment: ScreenLayoutEnvironment,
     source_dom_version: u64,
+    animation_sample: Option<Instant>,
 }
 
 impl PageScriptHost {
@@ -223,8 +235,8 @@ impl PageScriptHost {
             .realtime_layout_state
             .as_ref()
             .expect("Realtime policy installs its document state");
-        let context = self.screen_layout_context(state)?;
-        let documents = self.screen_capture_inputs(context.environment);
+        let context = self.screen_layout_context(state, self.animation_layout_sample())?;
+        let documents = self.screen_capture_inputs(context);
         if documents[0].root.is_none() {
             self.clear_realtime_layout_working_sets();
         }
@@ -250,10 +262,16 @@ impl PageScriptHost {
     ) -> Result<(), LayoutError> {
         match publication.0 {
             LayoutPublication::LegacyLatest(document) => {
+                let container_sizes = if self.layout_policy == moli_page_types::LayoutPolicy::Lazy {
+                    feedback.freeze_container_sizes()
+                } else {
+                    Default::default()
+                };
                 self.publish_legacy_layout_pass(
                     document,
                     pass,
                     std::mem::take(&mut feedback.embedded),
+                    container_sizes,
                 );
             }
             LayoutPublication::CurrentScreen {
@@ -286,6 +304,7 @@ impl PageScriptHost {
         &self,
         _state: &RealtimeLayoutState,
         feedback: ScreenLayoutFeedback,
+        sampled_animation: bool,
     ) {
         if moli_trace::cpu_profile_enabled() {
             tracing::info!(
@@ -327,11 +346,35 @@ impl PageScriptHost {
                     .track_layout_changes(retain_main.then_some(main));
             }
         }
+        if sampled_animation {
+            self.document_layout_state
+                .borrow_mut()
+                .mark_visual_state_dirty();
+            self.note_realtime_animation_sample();
+        }
     }
 
     fn did_complete_screen_layout(&self, state: &RealtimeLayoutState) {
         state.has_complete_publication.set(true);
         self.did_publish_realtime_font_layout();
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn attach_screen_paint_consumer(&self, session: &RendererScreencastPaintSession) {
+        if let Some(state) = &self.realtime_layout_state
+            && state
+                .screen_paint_consumers
+                .attach(session, &self.document_layout_state)
+            && session.has_frame_subscribers()
+        {
+            self.refresh_realtime_rendering_opportunity();
+        }
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn screencast_sample_is_current(&self, sample: Instant) -> bool {
+        let _time = self.common.animation_clock.enter_script_time(sample);
+        self.realtime_screen_layout_is_current()
     }
 
     #[cfg(feature = "devtools")]
@@ -350,9 +393,7 @@ impl PageScriptHost {
             return Ok(None);
         }
         if let Some(session) = session {
-            state
-                .screen_paint_consumers
-                .attach(session, &self.document_layout_state);
+            self.attach_screen_paint_consumer(session);
         } else {
             let (full_paint, has_frames) = {
                 let layout = self.document_layout_state.borrow();
@@ -574,10 +615,14 @@ impl PageScriptHost {
     pub(super) fn note_selection_paint_change(&self) {
         self.dom_host().track_layout_changes(None);
         #[cfg(feature = "devtools")]
-        if self.realtime_layout_state.is_some() {
+        if let Some(state) = &self.realtime_layout_state {
             let mut layout = self.document_layout_state.borrow_mut();
             layout.discard_screen_paint();
             layout.mark_visual_state_dirty();
+            drop(layout);
+            if state.has_screen_paint_consumers() {
+                self.request_realtime_rendering_opportunity();
+            }
         }
     }
 
@@ -600,6 +645,11 @@ impl PageScriptHost {
         &self,
         document: DomHandle,
     ) -> Option<Vec<LayoutSourceChange<DomHandle>>> {
+        if self.animation_service().has_ticking_effects() {
+            // Sampling can change used values without a DOM mutation or Stylo restyle.
+            // Revalidate retained boxes against the sampled styles in this pass.
+            return None;
+        }
         let host = self.dom_host();
         let mut changes: Vec<_> = host
             .tracked_layout_targets(document)?
@@ -635,6 +685,12 @@ impl PageScriptHost {
                 self.ensure_current_screen_layout(LayoutFlushReason::SynchronousGeometry)
             }
         }
+    }
+
+    fn animation_layout_sample(&self) -> Option<Instant> {
+        self.animation_service()
+            .has_ticking_effects()
+            .then(|| self.animation_time())
     }
 
     pub(crate) fn ensure_observable_document_layout(

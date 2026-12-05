@@ -23,6 +23,7 @@ use style::{
     servo::restyle_damage::ServoRestyleDamage,
     servo_arc::Arc as ServoArc,
     stylesheets::{CssRuleType, UrlExtraData},
+    thread_state::{self, ThreadState},
     values::{
         AtomIdent, resolved,
         specified::{
@@ -73,6 +74,41 @@ pub(crate) struct StyloComputedStyleSnapshot {
     primary: ServoArc<ComputedValues>,
     before: Option<ServoArc<ComputedValues>>,
     after: Option<ServoArc<ComputedValues>>,
+}
+
+impl MoliStyleEngine {
+    /// The observation has already resolved the demanded element and its
+    /// ancestor path. Inspect those canonical styles without admitting new
+    /// computed-style cache entries for the ancestors.
+    pub(crate) fn is_rendered_after_style_observation(
+        &self,
+        host: &DomHost,
+        handle: DomHandle,
+    ) -> bool {
+        let Some(document) = host.owner_document_handle(handle) else {
+            return false;
+        };
+        self.dom_adapter.with_bound_host(host, |adapter| {
+            let mut current = handle;
+            loop {
+                let Some(element) = adapter.element(host, current) else {
+                    return false;
+                };
+                if element.borrow_data().is_none_or(|data| {
+                    !data.has_styles() || data.styles.primary().clone_display().is_none()
+                }) {
+                    return false;
+                }
+                let Some(parent) = host.flat_tree_parent(current) else {
+                    return false;
+                };
+                if parent == document {
+                    return true;
+                }
+                current = parent;
+            }
+        })
+    }
 }
 
 pub(crate) enum StyleObservationSnapshot {
@@ -170,8 +206,14 @@ fn layout_damage_for_style_change(
     }
 }
 
+pub(crate) type ElementComputedValues = (
+    ServoArc<ComputedValues>,
+    Option<ServoArc<ComputedValues>>,
+    Option<ServoArc<ComputedValues>>,
+);
+
 impl StyloComputedStyleSnapshot {
-    fn from_primary(primary: ServoArc<ComputedValues>) -> Self {
+    pub(crate) fn from_primary(primary: ServoArc<ComputedValues>) -> Self {
         Self {
             primary,
             before: None,
@@ -191,13 +233,7 @@ impl StyloComputedStyleSnapshot {
         self.primary.clone()
     }
 
-    pub(crate) fn into_element_computed_values(
-        self,
-    ) -> (
-        ServoArc<ComputedValues>,
-        Option<ServoArc<ComputedValues>>,
-        Option<ServoArc<ComputedValues>>,
-    ) {
+    pub(crate) fn into_element_computed_values(self) -> ElementComputedValues {
         (self.primary, self.before, self.after)
     }
 
@@ -829,6 +865,19 @@ fn with_resolved_style_in_current_world<R>(
     })
 }
 
+pub(super) fn install_shadow_cascade_data_for_resolution(
+    world: &DocumentStyleWorld,
+    dom_adapter: &moli_selector::StyloDomHostBinding<'_>,
+) {
+    world
+        .document_state
+        .with_shadow_cascade_data(|shadow_cascade_data| {
+            for (root, cascade_data) in shadow_cascade_data {
+                dom_adapter.set_shadow_cascade_data(*root, cascade_data.clone());
+            }
+        });
+}
+
 fn child_restyle_scope(hint: RestyleHint) -> RestyleHint {
     let direct_children =
         RestyleHint::RECASCADE_SELF | RestyleHint::RECASCADE_SELF_IF_INHERIT_RESET_STYLE;
@@ -1283,4 +1332,26 @@ fn serialize_computed_custom_property(style: &ComputedValues, property: &str) ->
         return Some(" ".to_owned());
     }
     Some(serialized)
+}
+
+pub(super) struct StyloLayoutThreadStateGuard {
+    entered: bool,
+}
+
+impl StyloLayoutThreadStateGuard {
+    pub(super) fn enter() -> Self {
+        let entered = !thread_state::get().contains(ThreadState::LAYOUT);
+        if entered {
+            thread_state::enter(ThreadState::LAYOUT);
+        }
+        Self { entered }
+    }
+}
+
+impl Drop for StyloLayoutThreadStateGuard {
+    fn drop(&mut self) {
+        if self.entered {
+            thread_state::exit(ThreadState::LAYOUT);
+        }
+    }
 }

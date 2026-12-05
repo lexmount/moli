@@ -1078,6 +1078,7 @@ pub(crate) struct PageScriptHost {
     opfs_owner_state: Option<opfs_tasks::WindowOpfsOwnerState>,
     pub(super) history_queue: HistoryQueueState,
     rendering_updates: rendering_updates::RenderingUpdateState,
+    animation_service: super::animation::state::AnimationService,
     scroll_observable_effect_batch: interaction_batch::ScrollObservableEffectBatchState,
     view_transition_updates: view_transition_updates::ViewTransitionUpdateState,
     media_element_events: media_element_events::MediaElementEventState,
@@ -1389,6 +1390,25 @@ impl DerefMut for PageScriptHost {
 }
 
 impl PageScriptHost {
+    pub(crate) fn document_animation_origin(
+        &self,
+        document: DomHandle,
+    ) -> Option<std::time::Instant> {
+        if document == self.document_handle() {
+            Some(self.common.animation_clock.origin)
+        } else {
+            self.child_document_animation_origin(document)
+                .or_else(|| self.popup_document_animation_origin(document))
+        }
+    }
+
+    pub(crate) fn animation_time(&self) -> std::time::Instant {
+        self.common.animation_clock.sample_time()
+    }
+    pub(crate) fn animation_service(&self) -> &super::animation::state::AnimationService {
+        &self.animation_service
+    }
+
     pub(crate) fn advance_app_manifest_link_change_epoch(&mut self) {
         self.app_manifest_link_change_epoch = self.app_manifest_link_change_epoch.wrapping_add(1);
     }

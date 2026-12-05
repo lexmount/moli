@@ -18,6 +18,13 @@ impl PageVm {
         task: RendererPageSchedulerTask,
         loader: &crate::network::ResourceRequestClient,
     ) -> Result<()> {
+        let realtime_frame = matches!(
+            &task,
+            RendererPageSchedulerTask::RenderingUpdate(task)
+                if task.kind()
+                    == crate::page_task_queue::RendererPageRenderingUpdateTaskKind::FrameLifecycle
+        );
+        let _animation_time = self.vm().enter_animation_task_time(realtime_frame);
         match task {
             #[cfg(any(test, feature = "devtools"))]
             RendererPageSchedulerTask::ActionWindow { deadline } => {
@@ -108,9 +115,6 @@ impl PageVm {
                 Ok(())
             }
             RendererPageSchedulerTask::RenderingUpdate(task) => {
-                #[cfg(feature = "molio")]
-                let viewport_frame = task.kind()
-                    == crate::page_task_queue::RendererPageRenderingUpdateTaskKind::FrameLifecycle;
                 let outcome = self.apply_selected_page_rendering_update_turn(task)?;
                 self.finish_selected_page_task_completion(
                     outcome.action.into_page_task_completion(),
@@ -118,7 +122,7 @@ impl PageVm {
                 )
                 .await?;
                 #[cfg(feature = "molio")]
-                if viewport_frame {
+                if realtime_frame {
                     self.update_viewport_frame();
                 }
                 Ok(())

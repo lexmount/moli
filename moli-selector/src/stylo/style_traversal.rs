@@ -6,6 +6,7 @@ use std::{
     marker::PhantomData,
     num::NonZeroUsize,
     ptr::NonNull,
+    rc::Rc,
     sync::Arc as SharedArc,
     vec,
 };
@@ -138,6 +139,7 @@ struct StyleDomState {
     shared_lock: SharedRwLock,
     element_data: StyloElementDataStore,
     query_container_sizes: RefCell<HashMap<NodeId, QueryContainerSizes>>,
+    bound_container_sizes: RefCell<Option<(NodeId, Rc<QueryContainerSizes>)>>,
     atom_cache: QueryAtomCache,
     node_data: RefCell<HashMap<NodeId, Box<StyleNodeData>>>,
     slotted_node_data: RefCell<HashMap<NodeId, Box<[StyleNode<'static>]>>>,
@@ -214,6 +216,7 @@ impl StyloDomStyleAdapter {
                     ..StyloElementDataStore::default()
                 },
                 query_container_sizes: RefCell::default(),
+                bound_container_sizes: RefCell::default(),
                 atom_cache: QueryAtomCache::default(),
                 node_data: RefCell::default(),
                 slotted_node_data: RefCell::default(),
@@ -650,6 +653,14 @@ impl<'binding> StyleDomHostBinding<'binding> {
         Some(invalidate(target))
     }
 
+    /// Lets a derived style use a published geometry sample without replacing
+    /// the size table used to compute and cache the document's ordinary styles.
+    pub fn use_frozen_container_sizes(&self, document: NodeId, sizes: Rc<QueryContainerSizes>) {
+        self.state
+            .bound_container_sizes
+            .replace(Some((document, sizes)));
+    }
+
     fn ensure_bound_host(&self, host: &DomHost) {
         assert_eq!(
             self.state.host.get(),
@@ -661,6 +672,7 @@ impl<'binding> StyleDomHostBinding<'binding> {
 
 impl Drop for StyleDomHostBinding<'_> {
     fn drop(&mut self) {
+        self.state.bound_container_sizes.take();
         self.state.clear_node_data();
         self.state.clear_shadow_cascade_data_after_binding();
         self.state.host.set(std::ptr::null());
@@ -2391,6 +2403,11 @@ impl<'a> TElement for StyleElement<'a> {
     fn query_container_size(&self, display: &Display) -> Size2D<Option<Au>> {
         if display.is_none() || display.is_contents() {
             return Size2D::new(None, None);
+        }
+        if let Some((document, sizes)) = self.style_state().bound_container_sizes.borrow().as_ref()
+            && *document == self.document()
+        {
+            return sizes.get(&self.handle()).copied().unwrap_or_default();
         }
         if let Some(sizes) = self
             .style_state()

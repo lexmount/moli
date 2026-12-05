@@ -67,6 +67,10 @@ pub(crate) fn has_pending_realtime_resize_observers(
     registry(host).has_pending_realtime_resize_observers(host, target)
 }
 
+pub(crate) fn has_active_realtime_resize_observers(host: &PageScriptHost) -> bool {
+    registry(host).has_active_realtime_resize_observers(host)
+}
+
 pub(crate) fn take_realtime_resize_observers<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     host: &PageScriptHost,

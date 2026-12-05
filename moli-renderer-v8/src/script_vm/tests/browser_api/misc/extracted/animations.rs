@@ -20,6 +20,43 @@ fn keyframe_effect_copy_constructor_keeps_the_native_target_and_timing() {
 }
 
 #[test]
+fn animation_constructor_values_use_their_window_realm() {
+    let mut vm = new_parsed_test_vm(
+        "https://animation-construction.test/",
+        "<!doctype html><body></body>",
+    );
+    let result = vm
+        .eval(
+            r#"
+            (() => {
+              const frame = document.body.appendChild(document.createElement("iframe"));
+              const realm = frame.contentWindow;
+              const target = realm.document.body;
+              const timeline = realm.document.timeline;
+              const effect = new realm.KeyframeEffect(target, [{ opacity: 0 }, { opacity: 1 }]);
+              const animation = new realm.Animation(effect, timeline);
+              const initial = animation.id === "" && animation.playState === "idle"
+                && !animation.pending && animation.timeline === timeline;
+              const promises = animation.ready instanceof realm.Promise
+                && animation.finished instanceof realm.Promise
+                && !(animation.ready instanceof Promise);
+              const handler = () => {};
+              animation.id = "retained";
+              animation.timeline = null;
+              animation.onfinish = handler;
+              const updated = effect.setKeyframes([{ opacity: 0.5 }]) === undefined;
+              return initial && promises && animation.id === "retained"
+                && animation.timeline === null && animation.onfinish === handler
+                && animation.effect === effect && effect instanceof realm.KeyframeEffect
+                && effect.target === target && updated;
+            })()
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn animation_accessors_reject_incompatible_receivers() {
     let mut vm = new_parsed_test_vm(
         "https://animation-receiver.test/",
@@ -41,68 +78,6 @@ fn animation_accessors_reject_incompatible_receivers() {
         )
         .unwrap(),
         "true",
-    );
-}
-
-#[test]
-fn element_animation_dispatches_finish_to_event_target_listeners() {
-    let mut vm = new_parsed_test_vm(
-        "https://animation-finish-event.test/",
-        "<!doctype html><body><div></div>",
-    );
-    vm.eval(
-        r#"
-        const animation = document.querySelector("div").animate([{opacity: 0}, {opacity: 1}], 125);
-        const events = [];
-        animation.addEventListener("finish", function (event) {
-          events.push([
-            this === animation,
-            event.target === animation,
-            event.isTrusted,
-            event instanceof AnimationPlaybackEvent,
-            event.currentTime,
-            Number.isFinite(event.timelineTime) && event.timelineTime >= 0,
-          ]);
-        }, {once: true});
-        animation.onfinish = event => events.push([event.type, animation.playState]);
-        "#,
-    )
-    .expect("Element.animate() should expose the EventTarget methods");
-    assert_eq!(
-        vm.eval("JSON.stringify([animation instanceof EventTarget, animation.timeline === document.timeline, events])")
-            .unwrap(),
-        r#"[true,true,[[true,true,true,true,125,true],["finish","finished"]]]"#,
-    );
-}
-
-#[test]
-fn animation_playback_event_snapshots_effect_end_and_unresolved_timeline() {
-    let mut vm = new_parsed_test_vm(
-        "https://animation-finish-time.test/",
-        "<!doctype html><body><div></div>",
-    );
-    assert_eq!(
-        vm.eval(
-            r#"
-            const effect = new KeyframeEffect(document.querySelector("div"), [], {
-              delay: 25, duration: 40, endDelay: -5, iterations: 2,
-            });
-            const animation = new Animation(effect, null);
-            let finished;
-            animation.onfinish = event => finished = event;
-            animation.finish();
-            animation.effect = null;
-            const time = new CSSUnitValue(6, "ms");
-            const synthetic = new AnimationPlaybackEvent("finish", {currentTime: time});
-            JSON.stringify([
-              finished.currentTime, finished.timelineTime,
-              finished.bubbles, finished.cancelable,
-              synthetic.currentTime === time, synthetic.timelineTime, synthetic.isTrusted,
-            ]);
-            "#,
-        )
-        .unwrap(),
-        "[100,null,false,false,true,null,false]",
     );
 }
 
@@ -195,11 +170,13 @@ fn animation_effect_setter_validates_before_changing_the_active_animation() {
     );
 }
 
-#[test]
-fn animation_internal_callback_state_ignores_public_spoofing() {
-    let mut vm = new_parsed_test_vm(
+#[tokio::test]
+async fn animation_internal_callback_state_ignores_public_spoofing() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_parsed_page_task_executor_test_vm(
         "https://animations-callback-slots.test/page.html",
         "<!doctype html><body></body>",
+        &loader,
     );
 
     let initial = vm
@@ -224,7 +201,7 @@ fn animation_internal_callback_state_ignores_public_spoofing() {
               const target = document.body.appendChild(document.createElement("div"));
               const animation = target.animate(
                 { backgroundImage: ["url(real.png)", "url(real.png)"] },
-                { duration: 1 }
+                { duration: 1, fill: "forwards" }
               );
               const ownNames = Object.getOwnPropertyNames(animation)
                 .filter(name => name.startsWith("__moliAnimation"))
@@ -260,6 +237,22 @@ fn animation_internal_callback_state_ignores_public_spoofing() {
         .expect("Animation internal callback spoofing setup should evaluate");
     assert_eq!(initial, r#"{"ownNames":[],"events":[]}"#);
 
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if vm.eval("__animationCallbackEvents.length").unwrap() == "1" {
+                break;
+            }
+            if !vm
+                .run_one_oldest_ready_page_task_executor_turn(&loader)
+                .await
+                .unwrap()
+            {
+                assert!(vm.wait_for_task_executor_work_arrival().await);
+            }
+        }
+    })
+    .await
+    .expect("native animation completion must settle the actual finished promise");
     let settled = vm
         .eval("JSON.stringify(globalThis.__animationCallbackEvents)")
         .expect("Animation internal callback promise should settle");
@@ -369,8 +362,8 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
             (() => {
               const target = document.getElementById("target");
               const realEffect = new KeyframeEffect(target, [
-                { backgroundImage: "url(real.png)" }
-              ], 1000);
+                { backgroundImage: "url(real.png)" }, { backgroundImage: "url(real.png)" }
+              ], {duration:1000,fill:"both"});
               const animation = new Animation(realEffect, document.timeline);
               let onfinishCount = 0;
               animation.onfinish = () => {
@@ -437,7 +430,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
               const realStateAfterFinish = animation.playState;
               const realOnfinishCount = onfinishCount;
               realEffect.setKeyframes([
-                { backgroundImage: "url(updated.png)" }
+                { backgroundImage: "url(updated.png)" },{ backgroundImage: "url(updated.png)" }
               ]);
               animation.cancel();
               const realAfterCancel = getComputedStyle(target).backgroundImage;
@@ -447,15 +440,19 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 
               const fakeAnimation = Object.create(Animation.prototype);
               const fakeEffect = Object.create(KeyframeEffect.prototype);
-              KeyframeEffect.prototype.setKeyframes.call(fakeEffect, [
+              let effectRejected=false;
+              try {KeyframeEffect.prototype.setKeyframes.call(fakeEffect, [
                 { backgroundImage: "url(fake-own.png)" }
-              ]);
+              ]);} catch(error) {effectRejected=error instanceof TypeError;}
+              if(!effectRejected)throw new Error('unbranded KeyframeEffect must be rejected');
               const fakeEffectOwnSlots = Object.getOwnPropertyNames(fakeEffect)
                 .filter(name => name.startsWith("__moliKeyframeEffect"))
                 .sort();
 
               const before = target.style.backgroundImage || "";
-              Animation.prototype.play.call(fakeAnimation);
+              let playRejected=false;
+              try {Animation.prototype.play.call(fakeAnimation);}catch(error){playRejected=error instanceof TypeError;}
+              if(!playRejected)throw new Error('unbranded Animation must be rejected');
               const afterPlay = target.style.backgroundImage || "";
               const fakeAnimationOwnSlotsAfterPlay = Object.getOwnPropertyNames(fakeAnimation)
                 .filter(name => name.startsWith("__moliAnimation"))
@@ -465,7 +462,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
                 Animation.prototype.finish.call(fakeAnimation);
                 finish = "ok";
               } catch (error) {
-                finish = `throw:${error && error.message}`;
+                finish = `throw:${error && error.name}`;
               }
               const afterFinish = target.style.backgroundImage || "";
 
@@ -499,7 +496,7 @@ fn animation_private_slots_ignore_reflection_and_spoofing() {
 
     assert_eq!(
         result,
-        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"ok","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|1|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
+        r#"{"animationOwnSlots":[],"keyframeOwnSlots":[],"pollutedAnimationOwnSlots":["__moliAnimationEffect","__moliAnimationFinishedResolve","__moliAnimationOnfinish","__moliAnimationPlayState"],"pollutedKeyframeOwnSlots":["__moliKeyframeEffectKeyframes"],"fakeEffectOwnSlots":[],"fakeAnimationOwnSlotsAfterPlay":[],"finish":"throw:TypeError","real":"running|url(\"https://animations-declared-slots.test/real.png\")|ok|finished|0|none|url(\"https://animations-declared-slots.test/updated.png\")","fake":"||"}"#
     );
 }
 

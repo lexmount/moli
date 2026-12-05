@@ -108,6 +108,7 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
                     CdpInitialStoragePartition::memory(),
                     config,
                 );
+            scheduler.page_screencast_interval_ms = 17;
             // Target creation materializes a real initial Document. The registration
             // and AwaitingAck state below come from actual commands and capture.
             let created = command(
@@ -157,7 +158,20 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
             let first_due = scheduler
                 .next_page_screencast_deadline()
                 .expect("first capture deadline");
-            let capture_started = first_due + std::time::Duration::from_millis(100);
+            // Send deterministic renderer ticks while keeping the real capture
+            // and protocol backpressure state below.
+            let (ticks, latest) = tokio::sync::watch::channel(None);
+            scheduler
+                .page_screencasts
+                .get_mut(&session_key)
+                .unwrap()
+                .presentation
+                .as_mut()
+                .expect("Realtime presentation")
+                .latest = latest;
+            let sampled_at = first_due + std::time::Duration::from_millis(1);
+            ticks.send_replace(Some(sampled_at.into_std()));
+            let capture_started = sampled_at + std::time::Duration::from_millis(4);
             let mut captures = scheduler.start_due_page_screencast_captures(capture_started);
             assert_eq!(
                 captures.len(),
@@ -175,7 +189,8 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
             let interval =
                 std::time::Duration::from_millis(u64::from(scheduler.page_screencast_interval_ms))
                     * 3;
-            let next_due = first_due + interval;
+            let fallback = super::PAGE_SCREENCAST_IDLE_POLL_INTERVAL;
+            let next_due = capture_started + fallback;
             let emitted_at = next_due + std::time::Duration::from_millis(10);
             let frame = scheduler
                 .complete_page_screencast_capture(completed, emitted_at)
@@ -212,6 +227,19 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
             );
             let blocked_due = scheduler.page_screencasts[&session_key].next_due_at;
             assert_eq!(blocked_due, next_due);
+            let next_tick = sampled_at + interval;
+            let early_tick = next_tick - std::time::Duration::from_millis(1);
+            ticks.send_replace(Some(early_tick.into_std()));
+            assert_eq!(
+                scheduler.page_screencasts[&session_key].capture_deadline(),
+                next_due
+            );
+            ticks.send_replace(Some(next_tick.into_std()));
+            assert_eq!(
+                scheduler.page_screencasts[&session_key].capture_deadline(),
+                next_tick
+            );
+            assert!(scheduler.next_page_screencast_deadline().is_none());
             let far_due = emitted_at + std::time::Duration::from_secs(3600);
             assert!(blocked_due <= far_due);
             // This is an explicit scheduler poll input, not elapsed wall time. Even
@@ -242,11 +270,11 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
                     "params": {"sessionId": registration.generation()}}),
             )
             .await;
-            assert_eq!(scheduler.next_page_screencast_deadline(), Some(next_due));
+            assert_eq!(scheduler.next_page_screencast_deadline(), Some(next_tick));
 
             let mut captures = scheduler.start_due_page_screencast_captures(far_due);
             assert_eq!(captures.len(), 1, "skip missed intervals");
-            let next_due = far_due + interval;
+            let next_due = far_due + fallback;
             let completed = captures.pop().expect("overdue capture").wait().await;
             assert!(
                 scheduler
@@ -258,6 +286,21 @@ async fn screencast_awaiting_ack_and_stopped_generation_have_no_capture_work() {
                 "the page has no new visual state"
             );
             assert_eq!(scheduler.next_page_screencast_deadline(), Some(next_due));
+
+            let retry = far_due + super::PAGE_SCREENCAST_RETRY_INTERVAL;
+            scheduler
+                .page_screencasts
+                .get_mut(&session_key)
+                .unwrap()
+                .retry_at(retry);
+            let before_retry = retry - std::time::Duration::from_millis(1);
+            ticks.send_replace(Some(before_retry.into_std()));
+            assert_eq!(scheduler.next_page_screencast_deadline(), Some(retry));
+            assert!(
+                scheduler
+                    .start_due_page_screencast_captures(before_retry)
+                    .is_empty()
+            );
 
             command(
         &mut scheduler,

@@ -146,6 +146,297 @@ fn realtime_autofocus_and_animation_scan_share_the_ordered_frame() {
 }
 
 #[test]
+fn realtime_playback_finish_uses_the_frame_before_raf() {
+    run_page_vm_large_stack_async_test("realtime-playback-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+            globalThis.events = [];
+            const animation = document.body.animate({opacity: [0, 1]}, 1000);
+            animation.onfinish = event => events.push([event.type, event.currentTime, event.isTrusted]);
+            animation.finish();
+            requestAnimationFrame(() => events.push("raf"));
+        "#,
+            )
+            .unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[["finish",1000,true],"raf"]"#
+        );
+    });
+}
+
+#[test]
+fn realtime_document_open_finishes_the_playback_batch_before_raf() {
+    run_page_vm_large_stack_async_test("realtime-playback-document-open", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-document-open").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.events = [];
+                const first = new Animation(new KeyframeEffect(null, [], 1000));
+                const second = new Animation(new KeyframeEffect(null, [], 2000));
+                const later = new Animation(new KeyframeEffect(null, [], 3000));
+                first.onfinish = event => {
+                    events.push(event.currentTime);
+                    document.open();
+                    document.write('<!doctype html><body>replacement</body>');
+                    document.close();
+                    later.finish();
+                    requestAnimationFrame(() => events.push('raf'));
+                };
+                second.onfinish = event => events.push(event.currentTime);
+                later.onfinish = event => events.push(event.currentTime);
+                first.finish();
+                second.finish();
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[1000,2000,"raf"]"#
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[1000,2000,"raf",3000]"#
+        );
+    });
+}
+
+#[test]
+fn realtime_document_open_during_ready_resolution_keeps_the_notification_batch() {
+    run_page_vm_large_stack_async_test("realtime-playback-ready-document-open", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-ready-document-open").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.events = [];
+                let readyCount = 0;
+                let opened = false;
+                const motions = [0, 1].map(() => new Animation(new KeyframeEffect(null, [], 1000)));
+                for (const motion of motions) {
+                    motion.play();
+                    motion.ready.then(() => { readyCount++; });
+                }
+                for (const motion of motions) {
+                    Object.defineProperty(motion, 'then', {
+                        get() {
+                            if (!opened) {
+                                opened = true;
+                                events.push(['open', readyCount]);
+                                document.open();
+                                document.write('<!doctype html><body>replacement</body>');
+                                document.close();
+                                requestAnimationFrame(() => {
+                                    events.push(['raf', readyCount, motions.map(a => a.pending)]);
+                                });
+                            }
+                            return undefined;
+                        }
+                    });
+                }
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"[["open",0],["raf",2,[false,false]]]"#
+        );
+    });
+}
+
+#[test]
+fn realtime_ready_resolution_survives_reentrant_cancel_and_replay() {
+    run_page_vm_large_stack_async_test("realtime-playback-ready-reentry", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-playback-ready-reentry").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        page.vm_mut()
+            .eval(
+                r#"
+                window.firstFrame = null;
+                const motions = [0, 1, 2].map(() => new Animation(new KeyframeEffect(null, [], 1000)));
+                const states = motions.map(() => 'pending');
+                let cancelled, replayed, replacementState = 'pending', newPromise;
+                const originalReady = motions.map((motion, i) => {
+                    motion.play();
+                    const ready = motion.ready;
+                    ready.then(() => { states[i] = 'fulfilled'; }, error => { states[i] = error.name; });
+                    return ready;
+                });
+                motions.forEach((motion, index) => {
+                    Object.defineProperty(motion, 'then', {
+                        get() {
+                            if (!cancelled) {
+                                cancelled = motions[(index + 1) % motions.length];
+                                replayed = motions[(index + 2) % motions.length];
+                                cancelled.cancel();
+                                replayed.cancel();
+                                replayed.play();
+                                const ready = replayed.ready;
+                                newPromise = ready !== originalReady[(index + 2) % motions.length];
+                                ready.then(() => { replacementState = 'fulfilled'; });
+                            }
+                            return undefined;
+                        }
+                    });
+                });
+                requestAnimationFrame(() => {
+                    firstFrame = [states.slice(), cancelled.pending, replayed.pending, newPromise, replacementState];
+                });
+                "#,
+            )
+            .unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(firstFrame)").unwrap(),
+            r#"[["fulfilled","fulfilled","fulfilled"],false,true,true,"pending"]"#
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("replacementState").unwrap(), "fulfilled");
+    });
+}
+
+#[test]
+fn realtime_natural_finish_dispatches_in_scheduled_order_before_raf() {
+    use std::time::Instant;
+
+    run_page_vm_large_stack_async_test("realtime-natural-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-natural-finish").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                globalThis.events = [];
+                const slow = document.body.animate({opacity:[0,1]}, 80);
+                const fast = document.body.animate({opacity:[0,1]}, 20);
+                const timelineTime = document.timeline.currentTime;
+                slow.startTime = fast.startTime = timelineTime;
+                slow.onfinish = () => events.push('slow');
+                fast.onfinish = () => events.push('fast');
+                fast.finished.then(() => {
+                    events.push('promise');
+                    requestAnimationFrame(() => events.push('raf'));
+                });
+            "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+
+        // One rendering opportunity observes both natural boundaries.
+        {
+            let runtime = host.borrow();
+            runtime.set_realtime_opportunity_clock_for_test(start + Duration::from_millis(100));
+            let owner = runtime
+                .current_window_document_task_target_for_dispatch_scope(
+                    crate::native_bridge::OwnerDispatchScope::Top,
+                )
+                .unwrap();
+            runtime.queue_animation_timeline_tick_for_owner(owner);
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"["promise","fast","slow","raf"]"#,
+        );
+    });
+}
+
+#[test]
+fn realtime_animation_created_in_an_iframe_finishes_in_its_timing_document() {
+    use std::time::Instant;
+
+    run_page_vm_large_stack_async_test("realtime-cross-document-finish", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/realtime-cross-document-finish").unwrap(),
+        );
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                    globalThis.events = [];
+                    const frame = document.body.appendChild(document.createElement('iframe'));
+                    const creator = frame.contentWindow;
+                    const effect = new creator.KeyframeEffect(document.body, { opacity: [0, 1] }, 100);
+                    const animation = new creator.Animation(effect, document.timeline);
+                    animation.onfinish = () => events.push('finish');
+                    animation.finished.then(() => {
+                        events.push('promise');
+                        requestAnimationFrame(() => events.push('raf'));
+                    });
+                    animation.play();
+                    "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(page.vm_mut().eval("JSON.stringify(events)").unwrap(), "[]");
+        {
+            let runtime = host.borrow();
+            runtime.set_realtime_opportunity_clock_for_test(start + Duration::from_millis(150));
+            let documents = runtime.realtime_animation_frame_documents();
+            assert_eq!(documents.len(), 2);
+            for document in documents {
+                runtime.queue_animation_timeline_tick_for_owner(document);
+            }
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(events)").unwrap(),
+            r#"["promise","finish","raf"]"#,
+        );
+    });
+}
+
+#[test]
 fn realtime_scroll_survives_explicit_document_open_before_and_during_delivery() {
     run_page_vm_large_stack_async_test("realtime-scroll-document-open", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

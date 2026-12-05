@@ -55,6 +55,19 @@ pub(crate) fn sample_realtime_intersections(
     Ok(())
 }
 
+pub(crate) fn has_active_realtime_intersection_observers(host: &PageScriptHost) -> bool {
+    host.observers(&OBSERVER_STORE_ACCESS)
+        .intersection_observers
+        .values()
+        .any(|state| {
+            !state.observed_targets.is_empty()
+                && state
+                    .callback
+                    .document_target(host)
+                    .is_some_and(|target| host.realtime_rendering_target_is_runnable(target))
+        })
+}
+
 pub(crate) fn next_realtime_intersection_deadline(host: &PageScriptHost) -> Option<Instant> {
     host.observers(&OBSERVER_STORE_ACCESS)
         .intersection_observers

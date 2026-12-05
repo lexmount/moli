@@ -1,41 +1,117 @@
 use super::*;
 use crate::web_api_interfaces;
-pub(super) use moli_webapi::animation::{
-    ANIMATION_EFFECT_SLOT, ANIMATION_FINISH_TOKEN_SLOT, ANIMATION_FINISHED_RESOLVE_SLOT,
-    ANIMATION_PLAY_STATE_SLOT, ANIMATION_START_TIME_SLOT, ANIMATION_TIMELINE_SLOT,
-    KEYFRAME_EFFECT_END_TIME_SLOT, KEYFRAME_EFFECT_KEYFRAMES_SLOT, KEYFRAME_EFFECT_TARGET_SLOT,
-    animation_effect_getter, animation_start_time_getter, keyframe_effect_constructor_callback,
-    require_animation_receiver,
-};
-use moli_webapi::events::value::construct_native_animation_playback_event;
 use moli_webapi_declare::{WebApiFunctionTemplate, WebApiObject};
-use moli_webidl as webidl;
 
 use crate::native_bridge::node_runtime_and_handle_from_object;
 use crate::util::{get_private_object, get_private_value, set_private_value};
 
-mod element_registry;
+mod keyframe_input;
+mod operations;
+mod promises;
 mod timeline;
-
-const ANIMATION_MICROTASK_ANIMATION_SLOT: &str = "__moliAnimationMicrotaskAnimation";
-const ANIMATION_MICROTASK_TOKEN_SLOT: &str = "__moliAnimationMicrotaskToken";
-const CSS_ANIMATION_TARGET_SLOT: &str = "__moliCssAnimationTarget";
+mod timing_input;
+mod wrapper_roots;
+mod wrappers;
+use crate::{
+    animation_bindings,
+    animation_model::{Effect, KeyframeEffect},
+};
+pub(crate) use promises::PlaybackNotificationPublication;
+pub(super) use wrappers::animation_target_in_realm;
+pub(crate) use wrappers::dispatch_animation_playback;
 
 #[derive(WebApiFunctionTemplate)]
 #[webapi(interface = web_api_interfaces::Animation, enumerable)]
 struct AnimationPrototypeMethodsDeclaration {
-    #[webapi(method, length = 0, callback = animation_play_callback, receiver = false)]
+    #[webapi(
+        accessor_property,
+        getter = animation_id_getter_callback,
+        setter = animation_id_setter_callback
+    )]
+    id: (),
+    #[webapi(method, length = 0, callback = animation_play_callback)]
     play: (),
     #[webapi(method, length = 0, callback = animation_pause_callback)]
     pause: (),
     #[webapi(method, length = 0, callback = animation_cancel_callback)]
     cancel: (),
-    #[webapi(method, length = 0, callback = animation_finish_callback, receiver = false)]
+    #[webapi(method, length = 0, callback = animation_finish_callback)]
     finish: (),
     #[webapi(method, length = 0, callback = animation_reverse_callback)]
     reverse: (),
     #[webapi(method, length = 0, callback = animation_commit_styles_callback)]
     commit_styles: (),
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Animation, enumerable)]
+struct AnimationEventHandlersDeclaration {
+    #[webapi(accessor_property,
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "onfinish"), setter_data = v8str(scope, "onfinish"))]
+    onfinish: (),
+    #[webapi(accessor_property,
+        getter = simple_event_target_handler_getter_callback,
+        setter = simple_event_target_handler_setter_callback,
+        data = v8str(scope, "oncancel"), setter_data = v8str(scope, "oncancel"))]
+    oncancel: (),
+}
+
+fn animation_id_getter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "id getter") {
+        return;
+    }
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
+        return;
+    };
+    if let Some(id) = v8_string(scope, &instance.borrow().id) {
+        rv.set(id.into());
+    }
+}
+
+fn animation_id_setter_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "id setter") {
+        return;
+    }
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
+        return;
+    };
+    let id = match crate::webidl::convert::<crate::webidl::DomString>(
+        scope,
+        args.get(0),
+        crate::webidl::Context::member("Animation", "id"),
+    ) {
+        Ok(id) => id.0,
+        Err(error) => {
+            crate::webidl::throw_error(scope, &error);
+            return;
+        }
+    };
+    instance.borrow_mut().id = id;
+}
+
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::KeyframeEffect, enumerable)]
+struct KeyframeEffectPrototypeDeclaration {
+    #[webapi(method, length = 1, callback = keyframe_effect_set_keyframes_callback)]
+    set_keyframes: (),
+    #[webapi(accessor_property,getter=keyframe_effect_target_getter,setter=keyframe_effect_target_setter)]
+    target: (),
+    #[webapi(method,length=0,callback=keyframe_effect_update_timing_callback)]
+    update_timing: (),
+    #[webapi(method,length=0,callback=keyframe_effect_get_timing_callback)]
+    get_timing: (),
+    #[webapi(method,length=0,callback=keyframe_effect_get_computed_timing_callback)]
+    get_computed_timing: (),
 }
 
 #[derive(WebApiFunctionTemplate)]
@@ -47,13 +123,37 @@ struct ElementAnimationPrototypeDeclaration {
     get_animations: (),
 }
 
-#[derive(WebApiObject)]
-#[webapi(plain)]
-struct AnimationFinishMicrotaskPayloadDeclaration<'s> {
-    #[webapi(slot = ANIMATION_MICROTASK_ANIMATION_SLOT)]
-    animation: v8::Local<'s, v8::Object>,
-    #[webapi(slot = ANIMATION_MICROTASK_TOKEN_SLOT)]
-    token: f64,
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface=web_api_interfaces::Animation,enumerable)]
+struct AnimationTimeAccessors {
+    #[webapi(accessor_property="currentTime",getter=animation_current_time_getter,setter=animation_current_time_setter)]
+    current_time: (),
+    #[webapi(accessor_property="playbackRate",getter=animation_playback_rate_getter,setter=animation_playback_rate_setter)]
+    playback_rate: (),
+}
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface=web_api_interfaces::CSSAnimation,enumerable)]
+struct CssAnimationAccessors {
+    #[webapi(accessor_property="animationName",getter=css_animation_name_getter)]
+    animation_name: (),
+}
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface=web_api_interfaces::CSSTransition,enumerable)]
+struct CssTransitionAccessors {
+    #[webapi(accessor_property="transitionProperty",getter=css_animation_name_getter)]
+    transition_property: (),
+}
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface = web_api_interfaces::Document, enumerable)]
+struct DocumentAnimationAccessors {
+    #[webapi(accessor_property,getter=document_timeline_getter)]
+    timeline: (),
+}
+#[derive(WebApiFunctionTemplate)]
+#[webapi(interface=web_api_interfaces::AnimationTimeline,enumerable)]
+struct TimelineAccessors {
+    #[webapi(accessor_property="currentTime",getter=timeline::timeline_current_time_getter)]
+    current_time: (),
 }
 
 pub(super) fn install_animation_template_bindings<'s>(
@@ -61,24 +161,22 @@ pub(super) fn install_animation_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
-    moli_webapi::animation::install_value_template_bindings(scope, template, interface_name);
     let prototype = template.prototype_template(scope);
     match interface_name {
         "Animation" => {
             AnimationPrototypeMethodsDeclaration::initialize_prototype_template(scope, prototype);
+            AnimationTimeAccessors::initialize_prototype_template(scope, prototype);
+            AnimationEventHandlersDeclaration::initialize_prototype_template(scope, prototype);
+        }
+        "CSSAnimation" => CssAnimationAccessors::initialize_prototype_template(scope, prototype),
+        "CSSTransition" => CssTransitionAccessors::initialize_prototype_template(scope, prototype),
+        "Document" => DocumentAnimationAccessors::initialize_prototype_template(scope, prototype),
+        "AnimationTimeline" => TimelineAccessors::initialize_prototype_template(scope, prototype),
+        "KeyframeEffect" => {
+            KeyframeEffectPrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "Element" => {
             ElementAnimationPrototypeDeclaration::initialize_prototype_template(scope, prototype);
-        }
-        "Document" => {
-            timeline::DocumentTimelineAttributeDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
-        }
-        "AnimationTimeline" => {
-            timeline::AnimationTimelinePrototypeDeclaration::initialize_prototype_template(
-                scope, prototype,
-            );
         }
         _ => {}
     }
@@ -87,19 +185,170 @@ pub(super) fn install_animation_template_bindings<'s>(
 pub(super) fn animation_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
-    rv: v8::ReturnValue<'_, v8::Value>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let default_timeline = if args.is_construct_call() && args.get(1).is_undefined() {
-        timeline::current_document_timeline(scope)
+    if !args.is_construct_call() {
+        throw_type_error(
+            scope,
+            "Failed to construct 'Animation': Please use the 'new' operator.",
+        );
+        return;
+    }
+    if !operations::validate_effect(scope, args.get(0))
+        || !timeline::validate_timeline(scope, args.get(1))
+    {
+        return;
+    }
+    let effect = if args.get(0).is_null_or_undefined() {
+        v8::null(scope).into()
     } else {
-        None
+        args.get(0)
     };
-    moli_webapi::animation::animation_constructor_with_default_timeline(
+    let timeline = if args.get(1).is_undefined() {
+        timeline::default_timeline(scope)
+    } else {
+        args.get(1)
+    };
+    let _ = wrappers::initialize_animation_object(scope, Some(args.this()), timeline);
+    operations::script_instance(scope, args.this(), effect);
+    operations::set_animation_timeline_value(scope, args.this(), timeline);
+    rv.set(args.this().into());
+}
+
+pub(super) fn keyframe_effect_constructor_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !args.is_construct_call() {
+        throw_type_error(scope, "Please use new KeyframeEffect()");
+        return;
+    }
+    if args.length() == 1
+        && let Ok(source) = v8::Local::<v8::Object>::try_from(args.get(0))
+        && web_api_interfaces::KeyframeEffect::is_instance(scope, source)
+    {
+        let Some(effect) = require_effect_receiver(scope, source) else {
+            return;
+        };
+        operations::synchronize_effect_style(scope, source, &effect);
+        let copy = effect.borrow().detached_copy();
+        let target = copy
+            .target
+            .and_then(|target| wrappers::node_wrapper(scope, target))
+            .map_or_else(|| v8::null(scope).into(), Into::into);
+        let copy = std::rc::Rc::new(std::cell::RefCell::new(copy));
+        wrappers::initialize_effect_object(scope, args.this(), target, copy);
+        rv.set(args.this().into());
+        return;
+    }
+    if !operations::validate_target(scope, args.get(0)) {
+        return;
+    }
+    let target = v8::Local::<v8::Object>::try_from(args.get(0)).ok();
+    let Some(frames) = keyframe_input::keyframes(scope, args.get(1), target) else {
+        return;
+    };
+    let Some(timing) = timing_input::constructor_options(scope, args.get(2)) else {
+        return;
+    };
+    let target_handle = target
+        .and_then(|target| node_runtime_and_handle_from_object(scope, target).ok())
+        .map(|(_, handle)| handle);
+    let mut effect = KeyframeEffect::new(target_handle);
+    operations::apply_effect_timing(&mut effect, timing);
+    effect.set_keyframes(frames);
+    let effect = std::rc::Rc::new(std::cell::RefCell::new(effect));
+    let target = target.map_or_else(|| v8::null(scope).into(), Into::into);
+    wrappers::initialize_effect_object(scope, args.this(), target, effect);
+    rv.set(args.this().into());
+}
+
+fn keyframe_effect_set_keyframes_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    let target = wrappers::effect_target_wrapper(scope, args.this(), &effect);
+    let Some(frames) = keyframe_input::keyframes(scope, args.get(0), target) else {
+        return;
+    };
+    operations::set_effect_keyframes(scope, args.this(), &effect, frames);
+    rv.set_undefined();
+}
+
+fn require_effect_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    object: v8::Local<'s, v8::Object>,
+) -> Option<Effect> {
+    if web_api_interfaces::KeyframeEffect::is_instance(scope, object)
+        && let Some(effect) = animation_bindings::effect(scope, object)
+    {
+        return Some(effect);
+    }
+    throw_type_error(scope, "KeyframeEffect called on incompatible receiver");
+    None
+}
+
+fn require_animation_receiver<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+    member: &str,
+) -> bool {
+    if web_api_interfaces::Animation::is_instance(scope, receiver) {
+        return true;
+    }
+    throw_type_error(
         scope,
-        args,
-        rv,
-        default_timeline,
+        &format!("Animation.{member} called on incompatible receiver."),
     );
+    false
+}
+
+pub(super) fn animation_play_state_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(animation_play_state_value(scope, args.this()));
+}
+
+pub(super) fn animation_pending_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let pending = operations::observe_animation_for_script(scope, args.this())
+        .is_some_and(|a| a.borrow().playback.is_pending());
+    rv.set(v8::Boolean::new(scope, pending).into());
+}
+
+pub(super) fn animation_ready_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(promises::animation_ready_value(scope, args.this()));
+}
+
+pub(super) fn animation_finished_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(promises::animation_finished_value(scope, args.this()));
+}
+
+pub(super) fn animation_effect_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let effect = wrappers::animation_effect_wrapper(scope, args.this());
+    rv.set(effect.map_or_else(|| v8::null(scope).into(), Into::into));
 }
 
 pub(super) fn animation_effect_setter<'s>(
@@ -107,23 +356,46 @@ pub(super) fn animation_effect_setter<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let value = args.get(0);
-    if !value.is_null_or_undefined()
-        && let Err(error) = webidl::convert_with_options::<webidl::InterfaceObject>(
-            scope,
-            value,
-            webidl::Context::member("Animation", "effect"),
-            &webidl::InterfaceOptions {
-                name: "AnimationEffect",
-                brand_check: web_api_interfaces::AnimationEffect::is_instance,
-            },
-        )
-    {
-        webidl::throw_error(scope, &error);
+    operations::set_animation_effect_value(scope, args.this(), args.get(0));
+    rv.set_undefined();
+}
+
+pub(super) fn animation_timeline_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    rv.set(timeline::animation_timeline_value(scope, args.this()));
+}
+
+pub(super) fn animation_timeline_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    operations::set_animation_timeline_value(scope, args.this(), args.get(0));
+    rv.set_undefined();
+}
+
+pub(super) fn animation_start_time_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "startTime getter") {
         return;
     }
-    set_animation_effect_value(scope, args.this(), value);
-    rv.set_undefined();
+    let origin = timeline::animation_origin(scope, args.this());
+    let value = animation_bindings::lookup_instance(scope, args.this()).and_then(|a| {
+        let a = a.borrow();
+        (!a.playback.is_idle()).then_some(())?;
+        a.playback.start_millis(origin?)
+    });
+    rv.set(
+        value
+            .map(|v| v8::Number::new(scope, v).into())
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
 }
 
 pub(super) fn animation_start_time_setter<'s>(
@@ -134,7 +406,7 @@ pub(super) fn animation_start_time_setter<'s>(
     if !require_animation_receiver(scope, args.this(), "startTime setter") {
         return;
     }
-    set_animation_start_time_value(scope, args.this(), args.get(0));
+    operations::set_animation_start_time_value(scope, args.this(), args.get(0));
     rv.set_undefined();
 }
 
@@ -143,6 +415,9 @@ pub(super) fn animation_play_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if !require_animation_receiver(scope, args.this(), "play") {
+        return;
+    }
     animation_play(scope, args.this());
     rv.set_undefined();
 }
@@ -152,8 +427,18 @@ pub(super) fn animation_pause_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_animation_play_state(scope, args.this(), "paused");
-    bump_animation_finish_token(scope, args.this());
+    if !require_animation_receiver(scope, args.this(), "pause") {
+        return;
+    }
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
+        operations::apply_command(
+            scope,
+            args.this(),
+            &instance,
+            moli_animation::AnimationCommand::Pause,
+            "Cannot pause this animation",
+        );
+    }
     rv.set_undefined();
 }
 
@@ -162,10 +447,18 @@ pub(super) fn animation_cancel_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    clear_animation_effect_style(scope, args.this());
-    element_registry::unregister(scope, args.this());
-    set_animation_play_state(scope, args.this(), "idle");
-    bump_animation_finish_token(scope, args.this());
+    if !require_animation_receiver(scope, args.this(), "cancel") {
+        return;
+    }
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
+        operations::apply_command(
+            scope,
+            args.this(),
+            &instance,
+            moli_animation::AnimationCommand::Cancel,
+            "Cannot cancel this animation",
+        );
+    }
     rv.set_undefined();
 }
 
@@ -174,23 +467,42 @@ pub(super) fn animation_finish_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if animation_end_time(scope, args.this()).is_infinite() {
-        moli_v8_util::throw_dom_exception(
-            scope,
-            "InvalidStateError",
-            "An animation with an infinite end time cannot finish.",
-        );
+    if !require_animation_receiver(scope, args.this(), "finish") {
         return;
     }
-    animation_finish(scope, args.this());
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this())
+        && !operations::apply_command(
+            scope,
+            args.this(),
+            &instance,
+            moli_animation::AnimationCommand::Finish,
+            "Cannot finish this animation",
+        )
+    {
+        return;
+    }
     rv.set_undefined();
 }
 
-pub(super) fn animation_reverse_callback(
-    _scope: &mut v8::PinScope<'_, '_>,
-    _args: v8::FunctionCallbackArguments<'_>,
+pub(super) fn animation_reverse_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
+    if !require_animation_receiver(scope, args.this(), "reverse") {
+        return;
+    }
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this())
+        && !operations::apply_command(
+            scope,
+            args.this(),
+            &instance,
+            moli_animation::AnimationCommand::Reverse,
+            "Cannot reverse this animation",
+        )
+    {
+        return;
+    }
     rv.set_undefined();
 }
 
@@ -199,11 +511,10 @@ pub(super) fn animation_commit_styles_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    if let Some(target) = get_private_object(scope, args.this(), CSS_ANIMATION_TARGET_SLOT) {
-        commit_css_animation_styles(scope, target);
-    } else {
-        commit_animation_effect_styles(scope, args.this());
+    if !require_animation_receiver(scope, args.this(), "commit_styles") {
+        return;
     }
+    operations::commit_animation_effect_styles(scope, args.this());
     rv.set_undefined();
 }
 
@@ -222,7 +533,8 @@ fn element_animate_callback<'s>(
     let effect = if args.get(0).is_null_or_undefined() && options.is_null_or_undefined() {
         v8::null(scope).into()
     } else {
-        let Some(effect) = new_keyframe_effect_for_target(scope, args.this(), args.get(0), options)
+        let Some(effect) =
+            new_keyframe_effect_for_target(scope, args.this(), args.get(0), args.get(1))
         else {
             return;
         };
@@ -237,7 +549,7 @@ fn element_animate_callback<'s>(
         v8::undefined(scope).into()
     };
     let timeline = if timeline_option.is_undefined() {
-        timeline::element_timeline(scope, args.this())
+        timeline::timeline_for_element(scope, args.this())
             .map_or_else(|| v8::null(scope).into(), Into::into)
     } else {
         timeline_option
@@ -257,25 +569,20 @@ fn element_get_animations_callback<'s>(
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let mut animations = element_registry::for_element(scope, args.this())
-        .into_iter()
-        .map(v8::Local::<v8::Value>::from)
-        .collect::<Vec<_>>();
-    if let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
-        let runtime = unsafe { &*runtime_ptr };
-        if crate::native_bridge::element::css_animation_start_applies(runtime, handle)
-            && let Some(animation) = new_running_animation(scope)
-        {
-            set_private_value(
-                scope,
-                animation,
-                CSS_ANIMATION_TARGET_SLOT,
-                args.this().into(),
-            );
-            animations.push(animation.into());
+    let mut values = Vec::new();
+    if let Ok((runtime, handle)) = node_runtime_and_handle_from_object(scope, args.this()) {
+        let animations = crate::native_bridge::animation::sampling::animations_for_element(
+            unsafe { &*runtime },
+            handle,
+        );
+        promises::synchronize_cancellations(scope, unsafe { &*runtime });
+        for instance in animations {
+            if let Some(object) = wrappers::wrapper(scope, args.this(), &instance) {
+                values.push(object.into());
+            }
         }
     }
-    rv.set(v8::Array::new_with_elements(scope, &animations).into());
+    rv.set(v8::Array::new_with_elements(scope, &values).into());
 }
 
 fn new_keyframe_effect_for_target<'s>(
@@ -289,362 +596,300 @@ fn new_keyframe_effect_for_target<'s>(
     constructor.new_instance(scope, &[target.into(), keyframes, options])
 }
 
-fn new_running_animation<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-) -> Option<v8::Local<'s, v8::Object>> {
-    let constructor = global_constructor_object(scope, "Animation")
-        .and_then(|constructor| v8::Local::<v8::Function>::try_from(constructor).ok())?;
-    let animation = constructor.new_instance(scope, &[])?;
-    set_animation_play_state(scope, animation, "running");
-    Some(animation)
-}
-
-fn commit_css_animation_styles<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-) {
-    let Ok((runtime_ptr, handle)) = node_runtime_and_handle_from_object(scope, target) else {
-        return;
-    };
-    let runtime = unsafe { &*runtime_ptr };
-    let Some(transform) =
-        crate::native_bridge::element::active_css_animation_transform_value(runtime, handle)
-    else {
-        return;
-    };
-    set_target_style_property(scope, target, "transform", &transform);
-}
-
 fn animation_play<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
-    if animation_play_state(scope, animation) == "running" {
+    let Some(instance) = animation_bindings::lookup_instance(scope, animation) else {
         return;
-    }
-    apply_animation_effect_style(scope, animation);
-    set_animation_play_state(scope, animation, "running");
-    element_registry::register(scope, animation);
-    let token = bump_animation_finish_token(scope, animation);
-    if animation_end_time(scope, animation).is_infinite() {
-        return;
-    }
-    let payload = AnimationFinishMicrotaskPayloadDeclaration::new(animation, token as f64)
-        .bind(scope)
-        .expect("Animation finish microtask payload declaration should bind");
-    if let Some(callback) = v8::Function::builder(animation_finish_microtask_callback)
-        .data(payload.into())
-        .build(scope)
-    {
-        scope.enqueue_microtask(callback);
-    }
+    };
+    operations::apply_command(
+        scope,
+        animation,
+        &instance,
+        moli_animation::AnimationCommand::Play,
+        "Cannot rewind this animation",
+    );
 }
 
-fn apply_animation_effect_style<'s>(
+fn animation_play_state_value<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     animation: v8::Local<'s, v8::Object>,
-) {
-    let Some((target, background_image)) =
-        animation_effect_style_property(scope, animation, &["backgroundImage", "background-image"])
-    else {
-        return;
-    };
-    set_target_background_image(scope, target, &background_image);
-}
-
-fn commit_animation_effect_styles<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) {
-    for (target, property, value) in animation_effect_committable_style_properties(scope, animation)
-    {
-        set_target_style_property(scope, target, property, &value);
-    }
-}
-
-fn clear_animation_effect_style<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) {
-    let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) else {
-        return;
-    };
-    let Some(target) = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) else {
-        return;
-    };
-    set_target_background_image(scope, target, "");
-}
-
-fn animation_effect_committable_style_properties<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> Vec<(v8::Local<'s, v8::Object>, &'static str, String)> {
-    // This only extracts supported Web Animations keyframe object members.
-    // CSS property canonicalization and value normalization stay in the
-    // CSSStyleDeclaration setter reached by set_target_style_property().
-    const COMMITTABLE_PROPERTIES: &[(&str, &[&str])] = &[
-        ("backgroundImage", &["backgroundImage", "background-image"]),
-        ("borderColor", &["borderColor", "border-color"]),
-    ];
-
-    let Some(effect) = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT) else {
-        return Vec::new();
-    };
-    let Some(target) = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT) else {
-        return Vec::new();
-    };
-    let Some(keyframes) = get_private_object(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT) else {
-        return Vec::new();
-    };
-    COMMITTABLE_PROPERTIES
-        .iter()
-        .filter_map(|(property, keyframe_names)| {
-            keyframes_style_value(scope, keyframes, keyframe_names)
-                .map(|value| (target, *property, value))
+) -> v8::Local<'s, v8::Value> {
+    let state = operations::observe_animation_for_script(scope, animation)
+        .map(|a| {
+            a.borrow()
+                .playback
+                .play_state(operations::animation_time(scope))
         })
-        .collect()
+        .unwrap_or(moli_animation::PlayState::Idle);
+    v8str(scope, state.as_str()).into()
 }
 
-fn animation_effect_style_property<'s>(
+fn keyframe_effect_update_timing_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    keyframe_names: &[&'static str],
-) -> Option<(v8::Local<'s, v8::Object>, String)> {
-    let effect = get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)?;
-    let target = get_private_object(scope, effect, KEYFRAME_EFFECT_TARGET_SLOT)?;
-    let keyframes = get_private_object(scope, effect, KEYFRAME_EFFECT_KEYFRAMES_SLOT)?;
-    let value = keyframes_style_value(scope, keyframes, keyframe_names)?;
-    Some((target, value))
-}
-
-fn keyframes_style_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    keyframes: v8::Local<'_, v8::Object>,
-    properties: &[&'static str],
-) -> Option<String> {
-    let mut committed_value = None;
-
-    if let Ok(array) = v8::Local::<v8::Array>::try_from(keyframes) {
-        for index in 0..array.length() {
-            let Some(frame) = array.get_index(scope, index) else {
-                continue;
-            };
-            let Ok(frame) = v8::Local::<v8::Object>::try_from(frame) else {
-                continue;
-            };
-            for property in properties {
-                if let Some(value) = keyframe_property_value(scope, frame, property) {
-                    committed_value = Some(value);
-                }
-            }
-        }
-    } else {
-        for property in properties {
-            if let Some(value) = keyframe_property_value(scope, keyframes, property) {
-                committed_value = Some(value);
-            }
-        }
-    }
-    committed_value
-}
-
-fn keyframe_property_value(
-    scope: &mut v8::PinScope<'_, '_>,
-    frame: v8::Local<'_, v8::Object>,
-    property: &'static str,
-) -> Option<String> {
-    let value = frame.get(scope, v8str(scope, property).into())?;
-    if value.is_null_or_undefined() {
-        return None;
-    }
-    if let Ok(values) = v8::Local::<v8::Array>::try_from(value) {
-        let mut last = None;
-        for index in 0..values.length() {
-            let Some(value) = values.get_index(scope, index) else {
-                continue;
-            };
-            if value.is_null_or_undefined() {
-                continue;
-            }
-            if let Some(value) = value.to_string(scope) {
-                last = Some(value.to_rust_string_lossy(scope));
-            }
-        }
-        return last;
-    }
-    value
-        .to_string(scope)
-        .map(|value| value.to_rust_string_lossy(scope))
-}
-
-fn set_target_background_image<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    value: &str,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    set_target_style_property(scope, target, "backgroundImage", value);
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    let Some(timing) = timing_input::update_options(scope, args.get(0)) else {
+        return;
+    };
+    operations::update_effect_timing(scope, args.this(), &effect, timing);
+    rv.set_undefined();
 }
 
-fn set_target_style_property<'s>(
+#[derive(WebApiObject)]
+#[webapi(plain)]
+struct EffectTimingSnapshot<'s> {
+    #[webapi(data_property, enumerable)]
+    delay: f64,
+    #[webapi(data_property, enumerable)]
+    direction: String,
+    #[webapi(data_property, enumerable)]
+    duration: v8::Local<'s, v8::Value>,
+    #[webapi(data_property, enumerable)]
+    easing: String,
+    #[webapi(data_property, enumerable)]
+    end_delay: f64,
+    #[webapi(data_property, enumerable)]
+    fill: String,
+    #[webapi(data_property, enumerable)]
+    iteration_start: f64,
+    #[webapi(data_property, enumerable)]
+    iterations: f64,
+}
+fn effect_timing_snapshot<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    target: v8::Local<'s, v8::Object>,
-    property: &str,
-    value: &str,
-) {
-    let Some(style) = target.get(scope, v8str(scope, "style").into()) else {
-        return;
-    };
-    let Ok(style) = v8::Local::<v8::Object>::try_from(style) else {
-        return;
-    };
-    let Some(value) = v8::String::new(scope, value) else {
-        return;
-    };
-    let Some(property) = v8::String::new(scope, property) else {
-        return;
-    };
-    let _ = style.set(scope, property.into(), value.into());
-}
-
-fn animation_finish<'s>(scope: &mut v8::PinScope<'s, '_>, animation: v8::Local<'s, v8::Object>) {
-    let current_time = animation_end_time(scope, animation);
-    if animation_play_state(scope, animation) == "finished" || current_time.is_infinite() {
-        return;
-    }
-    element_registry::unregister(scope, animation);
-    set_animation_play_state(scope, animation, "finished");
-    bump_animation_finish_token(scope, animation);
-    if let Some(resolve) = get_private_value(scope, animation, ANIMATION_FINISHED_RESOLVE_SLOT)
-        .and_then(|value| v8::Local::<v8::Function>::try_from(value).ok())
-    {
-        let _ = resolve.call(scope, v8::undefined(scope).into(), &[animation.into()]);
-    }
-    if web_api_interfaces::Animation::is_instance(scope, animation)
-        && let Some(context) = animation.get_creation_context(scope)
-    {
-        let scope = &mut v8::ContextScope::new(scope, context);
-        let timeline_time = get_private_object(scope, animation, ANIMATION_TIMELINE_SLOT)
-            .and_then(|timeline| timeline::current_time(scope, timeline));
-        let Some(event) = construct_native_animation_playback_event(
-            scope,
-            "finish",
-            Some(current_time),
-            timeline_time,
-        ) else {
-            return;
+    effect: &Effect,
+    computed: bool,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let snapshot = {
+        let effect = effect.borrow();
+        let timing = &effect.timing;
+        let duration = match (timing.duration, computed) {
+            (moli_animation::EffectDuration::Auto, false) => v8str(scope, "auto").into(),
+            (duration, _) => v8::Number::new(scope, duration.seconds() * 1000.0).into(),
         };
-        events::mark_event_trusted(scope, event);
-        let _ = dispatch_simple_event_target_event(scope, animation, "finish", event);
+        let fill = if computed {
+            timing.fill.resolved()
+        } else {
+            timing.fill
+        };
+        EffectTimingSnapshot::new(
+            timing.delay.seconds() * 1000.0,
+            timing.direction.clone(),
+            duration,
+            effect.easing.css_text().into_owned(),
+            timing.end_delay.seconds() * 1000.0,
+            fill.as_str().to_owned(),
+            timing.iteration_start,
+            timing.iterations,
+        )
+    };
+    snapshot.bind(scope).ok()
+}
+fn keyframe_effect_get_timing_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    operations::synchronize_effect_style(scope, args.this(), &effect);
+    if let Some(snapshot) = effect_timing_snapshot(scope, &effect, false) {
+        rv.set(snapshot.into());
     }
 }
-
-fn animation_end_time<'s>(
+fn keyframe_effect_get_computed_timing_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> f64 {
-    get_private_object(scope, animation, ANIMATION_EFFECT_SLOT)
-        .and_then(|effect| private_number(scope, effect, KEYFRAME_EFFECT_END_TIME_SLOT))
-        .unwrap_or(0.0)
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    operations::synchronize_effect_style(scope, args.this(), &effect);
+    let Some(snapshot) = effect_timing_snapshot(scope, &effect, true) else {
+        return;
+    };
+    let (end, active, animation) = {
+        let effect = effect.borrow();
+        (
+            effect.timing.end_time() * 1000.0,
+            effect
+                .timing
+                .active_duration()
+                .map_or(f64::INFINITY, |d| d.as_secs_f64() * 1000.0),
+            effect.animation(),
+        )
+    };
+    let (local, progress, iteration) = animation.map_or((None, None, None), |animation| {
+        let state = animation.borrow();
+        let now = operations::animation_time(scope);
+        let sample = state.playback.progress(now);
+        (
+            state.playback.current_seconds(now).map(|v| v * 1000.0),
+            sample.map(|sample| effect.borrow().eased_progress(sample)),
+            sample.map(|sample| sample.iteration),
+        )
+    });
+    for (name, value) in [
+        ("endTime", Some(end)),
+        ("activeDuration", Some(active)),
+        ("localTime", local),
+        ("progress", progress),
+        ("currentIteration", iteration),
+    ] {
+        let value = value
+            .map(|v| v8::Number::new(scope, v).into())
+            .unwrap_or_else(|| v8::null(scope).into());
+        let _ = snapshot.create_data_property(scope, v8str(scope, name).into(), value);
+    }
+    rv.set(snapshot.into());
 }
-
-fn animation_finish_microtask_callback<'s>(
+fn animation_current_time_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "currentTime getter") {
+        return;
+    }
+    let value = operations::observe_animation_for_script(scope, args.this()).and_then(|a| {
+        a.borrow()
+            .playback
+            .current_seconds(operations::animation_time(scope))
+    });
+    rv.set(
+        value
+            .map(|v| v8::Number::new(scope, v * 1000.0).into())
+            .unwrap_or_else(|| v8::null(scope).into()),
+    );
+}
+fn animation_current_time_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Ok(payload) = v8::Local::<v8::Object>::try_from(args.data()) else {
-        return;
-    };
-    let Some(animation) = get_private_object(scope, payload, ANIMATION_MICROTASK_ANIMATION_SLOT)
-    else {
-        return;
-    };
-    let expected_token =
-        private_number(scope, payload, ANIMATION_MICROTASK_TOKEN_SLOT).unwrap_or(-1.0);
-    let current_token =
-        private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0);
-    if (current_token - expected_token).abs() > f64::EPSILON
-        || animation_play_state(scope, animation) != "running"
-    {
+    if !require_animation_receiver(scope, args.this(), "currentTime setter") {
         return;
     }
-    animation_finish(scope, animation);
-}
-
-fn set_animation_effect_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let is_current = matches!(
-        animation_play_state(scope, animation).as_str(),
-        "running" | "paused"
-    );
-    if is_current {
-        element_registry::unregister(scope, animation);
-    }
-    set_private_value(scope, animation, ANIMATION_EFFECT_SLOT, value);
-    if is_current {
-        element_registry::register(scope, animation);
-    }
-}
-
-fn set_animation_start_time_value<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    value: v8::Local<'s, v8::Value>,
-) {
-    let stored = if value.is_null_or_undefined() {
-        v8::null(scope).into()
-    } else if let Some(number) = value.number_value(scope) {
-        v8::Number::new(scope, number).into()
-    } else {
-        value
+    let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) else {
+        return;
     };
-    set_private_value(scope, animation, ANIMATION_START_TIME_SLOT, stored);
-    if !value.is_null_or_undefined() {
-        animation_play(scope, animation);
+    if args.get(0).is_null_or_undefined() {
+        operations::refresh_timeline_for_script(scope, args.this(), &instance);
+        if instance
+            .borrow()
+            .playback
+            .current_seconds(operations::animation_time(scope))
+            .is_some()
+        {
+            throw_type_error(scope, "Cannot make a resolved current time unresolved");
+        }
+        return;
     }
-}
-
-fn animation_play_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> String {
-    private_string(scope, animation, ANIMATION_PLAY_STATE_SLOT).unwrap_or_else(|| "idle".to_owned())
-}
-
-fn set_animation_play_state<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-    state: &'static str,
-) {
-    set_private_value(
+    let value = match crate::webidl::convert::<crate::webidl::Double>(
         scope,
-        animation,
-        ANIMATION_PLAY_STATE_SLOT,
-        v8str(scope, state).into(),
-    );
-}
-
-fn bump_animation_finish_token<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    animation: v8::Local<'s, v8::Object>,
-) -> u32 {
-    let current = private_number(scope, animation, ANIMATION_FINISH_TOKEN_SLOT).unwrap_or(0.0);
-    let next = current as u32 + 1;
-    set_private_value(
+        args.get(0),
+        crate::webidl::Context::member("Animation", "currentTime"),
+    ) {
+        Ok(v) => v.0,
+        Err(e) => {
+            crate::webidl::throw_error(scope, &e);
+            return;
+        }
+    };
+    operations::apply_command(
         scope,
-        animation,
-        ANIMATION_FINISH_TOKEN_SLOT,
-        v8::Number::new(scope, next as f64).into(),
+        args.this(),
+        &instance,
+        moli_animation::AnimationCommand::Seek(value / 1000.0),
+        "Cannot set the animation current time",
     );
-    next
+}
+fn animation_playback_rate_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "playbackRate getter") {
+        return;
+    }
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
+        rv.set_double(instance.borrow().playback.playback_rate());
+    }
+}
+fn animation_playback_rate_setter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if !require_animation_receiver(scope, args.this(), "playbackRate setter") {
+        return;
+    }
+    let value = match crate::webidl::convert::<crate::webidl::Double>(
+        scope,
+        args.get(0),
+        crate::webidl::Context::member("Animation", "playbackRate"),
+    ) {
+        Ok(v) => v.0,
+        Err(e) => {
+            crate::webidl::throw_error(scope, &e);
+            return;
+        }
+    };
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
+        operations::apply_command(
+            scope,
+            args.this(),
+            &instance,
+            moli_animation::AnimationCommand::SetRate(value),
+            "Cannot set the animation playback rate",
+        );
+    }
+}
+fn css_animation_name_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(instance) = animation_bindings::lookup_instance(scope, args.this()) {
+        let name = instance.borrow().name.clone();
+        if let Some(value) = v8::String::new(scope, &name) {
+            rv.set(value.into());
+        }
+    }
+}
+fn document_timeline_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    if let Some(timeline) = timeline::timeline_for_document(scope, args.this()) {
+        rv.set(timeline.into());
+    }
+}
+fn keyframe_effect_target_getter<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    let target = wrappers::effect_target_wrapper(scope, args.this(), &effect);
+    rv.set(target.map_or_else(|| v8::null(scope).into(), Into::into));
 }
 
-use crate::util::private_string_property as private_string;
-
-fn private_number<'s>(
+fn keyframe_effect_target_setter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
-    slot: &'static str,
-) -> Option<f64> {
-    get_private_value(scope, object, slot).and_then(|value| value.number_value(scope))
+    args: v8::FunctionCallbackArguments<'s>,
+    _rv: v8::ReturnValue<'_, v8::Value>,
+) {
+    let Some(effect) = require_effect_receiver(scope, args.this()) else {
+        return;
+    };
+    operations::set_effect_target(scope, args.this(), &effect, args.get(0));
 }

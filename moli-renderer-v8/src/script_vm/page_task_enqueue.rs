@@ -21,6 +21,22 @@ use crate::v8_execution_watchdog::{
 const LIFECYCLE_EVENT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl ScriptVm {
+    /// The selected HTML task owns one sample through callback execution and
+    /// its checkpoint. This guard owns no ScriptVm/Host borrow across awaits.
+    pub(crate) fn enter_animation_task_time(
+        &self,
+        realtime_frame: bool,
+    ) -> crate::animation_clock::AnimationScriptTimeGuard {
+        let host = self._context_host.borrow();
+        let now = if realtime_frame {
+            host.realtime_frame_sample_time()
+                .unwrap_or_else(Instant::now)
+        } else {
+            Instant::now()
+        };
+        host.common.animation_clock.enter_script_time(now)
+    }
+
     pub(super) fn prepare_main_document_event<'event>(
         &self,
         target: EventTargetHandle,

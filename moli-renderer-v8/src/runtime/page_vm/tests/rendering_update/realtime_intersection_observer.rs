@@ -25,6 +25,52 @@ async fn notify(page: &mut PageVm, loader: &crate::network::ResourceRequestClien
 }
 
 #[test]
+fn realtime_intersection_observer_samples_an_advancing_animation_without_raf() {
+    run_page_vm_large_stack_async_test("realtime-animated-intersection", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let mut page = realtime_page(&loader);
+        page.vm_mut().eval(r#"
+            document.body.innerHTML = '<div id=target style="position:fixed;left:-200px;top:0;width:20px;height:20px"></div>';
+            window.intersections = [];
+            window.observer = new IntersectionObserver(([entry]) => intersections.push(entry.isIntersecting));
+            observer.observe(target);
+        "#).unwrap();
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut().eval("JSON.stringify(intersections)").unwrap(),
+            "[false]"
+        );
+
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut()
+                .eval(
+                    r#"
+                window.animation = target.animate({left: ['-200px', '0px', '-200px']}, 1000);
+                animation.startTime = document.timeline.currentTime;
+            "#,
+                )
+                .unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(start + Duration::from_millis(500));
+        run_opportunity(&mut page, &loader).await.unwrap();
+        notify(&mut page, &loader).await;
+        assert_eq!(
+            page.vm_mut()
+                .eval("JSON.stringify([animation.playState, intersections])")
+                .unwrap(),
+            r#"["running",[false,true]]"#,
+        );
+    });
+}
+
+#[test]
 fn realtime_io_css_clip_respects_root_boundary_and_scroll_margin() {
     run_page_vm_large_stack_async_test("realtime-io-css-clip", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

@@ -107,6 +107,65 @@ fn realtime_child_publication_preserves_the_main_retained_scroll_update() {
     });
 }
 
+#[cfg(feature = "devtools")]
+#[test]
+fn realtime_screencast_uses_the_published_animation_sample() {
+    use crate::runtime::{RendererCaptureScreencastFrameReply, RendererScreencastPaintSession};
+    use std::{sync::Arc, time::Instant};
+
+    run_page_vm_large_stack_async_test("realtime-screencast-animation-sample", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/screencast-animation").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        let session = RendererScreencastPaintSession::default();
+        let frames = session.frame_updates(|| Arc::new(tokio::sync::Notify::new()));
+        let request = |known| crate::runtime::RendererCaptureScreencastFrameRequest {
+            paint_session: Some(session.clone()),
+            ..viewport_screencast_request(known)
+        };
+        let RendererCaptureScreencastFrameReply::Captured(initial) =
+            page.capture_screencast_frame(request(None)).unwrap()
+        else {
+            panic!("initial screencast frame");
+        };
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut().eval("document.body.animate([{backgroundColor:'red'},{backgroundColor:'blue'}], 1000); void 0").unwrap();
+        }
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*frames.borrow(), Some(start));
+
+        let middle = start + Duration::from_millis(500);
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(middle);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*frames.borrow(), Some(middle));
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        let RendererCaptureScreencastFrameReply::Captured(sample) = page
+            .capture_screencast_frame(request(Some(initial.visual_state)))
+            .unwrap()
+        else {
+            panic!("animated screencast frame");
+        };
+        assert_ne!(sample.image.bytes, initial.image.bytes);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes);
+
+        drop(frames);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+    });
+}
+
 #[cfg(feature = "molio")]
 #[test]
 fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
@@ -174,6 +233,136 @@ fn realtime_viewport_requests_display_ticks_until_it_is_idle() {
             run_opportunity(&mut page, &loader).await.unwrap();
             assert_eq!(*requests.borrow_and_update(), None);
         }
+    });
+}
+
+#[cfg(feature = "molio")]
+#[test]
+fn realtime_viewport_samples_animations_once_per_frame() {
+    use crate::runtime::RendererViewportSubscription;
+    use moli_layout::PaintColor;
+    use std::{sync::Arc, time::Instant};
+    use tokio::sync::{Notify, watch};
+
+    run_page_vm_large_stack_async_test("realtime-viewport-animation-sample", || async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/viewport-animation").unwrap(),
+        );
+        page.layout_configuration.policy = LayoutPolicy::Realtime;
+        page.vm_mut().set_layout_policy(LayoutPolicy::Realtime);
+        page.vm_mut()
+            .eval("document.body.innerHTML = '<div id=box style=\"width:20px;height:20px;background:red\"></div>'")
+            .unwrap();
+        let (updates, frames) = watch::channel(None);
+        let (display_tick_requests, requests) = watch::channel(None);
+        page.subscribe_viewport_frames(RendererViewportSubscription {
+            surface: crate::protocol_types::ViewportSurface {
+                inner_width: 320,
+                inner_height: 240,
+                device_pixel_ratio: 1.0,
+                ..Default::default()
+            },
+            viewport_revision: 1,
+            initial_pointer_position: Some((12., 12.)),
+            updates,
+            cursor: watch::Sender::new(None),
+            display_tick_requests,
+            resource_wake: Arc::new(Notify::new()),
+        })
+        .unwrap();
+        let width = || {
+            let frame = frames.borrow();
+            frame
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .fragments
+                .iter()
+                .filter_map(|fragment| fragment.solid_fill())
+                .find(|(_, color, _)| *color == PaintColor::new(1., 0., 0., 1.))
+                .unwrap()
+                .0
+                .width
+        };
+        let host = page.vm().context_host_weak_for_test().upgrade().unwrap();
+        let start = Instant::now();
+        host.borrow().set_realtime_opportunity_clock_for_test(start);
+        run_opportunity(&mut page, &loader).await.unwrap();
+        // The first hit updates :hover and requests a follow-up sample.
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(width(), 20.);
+        assert_eq!(*requests.borrow(), None);
+
+        let eval_at_sample = |page: &mut PageVm, script| {
+            let _sample = page.vm().enter_animation_task_time(true);
+            page.vm_mut().eval(script).unwrap();
+        };
+        eval_at_sample(
+            &mut page,
+            "window.motion = box.animate([{width:'20px'}, {width:'120px'}], {duration:1000, fill:'forwards'}); void 0",
+        );
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*requests.borrow(), Some(1));
+
+        let middle = start + Duration::from_millis(500);
+        host.borrow()
+            .set_realtime_opportunity_clock_for_test(middle);
+        page.accept_viewport_display_tick(1, middle);
+        let passes = page.vm().layout_pass_observability_for_test().1;
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(width(), 70.);
+        assert_eq!(page.vm().layout_pass_observability_for_test().1, passes + 1);
+
+        eval_at_sample(&mut page, "motion.pause()");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(width(), 70.);
+        assert_eq!(*requests.borrow(), None);
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+
+        eval_at_sample(&mut page, "motion.play()");
+        run_opportunity(&mut page, &loader).await.unwrap();
+        assert_eq!(*requests.borrow(), Some(1));
+        page.set_document_activity(moli_page_types::DocumentActivity::new(false, false))
+            .unwrap();
+        assert_eq!(*requests.borrow(), None);
+        assert!(
+            page.next_rendering_opportunity_deadline_for_test()
+                .is_none()
+        );
+
+        page.set_document_activity(moli_page_types::DocumentActivity::new(true, true))
+            .unwrap();
+        assert_eq!(*requests.borrow(), Some(1));
+        eval_at_sample(
+            &mut page,
+            "motion.onfinish = event => { window.finishTime = event.currentTime; }; motion.finish()",
+        );
+        page.set_document_activity(moli_page_types::DocumentActivity::new(false, false))
+            .unwrap();
+        while let Some(task) = page
+            .claim_exact_selected_page_task_for_test(PageSelectedTaskTestSelector::RenderingUpdate)
+        {
+            assert_ne!(
+                task.rendering_update_owner_and_kind().unwrap().1,
+                RendererPageRenderingUpdateTaskKind::FrameLifecycle
+            );
+            page.run_claimed_selected_page_task_for_test(task, &loader)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            page.vm_mut().eval("String(window.finishTime)").unwrap(),
+            "1000"
+        );
+        assert_eq!(width(), 70.);
+        assert_eq!(*requests.borrow(), None);
     });
 }
 
