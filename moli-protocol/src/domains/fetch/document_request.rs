@@ -60,12 +60,12 @@ impl PreparedInterceptedNavigationRequest {
         transferred: NavigationResponseTransfer,
     ) -> Self {
         let handle_auth = conn.target_fetch_matches_auth_required_for_owner(
-            &pending.navigation.owner,
+            pending.navigation.owner(),
             &pending.navigation.requested_url,
         );
         let buffered = !navigation::navigation_response_stage_auth_can_stream(auth.as_ref());
         let renderer_runtime = conn
-            .target_owner_identity_for_owner(&pending.navigation.owner)
+            .target_owner_identity_for_owner(pending.navigation.owner())
             .and_then(|(id, _)| conn.browser_context_by_id(&id))
             .map(|context| context.renderer_runtime());
         let request = if auth.is_some() && !pending.auth_retry_budget.try_restart() {
@@ -83,7 +83,7 @@ impl PreparedInterceptedNavigationRequest {
             Some(prepared.map(|mut prepared| {
                 let intercept = conn
                     .target_fetch_subresource_interception_snapshot_for_owner(
-                        &pending.navigation.owner,
+                        pending.navigation.owner(),
                     )
                     .is_some_and(|snapshot| {
                         snapshot.has_request_stage_candidate(
@@ -261,7 +261,7 @@ pub(crate) fn accept_navigation_response(
         .as_ref()
         .expect("request token")
         .clone();
-    if !conn.accepts_pending_document_navigation_for_owner(&pending.navigation.owner, &token) {
+    if !conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), &token) {
         return PreparedFetchNavigationResponse::Superseded;
     }
     let response = match response {
@@ -279,7 +279,7 @@ pub(crate) fn accept_navigation_response(
             {
                 populate_auth_challenge_origin(
                     conn,
-                    &pending.navigation.owner,
+                    pending.navigation.owner(),
                     &head.final_url,
                     &mut challenge,
                 );
@@ -353,7 +353,7 @@ pub(crate) fn accept_navigation_response(
                     false,
                 );
                 let Some(sender) = conn
-                    .background_navigation_completion_sender_for_owner(&pending.navigation.owner)
+                    .background_navigation_completion_sender_for_owner(pending.navigation.owner())
                 else {
                     return PreparedFetchNavigationResponse::Streaming(Box::new(
                         conn.prepare_streaming_navigation_response(
@@ -477,13 +477,13 @@ pub(crate) fn prepare_navigation_redirect(
         .document_navigation_token
         .as_ref()
         .is_some_and(|token| {
-            conn.accepts_pending_document_navigation_for_owner(&pending.navigation.owner, token)
+            conn.accepts_pending_document_navigation_for_owner(pending.navigation.owner(), token)
         })
     {
         return RedirectNavigation::Superseded;
     }
     let Some((id, _)) =
-        conn.allocate_pending_subresource_fetch_request_ids_for_owner(&pending.navigation.owner)
+        conn.allocate_pending_subresource_fetch_request_ids_for_owner(pending.navigation.owner())
     else {
         return RedirectNavigation::Superseded;
     };
@@ -539,7 +539,7 @@ pub(crate) fn prepare_navigation_redirect(
         return RedirectNavigation::Continue(Box::new((pending, executor)));
     }
     pending.interception = Some(executor);
-    let owner = pending.navigation.owner.clone();
+    let owner = pending.navigation.owner().clone();
     let event = super::request_paused_background_event(
         pending.interception_session_id.as_deref(),
         &pending,
