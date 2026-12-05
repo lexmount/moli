@@ -1014,23 +1014,34 @@ impl PageScriptHost {
             return use_services(None);
         };
         state.with_services_for_document(document, self.document_handle(), |services, _| {
-            if services.has_stylesheet_web_fonts()
-                && let Some(resources) = self.stylesheet_resource_snapshot_for_document(document)
-            {
-                return services.with_stylesheet_font_declarations(
-                    resources.web_fonts().iter().filter_map(|resource| {
-                        let font = resource.web_font()?;
-                        Some(moli_layout::WebFontDeclaration {
-                            slot: font.registration_slot(),
-                            source_key: font.resource_key(),
-                            face: font.face(),
-                        })
-                    }),
-                    |services| use_services(Some(services)),
-                );
-            }
-            use_services(Some(services))
+            self.with_inline_svg_font_declarations(document, services, |services| {
+                use_services(Some(services))
+            })
         })
+    }
+
+    pub(super) fn with_inline_svg_font_declarations<R>(
+        &self,
+        document: DomHandle,
+        services: &mut moli_layout::DocumentLayoutServices,
+        use_services: impl FnOnce(&mut moli_layout::DocumentLayoutServices) -> R,
+    ) -> R {
+        if services.has_stylesheet_web_fonts()
+            && let Some(resources) = self.stylesheet_resource_snapshot_for_document(document)
+        {
+            return services.with_stylesheet_font_declarations(
+                resources.web_fonts().iter().filter_map(|resource| {
+                    let font = resource.web_font()?;
+                    Some(moli_layout::WebFontDeclaration {
+                        slot: font.registration_slot(),
+                        source_key: font.resource_key(),
+                        face: font.face(),
+                    })
+                }),
+                use_services,
+            );
+        }
+        use_services(services)
     }
 
     fn prepare_svg_query_geometry(

@@ -70,12 +70,16 @@ pub(super) struct LatestLayoutTreeCache {
 }
 
 impl LatestLayoutTreeCache {
-    pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
+    pub(super) fn slot(&self, document: DomHandle) -> Option<&DocumentLayout> {
         if self.document == Some(document) {
-            self.main.published.as_ref()
+            Some(&self.main)
         } else {
-            self.embedded.get(&document)?.published.as_ref()
+            self.embedded.get(&document)
         }
+    }
+
+    pub(super) fn member(&self, document: DomHandle) -> Option<&PublishedDocumentLayout> {
+        self.slot(document)?.published.as_ref()
     }
 
     pub(super) fn member_mut(

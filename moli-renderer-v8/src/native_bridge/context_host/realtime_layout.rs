@@ -437,8 +437,16 @@ impl PageScriptHost {
              style: &moli_layout::ResolvedLayoutStyle,
              size,
              reuse: Option<moli_layout::InlineSvgReuse<'_, DomHandle>>| {
-                crate::layout_renderer::solve_svg_layout(
-                    self, root, viewport, node, style, size, reuse,
+                let document = self.layout_document_for_source(root)?;
+                let mut services = layouts.slot(document)?.services.borrow_mut();
+                self.with_inline_svg_font_declarations(
+                    document,
+                    services.get_or_insert_with(Default::default),
+                    |services| {
+                        crate::layout_renderer::solve_svg_layout(
+                            self, document, viewport, node, style, size, reuse, services,
+                        )
+                    },
                 )
             };
         let inline_svg =

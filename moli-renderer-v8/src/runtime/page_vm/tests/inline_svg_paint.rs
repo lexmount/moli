@@ -633,7 +633,6 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
             const shadow = byId('shadow-host').attachShadow({mode: 'open'});
             shadow.innerHTML = '<svg width="0" height="0"><defs></defs></svg>';
         "##)?;
-        assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
         let session = crate::runtime::RendererScreencastPaintSession::default();
         let capture = |vm: &mut crate::script_vm::ScriptVm| -> anyhow::Result<_> {
             let snapshot = vm.paint_current_screen_layout(
@@ -651,6 +650,7 @@ async fn realtime_svg_definition_removal_and_scope_move_refresh_retained_paint()
         const RED: [u8; 4] = [255, 0, 0, 255];
         const BLUE: [u8; 4] = [0, 0, 255, 255];
         assert_eq!(capture(vm)?, [RED; 2]);
+        assert_eq!(vm.eval("byId('nested-shape').getBoundingClientRect().width")?, "32");
         let unrelated = vm.retained_inline_svg_for_test("unrelated").expect("unrelated SVG");
         for (mutation, expected) in [
             ("gradient.remove()", BLUE),
