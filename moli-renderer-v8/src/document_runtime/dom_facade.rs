@@ -562,9 +562,9 @@ impl DocumentRuntime {
         handle: DomHandle,
         deep: bool,
     ) -> Option<DomHandle> {
-        let clone = self.dom_host.clone_node(handle, deep)?;
+        let (clone, sources) = self.dom_host.clone_node_with_sources(handle, deep)?;
         let registry_retargets =
-            custom_elements::registry_association_retargets_for_clone(host_ptr, handle, clone);
+            custom_elements::registry_association_retargets_for_clone(host_ptr, clone, &sources);
         custom_elements::apply_registry_association_retargets(host_ptr, &registry_retargets);
         let upgraded =
             custom_elements::with_custom_element_reaction_scope(scope, host_ptr, |scope| {

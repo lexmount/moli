@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{
     registry::{CustomElementRegistryAssociation, RegistryAssociationRetarget},
     registry_clone_association::{
@@ -33,8 +35,8 @@ pub(crate) fn registry_association_retargets_for_import_clone(
 
 pub(crate) fn registry_association_retargets_for_clone(
     host_ptr: *mut PageScriptHost,
-    source_root: DomHandle,
     clone_root: DomHandle,
+    sources: &HashMap<DomHandle, DomHandle>,
 ) -> Vec<RegistryAssociationRetarget> {
     let host = unsafe { &*host_ptr };
     let target_document = host
@@ -48,14 +50,26 @@ pub(crate) fn registry_association_retargets_for_clone(
                 .and_then(Node::owner_document)
         })
         .unwrap_or_else(|| host.dom_host().document_handle());
+    let dom = host.dom_host();
     let mut retargets = Vec::new();
-    collect_registry_association_retargets_for_clone(
-        host,
-        source_root,
-        clone_root,
-        target_document,
-        &mut retargets,
-    );
+    let mut stack = vec![clone_root];
+    while let Some(clone) = stack.pop() {
+        if let Some(&source) = sources.get(&clone)
+            && should_record_import_clone_registry_association(dom, clone)
+        {
+            retargets.push(RegistryAssociationRetarget {
+                handle: clone,
+                association: registry_association_for_clone_source(host, source, target_document),
+            });
+        }
+        stack.extend(dom.child_handles_reversed(clone));
+        stack.extend(
+            dom.node(clone)
+                .and_then(Node::as_element)
+                .and_then(Element::template_contents),
+        );
+        stack.extend(dom.shadow_root_handle(clone));
+    }
     retargets
 }
 
@@ -101,48 +115,6 @@ fn collect_registry_association_retargets_for_import_clone(
                     .shadow_root_uses_null_custom_element_registry(source_shadow)
                     .unwrap_or(false);
             stack.push((source_shadow, clone_shadow, shadow_preserves_null_registry));
-        }
-    }
-}
-
-fn collect_registry_association_retargets_for_clone(
-    host: &PageScriptHost,
-    source: DomHandle,
-    clone: DomHandle,
-    target_document: DomHandle,
-    retargets: &mut Vec<RegistryAssociationRetarget>,
-) {
-    let mut stack = vec![(source, clone)];
-    while let Some((source, clone)) = stack.pop() {
-        if should_record_import_clone_registry_association(host.dom_host(), clone) {
-            retargets.push(RegistryAssociationRetarget {
-                handle: clone,
-                association: registry_association_for_clone_source(host, source, target_document),
-            });
-        }
-
-        let source_children = host.dom_host().child_handles(source).collect::<Vec<_>>();
-        let clone_children = host.dom_host().child_handles(clone).collect::<Vec<_>>();
-        for (source_child, clone_child) in source_children.into_iter().zip(clone_children).rev() {
-            stack.push((source_child, clone_child));
-        }
-        if let (Some(source_template), Some(clone_template)) = (
-            host.dom_host()
-                .node(source)
-                .and_then(Node::as_element)
-                .and_then(Element::template_contents),
-            host.dom_host()
-                .node(clone)
-                .and_then(Node::as_element)
-                .and_then(Element::template_contents),
-        ) {
-            stack.push((source_template, clone_template));
-        }
-        if let (Some(source_shadow), Some(clone_shadow)) = (
-            host.dom_host().shadow_root_handle(source),
-            host.dom_host().shadow_root_handle(clone),
-        ) {
-            stack.push((source_shadow, clone_shadow));
         }
     }
 }
