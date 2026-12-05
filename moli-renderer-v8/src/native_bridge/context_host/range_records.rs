@@ -471,7 +471,7 @@ impl RangeRecordRegistry {
         offset: u32,
     ) {
         for id in ids {
-            let Some(record) = self.records.get_mut(id) else {
+            let Some(record) = self.records.get_mut(id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
@@ -864,7 +864,7 @@ impl PageScriptHost {
         let saved = ids
             .into_iter()
             .filter_map(|id| {
-                let record = ranges.records.get(&id)?;
+                let record = ranges.records.get(&id)?.as_ref()?;
                 let boundaries = [record.start, record.end].map(|mut point| {
                     let container = point.container();
                     if container == source {
@@ -895,7 +895,7 @@ impl PageScriptHost {
             .linked_range_boundaries(dom, &runtime.range_record_registry);
         let ranges = &mut runtime.range_record_registry;
         for (id, boundaries) in saved {
-            let Some(record) = ranges.records.get_mut(&id) else {
+            let Some(record) = ranges.records.get_mut(&id).and_then(Option::as_mut) else {
                 continue;
             };
             let before = record.boundary_index_keys();
