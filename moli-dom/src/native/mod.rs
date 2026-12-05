@@ -3270,7 +3270,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_base_href_does_not_override_a_document_base_url_override() {
+    fn empty_base_href_takes_precedence_over_a_document_base_url_override() {
         let mut host = DomHost::from_dom(NativeDom::new_html(
             url::Url::parse("https://example.test/path/page.html").unwrap(),
         ));
@@ -3287,6 +3287,11 @@ mod tests {
         assert!(host.set_attribute(base, "href", " \n\t "));
         assert!(host.append_child(head, base));
 
+        assert_eq!(
+            host.document_base_url().expect("base URL").as_str(),
+            "https://example.test/path/page.html"
+        );
+        assert!(host.remove_child(head, base));
         assert_eq!(
             host.document_base_url().expect("base URL").as_str(),
             "https://override.test/root/"

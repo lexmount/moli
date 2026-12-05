@@ -45,7 +45,7 @@ fn detached_document_clones_keep_url_and_document_uri_in_sync_with_native_metada
 }
 
 #[test]
-fn document_clone_base_uri_falls_back_to_copied_url_after_base_removal() {
+fn document_clone_base_uri_retains_source_override_after_base_removal() {
     let mut vm = new_storage_test_vm("https://document-clone-base.test/path/page.html");
     let result = vm
         .eval(
@@ -59,9 +59,11 @@ fn document_clone_base_uri_falls_back_to_copied_url_after_base_removal() {
     const originalBase = clone.baseURI;
     if (deep) clone.querySelector('base').remove();
     const base = clone.createElement('base');
-    base.href = 'https://other.example/';
+    base.href = 'overrides/';
     (clone.head || clone).appendChild(base);
     const temporaryBase = clone.baseURI;
+    base.href = '';
+    const emptyBase = clone.baseURI;
     base.remove();
     source.querySelector('base').href = 'https://changed-source.example/';
     const anchor = clone.createElement('a');
@@ -72,7 +74,7 @@ fn document_clone_base_uri_falls_back_to_copied_url_after_base_removal() {
     repeated.appendChild(secondBase);
     secondBase.remove();
     results.push([
-      originalBase, temporaryBase, clone.baseURI, anchor.href, repeated.baseURI
+      originalBase, temporaryBase, emptyBase, clone.baseURI, anchor.href, repeated.baseURI
     ]);
   }
   return JSON.stringify(results);
@@ -80,25 +82,17 @@ fn document_clone_base_uri_falls_back_to_copied_url_after_base_removal() {
 "#,
         )
         .expect("document clone base URI probe should evaluate");
-    let fallback = "https://document-clone-base.test/path/page.html";
+    let expected = serde_json::json!([
+        "https://cdn.example/assets/",
+        "https://document-clone-base.test/path/overrides/",
+        "https://document-clone-base.test/path/page.html",
+        "https://cdn.example/assets/",
+        "https://cdn.example/assets/image.png",
+        "https://cdn.example/assets/"
+    ]);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&result).unwrap(),
-        serde_json::json!([
-            [
-                fallback,
-                "https://other.example/",
-                fallback,
-                "https://document-clone-base.test/path/image.png",
-                fallback
-            ],
-            [
-                "https://cdn.example/assets/",
-                "https://other.example/",
-                fallback,
-                "https://document-clone-base.test/path/image.png",
-                fallback
-            ],
-        ])
+        serde_json::json!([expected, expected])
     );
 }
 

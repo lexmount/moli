@@ -141,16 +141,10 @@ pub(in crate::native_bridge::document) fn build_detached_document_clone_shell<'s
             .ok()?;
     let runtime = unsafe { &mut *clone_runtime };
     runtime.set_inert_document_execution_context(clone_handle, Some(execution_context));
-    let dom_host = runtime.dom_host_mut();
-    dom_host
+    runtime
+        .dom_host_mut()
         .initialize_document_clone_metadata(clone_handle, &metadata)
         .then_some(())?;
-    // The Window-facing clone follows the copied URL after a cloned base element is removed.
-    dom_host
-        .node_mut(clone_handle)?
-        .data_mut()
-        .as_document_mut()?
-        .set_base_url_override(None);
     Some(cloned)
 }
 
