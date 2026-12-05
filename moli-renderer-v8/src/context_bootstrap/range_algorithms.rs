@@ -54,8 +54,9 @@ pub(in crate::context_bootstrap::range_algorithms) use tree_ops::{
     node_handle_for_range_insert, node_handle_for_tree_op, node_type_for_handle,
     node_wrapper_for_handle, node_wrapper_for_handle_prefer_paired, parent_handle,
     previous_sibling_handle, prospective_child_index_after_removal_handle,
-    range_attribute_document_handle, range_insert_move_internal_handle, range_inserted_node_length_handle, range_node_length_handle,
-    range_slice_utf16_string, remove_child_internal_handle, set_character_data_utf16_units_handle,
+    range_attribute_document_handle, range_insert_move_internal_handle,
+    range_inserted_node_length_handle, range_node_length_handle, range_slice_utf16_string,
+    remove_child_internal_handle, set_character_data_utf16_units_handle,
     split_text_internal_handle, validate_pre_insert_internal_handle,
 };
 
