@@ -84,7 +84,7 @@ impl RendererPageServiceWorkerTaskSender {
         publication: ServiceWorkerClientMessagePublication,
     ) -> Result<(), RendererPageServiceWorkerTaskRouteClosed> {
         self.send_internal(RendererServiceWorkerInternalTask::ClientMessagePublication(
-            publication,
+            Box::new(publication),
         ))
     }
 

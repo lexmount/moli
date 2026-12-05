@@ -13,9 +13,11 @@ use std::{
 
 use crate::{
     service_worker_runtime::{
-        ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionId,
+        ServiceWorkerObjectInfo, ServiceWorkerObjectObservation, ServiceWorkerRegistrationId,
+        ServiceWorkerRegistrationObjectInfo, ServiceWorkerVersionId,
         ServiceWorkerVersionLifecycleState, ServiceWorkerVersionSnapshot,
     },
+    types::ServiceWorkerObjectStateChange,
     util::{get_private_value, set_private_value},
 };
 
@@ -48,8 +50,14 @@ pub(super) struct RegistrationAttributes {
 pub(crate) struct PublishedWorker {
     version_id: Option<ServiceWorkerVersionId>,
     script_url: String,
-    initial_state: ServiceWorkerVersionLifecycleState,
-    state: Mutex<ServiceWorkerVersionLifecycleState>,
+    observation: Arc<ServiceWorkerObjectObservation>,
+    state: Mutex<PublishedWorkerState>,
+}
+
+#[derive(Debug)]
+struct PublishedWorkerState {
+    lifecycle: ServiceWorkerVersionLifecycleState,
+    change: Weak<ServiceWorkerObjectStateChange>,
 }
 
 impl PublishedWorker {
@@ -57,12 +65,16 @@ impl PublishedWorker {
         version_id: Option<ServiceWorkerVersionId>,
         script_url: &str,
         state: ServiceWorkerVersionLifecycleState,
+        observation: Arc<ServiceWorkerObjectObservation>,
     ) -> Self {
         Self {
             version_id,
             script_url: script_url.to_owned(),
-            initial_state: state,
-            state: Mutex::new(state),
+            observation,
+            state: Mutex::new(PublishedWorkerState {
+                lifecycle: state,
+                change: Weak::new(),
+            }),
         }
     }
 
@@ -75,19 +87,23 @@ impl PublishedWorker {
     }
 
     pub(super) fn state(&self) -> ServiceWorkerVersionLifecycleState {
-        *self.state.lock()
+        self.state.lock().lifecycle
     }
 
-    pub(super) fn advance_state(&self, state: ServiceWorkerVersionLifecycleState) {
-        let mut current = self.state.lock();
-        *current = (*current).max(state);
+    pub(super) fn apply_state_change(&self, change: &Arc<ServiceWorkerObjectStateChange>) {
+        *self.state.lock() = PublishedWorkerState {
+            lifecycle: change.state,
+            change: Arc::downgrade(change),
+        };
     }
 
-    pub(super) fn observes_state_change(&self, state: ServiceWorkerVersionLifecycleState) -> bool {
-        // A navigation can first expose a controller while older lifecycle
-        // tasks for its retained Window are still queued. Those transitions
-        // precede the creation of this object and have no statechange to deliver.
-        state > self.initial_state && self.state() == state
+    pub(super) fn applied_state_change(
+        &self,
+        change: &Arc<ServiceWorkerObjectStateChange>,
+    ) -> bool {
+        // A state update and its callback can straddle controllerchange. Only
+        // the object that applied the update can dispatch that callback.
+        std::ptr::eq(self.state.lock().change.as_ptr(), Arc::as_ptr(change))
     }
 }
 
@@ -104,7 +120,12 @@ pub(super) struct Worker {
 impl Worker {
     pub(super) fn standalone(script_url: &str, state: ServiceWorkerVersionLifecycleState) -> Self {
         Self {
-            record: Arc::new(PublishedWorker::new(None, script_url, state)),
+            record: Arc::new(PublishedWorker::new(
+                None,
+                script_url,
+                state,
+                Arc::new(ServiceWorkerObjectObservation),
+            )),
             views: Rc::new(Views::default()),
         }
     }
@@ -122,14 +143,8 @@ impl WindowObjects {
         self.storage_key.as_deref()
     }
 
-    pub(crate) fn set_controller(&self, controller: Option<&ServiceWorkerVersionSnapshot>) {
-        *self.controller.borrow_mut() = controller.map(|version| {
-            self.initialize_worker(
-                version.version_id(),
-                version.script_url().as_str(),
-                version.lifecycle_state(),
-            )
-        });
+    pub(crate) fn set_controller(&self, controller: Option<&ServiceWorkerObjectInfo>) {
+        *self.controller.borrow_mut() = controller.map(|info| self.accept_worker_info(info));
     }
 
     pub(super) fn registration(&self, id: ServiceWorkerRegistrationId) -> Option<Rc<Registration>> {
@@ -152,15 +167,15 @@ impl WindowObjects {
 
     pub(super) fn initialize_registration(
         &self,
-        snapshot: &ServiceWorkerRegistrationSnapshot,
+        info: &ServiceWorkerRegistrationObjectInfo,
     ) -> Rc<Registration> {
         self.registrations
             .borrow_mut()
-            .entry(snapshot.registration_id())
+            .entry(info.snapshot.registration_id())
             .or_insert_with(|| {
                 Rc::new(Registration {
-                    storage_key: snapshot.storage_key().to_owned(),
-                    attributes: RefCell::new(self.registration_attributes(snapshot)),
+                    storage_key: info.snapshot.storage_key().to_owned(),
+                    attributes: RefCell::new(self.registration_attributes(info)),
                     views: Views::default(),
                 })
             })
@@ -169,31 +184,32 @@ impl WindowObjects {
 
     pub(super) fn registration_attributes(
         &self,
-        snapshot: &ServiceWorkerRegistrationSnapshot,
+        info: &ServiceWorkerRegistrationObjectInfo,
     ) -> RegistrationAttributes {
-        let worker = |version: &ServiceWorkerVersionSnapshot| {
-            self.initialize_worker(
-                version.version_id(),
-                version.script_url().as_str(),
-                version.lifecycle_state(),
-            )
-        };
+        let worker =
+            |version: Option<&ServiceWorkerVersionSnapshot>,
+             observation: &Option<Arc<ServiceWorkerObjectObservation>>| {
+                version
+                    .zip(observation.as_ref())
+                    .map(|(version, observation)| self.initialize_worker(version, observation))
+            };
+        let snapshot = &info.snapshot;
         RegistrationAttributes {
             update_via_cache: snapshot.update_via_cache().as_str(),
-            installing: snapshot.installing().map(worker),
-            waiting: snapshot.waiting().map(worker),
-            active: snapshot.active().map(worker),
+            installing: worker(snapshot.installing(), &info.installing),
+            waiting: worker(snapshot.waiting(), &info.waiting),
+            active: worker(snapshot.active(), &info.active),
         }
     }
 
     pub(super) fn refresh_registration(
         &self,
         registration: &Registration,
-        snapshot: Option<&ServiceWorkerRegistrationSnapshot>,
+        info: Option<&ServiceWorkerRegistrationObjectInfo>,
     ) {
         let mut attributes = registration.attributes.borrow_mut();
-        if let Some(snapshot) = snapshot {
-            *attributes = self.registration_attributes(snapshot);
+        if let Some(info) = info {
+            *attributes = self.registration_attributes(info);
         } else {
             attributes.installing = None;
             attributes.waiting = None;
@@ -210,16 +226,35 @@ impl WindowObjects {
         }))
     }
 
-    pub(super) fn initialize_worker(
+    pub(super) fn worker_for_state_change(
         &self,
-        version_id: ServiceWorkerVersionId,
-        script_url: &str,
-        state: ServiceWorkerVersionLifecycleState,
+        change: &ServiceWorkerObjectStateChange,
+    ) -> Option<Rc<Worker>> {
+        let worker = self.worker(change.version_id)?;
+        change
+            .observes(&worker.record.observation)
+            .then_some(worker)
+    }
+
+    pub(super) fn accept_worker_info(&self, info: &ServiceWorkerObjectInfo) -> Rc<Worker> {
+        self.initialize_worker(&info.snapshot, &info.observation)
+    }
+
+    fn initialize_worker(
+        &self,
+        snapshot: &ServiceWorkerVersionSnapshot,
+        observation: &Arc<ServiceWorkerObjectObservation>,
     ) -> Rc<Worker> {
+        let version_id = snapshot.version_id();
         if let Some(worker) = self.worker(version_id) {
             return worker;
         }
-        let record = Arc::new(PublishedWorker::new(Some(version_id), script_url, state));
+        let record = Arc::new(PublishedWorker::new(
+            Some(version_id),
+            snapshot.script_url().as_str(),
+            snapshot.lifecycle_state(),
+            observation.clone(),
+        ));
         let views = Rc::new(Views::default());
         self.workers.borrow_mut().insert(
             version_id,

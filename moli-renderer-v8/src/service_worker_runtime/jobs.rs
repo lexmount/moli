@@ -3,7 +3,10 @@ use crate::service_worker_request_ids::{
     ServiceWorkerUnregisterRequestId,
 };
 
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use moli_storage_key::MoliStorageKey;
 use url::Url;
@@ -24,6 +27,7 @@ use super::{
     events::ServiceWorkerRegistrationUpdateResult,
     host::SharedRendererServiceWorkerHost,
     ids::{ServiceWorkerRegistrationId, ServiceWorkerVersionId},
+    object_info::ServiceWorkerRegistrationObjectInfo,
     registration::ServiceWorkerUpdateViaCache,
     run_owner::ServiceWorkerRunOwner,
     script_loading::ServiceWorkerScriptUpdateCheckParams,
@@ -115,7 +119,7 @@ impl ServiceWorkerRegisterJob {
     pub(super) fn send(
         self,
         result: std::result::Result<
-            ServiceWorkerRegistrationSnapshot,
+            ServiceWorkerRegistrationObjectInfo,
             ServiceWorkerRegistrationError,
         >,
     ) {
@@ -148,27 +152,37 @@ impl ServiceWorkerRegisterJob {
         jobs: Vec<Self>,
         snapshot: ServiceWorkerRegistrationSnapshot,
     ) {
-        for job in &jobs {
-            if let Self::Window {
-                subscription: Some(subscription),
-                completion_tx,
-                ..
-            } = job
-            {
-                state.observe_registration_for_subscription(
-                    snapshot.registration_id(),
-                    *subscription,
+        let snapshot = Arc::new(snapshot);
+        for job in jobs {
+            let result = match &job {
+                Self::Window {
+                    subscription,
                     completion_tx,
-                );
-            }
+                    ..
+                } => {
+                    let window = subscription.and_then(|subscription| {
+                        state.window_for_document_subscription(subscription, completion_tx)
+                    });
+                    state.export_registration(snapshot.clone(), window.as_ref())
+                }
+                Self::Worker { request_id, host } => {
+                    host.dispatch_registration_update_result(
+                        ServiceWorkerRegistrationUpdateResult {
+                            request_id: *request_id,
+                            result: Ok(()),
+                        },
+                    );
+                    continue;
+                }
+            };
+            job.send(Ok(result));
         }
-        Self::send_all(jobs, Ok(snapshot));
     }
 
     pub(super) fn send_all(
         jobs: Vec<Self>,
         result: std::result::Result<
-            ServiceWorkerRegistrationSnapshot,
+            ServiceWorkerRegistrationObjectInfo,
             ServiceWorkerRegistrationError,
         >,
     ) {

@@ -8,10 +8,11 @@ use crate::document_runtime::DomHandle;
 use crate::native_bridge::OwnerDispatchScope;
 use crate::service_worker_runtime::{
     ServiceWorkerClientUrlError, ServiceWorkerNavigationPreloadState,
-    ServiceWorkerNavigationPreloadStateError, ServiceWorkerRegistrationError,
-    ServiceWorkerRegistrationId, ServiceWorkerRegistrationSnapshot,
-    ServiceWorkerVersionLifecycleState, resolve_service_worker_script_url,
-    service_worker_scope_url,
+    ServiceWorkerNavigationPreloadStateError, ServiceWorkerObjectInfo,
+    ServiceWorkerRegistrationError, ServiceWorkerRegistrationId,
+    ServiceWorkerRegistrationObjectInfo, ServiceWorkerRegistrationSnapshot,
+    ServiceWorkerVersionLifecycleState, ServiceWorkerVersionSnapshot,
+    resolve_service_worker_script_url, service_worker_scope_url,
 };
 use crate::types::ServiceWorkerRegistrationResult;
 use crate::util::{get_private_object, get_private_value, set_private_value};
@@ -495,9 +496,9 @@ pub(crate) fn settle_service_worker_ready_completion<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     resolver: v8::Local<'s, v8::PromiseResolver>,
     container: v8::Local<'s, v8::Object>,
-    snapshot: ServiceWorkerRegistrationSnapshot,
+    info: ServiceWorkerRegistrationObjectInfo,
 ) {
-    let registration = publish_service_worker_registration(scope, container, &snapshot);
+    let registration = publish_service_worker_registration(scope, container, &info);
     let _ = resolver.resolve(scope, registration.into());
 }
 
@@ -540,11 +541,11 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
     if let Some(registration) = &registration
         && (change.attributes.is_some() || change.cleared)
     {
-        objects.refresh_registration(registration, change.attributes.as_deref());
+        objects.refresh_registration(registration, change.attributes.as_ref());
     }
-    for &(version_id, state) in &change.worker_states {
-        if let Some(worker) = objects.worker(version_id) {
-            worker.record.advance_state(state);
+    for change in &change.worker_states {
+        if let Some(worker) = objects.worker_for_state_change(change) {
+            worker.record.apply_state_change(change);
         }
     }
 
@@ -570,17 +571,17 @@ pub(crate) fn dispatch_service_worker_lifecycle_notification(
                     "updatefound",
                     false,
                 ),
-                ServiceWorkerLifecycleClientEvent::WorkerStateChanged { version_id, state } => {
-                    let Some(worker) = objects.worker(*version_id) else {
+                ServiceWorkerLifecycleClientEvent::WorkerStateChanged(change) => {
+                    let Some(worker) = objects
+                        .worker(change.version_id)
+                        .filter(|worker| worker.record.applied_state_change(change))
+                    else {
                         continue;
                     };
-                    if !worker.record.observes_state_change(*state) {
-                        continue;
-                    }
                     (
                         worker.views.in_realm(scope, context),
                         "statechange",
-                        *state == ServiceWorkerVersionLifecycleState::Redundant,
+                        change.state == ServiceWorkerVersionLifecycleState::Redundant,
                     )
                 }
             };
@@ -646,17 +647,12 @@ impl ServiceWorkerClientMessageDispatchEffect {
 pub(crate) fn publish_service_worker_client_message_source(
     scope: &mut v8::PinScope<'_, '_>,
     owner: OwnerDispatchScope,
-    message: &crate::types::ServiceWorkerClientMessageCompletion,
-    source_state: ServiceWorkerVersionLifecycleState,
+    info: &ServiceWorkerObjectInfo,
 ) -> Option<std::sync::Arc<PublishedServiceWorker>> {
     let container = service_worker_container_for_owner(scope, owner)?;
     Some(
         ensure_container_objects(scope, container)
-            .initialize_worker(
-                message.source_version_id,
-                message.source_script_url.as_str(),
-                source_state,
-            )
+            .accept_worker_info(info)
             .record
             .clone(),
     )
@@ -793,13 +789,9 @@ pub(crate) fn dispatch_service_worker_controller_change(
     scope: &mut v8::PinScope<'_, '_>,
     host_ptr: *mut crate::native_bridge::PageScriptHost,
     owner: crate::native_bridge::ServiceWorkerWindowOwner,
-    controller: Option<&crate::service_worker_runtime::ServiceWorkerVersionSnapshot>,
 ) -> ServiceWorkerInternalEventCallbackDispatchEffect {
     let window = owner.window_document_owner().window_identity();
     let host = unsafe { &*host_ptr };
-    if let Some(objects) = host.service_worker_objects_for_window(window) {
-        objects.set_controller(controller);
-    }
     let containers = host.service_worker_containers_for_window(scope, window);
     let mut effect = ServiceWorkerInternalEventCallbackDispatchEffect::NoCallbackBodyDispatched;
     for (realm, container) in containers {
@@ -1100,11 +1092,12 @@ pub(in crate::context_bootstrap) fn navigator_service_worker_controller_getter_c
         return;
     };
     let worker = if let Some(version_id) = state.active_version_id() {
-        ensure_container_objects(scope, container).initialize_worker(
+        let info = ServiceWorkerObjectInfo::new(ServiceWorkerVersionSnapshot::new(
             version_id,
-            state.script_url().as_str(),
+            state.script_url().clone(),
             ServiceWorkerVersionLifecycleState::Activated,
-        )
+        ));
+        ensure_container_objects(scope, container).accept_worker_info(&info)
     } else {
         Rc::new(Worker::standalone(
             state.script_url().as_str(),
@@ -2206,17 +2199,17 @@ fn build_service_worker_registration_object<'s>(
 fn publish_service_worker_registration<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     container: v8::Local<'s, v8::Object>,
-    snapshot: &ServiceWorkerRegistrationSnapshot,
+    info: &ServiceWorkerRegistrationObjectInfo,
 ) -> v8::Local<'s, v8::Object> {
     let context = container
         .get_creation_context(scope)
         .expect("an accepted registration result must have a live container realm");
     let scope = &mut v8::ContextScope::new(scope, context);
-    let record = ensure_container_objects(scope, container).initialize_registration(snapshot);
+    let record = ensure_container_objects(scope, container).initialize_registration(info);
     if let Some(registration) = record.views.in_realm(scope, context) {
         return registration;
     }
-    build_service_worker_registration_object(scope, container, snapshot, record)
+    build_service_worker_registration_object(scope, container, &info.snapshot, record)
 }
 
 fn build_service_worker_sync_manager<'s>(
@@ -2593,8 +2586,6 @@ fn attach_service_worker_container<'s>(
         .is_none_or(|previous| !Rc::ptr_eq(previous, &objects))
     {
         retire_service_worker_container(scope, container);
-        let controller = host.published_service_worker_window_controller(owner);
-        objects.set_controller(controller.as_deref());
         objects::bind_container(scope, container, objects);
     }
     if let Some(ready) = ready {

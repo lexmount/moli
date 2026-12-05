@@ -746,7 +746,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
             request_id,
             document_owner: register_owner.window_document_owner(),
             result: crate::types::ServiceWorkerRegistrationResult::Register(Ok(
-                registration_snapshot.clone(),
+                crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot.clone()),
             )),
         })
         .expect("main service worker registration should enter the typed Page source");
@@ -780,7 +780,7 @@ async fn main_document_replacement_preserves_queued_service_worker_lifecycle() {
             storage_key,
             change: crate::types::ServiceWorkerRegistrationChange {
                 registration_id: registration_snapshot.registration_id(),
-                attributes: Some(std::sync::Arc::new(registration_snapshot)),
+                attributes: Some(crate::service_worker_runtime::ServiceWorkerRegistrationObjectInfo::for_binding_test(registration_snapshot)),
                 cleared: false,
                 worker_states: Vec::new(),
                 events: vec![crate::types::ServiceWorkerLifecycleClientEvent::UpdateFound],

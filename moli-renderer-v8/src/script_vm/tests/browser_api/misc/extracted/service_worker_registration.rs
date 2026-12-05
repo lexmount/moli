@@ -610,6 +610,132 @@ async fn service_worker_retained_window_controller_starts_at_its_navigation_stat
 }
 
 #[tokio::test]
+async fn service_worker_pending_controller_keeps_its_observation_when_exposed() {
+    use std::sync::Arc;
+
+    use crate::{
+        native_bridge::OwnerDispatchScope,
+        service_worker_runtime::{
+            ServiceWorkerObjectInfo, ServiceWorkerObjectObservation, ServiceWorkerRegistrationId,
+            ServiceWorkerVersionId, ServiceWorkerVersionLifecycleState,
+            ServiceWorkerVersionSnapshot,
+        },
+        types::{
+            ServiceWorkerControllerChangeCompletion, ServiceWorkerLifecycleClientEvent,
+            ServiceWorkerLifecycleNotification, ServiceWorkerObjectStateChange,
+            ServiceWorkerRegistrationChange,
+        },
+    };
+
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let (mut vm, runtime) = new_service_worker_page_test_vm_with_loader_and_browser_context_runtime(
+        "https://service-worker-controller.test/app/page.html",
+        &loader,
+    );
+    let target = vm
+        .service_worker_internal_window_client_target_for_test(OwnerDispatchScope::Top)
+        .unwrap();
+    let window = runtime
+        .service_worker_runtime()
+        .window_subscription(target.client_id, target.document_owner)
+        .unwrap()
+        .receiver
+        .clone();
+    let version = ServiceWorkerVersionId::from_u64_for_test(1);
+    let snapshot = ServiceWorkerVersionSnapshot::new(
+        version,
+        url::Url::parse("https://service-worker-controller.test/app/worker.js").unwrap(),
+        ServiceWorkerVersionLifecycleState::Activating,
+    );
+    let initial = ServiceWorkerObjectInfo::new(snapshot.clone());
+    let duplicate = ServiceWorkerObjectInfo::new(snapshot);
+    let observation = initial.observation.clone();
+    let sender = vm.current_service_worker_task_sender_for_test();
+    sender
+        .send_service_worker_controller_change(ServiceWorkerControllerChangeCompletion {
+            target,
+            controller: Some(initial),
+        })
+        .unwrap();
+    let change = |observer: &Arc<ServiceWorkerObjectObservation>, state| {
+        Arc::new(ServiceWorkerObjectStateChange {
+            version_id: version,
+            state,
+            observers: vec![Arc::downgrade(observer)],
+        })
+    };
+    let publish = |worker_states, events| {
+        sender
+            .send_service_worker_lifecycle(ServiceWorkerLifecycleNotification {
+                window: Arc::downgrade(&window),
+                storage_key: window.storage_key.clone(),
+                change: ServiceWorkerRegistrationChange {
+                    registration_id: ServiceWorkerRegistrationId::from_u64_for_binding(1),
+                    attributes: None,
+                    cleared: false,
+                    worker_states,
+                    events,
+                },
+            })
+            .unwrap();
+    };
+    let activated = change(&observation, ServiceWorkerVersionLifecycleState::Activated);
+    let stale = change(
+        &duplicate.observation,
+        ServiceWorkerVersionLifecycleState::Redundant,
+    );
+    publish(vec![activated.clone()], Vec::new());
+    publish(vec![stale.clone()], Vec::new());
+    for _ in 0..3 {
+        assert!(
+            vm.run_one_service_worker_internal_task_executor_turn(&loader)
+                .await
+                .unwrap()
+        );
+    }
+    assert!(
+        vm.service_worker_container_observer_for_test(OwnerDispatchScope::Top)
+            .is_none()
+    );
+    assert_eq!(vm.eval(r#"
+        const keptController = navigator.serviceWorker.controller;
+        const controllerStates = [keptController.state];
+        keptController.addEventListener('statechange', () => controllerStates.push(keptController.state));
+        keptController.state;
+    "#).unwrap(), "activated");
+
+    publish(
+        Vec::new(),
+        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(
+            activated,
+        )],
+    );
+    publish(
+        vec![stale.clone()],
+        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(stale)],
+    );
+    let redundant = change(&observation, ServiceWorkerVersionLifecycleState::Redundant);
+    publish(
+        vec![redundant.clone()],
+        vec![ServiceWorkerLifecycleClientEvent::WorkerStateChanged(
+            redundant,
+        )],
+    );
+    while vm
+        .run_one_service_worker_internal_task_executor_turn(&loader)
+        .await
+        .unwrap()
+    {}
+    assert_eq!(
+        vm.eval(
+            "[navigator.serviceWorker.controller === keptController, ...controllerStates].join('|')"
+        )
+        .unwrap(),
+        "true|activated|redundant"
+    );
+}
+
+#[tokio::test]
 async fn service_worker_borrowed_lookup_observes_lifecycle_in_the_promise_window() {
     let (base_url, server) = spawn_service_worker_script_server(vec!["/app/worker.js"]).await;
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();

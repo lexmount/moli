@@ -21,10 +21,9 @@ use crate::{
         RendererWorkerContextRuntime,
     },
     types::{
-        AsyncSubresourceNetworkContext, ServiceWorkerClientMessageCompletion,
-        ServiceWorkerClientMessagePublication, ServiceWorkerControllerChangeCompletion,
-        ServiceWorkerReadyCompletion, ServiceWorkerWindowClientTarget,
-        ServiceWorkerWindowSubscription,
+        AsyncSubresourceNetworkContext, ServiceWorkerClientMessagePublication,
+        ServiceWorkerControllerChangeCompletion, ServiceWorkerReadyCompletion,
+        ServiceWorkerWindowClientTarget, ServiceWorkerWindowSubscription,
     },
     window_document_identity::WindowDocumentOwner,
     worker::WorkerMessage,
@@ -56,13 +55,14 @@ use super::{
         ServiceWorkerJobCoordinator, ServiceWorkerLaunchParams,
         ServiceWorkerPendingMainScriptUpdateCheck, ServiceWorkerRegistrationKey,
     },
+    object_info::{ServiceWorkerObjectInfo, ServiceWorkerObjectObservation},
     owner_wake::ServiceWorkerRuntimeOwnerWake,
     registration::ServiceWorkerRegistration,
     resource_store::{ServiceWorkerStoredRegistration, SharedServiceWorkerResourceStore},
     run_owner::ServiceWorkerRunOwner,
     script_loading::{LoadedServiceWorkerScript, ServiceWorkerScriptUpdateCheckParams},
     service_lane::ServiceWorkerServiceLane,
-    snapshots::{ServiceWorkerRegistrationSnapshot, ServiceWorkerVersionSnapshot},
+    snapshots::ServiceWorkerRegistrationSnapshot,
     target_output_streams::ServiceWorkerTargetOutputStreams,
     version::{
         ServiceWorkerIdleTimeout, ServiceWorkerVersion, ServiceWorkerVersionLifecycleState,
@@ -200,12 +200,8 @@ pub(super) struct ServiceWorkerRuntimeState {
     pub(super) pending_ready_jobs: Vec<ServiceWorkerReadyJob>,
     pub(super) pending_fetch_jobs: HashMap<ServiceWorkerEventId, ServiceWorkerFetchJob>,
     pub(super) lifecycle_subscriptions:
-        HashMap<ServiceWorkerRegistrationId, Vec<Weak<ServiceWorkerWindowSubscription>>>,
+        HashMap<ServiceWorkerRegistrationId, Vec<ServiceWorkerRegistrationSubscription>>,
     pub(super) live_clients: HashMap<ServiceWorkerClientId, ServiceWorkerClient>,
-    /// A Window reads this selection after its controllerchange task. Fetch
-    /// continues to use the service lane's current registry control state.
-    pub(super) published_window_controllers:
-        HashMap<ServiceWorkerClientId, Arc<ServiceWorkerVersionSnapshot>>,
     pub(super) notification_records: Vec<ServiceWorkerNotificationRecord>,
     pub(super) sync_registrations:
         HashMap<(ServiceWorkerRegistrationId, String), ServiceWorkerSyncRegistrationRecord>,
@@ -312,7 +308,6 @@ impl ServiceWorkerRuntimeState {
             pending_fetch_jobs: HashMap::new(),
             lifecycle_subscriptions: HashMap::new(),
             live_clients: HashMap::new(),
-            published_window_controllers: HashMap::new(),
             notification_records: Vec::new(),
             sync_registrations: HashMap::new(),
             periodic_sync_registrations: HashMap::new(),
@@ -860,13 +855,10 @@ impl ServiceWorkerReadyJob {
         state: &mut ServiceWorkerRuntimeState,
         registration: ServiceWorkerRegistrationSnapshot,
     ) {
-        if let Some(subscription) = self.subscription {
-            state.observe_registration_for_subscription(
-                registration.registration_id(),
-                subscription,
-                &self.completion_tx,
-            );
-        }
+        let window = self.subscription.and_then(|subscription| {
+            state.window_for_document_subscription(subscription, &self.completion_tx)
+        });
+        let registration = state.export_registration(Arc::new(registration), window.as_ref());
         let _ = self
             .completion_tx
             .send_service_worker_ready(ServiceWorkerReadyCompletion {
@@ -881,6 +873,30 @@ impl ServiceWorkerReadyJob {
 pub(super) struct ServiceWorkerDocumentSubscription {
     client_id: ServiceWorkerClientId,
     initial_document_owner: WindowDocumentOwner,
+}
+
+pub(super) struct ServiceWorkerRegistrationSubscription {
+    pub(super) window: Weak<ServiceWorkerWindowSubscription>,
+    pub(super) workers: Vec<(ServiceWorkerVersionId, Weak<ServiceWorkerObjectObservation>)>,
+}
+
+impl ServiceWorkerRegistrationSubscription {
+    pub(super) fn observe_worker(
+        &mut self,
+        version_id: ServiceWorkerVersionId,
+        observation: &Arc<ServiceWorkerObjectObservation>,
+    ) {
+        // Lookups can export many simultaneous candidates. Sweep the tail on
+        // export and the whole list when the registration changes state.
+        while self
+            .workers
+            .last()
+            .is_some_and(|(_, observer)| observer.strong_count() == 0)
+        {
+            self.workers.pop();
+        }
+        self.workers.push((version_id, Arc::downgrade(observation)));
+    }
 }
 
 impl ServiceWorkerRuntimeState {
@@ -899,52 +915,59 @@ impl ServiceWorkerRuntimeState {
         client.document_subscription()
     }
 
-    pub(super) fn observe_registration_for_subscription(
+    pub(super) fn window_for_document_subscription(
         &mut self,
-        registration_id: ServiceWorkerRegistrationId,
         subscription: ServiceWorkerDocumentSubscription,
         sender: &RendererPageServiceWorkerTaskSender,
-    ) {
+    ) -> Option<Arc<ServiceWorkerWindowSubscription>> {
         // A navigation can preserve both the Window and the Page route.
         if self.document_subscription(subscription.client_id, sender) == Some(subscription) {
-            self.observe_registration_for_window_client(registration_id, subscription.client_id);
+            return self.window_subscription_for_client(subscription.client_id);
         }
+        None
     }
 
+    pub(super) fn window_subscription_for_client(
+        &mut self,
+        client_id: ServiceWorkerClientId,
+    ) -> Option<Arc<ServiceWorkerWindowSubscription>> {
+        self.live_clients.get_mut(&client_id)?.window_subscription()
+    }
+
+    #[cfg(test)]
     pub(super) fn observe_registration_for_window_client(
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
         client_id: ServiceWorkerClientId,
     ) {
-        let Some(window) = self
-            .live_clients
-            .get_mut(&client_id)
-            .and_then(ServiceWorkerClient::window_subscription)
-        else {
-            return;
-        };
-        self.observe_registration_for_window(registration_id, &window);
+        if let Some(window) = self.window_subscription_for_client(client_id) {
+            self.registration_subscription(registration_id, &window);
+        }
     }
 
-    pub(super) fn observe_registration_for_window(
+    pub(super) fn registration_subscription(
         &mut self,
         registration_id: ServiceWorkerRegistrationId,
         window: &Arc<ServiceWorkerWindowSubscription>,
-    ) {
-        if self.registrations.contains_key(&registration_id) {
-            let subscription = Arc::downgrade(window);
-            let subscriptions = self
-                .lifecycle_subscriptions
-                .entry(registration_id)
-                .or_default();
-            subscriptions.retain(|entry| entry.strong_count() != 0);
-            if !subscriptions
-                .iter()
-                .any(|entry| entry.ptr_eq(&subscription))
-            {
-                subscriptions.push(subscription);
-            }
+    ) -> Option<&mut ServiceWorkerRegistrationSubscription> {
+        if !self.registrations.contains_key(&registration_id) {
+            return None;
         }
+        let subscriptions = self
+            .lifecycle_subscriptions
+            .entry(registration_id)
+            .or_default();
+        subscriptions.retain(|subscription| subscription.window.strong_count() != 0);
+        if let Some(index) = subscriptions.iter().position(|subscription| {
+            std::ptr::eq(subscription.window.as_ptr(), Arc::as_ptr(window))
+        }) {
+            return Some(&mut subscriptions[index]);
+        }
+        subscriptions.push(ServiceWorkerRegistrationSubscription {
+            window: Arc::downgrade(window),
+            workers: Vec::new(),
+        });
+        subscriptions.last_mut()
     }
 
     pub(super) fn retire_ready_jobs(&mut self, client_id: ServiceWorkerClientId) {
@@ -979,27 +1002,19 @@ impl ServiceWorkerClientEndpoint {
 
     pub(super) fn send_client_message(
         &self,
-        target: Option<ServiceWorkerWindowClientTarget>,
-        source_version_id: ServiceWorkerVersionId,
-        source_script_url: Url,
-        source_state: ServiceWorkerVersionLifecycleState,
+        source_for_window: Option<(ServiceWorkerWindowClientTarget, ServiceWorkerObjectInfo)>,
         payload: crate::structured_clone::V8StructuredClonePayload,
     ) -> bool {
         match self {
             Self::Page(sender) => {
-                let Some(target) = target else {
+                let Some((target, source)) = source_for_window else {
                     return false;
                 };
                 sender
                     .publish_service_worker_client_message(ServiceWorkerClientMessagePublication {
-                        message: ServiceWorkerClientMessageCompletion {
-                            target,
-                            source_version_id,
-                            source_script_url,
-                            published_source: None,
-                            payload,
-                        },
-                        source_state,
+                        target,
+                        source,
+                        payload,
                     })
                     .is_ok()
             }
@@ -1053,10 +1068,11 @@ impl ServiceWorkerClient {
         Some(
             self.window_subscription
                 .get_or_insert_with(|| {
-                    Arc::new(ServiceWorkerWindowSubscription {
-                        window: Arc::new(document.owner.window_identity()),
-                        sender: sender.clone(),
-                    })
+                    Arc::new(ServiceWorkerWindowSubscription::new(
+                        document.owner.window_identity(),
+                        self.storage_key.clone(),
+                        sender.clone(),
+                    ))
                 })
                 .clone(),
         )
@@ -1076,7 +1092,7 @@ impl ServiceWorkerClient {
 
     pub(super) fn send_controller_change(
         &self,
-        controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+        controller: Option<ServiceWorkerObjectInfo>,
     ) -> bool {
         match &self.endpoint {
             ServiceWorkerClientEndpoint::Page(sender) => {

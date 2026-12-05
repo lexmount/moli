@@ -1676,7 +1676,10 @@ mod tests {
                     result: crate::types::ServiceWorkerRegistrationResult::Register(result),
                     ..
                 },
-            )) => RegisterCompletion { request_id, result },
+            )) => RegisterCompletion {
+                request_id,
+                result: result.map(|info| Arc::unwrap_or_clone(info.snapshot)),
+            },
             other => panic!("expected register completion, got {other:?}"),
         }
     }

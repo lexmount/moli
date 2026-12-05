@@ -93,26 +93,29 @@ impl ScriptVm {
         &mut self,
         publication: crate::types::ServiceWorkerClientMessagePublication,
     ) -> Result<ServiceWorkerInternalBodyEffect> {
-        let Some(owner) =
-            self.current_service_worker_client_message_owner(publication.message.target)
+        let Some(owner) = self.current_service_worker_client_message_owner(publication.target)
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        let mut message = publication.message;
         let Some(source) = self.with_default_context_scope(|scope, _| {
             Ok(
                 crate::context_bootstrap::publish_service_worker_client_message_source(
                     scope,
                     owner.dispatch_scope(),
-                    &message,
-                    publication.source_state,
+                    &publication.source,
                 ),
             )
         })?
         else {
             return Ok(ServiceWorkerInternalBodyEffect::ExactTargetUnavailable);
         };
-        message.published_source = Some(source);
+        let message = crate::types::ServiceWorkerClientMessageCompletion {
+            target: publication.target,
+            source_version_id: publication.source.snapshot.version_id(),
+            source_script_url: publication.source.snapshot.script_url().clone(),
+            published_source: Some(source),
+            payload: publication.payload,
+        };
         let _ = self
             ._context_host
             .borrow()

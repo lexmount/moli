@@ -7,6 +7,7 @@ mod host;
 mod ids;
 mod jobs;
 mod matching;
+mod object_info;
 mod owner_wake;
 mod path_restriction;
 mod pending_clear;
@@ -69,6 +70,9 @@ pub(crate) use ids::{
     ServiceWorkerRegistrationId, ServiceWorkerVersionId,
 };
 pub(crate) use jobs::ServiceWorkerUnregisterStart;
+pub(crate) use object_info::{
+    ServiceWorkerObjectInfo, ServiceWorkerObjectObservation, ServiceWorkerRegistrationObjectInfo,
+};
 pub(crate) use owner_wake::{
     ServiceWorkerRuntimeOwnerWake, ServiceWorkerRuntimeOwnerWakeSender,
     service_worker_owner_wake_channel,

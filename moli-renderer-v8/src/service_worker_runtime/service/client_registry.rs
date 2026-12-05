@@ -388,17 +388,13 @@ impl ServiceWorkerRuntimeService {
                     focused: false,
                 },
             );
-            let controller = if bypass_service_worker {
-                None
-            } else {
-                select_window_controller_locked(
-                    &mut state,
-                    client_id,
-                    &current_document_url,
-                    &storage_key,
-                )
-            };
-            set_published_window_controller_locked(&mut state, client_id, controller);
+            select_initial_window_controller_locked(
+                &mut state,
+                client_id,
+                &current_document_url,
+                &storage_key,
+                bypass_service_worker,
+            );
         }
         true
     }
@@ -414,7 +410,6 @@ impl ServiceWorkerRuntimeService {
             let mut state = self.inner.state.lock();
             state.live_clients.remove(&client_id);
             state.retire_ready_jobs(client_id);
-            state.published_window_controllers.remove(&client_id);
             let mut registration_ids = Vec::new();
             for registration in state.registrations.values_mut() {
                 if registration.controlled_client_ids.remove(&client_id) {
@@ -537,7 +532,7 @@ impl ServiceWorkerRuntimeService {
                 let subscription = retained_window.or_else(|| {
                     let subscription = client.window_subscription.as_ref()?;
                     (client.storage_key == storage_key
-                        && Some(*subscription.window)
+                        && Some(subscription.receiver.window)
                             == document_owner.map(|owner| owner.window_identity())
                         && completion_tx.as_ref().is_none_or(|sender| {
                             subscription.sender.same_internal_source_as(sender)
@@ -565,17 +560,13 @@ impl ServiceWorkerRuntimeService {
                 &current_document_url,
                 &storage_key,
             );
-            let controller = if bypass_service_worker {
-                None
-            } else {
-                select_window_controller_locked(
-                    &mut state,
-                    client_id,
-                    &current_document_url,
-                    &storage_key,
-                )
-            };
-            set_published_window_controller_locked(&mut state, client_id, controller);
+            select_initial_window_controller_locked(
+                &mut state,
+                client_id,
+                &current_document_url,
+                &storage_key,
+                bypass_service_worker,
+            );
             registration_ids
                 .into_iter()
                 .flat_map(|registration_id| {
@@ -625,18 +616,6 @@ impl ServiceWorkerRuntimeService {
         true
     }
 
-    pub(crate) fn published_window_controller(
-        &self,
-        client_id: ServiceWorkerClientId,
-    ) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
-        self.inner
-            .state
-            .lock()
-            .published_window_controllers
-            .get(&client_id)
-            .cloned()
-    }
-
     pub(crate) fn window_subscription(
         &self,
         client_id: ServiceWorkerClientId,
@@ -647,22 +626,6 @@ impl ServiceWorkerRuntimeService {
         (client.document_owner() == Some(document_owner))
             .then(|| client.window_subscription())
             .flatten()
-    }
-
-    pub(crate) fn publish_window_controller(
-        &self,
-        target: crate::types::ServiceWorkerWindowClientTarget,
-        controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
-    ) {
-        let mut state = self.inner.state.lock();
-        if state
-            .live_clients
-            .get(&target.client_id)
-            .and_then(ServiceWorkerClient::window_completion_target)
-            == Some(target)
-        {
-            set_published_window_controller_locked(&mut state, target.client_id, controller);
-        }
     }
 
     #[cfg(any(test, feature = "devtools"))]
@@ -749,42 +712,50 @@ impl ServiceWorkerRuntimeService {
     }
 }
 
-fn select_window_controller_locked(
+fn select_initial_window_controller_locked(
     state: &mut ServiceWorkerRuntimeState,
     client_id: ServiceWorkerClientId,
     document_url: &Url,
     storage_key: &str,
-) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
-    let version_id =
-        select_controller_for_new_client_locked(state, client_id, document_url, storage_key)?;
-    state.record_target_version_updated(version_id);
-    let version = state.versions.get(&version_id)?;
-    let registration_id = version.registration_id;
-    let snapshot = service_worker_version_snapshot(Some(version)).map(Arc::new);
-    state.observe_registration_for_window_client(registration_id, client_id);
-    snapshot
-}
-
-fn set_published_window_controller_locked(
-    state: &mut ServiceWorkerRuntimeState,
-    client_id: ServiceWorkerClientId,
-    controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+    bypass_service_worker: bool,
 ) {
-    if let Some(controller) = controller {
-        state
-            .published_window_controllers
-            .insert(client_id, controller);
+    let version_id = if bypass_service_worker {
+        None
     } else {
-        state.published_window_controllers.remove(&client_id);
+        select_controller_for_new_client_locked(state, client_id, document_url, storage_key)
+    };
+    let Some(version_id) = version_id else {
+        if let Some(window) = state
+            .live_clients
+            .get(&client_id)
+            .and_then(|client| client.window_subscription.as_ref())
+        {
+            window.receiver.set_pending_controller(None);
+        }
+        return;
+    };
+    state.record_target_version_updated(version_id);
+    if let Some(window) = state.window_subscription_for_client(client_id)
+        && let Some(version) = state.versions.get(&version_id)
+    {
+        let registration_id = version.registration_id;
+        let snapshot = service_worker_version_snapshot(Some(version)).unwrap();
+        window
+            .receiver
+            .set_pending_controller(Some(state.export_worker(
+                registration_id,
+                snapshot,
+                &window,
+            )));
     }
 }
 
 fn active_controller_snapshot_locked(
     state: &ServiceWorkerRuntimeState,
     registration: &ServiceWorkerRegistration,
-) -> Option<Arc<ServiceWorkerVersionSnapshot>> {
+) -> Option<ServiceWorkerVersionSnapshot> {
     let version = state.versions.get(&registration.active_version_id?);
-    service_worker_version_snapshot(version).map(Arc::new)
+    service_worker_version_snapshot(version)
 }
 
 pub(super) fn publish_controller_change_for_controlled_clients_locked(
@@ -807,12 +778,16 @@ fn publish_controller_change_to_clients_locked(
     state: &mut ServiceWorkerRuntimeState,
     registration_id: ServiceWorkerRegistrationId,
     client_ids: Vec<ServiceWorkerClientId>,
-    controller: Option<Arc<ServiceWorkerVersionSnapshot>>,
+    controller: Option<ServiceWorkerVersionSnapshot>,
 ) {
     for id in client_ids {
-        state.observe_registration_for_window_client(registration_id, id);
+        let info = state.window_subscription_for_client(id).and_then(|window| {
+            controller
+                .as_ref()
+                .map(|snapshot| state.export_worker(registration_id, snapshot.clone(), &window))
+        });
         if let Some(client) = state.live_clients.get(&id) {
-            client.send_controller_change(controller.clone());
+            client.send_controller_change(info);
         }
     }
 }

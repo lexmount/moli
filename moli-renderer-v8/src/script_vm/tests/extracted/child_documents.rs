@@ -874,7 +874,7 @@ async fn service_worker_controller_change_targets_exact_child_document() {
                 controller: active_registration
                     .active()
                     .cloned()
-                    .map(std::sync::Arc::new),
+                    .map(crate::service_worker_runtime::ServiceWorkerObjectInfo::new),
             },
         )
         .expect("controllerchange should queue before document.open()");

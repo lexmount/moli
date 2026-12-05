@@ -86,6 +86,10 @@ impl ServiceWorkerVersionSnapshot {
     pub(crate) fn lifecycle_state(&self) -> ServiceWorkerVersionLifecycleState {
         self.state
     }
+
+    pub(crate) fn set_lifecycle_state(&mut self, state: ServiceWorkerVersionLifecycleState) {
+        self.state = state;
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
