@@ -374,16 +374,12 @@ impl DomHost {
             if namespace.is_none() && prior_value.is_none() {
                 self.sync_select_state_after_option_selected_attribute(handle, &local_name);
             }
-            // Only id/name mutations can change document-level named access.
-            // The named candidate indexes are monotonic; live lookup validates
-            // the current value, so only the new candidate needs recording.
-            if name.eq_ignore_ascii_case("id") || name.eq_ignore_ascii_case("name") {
-                self.record_named_index_candidate(handle);
-            }
-            self.record_attribute_mutation(handle, namespace.as_deref(), &local_name);
-            if name.eq_ignore_ascii_case("id") || name.eq_ignore_ascii_case("name") {
-                self.update_target_after_indicated_part_mutation(handle);
-            }
+            self.record_attribute_mutation_with_named_lookup(
+                handle,
+                name,
+                namespace.as_deref(),
+                &local_name,
+            );
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -458,6 +454,25 @@ impl DomHost {
         DomAttributeMutationOutcome::new(DomMutationEffects::default(), prior_value)
     }
 
+    fn record_attribute_mutation_with_named_lookup(
+        &mut self,
+        handle: DomHandle,
+        lookup_name: &str,
+        namespace: Option<&str>,
+        local_name: &str,
+    ) {
+        let changes_named_lookup =
+            lookup_name.eq_ignore_ascii_case("id") || lookup_name.eq_ignore_ascii_case("name");
+        if changes_named_lookup {
+            // Live lookup validates the current value in the monotonic candidate index.
+            self.record_named_index_candidate(handle);
+        }
+        self.record_attribute_mutation(handle, namespace, local_name);
+        if changes_named_lookup {
+            self.update_target_after_indicated_part_mutation(handle);
+        }
+    }
+
     fn sync_select_state_after_option_selected_attribute(&mut self, handle: DomHandle, name: &str) {
         if !name.eq_ignore_ascii_case("selected") || !self.is_html_element_named(handle, "option") {
             return;
@@ -519,14 +534,9 @@ impl DomHost {
             .set_attribute_ns(handle, namespace, prefix, local_name, value);
         if changed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
-            // Namespace-aware calls can still target HTML id/name by local name.
-            if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
-                self.record_named_index_candidate(handle);
-            }
-            self.record_attribute_mutation(handle, namespace, local_name);
-            if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
-                self.update_target_after_indicated_part_mutation(handle);
-            }
+            self.record_attribute_mutation_with_named_lookup(
+                handle, local_name, namespace, local_name,
+            );
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -659,13 +669,7 @@ impl DomHost {
         let removed = self.dom.remove_attribute(handle, name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, None, name);
-            if name.eq_ignore_ascii_case("id") || name.eq_ignore_ascii_case("name") {
-                self.record_named_index_candidate(handle);
-            }
-            self.record_attribute_mutation(handle, namespace, &local_name);
-            if name.eq_ignore_ascii_case("id") || name.eq_ignore_ascii_case("name") {
-                self.update_target_after_indicated_part_mutation(handle);
-            }
+            self.record_attribute_mutation_with_named_lookup(handle, name, namespace, &local_name);
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
@@ -733,13 +737,9 @@ impl DomHost {
         let removed = self.dom.remove_attribute_ns(handle, namespace, local_name);
         if removed {
             self.invalidate_shadow_slot_name_index_for_attribute(handle, namespace, local_name);
-            if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
-                self.record_named_index_candidate(handle);
-            }
-            self.record_attribute_mutation(handle, namespace, local_name);
-            if local_name.eq_ignore_ascii_case("id") || local_name.eq_ignore_ascii_case("name") {
-                self.update_target_after_indicated_part_mutation(handle);
-            }
+            self.record_attribute_mutation_with_named_lookup(
+                handle, local_name, namespace, local_name,
+            );
             let mut effects = self.node_update_effects(handle);
             self.mark_stylesheet_owner_attribute_change(
                 &mut effects,
