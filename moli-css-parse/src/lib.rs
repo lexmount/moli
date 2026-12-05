@@ -26,9 +26,9 @@ mod typed_om_tests;
 mod util;
 
 pub use color::{
-    CanvasColor, is_valid_css_color, parse_absolute_css_color, parse_canvas_color,
+    CanvasColor, ColorWellSpace, is_valid_css_color, parse_absolute_css_color, parse_canvas_color,
     parse_css_color_for_canvas, parse_css_color_scheme_flags, parse_css_color_to_opaque_srgb_hex,
-    parse_css_color_to_srgb_bytes, parse_specified_color,
+    parse_css_color_to_srgb_bytes, parse_specified_color, serialize_color_well_value,
 };
 pub use counter_style::CssCounterStyleProperty;
 pub use cssom_block::{CssDeclarationBlock, parse_declaration_block};
