@@ -1795,6 +1795,24 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
     } else {
         propagation_path
     };
+    // Keep the Window from the original path available to composedPath()
+    // even if a listener removes or navigates its iframe during dispatch.
+    let path_window = propagation_path
+        .last()
+        .copied()
+        .filter(|target| target.is_window())
+        .map(|target| {
+            if target == EventTargetHandle::Window {
+                Ok(event_window_value_for_path(
+                    scope,
+                    host_ptr,
+                    propagation_path,
+                ))
+            } else {
+                event_target_value(scope, host_ptr, target)
+            }
+        })
+        .transpose()?;
     let post_dispatch_target =
         post_dispatch_retargeted_target(host_ptr, original_target, propagation_path);
     // Clearing a shadow-scoped target also clears relatedTarget, including
@@ -1863,6 +1881,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 host_ptr,
                 event,
                 propagation_path,
+                path_window,
                 *ancestor,
             )?;
             set_event_phase(
@@ -1918,6 +1937,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
             host_ptr,
             event,
             propagation_path,
+            path_window,
             dispatch_target,
         )?;
         set_event_phase(scope, event, 2);
@@ -2020,6 +2040,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 host_ptr,
                 event,
                 propagation_path,
+                path_window,
                 *ancestor,
             )?;
             set_event_phase(scope, event, 2);
@@ -2102,6 +2123,7 @@ fn dispatch_public_event_with_original_target_impl<'s, 'i>(
                 host_ptr,
                 event,
                 propagation_path,
+                path_window,
                 *ancestor,
             )?;
             set_event_phase(
@@ -2584,18 +2606,14 @@ fn set_event_composed_path_for_current_target<'s>(
     host_ptr: *mut PageScriptHost,
     event: v8::Local<'s, v8::Object>,
     propagation_path: &[EventTargetHandle],
+    path_window: Option<v8::Local<'s, v8::Value>>,
     current_target: EventTargetHandle,
 ) -> std::result::Result<(), String> {
     let visible_path = visible_event_path(host_ptr, propagation_path, current_target);
     let path = visible_path
         .into_iter()
-        .map(|handle| match handle {
-            EventTargetHandle::Window => Ok(event_window_value_for_path(
-                scope,
-                host_ptr,
-                propagation_path,
-            )),
-            EventTargetHandle::ChildWindow(_) => event_target_value(scope, host_ptr, handle),
+        .map(|handle| match path_window {
+            Some(window) if handle.is_window() => Ok(window),
             _ => event_target_value(scope, host_ptr, handle),
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;

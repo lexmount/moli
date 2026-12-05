@@ -51,6 +51,20 @@ impl PageScriptHost {
     }
 
     pub(crate) fn document_is_fully_active(&self, document: DomHandle) -> bool {
+        self.document_is_fully_active_impl(document, false)
+    }
+
+    pub(crate) fn document_is_fully_active_for_event_dispatch(&self, document: DomHandle) -> bool {
+        // A frame still owns its Document during synchronous cancellation and
+        // unload. That association ends when the browsing context is retired.
+        self.document_is_fully_active_impl(document, true)
+    }
+
+    fn document_is_fully_active_impl(
+        &self,
+        document: DomHandle,
+        allow_retiring_frames: bool,
+    ) -> bool {
         if self.page_context_resources_closed {
             return false;
         }
@@ -74,10 +88,10 @@ impl PageScriptHost {
             // Removal runs unload while this exact Document is still current.
             // The native unload guard retains that lifecycle authority until
             // dispatch finishes; a detached frame outside it is inactive.
-            if !visited.insert(frame)
-                || (!self.dom_host().is_connected(frame)
-                    && !self.has_document_unload_counter(document))
-            {
+            let frame_is_active = self.dom_host().is_connected(frame)
+                || self.has_document_unload_counter(document)
+                || (allow_retiring_frames && self.child_browsing_context_is_retiring(frame));
+            if !visited.insert(frame) || !frame_is_active {
                 return false;
             }
             let Some(parent_document) = self.dom_host().node(frame).and_then(Node::owner_document)

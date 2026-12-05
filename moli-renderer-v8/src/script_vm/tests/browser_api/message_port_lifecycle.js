@@ -24,7 +24,7 @@ function retiredChannelProbe() {
           let calls = 0;
           port.addEventListener('probe', () => calls++);
           const event = new Event('probe');
-          check(port.dispatchEvent(event) === true && calls === 1, 'detached port dispatch');
+          check(port.dispatchEvent(event) === true && calls === 0, 'detached port dispatch');
           check(event.target === port && event.currentTarget === null && event.eventPhase === 0,
                 'detached port event cleanup');
           try { structuredClone(port, {transfer:[port]}); failures.push('transferred born-detached port'); }
@@ -53,8 +53,8 @@ function retiredChannelProbe() {
 function retiredTargetProbe() {
   const failures = [], rows = [];
   const check = (value, label) => { if (!value) failures.push(label); };
-  // Synthetic dispatch follows each listener's realm lifetime, even when the
-  // retained target's own realm has been destroyed.
+  // Synthetic dispatch still updates events on retained targets. Listener
+  // invocation requires the target's Document to remain fully active.
   for (const kind of ['EventTarget', 'MessagePort', 'FileReader', 'AbortSignal']) {
     for (const state of ['live', 'removed', 'reinserted']) {
       const frame = document.createElement('iframe');
@@ -80,8 +80,9 @@ function retiredTargetProbe() {
         try {
           const returned = dispatch.call(target, event);
           check(returned === true, label + ' return');
-          check(calls - before === 1, label + ' live listener');
-          check(childCalls.length - childBefore === (state === 'live' ? 1 : 0), label + ' child listener lifetime');
+          const expected = state === 'live' ? 1 : 0;
+          check(calls - before === expected, label + ' parent listener');
+          check(childCalls.length - childBefore === expected, label + ' child listener');
           check(event.target === target, label + ' event target');
           check(event.currentTarget === null && event.eventPhase === 0, label + ' event state');
           for (const value of [null, {}, new Proxy(event, {})]) {
