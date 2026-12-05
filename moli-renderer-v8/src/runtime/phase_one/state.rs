@@ -63,6 +63,38 @@ impl ParseTimeDriverState {
         }
     }
 
+    pub(super) fn bind_preload_runtime(
+        &mut self,
+        env: &PageVmEnvConfig,
+        runtime_hooks: &PageVmRuntimeHooks,
+    ) -> Option<ServiceWorkerScriptPreloadContext> {
+        self.buffered_document_preloads
+            .set_script_fetch_requires_owner_admission(script_preloads_require_owner_admission(
+                env,
+            ));
+        self.buffered_document_preloads
+            .set_response_csp_requires_parser_admission(
+                !env.document_policy_container
+                    .response_content_security_policies
+                    .is_empty(),
+            );
+        self.buffered_document_preloads.bind_resource_runtime(
+            runtime_hooks.owner_wake(),
+            runtime_hooks.resource_task_runner(),
+        );
+        let service_worker_preload_context =
+            env.reserved_service_worker_client_id.map(|client_id| {
+                ServiceWorkerScriptPreloadContext::new(
+                    runtime_hooks.browser_context_runtime.clone(),
+                    client_id,
+                    self.final_url.clone(),
+                    runtime_hooks.owner_wake(),
+                )
+            });
+        self.service_worker_preload_context = service_worker_preload_context.clone();
+        service_worker_preload_context
+    }
+
     pub(super) fn close_input(&mut self) {
         if self.input_closed {
             return;

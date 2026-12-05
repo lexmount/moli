@@ -98,32 +98,7 @@ impl ConcurrentParseTimeRuntime {
         let mut body_source = RawDocumentBodySource::fetch_response(response);
         let (mut state, mut decoder) =
             response_document_parser(response_final_url, &response_headers, &env);
-        state
-            .buffered_document_preloads
-            .set_script_fetch_requires_owner_admission(script_preloads_require_owner_admission(
-                &env,
-            ));
-        state
-            .buffered_document_preloads
-            .set_response_csp_requires_parser_admission(
-                !env.document_policy_container
-                    .response_content_security_policies
-                    .is_empty(),
-            );
-        state.buffered_document_preloads.bind_resource_runtime(
-            runtime_hooks.owner_wake(),
-            runtime_hooks.resource_task_runner(),
-        );
-        let service_worker_preload_context =
-            env.reserved_service_worker_client_id.map(|client_id| {
-                ServiceWorkerScriptPreloadContext::new(
-                    runtime_hooks.browser_context_runtime.clone(),
-                    client_id,
-                    state.final_url.clone(),
-                    runtime_hooks.owner_wake(),
-                )
-            });
-        state.service_worker_preload_context = service_worker_preload_context.clone();
+        let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         // Raw navigation bodies are decoded during prebootstrap scan. The decoder
         // is carried forward so split multibyte sequences are not decoded twice or
         // lost between the scan and parser handoff.
@@ -336,32 +311,7 @@ impl ConcurrentParseTimeRuntime {
             )));
         }
         let (mut state, mut decoder) = response_document_parser(final_url, &response_headers, &env);
-        state
-            .buffered_document_preloads
-            .set_script_fetch_requires_owner_admission(script_preloads_require_owner_admission(
-                &env,
-            ));
-        state
-            .buffered_document_preloads
-            .set_response_csp_requires_parser_admission(
-                !env.document_policy_container
-                    .response_content_security_policies
-                    .is_empty(),
-            );
-        state.buffered_document_preloads.bind_resource_runtime(
-            runtime_hooks.owner_wake(),
-            runtime_hooks.resource_task_runner(),
-        );
-        let service_worker_preload_context =
-            env.reserved_service_worker_client_id.map(|client_id| {
-                ServiceWorkerScriptPreloadContext::new(
-                    runtime_hooks.browser_context_runtime.clone(),
-                    client_id,
-                    state.final_url.clone(),
-                    runtime_hooks.owner_wake(),
-                )
-            });
-        state.service_worker_preload_context = service_worker_preload_context.clone();
+        let service_worker_preload_context = state.bind_preload_runtime(&env, &runtime_hooks);
         // External raw bodies replay captured chunks. Pre-scan only what is already
         // buffered before bootstrap so the producer's backpressure boundary still
         // controls how far ahead the parser can get.
