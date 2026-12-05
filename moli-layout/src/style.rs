@@ -1647,6 +1647,7 @@ impl ResolvedLayoutStyle {
                 decoration: crate::stylo_to_parley::TextDecorationBrush::default(),
                 shadows: std::sync::Arc::from([]),
                 stroke: None,
+                svg_brushes: [None; 2],
             },
             ..parley::TextStyle::default()
         }

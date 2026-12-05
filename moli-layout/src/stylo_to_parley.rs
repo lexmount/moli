@@ -89,6 +89,8 @@ pub(crate) struct TextBrush {
     pub(crate) shadows: Arc<[TextShadowBrush]>,
     /// `-webkit-text-stroke` and its `paint-order` position.
     pub(crate) stroke: Option<PaintTextStroke>,
+    /// Indices of the fill and stroke paint servers used by an SVG text run.
+    pub(crate) svg_brushes: [Option<std::num::NonZeroU32>; 2],
 }
 
 impl Default for TextBrush {
@@ -100,6 +102,7 @@ impl Default for TextBrush {
             decoration: TextDecorationBrush::default(),
             shadows: Arc::from([]),
             stroke: None,
+            svg_brushes: [None; 2],
         }
     }
 }
@@ -256,6 +259,7 @@ fn text_style_in_units(
             decoration,
             shadows: shadows.into(),
             stroke: text_stroke(computed, &current_color),
+            svg_brushes: [None; 2],
         },
         has_underline: decoration.underline,
         underline_offset,
@@ -480,9 +484,5 @@ fn text_stroke(
         .map(|position| order.order_at(position))
         .find(|part| matches!(part, PaintOrder::Fill | PaintOrder::Stroke))
         == Some(PaintOrder::Stroke);
-    Some(PaintTextStroke {
-        width,
-        color,
-        paint_first,
-    })
+    Some(PaintTextStroke::css(width, color, paint_first))
 }
