@@ -48,6 +48,69 @@ fn install(page: &mut PageVm) {
 }
 
 #[test]
+fn platform_wheel_foreign_object_target_survives_layout_publication() {
+    run_page_vm_large_stack_async_test("platform-wheel-foreign-object", || async move {
+        use crate::wheel_input::{WheelInput, WheelPhase, WheelSource};
+
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();
+        let (mut page, _, _) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.com/foreign-object-wheel").unwrap(),
+        );
+        install(&mut page);
+        page.vm_mut().eval(r#"
+            document.body.innerHTML=`<svg id="root" width="200" height="160">
+                <foreignObject x="20" y="20" width="140" height="120">
+                    <div id="scroller" style="width:100px;height:80px;overflow:auto">
+                        <div style="height:600px;background:red"></div>
+                    </div>
+                </foreignObject></svg>
+                <div id="other" style="position:absolute;left:300px;top:0;width:120px;height:120px;overflow:auto">
+                    <div style="height:600px"></div>
+                </div>`;
+        "#).unwrap();
+        let now = std::time::Instant::now();
+        let wheel = |page: &mut PageVm, phase, x, ms| {
+            page.vm_mut()
+                .dispatch_wheel_input(
+                    WheelInput {
+                        position: (x, 40.0),
+                        delta: (0.0, 25.0),
+                        modifiers: 0,
+                        timestamp: now + std::time::Duration::from_millis(ms),
+                        phase,
+                        source: WheelSource::Platform,
+                    },
+                    Default::default(),
+                )
+                .unwrap();
+        };
+        let offsets = "JSON.stringify([scroller.scrollTop,other.scrollTop,scrollY])";
+        wheel(&mut page, WheelPhase::Began, 40.0, 0);
+        assert_eq!(page.vm_mut().eval(offsets).unwrap(), "[25,0,0]");
+
+        let publications = page.vm().layout_pass_observability_for_test().1;
+        page.set_viewport_surface(Some(surface(480))).unwrap();
+        page.vm_mut()
+            .eval("root.setAttribute('width','240'); void document.body.offsetWidth")
+            .unwrap();
+        assert!(page.vm().layout_pass_observability_for_test().1 > publications);
+        wheel(&mut page, WheelPhase::Changed, 350.0, 20);
+        assert_eq!(page.vm_mut().eval(offsets).unwrap(), "[50,0,0]");
+
+        page.vm_mut()
+            .eval("scroller.style.display='none'; void document.body.offsetWidth")
+            .unwrap();
+        page.vm_mut()
+            .eval("scroller.style.display='block'; void document.body.offsetWidth")
+            .unwrap();
+        let after_restore = page.vm_mut().eval(offsets).unwrap();
+        wheel(&mut page, WheelPhase::Changed, 350.0, 40);
+        assert_eq!(page.vm_mut().eval(offsets).unwrap(), after_restore);
+    });
+}
+
+#[test]
 fn iframe_wheel_scroll_chains_without_redispatching_the_event() {
     run_page_vm_large_stack_async_test("iframe-wheel-chain", || async move {
         let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default()).unwrap();

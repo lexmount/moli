@@ -941,7 +941,8 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgSolveOptions<'_, N> {
 
 pub struct InlineSvgConsumers<'a, N: Copy + Debug + Eq + Hash> {
     pub solve: Option<&'a InlineSvgInputLookup<'a, N>>,
-    pub freeze: bool,
+    /// Roots whose inputs must be available as soon as the CSS layout publishes.
+    pub freeze: &'a dyn Fn(N) -> bool,
     pub paint: Option<&'a InlineSvgImageLookup<'a, N>>,
 }
 
@@ -949,7 +950,7 @@ impl<N: Copy + Debug + Eq + Hash> Default for InlineSvgConsumers<'_, N> {
     fn default() -> Self {
         Self {
             solve: None,
-            freeze: false,
+            freeze: &|_| false,
             paint: None,
         }
     }

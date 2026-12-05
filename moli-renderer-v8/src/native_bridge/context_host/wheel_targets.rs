@@ -14,15 +14,32 @@ struct ScrollBoxShape {
     list_marker_position: LayoutListMarkerPosition,
 }
 
+#[derive(PartialEq, Eq)]
+struct ScrollBoxPath {
+    css_root: DomHandle,
+    boxes: Vec<ScrollBoxShape>,
+}
+
 pub(super) struct WheelTargetWatch {
     document: DomHandle,
     owner: WindowDocumentOwner,
     source: DomHandle,
-    box_path: Vec<ScrollBoxShape>,
+    box_path: ScrollBoxPath,
     alive: Weak<Cell<bool>>,
 }
 
 impl PageScriptHost {
+    pub(crate) fn watched_wheel_scroll_sources(&self, document: DomHandle) -> Vec<DomHandle> {
+        self.wheel_scroll_targets
+            .borrow()
+            .iter()
+            .filter(|watch| {
+                watch.document == document && watch.alive.upgrade().is_some_and(|alive| alive.get())
+            })
+            .map(|watch| watch.source)
+            .collect()
+    }
+
     pub(crate) fn watch_wheel_scroll_target(
         &self,
         document: DomHandle,
@@ -107,20 +124,14 @@ impl PageScriptHost {
     }
 }
 
-fn scroll_box_path(
-    tree: &FrozenLayoutTree<DomHandle>,
-    source: DomHandle,
-) -> Option<Vec<ScrollBoxShape>> {
-    let scroller = tree
-        .boxes
-        .iter()
-        .find(|layout_box| layout_box.principal_source == Some(source))?;
+fn scroll_box_path(tree: &FrozenLayoutTree<DomHandle>, source: DomHandle) -> Option<ScrollBoxPath> {
+    let (tree, scroller) = tree.principal_box_for_source(source)?;
     if source != tree.source_root() && !scroller.scroll_extent.is_scroll_container {
         return None;
     }
     // Each publication numbers its boxes again. Compare the source-backed
     // boxes that establish this scroller's structure using published styles.
-    let path = std::iter::successors(Some(scroller), |layout_box| {
+    let boxes = std::iter::successors(Some(scroller), |layout_box| {
         tree.boxes.get(layout_box.structural_parent?.index())
     })
     .filter_map(|layout_box| {
@@ -131,5 +142,8 @@ fn scroll_box_path(
         })
     })
     .collect();
-    Some(path)
+    Some(ScrollBoxPath {
+        css_root: tree.source_root(),
+        boxes,
+    })
 }

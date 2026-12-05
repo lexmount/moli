@@ -959,7 +959,7 @@ where
                 let layout = match layouts.entry(id) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                     std::collections::hash_map::Entry::Vacant(entry)
-                        if svg.freeze && svg.solve.is_some() =>
+                        if svg.solve.is_some() && (svg.freeze)(source) =>
                     {
                         entry.insert(crate::world::InlineSvgLayout::new(size))
                     }
